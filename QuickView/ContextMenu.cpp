@@ -64,6 +64,12 @@ void ShowContextMenu(HWND hwnd, POINT pt, bool hasImage, bool needsExtensionFix,
     items.push_back(MI::Normal(IDM_SUPER_RESOLUTION, AppStrings::g.Context_SuperResolution, GeekIcons::SuperResolution, getHK(HotkeyAction::SuperResolution)).Enabled(hasImage && isSrAvailable));
     items.push_back(MI::Normal(IDM_AI_ACTION, AppStrings::g.Context_AiAction, GeekIcons::AiAction, getHK(HotkeyAction::AiAction)).Enabled(hasImage));
     items.push_back(MI::Normal(IDM_OCR_TEXT, AppStrings::g.Context_OcrText, GeekIcons::Ocr, getHK(HotkeyAction::OcrText)).Enabled(hasImage && !isCompareMode));
+    if (!QuickView::PluginHost::Instance().GetActiveIndexerPluginId().empty()) {
+        items.push_back(MI::Sub(AppStrings::g.Context_IndexerRelated, GeekIcons::SimilarImages, {
+            MI::Normal(IDM_INDEXER_RELATED, AppStrings::g.Context_IndexerRelated, GeekIcons::SimilarImages, getHK(HotkeyAction::IndexerRelated)).Enabled(hasImage && !isCompareMode),
+            MI::Normal(IDM_INDEXER_ALL_GROUPS, AppStrings::g.Settings_Button_IndexerBrowseDupGroups, GeekIcons::Gallery).Enabled(!isCompareMode),
+        }));
+    }
     items.push_back(MI::Normal(IDM_SAVE_AS, AppStrings::g.Dialog_ButtonSaveAs, GeekIcons::Save, getHK(HotkeyAction::SaveAs)));
     items.push_back(MI::Normal(IDM_SHOW_IN_EXPLORER, AppStrings::g.Context_ShowInExplorer, GeekIcons::Explorer, getHK(HotkeyAction::ShowInExplorer)));
     items.push_back(MI::Normal(IDM_OPEN_FOLDER, AppStrings::g.Context_OpenFolder, GeekIcons::Folder));
@@ -235,12 +241,31 @@ void ShowContextMenu(HWND hwnd, POINT pt, bool hasImage, bool needsExtensionFix,
 // ============================================================
 // Gallery Context Menu (simplified)
 // ============================================================
-void ShowGalleryContextMenu(HWND hwnd, POINT pt) {
+void ShowGalleryContextMenu(HWND hwnd, POINT pt, size_t multiSelectCount, bool hasGroups) {
+    const bool isZh = (AppStrings::g.CurrentLocale && wcsncmp(AppStrings::g.CurrentLocale, L"zh", 2) == 0);
     std::vector<MI> items;
     items.push_back(MI::Normal(IDM_GALLERY_OPEN_COMPARE, AppStrings::g.Context_GalleryOpenCompare, GeekIcons::Compare));
     items.push_back(MI::Normal(IDM_GALLERY_OPEN_NEW_WINDOW, AppStrings::g.Context_GalleryOpenNewWindow, GeekIcons::Open));
+    items.push_back(MI::Normal(IDM_GALLERY_SHOW_IN_EXPLORER, AppStrings::g.Context_ShowInExplorer, GeekIcons::Explorer));
+    items.push_back(MI::Normal(IDM_GALLERY_COPY_PATH, AppStrings::g.Context_CopyPath, GeekIcons::Link));
     items.push_back(MI::Sep());
-    items.push_back(MI::Normal(IDM_GALLERY_DELETE, AppStrings::g.Context_Delete, GeekIcons::Delete));
+    items.push_back(MI::Normal(IDM_GALLERY_SELECT_ALL, isZh ? L"全选" : L"Select All", GeekIcons::SelectAll));
+    if (hasGroups) {
+        items.push_back(MI::Normal(IDM_GALLERY_SELECT_DUP_COPIES, isZh ? L"智能勾选重复副本" : L"Select Duplicate Copies", GeekIcons::SimilarImages));
+        items.push_back(MI::Normal(IDM_GALLERY_EXPAND_ALL_GROUPS, isZh ? L"全部展开分组" : L"Expand All Groups", GeekIcons::ChevronDown));
+        items.push_back(MI::Normal(IDM_GALLERY_COLLAPSE_ALL_GROUPS, isZh ? L"全部折叠分组" : L"Collapse All Groups", GeekIcons::ChevronUp));
+    }
+    if (multiSelectCount > 0) {
+        items.push_back(MI::Normal(IDM_GALLERY_CLEAR_SELECTION, isZh ? L"取消全部选择" : L"Clear Selection", GeekIcons::Close));
+    }
+    items.push_back(MI::Sep());
+    wchar_t delBuf[64]{};
+    const wchar_t* delLabel = AppStrings::g.Context_Delete;
+    if (multiSelectCount > 1) {
+        swprintf_s(delBuf, isZh ? L"删除已选 %zu 项" : L"Delete %zu Selected", multiSelectCount);
+        delLabel = delBuf;
+    }
+    items.push_back(MI::Normal(IDM_GALLERY_DELETE, delLabel, GeekIcons::Delete));
 
     GeekContextMenu::ShowMenu(hwnd, pt.x, pt.y, {}, std::move(items));
 }

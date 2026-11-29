@@ -8,6 +8,7 @@
 #include "abi/qvx_core.h"
 #include "abi/qvx_processor.h"
 #include "abi/qvx_analyzer.h"
+#include "abi/qvx_indexer.h"
 #include "abi/qvx_shell_ext.h"
 #include <string_view>
 #include <span>
@@ -30,6 +31,10 @@ inline bool IsCancelled(const QVX_ProcExecuteParams* params) noexcept {
 
 inline bool IsCancelled(const QVX_AnalyzerInput* input) noexcept {
     return input && IsCancelled(input->cancel);
+}
+
+inline bool IsCancelled(const QVX_IndexerQuery* q) noexcept {
+    return q && IsCancelled(q->cancel);
 }
 
 // Scoped Context Wrapper

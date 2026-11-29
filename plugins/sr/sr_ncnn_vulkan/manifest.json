@@ -2,7 +2,7 @@
   "schema_version": 3,
   "abi_version": "3.0.0",
   "id": "com.quickview.sr.ncnn_vulkan",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "author": "QuickView Core Team",
   "entry": "sr_ncnn_vulkan.qvx",
   "arch": "x64",

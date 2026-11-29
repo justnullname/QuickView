@@ -1,0 +1,349 @@
+7767517
+347 395
+Input                    in0                      0 1 in0
+Convolution              conv_48                  1 1 in0 1 0=384 1=14 11=14 12=1 13=14 14=0 2=1 3=14 4=0 5=1 6=225792
+Reshape                  flatten_160              1 1 1 2 0=256 1=384
+Permute                  transpose_111            1 1 2 3 0=1
+MemoryData               pnnx_fold_69             0 1 4 0=384 1=1
+Concat                   cat_0                    2 1 4 3 5 0=0
+MemoryData               pnnx_fold_94             0 1 6 0=384 1=257
+BinaryOp                 add_0                    2 1 5 6 7 0=0
+Split                    splitncnn_0              1 2 7 8 9
+LayerNorm                ln_61                    1 1 9 10 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_0                   1 1 10 11 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1152 9=384
+Reshape                  reshape_86               1 1 11 12 0=64 1=6 11=3 2=257
+Slice                    unbind_0                 1 3 12 13 14 15 -23300=3,-233,-233,-233 1=1
+Reshape                  unbind_0_ncnnreshape2    1 1 15 16 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_0_ncnnreshape1    1 1 14 17 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_0_ncnnreshape0    1 1 13 18 12=0 13=0 6="0w,0h,0c,0n"
+Permute                  transpose_112            1 1 18 19 0=2
+Permute                  transpose_113            1 1 17 20 0=2
+Permute                  transpose_114            1 1 16 21 0=2
+SDPA                     sdpa_161                 3 1 19 20 21 22 5=0
+Permute                  transpose_115            1 1 22 23 0=2
+Reshape                  reshape_87               1 1 23 24 0=384 1=257
+Gemm                     gemm_1                   1 1 24 25 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=384
+MemoryData               backbone.blocks.0.ls1    0 1 26 0=384
+Reshape                  mul_1_ncnnreshape0       1 1 26 27 0=384 1=1
+BinaryOp                 mul_1                    2 1 25 27 28 0=2
+BinaryOp                 add_2                    2 1 8 28 29 0=0
+Split                    splitncnn_1              1 2 29 30 31
+LayerNorm                ln_62                    1 1 31 32 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_2                   1 1 32 33 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1536 9=384
+GELU                     gelu_49                  1 1 33 34
+Gemm                     gemm_3                   1 1 34 35 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=1536
+MemoryData               backbone.blocks.0.ls2    0 1 36 0=384
+Reshape                  mul_3_ncnnreshape0       1 1 36 37 0=384 1=1
+BinaryOp                 mul_3                    2 1 35 37 38 0=2
+BinaryOp                 add_4                    2 1 30 38 39 0=0
+Split                    splitncnn_2              1 2 39 40 41
+LayerNorm                ln_63                    1 1 41 42 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_4                   1 1 42 43 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1152 9=384
+Reshape                  reshape_88               1 1 43 44 0=64 1=6 11=3 2=257
+Slice                    unbind_1                 1 3 44 45 46 47 -23300=3,-233,-233,-233 1=1
+Reshape                  unbind_1_ncnnreshape2    1 1 47 48 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_1_ncnnreshape1    1 1 46 49 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_1_ncnnreshape0    1 1 45 50 12=0 13=0 6="0w,0h,0c,0n"
+Permute                  transpose_116            1 1 50 51 0=2
+Permute                  transpose_117            1 1 49 52 0=2
+Permute                  transpose_118            1 1 48 53 0=2
+SDPA                     sdpa_162                 3 1 51 52 53 54 5=0
+Permute                  transpose_119            1 1 54 55 0=2
+Reshape                  reshape_89               1 1 55 56 0=384 1=257
+Gemm                     gemm_5                   1 1 56 57 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=384
+MemoryData               backbone.blocks.1.ls1    0 1 58 0=384
+Reshape                  mul_5_ncnnreshape0       1 1 58 59 0=384 1=1
+BinaryOp                 mul_5                    2 1 57 59 60 0=2
+BinaryOp                 add_6                    2 1 40 60 61 0=0
+Split                    splitncnn_3              1 2 61 62 63
+LayerNorm                ln_64                    1 1 63 64 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_6                   1 1 64 65 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1536 9=384
+GELU                     gelu_50                  1 1 65 66
+Gemm                     gemm_7                   1 1 66 67 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=1536
+MemoryData               backbone.blocks.1.ls2    0 1 68 0=384
+Reshape                  mul_7_ncnnreshape0       1 1 68 69 0=384 1=1
+BinaryOp                 mul_7                    2 1 67 69 70 0=2
+BinaryOp                 add_8                    2 1 62 70 71 0=0
+Split                    splitncnn_4              1 2 71 72 73
+LayerNorm                ln_65                    1 1 73 74 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_8                   1 1 74 75 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1152 9=384
+Reshape                  reshape_90               1 1 75 76 0=64 1=6 11=3 2=257
+Slice                    unbind_2                 1 3 76 77 78 79 -23300=3,-233,-233,-233 1=1
+Reshape                  unbind_2_ncnnreshape2    1 1 79 80 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_2_ncnnreshape1    1 1 78 81 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_2_ncnnreshape0    1 1 77 82 12=0 13=0 6="0w,0h,0c,0n"
+Permute                  transpose_120            1 1 82 83 0=2
+Permute                  transpose_121            1 1 81 84 0=2
+Permute                  transpose_122            1 1 80 85 0=2
+SDPA                     sdpa_163                 3 1 83 84 85 86 5=0
+Permute                  transpose_123            1 1 86 87 0=2
+Reshape                  reshape_91               1 1 87 88 0=384 1=257
+Gemm                     gemm_9                   1 1 88 89 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=384
+MemoryData               backbone.blocks.2.ls1    0 1 90 0=384
+Reshape                  mul_9_ncnnreshape0       1 1 90 91 0=384 1=1
+BinaryOp                 mul_9                    2 1 89 91 92 0=2
+BinaryOp                 add_10                   2 1 72 92 93 0=0
+Split                    splitncnn_5              1 2 93 94 95
+LayerNorm                ln_66                    1 1 95 96 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_10                  1 1 96 97 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1536 9=384
+GELU                     gelu_51                  1 1 97 98
+Gemm                     gemm_11                  1 1 98 99 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=1536
+MemoryData               backbone.blocks.2.ls2    0 1 100 0=384
+Reshape                  mul_11_ncnnreshape0      1 1 100 101 0=384 1=1
+BinaryOp                 mul_11                   2 1 99 101 102 0=2
+BinaryOp                 add_12                   2 1 94 102 103 0=0
+Split                    splitncnn_6              1 2 103 104 105
+LayerNorm                ln_67                    1 1 105 106 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_12                  1 1 106 107 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1152 9=384
+Reshape                  reshape_92               1 1 107 108 0=64 1=6 11=3 2=257
+Slice                    unbind_3                 1 3 108 109 110 111 -23300=3,-233,-233,-233 1=1
+Reshape                  unbind_3_ncnnreshape2    1 1 111 112 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_3_ncnnreshape1    1 1 110 113 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_3_ncnnreshape0    1 1 109 114 12=0 13=0 6="0w,0h,0c,0n"
+Permute                  transpose_124            1 1 114 115 0=2
+Permute                  transpose_125            1 1 113 116 0=2
+Permute                  transpose_126            1 1 112 117 0=2
+SDPA                     sdpa_164                 3 1 115 116 117 118 5=0
+Permute                  transpose_127            1 1 118 119 0=2
+Reshape                  reshape_93               1 1 119 120 0=384 1=257
+Gemm                     gemm_13                  1 1 120 121 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=384
+MemoryData               backbone.blocks.3.ls1    0 1 122 0=384
+Reshape                  mul_13_ncnnreshape0      1 1 122 123 0=384 1=1
+BinaryOp                 mul_13                   2 1 121 123 124 0=2
+BinaryOp                 add_14                   2 1 104 124 125 0=0
+Split                    splitncnn_7              1 2 125 126 127
+LayerNorm                ln_68                    1 1 127 128 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_14                  1 1 128 129 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1536 9=384
+GELU                     gelu_52                  1 1 129 130
+Gemm                     gemm_15                  1 1 130 131 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=1536
+MemoryData               backbone.blocks.3.ls2    0 1 132 0=384
+Reshape                  mul_15_ncnnreshape0      1 1 132 133 0=384 1=1
+BinaryOp                 mul_15                   2 1 131 133 134 0=2
+BinaryOp                 add_16                   2 1 126 134 135 0=0
+Split                    splitncnn_8              1 2 135 136 137
+LayerNorm                ln_69                    1 1 137 138 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_16                  1 1 138 139 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1152 9=384
+Reshape                  reshape_94               1 1 139 140 0=64 1=6 11=3 2=257
+Slice                    unbind_4                 1 3 140 141 142 143 -23300=3,-233,-233,-233 1=1
+Reshape                  unbind_4_ncnnreshape2    1 1 143 144 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_4_ncnnreshape1    1 1 142 145 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_4_ncnnreshape0    1 1 141 146 12=0 13=0 6="0w,0h,0c,0n"
+Permute                  transpose_128            1 1 146 147 0=2
+Permute                  transpose_129            1 1 145 148 0=2
+Permute                  transpose_130            1 1 144 149 0=2
+SDPA                     sdpa_165                 3 1 147 148 149 150 5=0
+Permute                  transpose_131            1 1 150 151 0=2
+Reshape                  reshape_95               1 1 151 152 0=384 1=257
+Gemm                     gemm_17                  1 1 152 153 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=384
+MemoryData               backbone.blocks.4.ls1    0 1 154 0=384
+Reshape                  mul_17_ncnnreshape0      1 1 154 155 0=384 1=1
+BinaryOp                 mul_17                   2 1 153 155 156 0=2
+BinaryOp                 add_18                   2 1 136 156 157 0=0
+Split                    splitncnn_9              1 2 157 158 159
+LayerNorm                ln_70                    1 1 159 160 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_18                  1 1 160 161 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1536 9=384
+GELU                     gelu_53                  1 1 161 162
+Gemm                     gemm_19                  1 1 162 163 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=1536
+MemoryData               backbone.blocks.4.ls2    0 1 164 0=384
+Reshape                  mul_19_ncnnreshape0      1 1 164 165 0=384 1=1
+BinaryOp                 mul_19                   2 1 163 165 166 0=2
+BinaryOp                 add_20                   2 1 158 166 167 0=0
+Split                    splitncnn_10             1 2 167 168 169
+LayerNorm                ln_71                    1 1 169 170 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_20                  1 1 170 171 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1152 9=384
+Reshape                  reshape_96               1 1 171 172 0=64 1=6 11=3 2=257
+Slice                    unbind_5                 1 3 172 173 174 175 -23300=3,-233,-233,-233 1=1
+Reshape                  unbind_5_ncnnreshape2    1 1 175 176 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_5_ncnnreshape1    1 1 174 177 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_5_ncnnreshape0    1 1 173 178 12=0 13=0 6="0w,0h,0c,0n"
+Permute                  transpose_132            1 1 178 179 0=2
+Permute                  transpose_133            1 1 177 180 0=2
+Permute                  transpose_134            1 1 176 181 0=2
+SDPA                     sdpa_166                 3 1 179 180 181 182 5=0
+Permute                  transpose_135            1 1 182 183 0=2
+Reshape                  reshape_97               1 1 183 184 0=384 1=257
+Gemm                     gemm_21                  1 1 184 185 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=384
+MemoryData               backbone.blocks.5.ls1    0 1 186 0=384
+Reshape                  mul_21_ncnnreshape0      1 1 186 187 0=384 1=1
+BinaryOp                 mul_21                   2 1 185 187 188 0=2
+BinaryOp                 add_22                   2 1 168 188 189 0=0
+Split                    splitncnn_11             1 2 189 190 191
+LayerNorm                ln_72                    1 1 191 192 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_22                  1 1 192 193 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1536 9=384
+GELU                     gelu_54                  1 1 193 194
+Gemm                     gemm_23                  1 1 194 195 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=1536
+MemoryData               backbone.blocks.5.ls2    0 1 196 0=384
+Reshape                  mul_23_ncnnreshape0      1 1 196 197 0=384 1=1
+BinaryOp                 mul_23                   2 1 195 197 198 0=2
+BinaryOp                 add_24                   2 1 190 198 199 0=0
+Split                    splitncnn_12             1 2 199 200 201
+LayerNorm                ln_73                    1 1 201 202 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_24                  1 1 202 203 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1152 9=384
+Reshape                  reshape_98               1 1 203 204 0=64 1=6 11=3 2=257
+Slice                    unbind_6                 1 3 204 205 206 207 -23300=3,-233,-233,-233 1=1
+Reshape                  unbind_6_ncnnreshape2    1 1 207 208 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_6_ncnnreshape1    1 1 206 209 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_6_ncnnreshape0    1 1 205 210 12=0 13=0 6="0w,0h,0c,0n"
+Permute                  transpose_136            1 1 210 211 0=2
+Permute                  transpose_137            1 1 209 212 0=2
+Permute                  transpose_138            1 1 208 213 0=2
+SDPA                     sdpa_167                 3 1 211 212 213 214 5=0
+Permute                  transpose_139            1 1 214 215 0=2
+Reshape                  reshape_99               1 1 215 216 0=384 1=257
+Gemm                     gemm_25                  1 1 216 217 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=384
+MemoryData               backbone.blocks.6.ls1    0 1 218 0=384
+Reshape                  mul_25_ncnnreshape0      1 1 218 219 0=384 1=1
+BinaryOp                 mul_25                   2 1 217 219 220 0=2
+BinaryOp                 add_26                   2 1 200 220 221 0=0
+Split                    splitncnn_13             1 2 221 222 223
+LayerNorm                ln_74                    1 1 223 224 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_26                  1 1 224 225 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1536 9=384
+GELU                     gelu_55                  1 1 225 226
+Gemm                     gemm_27                  1 1 226 227 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=1536
+MemoryData               backbone.blocks.6.ls2    0 1 228 0=384
+Reshape                  mul_27_ncnnreshape0      1 1 228 229 0=384 1=1
+BinaryOp                 mul_27                   2 1 227 229 230 0=2
+BinaryOp                 add_28                   2 1 222 230 231 0=0
+Split                    splitncnn_14             1 2 231 232 233
+LayerNorm                ln_75                    1 1 233 234 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_28                  1 1 234 235 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1152 9=384
+Reshape                  reshape_100              1 1 235 236 0=64 1=6 11=3 2=257
+Slice                    unbind_7                 1 3 236 237 238 239 -23300=3,-233,-233,-233 1=1
+Reshape                  unbind_7_ncnnreshape2    1 1 239 240 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_7_ncnnreshape1    1 1 238 241 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_7_ncnnreshape0    1 1 237 242 12=0 13=0 6="0w,0h,0c,0n"
+Permute                  transpose_140            1 1 242 243 0=2
+Permute                  transpose_141            1 1 241 244 0=2
+Permute                  transpose_142            1 1 240 245 0=2
+SDPA                     sdpa_168                 3 1 243 244 245 246 5=0
+Permute                  transpose_143            1 1 246 247 0=2
+Reshape                  reshape_101              1 1 247 248 0=384 1=257
+Gemm                     gemm_29                  1 1 248 249 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=384
+MemoryData               backbone.blocks.7.ls1    0 1 250 0=384
+Reshape                  mul_29_ncnnreshape0      1 1 250 251 0=384 1=1
+BinaryOp                 mul_29                   2 1 249 251 252 0=2
+BinaryOp                 add_30                   2 1 232 252 253 0=0
+Split                    splitncnn_15             1 2 253 254 255
+LayerNorm                ln_76                    1 1 255 256 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_30                  1 1 256 257 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1536 9=384
+GELU                     gelu_56                  1 1 257 258
+Gemm                     gemm_31                  1 1 258 259 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=1536
+MemoryData               backbone.blocks.7.ls2    0 1 260 0=384
+Reshape                  mul_31_ncnnreshape0      1 1 260 261 0=384 1=1
+BinaryOp                 mul_31                   2 1 259 261 262 0=2
+BinaryOp                 add_32                   2 1 254 262 263 0=0
+Split                    splitncnn_16             1 2 263 264 265
+LayerNorm                ln_77                    1 1 265 266 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_32                  1 1 266 267 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1152 9=384
+Reshape                  reshape_102              1 1 267 268 0=64 1=6 11=3 2=257
+Slice                    unbind_8                 1 3 268 269 270 271 -23300=3,-233,-233,-233 1=1
+Reshape                  unbind_8_ncnnreshape2    1 1 271 272 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_8_ncnnreshape1    1 1 270 273 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_8_ncnnreshape0    1 1 269 274 12=0 13=0 6="0w,0h,0c,0n"
+Permute                  transpose_144            1 1 274 275 0=2
+Permute                  transpose_145            1 1 273 276 0=2
+Permute                  transpose_146            1 1 272 277 0=2
+SDPA                     sdpa_169                 3 1 275 276 277 278 5=0
+Permute                  transpose_147            1 1 278 279 0=2
+Reshape                  reshape_103              1 1 279 280 0=384 1=257
+Gemm                     gemm_33                  1 1 280 281 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=384
+MemoryData               backbone.blocks.8.ls1    0 1 282 0=384
+Reshape                  mul_33_ncnnreshape0      1 1 282 283 0=384 1=1
+BinaryOp                 mul_33                   2 1 281 283 284 0=2
+BinaryOp                 add_34                   2 1 264 284 285 0=0
+Split                    splitncnn_17             1 2 285 286 287
+LayerNorm                ln_78                    1 1 287 288 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_34                  1 1 288 289 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1536 9=384
+GELU                     gelu_57                  1 1 289 290
+Gemm                     gemm_35                  1 1 290 291 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=1536
+MemoryData               backbone.blocks.8.ls2    0 1 292 0=384
+Reshape                  mul_35_ncnnreshape0      1 1 292 293 0=384 1=1
+BinaryOp                 mul_35                   2 1 291 293 294 0=2
+BinaryOp                 add_36                   2 1 286 294 295 0=0
+Split                    splitncnn_18             1 2 295 296 297
+LayerNorm                ln_79                    1 1 297 298 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_36                  1 1 298 299 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1152 9=384
+Reshape                  reshape_104              1 1 299 300 0=64 1=6 11=3 2=257
+Slice                    unbind_9                 1 3 300 301 302 303 -23300=3,-233,-233,-233 1=1
+Reshape                  unbind_9_ncnnreshape2    1 1 303 304 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_9_ncnnreshape1    1 1 302 305 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_9_ncnnreshape0    1 1 301 306 12=0 13=0 6="0w,0h,0c,0n"
+Permute                  transpose_148            1 1 306 307 0=2
+Permute                  transpose_149            1 1 305 308 0=2
+Permute                  transpose_150            1 1 304 309 0=2
+SDPA                     sdpa_170                 3 1 307 308 309 310 5=0
+Permute                  transpose_151            1 1 310 311 0=2
+Reshape                  reshape_105              1 1 311 312 0=384 1=257
+Gemm                     gemm_37                  1 1 312 313 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=384
+MemoryData               backbone.blocks.9.ls1    0 1 314 0=384
+Reshape                  mul_37_ncnnreshape0      1 1 314 315 0=384 1=1
+BinaryOp                 mul_37                   2 1 313 315 316 0=2
+BinaryOp                 add_38                   2 1 296 316 317 0=0
+Split                    splitncnn_19             1 2 317 318 319
+LayerNorm                ln_80                    1 1 319 320 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_38                  1 1 320 321 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1536 9=384
+GELU                     gelu_58                  1 1 321 322
+Gemm                     gemm_39                  1 1 322 323 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=1536
+MemoryData               backbone.blocks.9.ls2    0 1 324 0=384
+Reshape                  mul_39_ncnnreshape0      1 1 324 325 0=384 1=1
+BinaryOp                 mul_39                   2 1 323 325 326 0=2
+BinaryOp                 add_40                   2 1 318 326 327 0=0
+Split                    splitncnn_20             1 2 327 328 329
+LayerNorm                ln_81                    1 1 329 330 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_40                  1 1 330 331 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1152 9=384
+Reshape                  reshape_106              1 1 331 332 0=64 1=6 11=3 2=257
+Slice                    unbind_10                1 3 332 333 334 335 -23300=3,-233,-233,-233 1=1
+Reshape                  unbind_10_ncnnreshape2   1 1 335 336 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_10_ncnnreshape1   1 1 334 337 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_10_ncnnreshape0   1 1 333 338 12=0 13=0 6="0w,0h,0c,0n"
+Permute                  transpose_152            1 1 338 339 0=2
+Permute                  transpose_153            1 1 337 340 0=2
+Permute                  transpose_154            1 1 336 341 0=2
+SDPA                     sdpa_171                 3 1 339 340 341 342 5=0
+Permute                  transpose_155            1 1 342 343 0=2
+Reshape                  reshape_107              1 1 343 344 0=384 1=257
+Gemm                     gemm_41                  1 1 344 345 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=384
+MemoryData               backbone.blocks.10.ls1   0 1 346 0=384
+Reshape                  mul_41_ncnnreshape0      1 1 346 347 0=384 1=1
+BinaryOp                 mul_41                   2 1 345 347 348 0=2
+BinaryOp                 add_42                   2 1 328 348 349 0=0
+Split                    splitncnn_21             1 2 349 350 351
+LayerNorm                ln_82                    1 1 351 352 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_42                  1 1 352 353 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1536 9=384
+GELU                     gelu_59                  1 1 353 354
+Gemm                     gemm_43                  1 1 354 355 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=1536
+MemoryData               backbone.blocks.10.ls2   0 1 356 0=384
+Reshape                  mul_43_ncnnreshape0      1 1 356 357 0=384 1=1
+BinaryOp                 mul_43                   2 1 355 357 358 0=2
+BinaryOp                 add_44                   2 1 350 358 359 0=0
+Split                    splitncnn_22             1 2 359 360 361
+LayerNorm                ln_83                    1 1 361 362 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_44                  1 1 362 363 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1152 9=384
+Reshape                  reshape_108              1 1 363 364 0=64 1=6 11=3 2=257
+Slice                    unbind_11                1 3 364 365 366 367 -23300=3,-233,-233,-233 1=1
+Reshape                  unbind_11_ncnnreshape2   1 1 367 368 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_11_ncnnreshape1   1 1 366 369 12=0 13=0 6="0w,0h,0c,0n"
+Reshape                  unbind_11_ncnnreshape0   1 1 365 370 12=0 13=0 6="0w,0h,0c,0n"
+Permute                  transpose_156            1 1 370 371 0=2
+Permute                  transpose_157            1 1 369 372 0=2
+Permute                  transpose_158            1 1 368 373 0=2
+SDPA                     sdpa_172                 3 1 371 372 373 374 5=0
+Permute                  transpose_159            1 1 374 375 0=2
+Reshape                  reshape_109              1 1 375 376 0=384 1=257
+Gemm                     gemm_45                  1 1 376 377 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=384
+MemoryData               backbone.blocks.11.ls1   0 1 378 0=384
+Reshape                  mul_45_ncnnreshape0      1 1 378 379 0=384 1=1
+BinaryOp                 mul_45                   2 1 377 379 380 0=2
+BinaryOp                 add_46                   2 1 360 380 381 0=0
+Split                    splitncnn_23             1 2 381 382 383
+LayerNorm                ln_84                    1 1 383 384 0=384 1=1.000000e-6 2=1
+Gemm                     gemm_46                  1 1 384 385 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=1536 9=384
+GELU                     gelu_60                  1 1 385 386
+Gemm                     gemm_47                  1 1 386 387 10=4 2=0 3=1 4=0 5=1 6=1 7=257 8=384 9=1536
+MemoryData               backbone.blocks.11.ls2   0 1 388 0=384
+Reshape                  mul_47_ncnnreshape0      1 1 388 389 0=384 1=1
+BinaryOp                 mul_47                   2 1 387 389 390 0=2
+BinaryOp                 add_48                   2 1 382 390 391 0=0
+LayerNorm                ln_85                    1 1 391 392 0=384 1=1.000000e-6 2=1
+Crop                     select_0                 1 1 392 393 -23310=1,1 -23311=1,0 -23309=1,0
+Squeeze                  squeeze_110              1 1 393 out0 -23303=1,0

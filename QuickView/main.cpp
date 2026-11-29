@@ -176,6 +176,7 @@ static void ClearPdfRoiOverlay(HWND hwnd);
 #define WM_SR_PROGRESS   (WM_APP + 64)  // [QVX-SR] UI-marshaled progress & animation step status
 constexpr UINT WM_PDF_ROI_READY = WM_APP + 67;
 constexpr UINT WM_APP_OCR_DONE  = WM_APP + 68;
+constexpr UINT WM_APP_INDEXER_QUERY_DONE = WM_APP + 69;
 #define WM_DEFERRED_BOOT_HYDRATE (WM_APP + 25)
 #define WM_BOOT_FRAME_READY      (WM_APP + 26)
 constexpr UINT WM_DEFERRED_EXPLORER_SYNC = WM_APP + 27;
@@ -463,6 +464,7 @@ std::array<HotkeyBinding, static_cast<size_t>(HotkeyAction::Count)> g_hotkeys = 
     HotkeyBinding{ HotkeyAction::SuperResolution, KeyCombo{ 'S', 2 }, KeyCombo{ 'S', 2 } }, // AI Super-Resolution (Shift + S)
     HotkeyBinding{ HotkeyAction::AiAction, KeyCombo{ 'A', 0 }, KeyCombo{ 'A', 0 } }, // AI Actions (A)
     HotkeyBinding{ HotkeyAction::OcrText, KeyCombo{ 'O', 4 }, KeyCombo{ 'O', 4 } }, // OCR Text Recognition (Alt + O)
+    HotkeyBinding{ HotkeyAction::IndexerRelated, KeyCombo{ 'D', 4 }, KeyCombo{ 'D', 4 } }, // Find Similar Images (Alt + D)
     HotkeyBinding{ HotkeyAction::Exit, KeyCombo{ VK_ESCAPE, 0 }, KeyCombo{ VK_ESCAPE, 0 } },
     HotkeyBinding{ HotkeyAction::Undo, KeyCombo{ 'Z', 1 }, KeyCombo{ 'Z', 1 } },
     HotkeyBinding{ HotkeyAction::PanUp, KeyCombo{ VK_UP, 1 }, KeyCombo{ VK_UP, 1 } },
@@ -4071,6 +4073,10 @@ static void SyncMultiPageAndIcoToolbar(HWND hwnd, const std::wstring& path, cons
     }
 }
 
+static bool g_allDupSessionActive = false;
+static std::string g_allDupSessionPluginId;
+static std::wstring g_allDupSessionInspectedPath;
+
 static void FinishGallery(HWND hwnd, GalleryFinishKind kind, int commitIndex) {
     if (kind == GalleryFinishKind::VisualOnly) {
         return;
@@ -4080,6 +4086,42 @@ static void FinishGallery(HWND hwnd, GalleryFinishKind kind, int commitIndex) {
 
     if (kind == GalleryFinishKind::Commit) {
         g_savedState.isValid = false;
+        if (g_gallery.IsCustomItemsMode()) {
+            const GalleryCustomItem* custom = g_gallery.GetCustomItem(commitIndex);
+            const std::wstring resolved = custom ? custom->filePath : std::wstring{};
+            if (g_allDupSessionActive && !resolved.empty()) {
+                g_allDupSessionInspectedPath = resolved;
+            }
+            g_gallery.Close(false);
+            if (!resolved.empty()) {
+                const bool isLeft = IsCompareModeActive() && (AppContext::GetInstance().Compare.selectedPane == ComparePane::Left);
+                if (isLeft) {
+                    if (resolved != GetPaneContext(PaneSlot::Left).path) {
+                        auto& leftNav = GetPaneContext(PaneSlot::Left).navigator;
+                        if (!leftNav.TrySelectExisting(resolved)) {
+                            leftNav.Initialize(resolved, hwnd, true);
+                        }
+                        AppContext::GetInstance().CompareCtrl->LoadImageIntoLeftSlot(hwnd, resolved, [](bool success) {
+                            if (success) {
+                                AppContext::GetInstance().Compare.activePane = ComparePane::Left;
+                                AppContext::GetInstance().Compare.contextPane = ComparePane::Left;
+                                MarkCompareDirty();
+                                RequestRepaint(PaintLayer::All);
+                            }
+                        });
+                    }
+                } else if (resolved != pane.path) {
+                    if (g_compEngine && g_compEngine->IsInitialized()) {
+                        g_compEngine->HideActiveImage();
+                    }
+                    pane.resource.Reset();
+                    pane.navigator.Initialize(resolved, hwnd, false);
+                    LoadImageAsync(hwnd, resolved.c_str());
+                }
+            }
+            g_gallerySession = {};
+            return;
+        }
         if (commitIndex >= 0 && commitIndex < (int)pane.navigator.Count()) {
             const std::wstring path = pane.navigator.GetFile(commitIndex);
             const std::wstring resolved = pane.navigator.GetResolvedPath(path);
@@ -4136,6 +4178,8 @@ static void FinishGallery(HWND hwnd, GalleryFinishKind kind, int commitIndex) {
     }
 
     // Dismiss: restore navigator first, drop gallery min-track, then shrink via existing helper.
+    g_allDupSessionActive = false;
+    g_allDupSessionInspectedPath.clear();
     if (g_gallerySession.navigatorSwitched) {
         RestoreNavigatorToSession(hwnd, g_gallerySession);
     }
@@ -5960,6 +6004,9 @@ void FlushConfigSnapshotToDiskLocked(
     sec.AddInt(L"GalleryThumbnailSize", cfg.GalleryThumbnailSize);
     sec.AddFloat(L"GalleryFilmstripHeight", cfg.GalleryFilmstripHeight);
     sec.AddInt(L"GalleryMinSize", (int)std::lround(cfg.GalleryMinSize));
+    sec.AddInt(L"GalleryViewStyle", cfg.GalleryViewStyle);
+    sec.AddFloat(L"GalleryBackdropOpacity", cfg.GalleryBackdropOpacity);
+    sec.AddInt(L"GalleryDetailColumnsMask", static_cast<int>(cfg.GalleryDetailColumnsMask));
     sec.AddBool(L"LoupeEnabled", cfg.LoupeEnabled);
     sec.AddInt(L"LoupeShape", cfg.LoupeShape);
     sec.AddFloat(L"LoupeSizeRatio", cfg.LoupeSizeRatio);
@@ -6572,6 +6619,12 @@ void LoadConfig() {
 
     g_config.GalleryMinSize = ReadIniFloat(ini, L"Controls", L"GalleryMinSize", L"600");
     if (g_config.GalleryMinSize <= 0.0f) g_config.GalleryMinSize = 600.0f;
+    g_config.GalleryViewStyle = std::clamp(ReadIniInt(ini, L"Controls", L"GalleryViewStyle", 0), 0, 1);
+    g_config.GalleryBackdropOpacity = std::clamp(ReadIniFloat(ini, L"Controls", L"GalleryBackdropOpacity", L"0"), 0.0f, 100.0f);
+    if (g_config.GalleryBackdropOpacity > 0.0f && g_config.GalleryBackdropOpacity < 10.0f) {
+        g_config.GalleryBackdropOpacity = 0.0f;
+    }
+    g_config.GalleryDetailColumnsMask = static_cast<uint32_t>(ReadIniInt(ini, L"Controls", L"GalleryDetailColumnsMask", 0x3F)) & 0x3Fu;
     {
         float loadedH = ReadIniFloat(ini, L"Controls", L"GalleryFilmstripHeight", L"-1.0");
         if (loadedH < 0.0f) {
@@ -9517,16 +9570,94 @@ static int RunThumbWorkerEntry(int argc, LPWSTR* argv) {
     return QuickView::RunThumbWorker(argc, argv, ops);
 }
 
+static int RunIndexerWorkerEntry(int argc, LPWSTR* argv) {
+    std::string pluginId;
+    bool fullRescan = false;
+    for (int i = 1; i < argc; ++i) {
+        if (!argv[i]) continue;
+        if (_wcsicmp(argv[i], L"--indexer-worker") == 0 && (i + 1) < argc && argv[i + 1]) {
+            pluginId = QuickView::WideToUtf8(argv[++i]);
+        } else if (_wcsicmp(argv[i], L"--full-rescan") == 0) {
+            fullRescan = true;
+        }
+    }
+    if (pluginId.empty()) return 2;
+
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool comInit = SUCCEEDED(comHr);
+
+    HANDLE hJob = CreateJobObjectW(nullptr, nullptr);
+    if (hJob) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+        jeli.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+        jeli.ProcessMemoryLimit = 2048ULL * 1024ULL * 1024ULL;
+        if (SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
+            AssignProcessToJobObject(hJob, GetCurrentProcess());
+        }
+    }
+
+    auto loader = std::make_unique<CImageLoader>();
+    Microsoft::WRL::ComPtr<IWICImagingFactory> wicFactory;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(&wicFactory))) && wicFactory) {
+        loader->Initialize(wicFactory.Get());
+    }
+
+    auto& ph = QuickView::PluginHost::Instance();
+    ph.SetHostThumbDecodeCallback(
+        [](void* ud, const char* filePathUtf8, uint32_t maxEdge,
+           uint8_t** outBgra, uint32_t* outW, uint32_t* outH, uint32_t* outStride) -> int32_t {
+            auto* imgLoader = static_cast<CImageLoader*>(ud);
+            if (!imgLoader || !filePathUtf8 || !outBgra || !outW || !outH || !outStride) {
+                return QVX_E_INVALIDARG;
+            }
+            const std::wstring widePath = QuickView::Utf8ToWide(filePathUtf8);
+            const int targetSize = static_cast<int>(std::clamp<uint32_t>(maxEdge, 32u, 512u));
+            CImageLoader::ThumbData td;
+            const HRESULT hr = imgLoader->LoadThumbnail(widePath.c_str(), targetSize, &td, true, true);
+            if (FAILED(hr) || !td.isValid || td.width <= 0 || td.height <= 0 ||
+                td.stride <= 0 || td.pixels.empty()) {
+                return QVX_E_FAIL;
+            }
+            const size_t bytes = td.pixels.size();
+            auto* buf = static_cast<uint8_t*>(_aligned_malloc(bytes, 64));
+            if (!buf) return QVX_E_OUTOFMEMORY;
+            std::memcpy(buf, td.pixels.data(), bytes);
+            *outBgra = buf;
+            *outW = static_cast<uint32_t>(td.width);
+            *outH = static_cast<uint32_t>(td.height);
+            *outStride = static_cast<uint32_t>(td.stride);
+            return QVX_OK;
+        },
+        loader.get());
+
+    const std::wstring iniPath = GetConfigPath();
+    ph.RefreshRegistry();
+    if (!iniPath.empty()) {
+        ph.LoadConfig(iniPath.c_str());
+    }
+
+    const int rc = ph.RunIndexerWorkerProcess(pluginId, fullRescan, true);
+    ph.SetHostThumbDecodeCallback(nullptr, nullptr);
+    ph.Shutdown();
+    loader.reset();
+    if (hJob) CloseHandle(hJob);
+    if (comInit) CoUninitialize();
+    return rc;
+}
+
 static bool TryRunToolProcessFromCommandLine(int argc, LPWSTR* argv, int* outExitCode) {
     if (!outExitCode || !argv) return false;
 
-    enum class ToolMode { None, DecodeWorker, ThumbWorker, Uninstall };
+    enum class ToolMode { None, DecodeWorker, ThumbWorker, IndexerWorker, Uninstall };
     ToolMode mode = ToolMode::None;
 
     for (int i = 1; i < argc; ++i) {
         if (!argv[i]) continue;
         if (_wcsicmp(argv[i], L"--decode-worker") == 0) { mode = ToolMode::DecodeWorker; break; }
         if (_wcsicmp(argv[i], L"--thumb-worker") == 0)  { mode = ToolMode::ThumbWorker; break; }
+        if (_wcsicmp(argv[i], L"--indexer-worker") == 0){ mode = ToolMode::IndexerWorker; break; }
         if (_wcsicmp(argv[i], L"--uninstall") == 0)     { mode = ToolMode::Uninstall; break; }
     }
 
@@ -9535,13 +9666,14 @@ static bool TryRunToolProcessFromCommandLine(int argc, LPWSTR* argv, int* outExi
     }
 
     switch (mode) {
-        case ToolMode::DecodeWorker: *outExitCode = RunDecodeWorker(argc, argv); break;
-        case ToolMode::ThumbWorker:  *outExitCode = RunThumbWorkerEntry(argc, argv); break;
+        case ToolMode::DecodeWorker:  *outExitCode = RunDecodeWorker(argc, argv); break;
+        case ToolMode::ThumbWorker:   *outExitCode = RunThumbWorkerEntry(argc, argv); break;
+        case ToolMode::IndexerWorker: *outExitCode = RunIndexerWorkerEntry(argc, argv); break;
         case ToolMode::Uninstall:
             SettingsOverlay::UnregisterAssociations();
             *outExitCode = 0;
             break;
-        default:                     *outExitCode = 2; break;
+        default:                      *outExitCode = 2; break;
     }
     return true;
 }
@@ -10420,6 +10552,110 @@ void RefreshOcrIfActive(HWND hwnd) {
     if (QuickView::UI::OcrOverlay::Instance().IsActive()) {
         TriggerOcrOnPrimaryPane(hwnd, false);
     }
+}
+
+struct IndexerQueryResultPayload {
+    uint64_t gen = 0;
+    std::wstring queryPath;
+    std::vector<QuickView::IndexerHitItem> hits;
+};
+static std::atomic<uint64_t> g_indexerQueryGen{0};
+static std::vector<QuickView::IndexerHitItem> g_indexerRelatedHits;
+
+static void TriggerIndexerQueryForCurrentImage(HWND hwnd, const std::wstring& path) {
+    const uint64_t gen = g_indexerQueryGen.fetch_add(1, std::memory_order_acq_rel) + 1;
+    g_indexerRelatedHits.clear();
+    g_toolbar.SetIndexerRelatedCount(0);
+
+    auto& ph = QuickView::PluginHost::Instance();
+    const std::string activeId = ph.GetActiveIndexerPluginId();
+    if (activeId.empty() || path.empty() || !IsWindow(hwnd)) return;
+
+    const float minSim = ph.GetPluginParamNumber(activeId, "min_similarity", 0.85f);
+    const bool allowColorVar = ph.GetPluginParamNumber(activeId, "allow_color_variant", 0.0f) != 0.0f;
+    const std::wstring physicalPath = FileNavigator::GetPhysicalPath(path);
+    if (physicalPath.empty()) return;
+
+    QuickView::RunDetached([hwnd, activeId, gen, path, physicalPath, minSim, allowColorVar]() {
+        std::vector<QuickView::IndexerHitItem> hits;
+        const int32_t rc = QuickView::PluginHost::Instance().QueryIndexerRelatedByPath(
+            activeId, physicalPath, minSim, allowColorVar, 64, hits);
+        if (rc != QVX_OK || !IsWindow(hwnd)) return;
+        auto* payload = new (std::nothrow) IndexerQueryResultPayload{ gen, path, std::move(hits) };
+        if (!payload) return;
+        if (!PostMessageW(hwnd, WM_APP_INDEXER_QUERY_DONE, 0, reinterpret_cast<LPARAM>(payload))) {
+            delete payload;
+        }
+    });
+}
+
+static size_t StableGalleryPathHash(const std::wstring& s) noexcept {
+    uint64_t h = 14695981039346656037ULL;
+    for (wchar_t c : s) {
+        const wchar_t lc = (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c + 32) : c;
+        h ^= static_cast<uint64_t>(lc);
+        h *= 1099511628211ULL;
+    }
+    return static_cast<size_t>(h | (1ULL << 63));
+}
+
+static void OpenGalleryFromIndexerHits(
+    HWND hwnd,
+    const std::vector<QuickView::IndexerHitItem>& hits,
+    const std::wstring& includeCurrentPath,
+    const std::wstring& title
+) {
+    auto extractDir = [](const std::wstring& p) -> std::wstring {
+        const size_t slash = p.find_last_of(L"\\/");
+        return (slash != std::wstring::npos && slash > 0) ? p.substr(0, slash) : std::wstring{};
+    };
+
+    std::vector<GalleryCustomItem> items;
+    items.reserve(hits.size() + (includeCurrentPath.empty() ? 0 : 1));
+    if (!includeCurrentPath.empty()) {
+        items.push_back({ includeCurrentPath, L"Current", StableGalleryPathHash(includeCurrentPath), 1u, extractDir(includeCurrentPath) });
+    }
+    for (const auto& hit : hits) {
+        if (hit.filePath.empty()) continue;
+        if (!includeCurrentPath.empty() && _wcsicmp(hit.filePath.c_str(), includeCurrentPath.c_str()) == 0) continue;
+        const uint32_t gid = (hit.groupId > 0) ? hit.groupId : (includeCurrentPath.empty() ? 0u : 1u);
+        items.push_back({ hit.filePath, QuickView::Utf8ToWide(hit.badgeText), StableGalleryPathHash(hit.filePath), gid, extractDir(hit.filePath) });
+    }
+    if (!items.empty()) {
+        EnsureThumbMgrInitialized(hwnd);
+        g_gallery.Initialize(&g_thumbMgr, &GetPaneContext(PaneSlot::Primary).navigator);
+        g_gallery.OpenCustomItems(std::move(items), title, GalleryMode::FullGrid);
+        RequestRepaint(PaintLayer::All);
+    }
+}
+
+bool OpenAllDuplicateGroupsGallery(HWND hwnd, const std::string& pluginId) {
+    if (!hwnd || pluginId.empty()) return false;
+    auto& ph = QuickView::PluginHost::Instance();
+    const float minSim = ph.GetPluginParamNumber(pluginId, "min_similarity", 0.85f);
+    const bool allowColorVar = ph.GetPluginParamNumber(pluginId, "allow_color_variant", 0.0f) != 0.0f;
+    std::vector<QuickView::IndexerHitItem> hits;
+    if (ph.QueryIndexerAllGroups(pluginId, minSim, allowColorVar, 500, hits) != QVX_OK || hits.empty()) {
+        return false;
+    }
+    const bool isZh = (AppStrings::g.CurrentLocale && wcsncmp(AppStrings::g.CurrentLocale, L"zh", 2) == 0);
+    OpenGalleryFromIndexerHits(hwnd, hits, {}, isZh ? L"重复与相似图片分组" : L"Duplicate & Similar Groups");
+    g_allDupSessionActive = true;
+    g_allDupSessionPluginId = pluginId;
+    g_allDupSessionInspectedPath.clear();
+    return true;
+}
+
+static void HandleIndexerQueryDoneMessage(HWND hwnd, LPARAM lParam) {
+    std::unique_ptr<IndexerQueryResultPayload> payload(reinterpret_cast<IndexerQueryResultPayload*>(lParam));
+    if (!payload) return;
+    if (payload->gen != g_indexerQueryGen.load(std::memory_order_acquire)) return;
+    if (payload->queryPath != GetPaneContext(PaneSlot::Primary).path) return;
+
+    g_indexerRelatedHits = std::move(payload->hits);
+    g_toolbar.SetIndexerRelatedCount(static_cast<uint32_t>(g_indexerRelatedHits.size()));
+    RefreshToolbarSafeLayout(hwnd);
+    RequestRepaint(PaintLayer::Static);
 }
 
 static QV_MAIN_OCR_COLD void HandleOcrDoneMessage(HWND hwnd, WPARAM wParam) {
@@ -11531,6 +11767,19 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
             return 0;
         }
 
+        if (wmId == IDM_INDEXER_RELATED) {
+            HandleHotkeyAction(hwnd, HotkeyAction::IndexerRelated);
+            return 0;
+        }
+
+        if (wmId == IDM_INDEXER_ALL_GROUPS) {
+            const std::string activeId = QuickView::PluginHost::Instance().GetActiveIndexerPluginId();
+            if (!activeId.empty() && !OpenAllDuplicateGroupsGallery(hwnd, activeId)) {
+                g_osd.Show(hwnd, AppStrings::g.OSD_NoDuplicateGroupsFound, false, false, D2D1::ColorF(D2D1::ColorF::White), OSDPosition::Bottom, 2500);
+            }
+            return 0;
+        }
+
         // Soft Proofing Profile Dynamic Dispatch
         if (cmdId >= IDM_SOFT_PROOF_BASE && cmdId <= IDM_SOFT_PROOF_BASE + 99) {
             extern std::vector<std::wstring>& GetSystemIccProfiles();
@@ -11559,8 +11808,8 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
 
         switch (cmdId) {
         case IDM_GALLERY_OPEN_COMPARE: {
-            if (g_galleryContextMenuIndex >= 0 && g_galleryContextMenuIndex < (int)GetPaneContext(PaneSlot::Primary).navigator.Count()) {
-                std::wstring path = GetPaneContext(PaneSlot::Primary).navigator.GetFile(g_galleryContextMenuIndex);
+            const std::wstring path = g_gallery.GetItemPath(g_galleryContextMenuIndex);
+            if (!path.empty()) {
                 g_gallery.Close();
                 NotifyGallerySessionEnded();
                 RestoreOverlayWindowState(hwnd);
@@ -11581,18 +11830,165 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
         }
 
         case IDM_GALLERY_OPEN_NEW_WINDOW: {
-            if (g_galleryContextMenuIndex >= 0 && g_galleryContextMenuIndex < (int)GetPaneContext(PaneSlot::Primary).navigator.Count()) {
-                std::wstring path = GetPaneContext(PaneSlot::Primary).navigator.GetFile(g_galleryContextMenuIndex);
+            const std::wstring path = g_gallery.GetItemPath(g_galleryContextMenuIndex);
+            if (!path.empty()) {
                 wchar_t exePath[MAX_PATH];
                 if (GetModuleFileNameW(nullptr, exePath, MAX_PATH)) {
-                    // Enclose path in quotes
                     std::wstring args = L"\"" + path + L"\"";
                     ShellExecuteW(nullptr, L"open", exePath, args.c_str(), nullptr, SW_SHOWNORMAL);
                 }
             }
             break;
         }
+        case IDM_GALLERY_SHOW_IN_EXPLORER: {
+            const std::wstring path = FileNavigator::GetPhysicalPath(g_gallery.GetItemPath(g_galleryContextMenuIndex));
+            if (!path.empty()) {
+                std::wstring cmd = L"/select,\"" + path + L"\"";
+                ShellExecuteW(nullptr, nullptr, L"explorer.exe", cmd.c_str(), nullptr, SW_SHOWNORMAL);
+            }
+            break;
+        }
+        case IDM_GALLERY_COPY_PATH: {
+            const std::wstring pathToCopy = FileNavigator::GetPhysicalPath(g_gallery.GetItemPath(g_galleryContextMenuIndex));
+            if (!pathToCopy.empty() && OpenClipboard(hwnd)) {
+                EmptyClipboard();
+                const size_t len = (pathToCopy.length() + 1) * sizeof(wchar_t);
+                HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, len);
+                if (hMem) {
+                    memcpy(GlobalLock(hMem), pathToCopy.c_str(), len);
+                    GlobalUnlock(hMem);
+                    SetClipboardData(CF_UNICODETEXT, hMem);
+                }
+                CloseClipboard();
+                g_osd.Show(hwnd, AppStrings::g.OSD_FilePathCopied, false);
+                RequestRepaint(PaintLayer::Dynamic);
+            }
+            break;
+        }
+        case IDM_GALLERY_SELECT_ALL: {
+            g_gallery.SelectAllItems();
+            break;
+        }
+        case IDM_GALLERY_CLEAR_SELECTION: {
+            g_gallery.ClearMultiSelection();
+            break;
+        }
+        case IDM_GALLERY_SELECT_DUP_COPIES: {
+            g_gallery.SelectDuplicateCopies();
+            break;
+        }
+        case IDM_GALLERY_EXPAND_ALL_GROUPS: {
+            g_gallery.ExpandAllGroups();
+            break;
+        }
+        case IDM_GALLERY_COLLAPSE_ALL_GROUPS: {
+            g_gallery.CollapseAllGroups();
+            break;
+        }
         case IDM_GALLERY_DELETE: {
+            auto multiIndices = g_gallery.GetMultiSelectedIndices();
+            const bool batchSelected = !multiIndices.empty() && g_gallery.IsItemMultiSelected(g_galleryContextMenuIndex);
+            const bool isCustom = g_gallery.IsCustomItemsMode();
+            if (isCustom || (batchSelected && multiIndices.size() > 1)) {
+                std::vector<int> targetIndices = batchSelected ? std::move(multiIndices) : std::vector<int>{ g_galleryContextMenuIndex };
+                std::vector<int> validIndices;
+                std::vector<std::wstring> victims;
+                validIndices.reserve(targetIndices.size());
+                victims.reserve(targetIndices.size());
+                for (int idx : targetIndices) {
+                    const std::wstring p = g_gallery.GetItemPath(idx);
+                    if (p.empty() || p.find(L'|') != std::wstring::npos) continue;
+                    validIndices.push_back(idx);
+                    victims.push_back(p);
+                }
+                if (!victims.empty()) {
+                    bool confirmed = true;
+                    if (g_config.ConfirmDelete) {
+                        std::wstring titleStr;
+                        if (victims.size() == 1) {
+                            const size_t slash = victims[0].find_last_of(L"\\/");
+                            titleStr = (slash != std::wstring::npos) ? victims[0].substr(slash + 1) : victims[0];
+                        } else {
+                            const bool isZh = (AppStrings::g.CurrentLocale && wcsncmp(AppStrings::g.CurrentLocale, L"zh", 2) == 0);
+                            wchar_t titleBuf[64]{};
+                            swprintf_s(titleBuf, isZh ? L"%zu 张图片" : L"%zu items", victims.size());
+                            titleStr = titleBuf;
+                        }
+                        const wchar_t* dlgMessage = AppStrings::g.Dialog_Prompt_MoveToRecycleBin ? AppStrings::g.Dialog_Prompt_MoveToRecycleBin : L"Move to Recycle Bin?";
+                        const wchar_t* delLabel = AppStrings::g.Dialog_Button_Delete ? AppStrings::g.Dialog_Button_Delete : L"Delete";
+                        const wchar_t* cancelLabel = AppStrings::g.Dialog_Cancel ? AppStrings::g.Dialog_Cancel : L"Cancel";
+                        std::vector<DialogButton> dlgButtons;
+                        dlgButtons.emplace_back(DialogResult::Yes, delLabel);
+                        dlgButtons.emplace_back(DialogResult::Cancel, cancelLabel);
+                        DialogResult dlgResult = AppContext::GetInstance().DialogCtrl->ShowDialog(
+                            hwnd, titleStr.c_str(), dlgMessage, D2D1::ColorF(0.85f, 0.25f, 0.25f),
+                            dlgButtons, true, AppStrings::g.Checkbox_NeverConfirmDelete, L"");
+                        confirmed = (dlgResult == DialogResult::Yes);
+                        if (confirmed && AppContext::GetInstance().Dialog.IsChecked) {
+                            g_config.ConfirmDelete = false;
+                            SaveConfig();
+                        }
+                    }
+                    if (confirmed) {
+                        auto& nav = GetPaneContext(PaneSlot::Primary).navigator;
+                        const std::wstring curPrimaryPath = GetPaneContext(PaneSlot::Primary).path;
+                        bool deletedCurrent = false;
+                        for (const auto& vp : victims) {
+                            if (!curPrimaryPath.empty() && _wcsicmp(vp.c_str(), curPrimaryPath.c_str()) == 0) {
+                                deletedCurrent = true;
+                                break;
+                            }
+                        }
+                        if (deletedCurrent) ReleaseImageResources();
+
+                        if (RecycleFiles(victims)) {
+                            g_osd.Show(hwnd, AppStrings::g.OSD_MovedToRecycleBin, false);
+                            for (const auto& vp : victims) {
+                                g_undoManager.PushDelete(vp, false);
+                            }
+                            if (isCustom) {
+                                g_gallery.RemoveCustomIndices(validIndices);
+                                for (const auto& vp : victims) {
+                                    for (int ni = static_cast<int>(nav.Count()) - 1; ni >= 0; --ni) {
+                                        if (_wcsicmp(nav.GetFile(ni).c_str(), vp.c_str()) == 0) {
+                                            g_thumbMgr.Evict(nav.GetImageID(ni));
+                                            nav.RemoveAt(ni);
+                                            break;
+                                        }
+                                    }
+                                }
+                            } else {
+                                std::sort(validIndices.begin(), validIndices.end(), std::greater<int>());
+                                for (int idx : validIndices) {
+                                    if (idx >= 0 && idx < static_cast<int>(nav.Count())) {
+                                        g_thumbMgr.Evict(nav.GetImageID(idx));
+                                        nav.RemoveAt(idx);
+                                        g_gallery.AdjustSelectionAfterRemoval(idx);
+                                    }
+                                }
+                                g_gallery.ClearMultiSelection();
+                            }
+                            if (deletedCurrent) {
+                                GetPaneContext(PaneSlot::Primary).editState.Reset();
+                                GetPaneContext(PaneSlot::Primary).view.Reset();
+                                GetPaneContext(PaneSlot::Primary).resource.Reset();
+                                if (nav.Count() > 0) {
+                                    std::wstring nextP = nav.GetFile(nav.Index());
+                                    GetPaneContext(PaneSlot::Primary).path = nextP;
+                                    LoadImageAsync(hwnd, nav.GetResolvedPath(nextP).c_str());
+                                } else {
+                                    GetPaneContext(PaneSlot::Primary).path.clear();
+                                }
+                            }
+                            if (!curPrimaryPath.empty() && !deletedCurrent) {
+                                TriggerIndexerQueryForCurrentImage(hwnd, curPrimaryPath);
+                            }
+                            RequestRepaint(PaintLayer::All);
+                        }
+                    }
+                }
+                break;
+            }
             if (g_galleryContextMenuIndex >= 0 && g_galleryContextMenuIndex < (int)GetPaneContext(PaneSlot::Primary).navigator.Count()) {
                 std::wstring recycleTarget = GetPaneContext(PaneSlot::Primary).navigator.GetFile(g_galleryContextMenuIndex);
                 if (recycleTarget.find(L'|') != std::wstring::npos) {
@@ -11652,6 +12048,7 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
                                 g_thumbMgr.Evict(targetId);
                                 nav.RemoveAt(g_galleryContextMenuIndex);
                                 g_gallery.AdjustSelectionAfterRemoval(g_galleryContextMenuIndex);
+                                g_gallery.ClearMultiSelection();
 
                                 if (isViewingTarget) {
                                     GetPaneContext(PaneSlot::Primary).editState.Reset();
@@ -12180,6 +12577,7 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
                     op.pFrom = pathCopy.c_str();
                     op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
                     if (SHFileOperationW(&op) == 0) {
+                        QuickView::PluginHost::Instance().NotifyIndexerFileEvent(recycleTarget, QVX_INDEX_FILE_DELETED);
                         g_osd.Show(hwnd, AppStrings::g.OSD_MovedToRecycleBin, false);
                         g_undoManager.PushDelete(recycleTarget, true);
 
@@ -12303,6 +12701,7 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
                     op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
                     
                     if (SHFileOperationW(&op) == 0) {
+                        QuickView::PluginHost::Instance().NotifyIndexerFileEvent(recycleTarget, QVX_INDEX_FILE_DELETED);
                         g_osd.Show(hwnd, AppStrings::g.OSD_MovedToRecycleBin, false);
                         g_undoManager.PushDelete(recycleTarget, false);
                         ImageID targetId = FileNavigator::PathToImageID(recycleTarget);
@@ -13086,6 +13485,9 @@ static bool ExecuteMouseActionTarget(HWND hwnd, MouseActionTarget action, POINT 
     case MouseActionTarget::OcrText:
         HandleHotkeyAction(hwnd, HotkeyAction::OcrText);
         return true;
+    case MouseActionTarget::IndexerRelated:
+        HandleHotkeyAction(hwnd, HotkeyAction::IndexerRelated);
+        return true;
     case MouseActionTarget::ViewPan:
         if (ViewPan_IsActive()) {
             ViewPan_Stop(hwnd, true);
@@ -13352,7 +13754,7 @@ static void ShowContextMenuAtClientPt(HWND hwnd, POINT ptClient) {
             int idx = g_gallery.HitTestClient(ptClient.x, ptClient.y);
             if (idx >= 0) {
                 g_galleryContextMenuIndex = idx;
-                ShowGalleryContextMenu(hwnd, pt);
+                ShowGalleryContextMenu(hwnd, pt, g_gallery.GetMultiSelectedCount(), g_gallery.HasGroupedCustomItems());
                 SyncDecodeProgressTimer(hwnd);
             }
             return;
@@ -14047,6 +14449,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
     case WM_APP_OCR_DONE:
         HandleOcrDoneMessage(hwnd, wParam);
+        return 0;
+    case WM_APP_INDEXER_QUERY_DONE:
+        HandleIndexerQueryDoneMessage(hwnd, lParam);
         return 0;
     case SettingsOverlay::WM_SETTINGS_UI_EVENT:
         SettingsOverlay::HandleUiEventMessage(wParam, lParam);
@@ -15171,11 +15576,20 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
 
         if (wParam == TIMER_ID_MARQUEE) {
+            bool keepAlive = false;
             if (g_settingsOverlay.IsVisible() || QuickView::ExportPanel::GetInstance().IsVisible()) {
                 RequestRepaint(PaintLayer::Static);
-            } else if (AppContext::GetInstance().Dialog.IsVisible) {
+                keepAlive = true;
+            }
+            if (g_gallery.IsVisible()) {
+                RequestRepaint(PaintLayer::Gallery);
+                keepAlive = true;
+            }
+            if (AppContext::GetInstance().Dialog.IsVisible) {
                 RequestRepaint(PaintLayer::Dynamic);
-            } else {
+                keepAlive = true;
+            }
+            if (!keepAlive) {
                 KillTimer(hwnd, TIMER_ID_MARQUEE);
             }
             return 0;
@@ -16285,7 +16699,7 @@ case WM_DESTROY: {
               return 0;
           }
           
-          if (g_gallery.IsVisible()) {
+          if (g_gallery.IsVisible() && !(g_customMouseDrag.isPending && g_customMouseDrag.action == MouseActionTarget::WindowDrag)) {
               if (g_gallery.OnMouseMove(pt.x, pt.y)) {
                   RequestRepaint(PaintLayer::Gallery);  // Only if hover changed
               }
@@ -16380,6 +16794,38 @@ case WM_DESTROY: {
             }
 SKIP_EDGE_NAV:;
 
+          // Allow configured WindowDrag even when FullGrid gallery is open (started from blank gallery space)
+          if (g_customMouseDrag.isPending && g_customMouseDrag.action == MouseActionTarget::WindowDrag) {
+              const int dx = pt.x - g_customMouseDrag.startPt.x;
+              const int dy = pt.y - g_customMouseDrag.startPt.y;
+              if (abs(dx) >= 4 || abs(dy) >= 4) {
+                  g_customMouseDrag.isPending = false;
+                  g_customMouseDrag.isDragging = true;
+                  if (g_isFullScreen) {
+                      if (g_customMouseDrag.triggerBtn == VK_LBUTTON) {
+                          GetPaneContext(PaneSlot::Primary).view.IsPendingFullscreenExitDrag = true;
+                          GetPaneContext(PaneSlot::Primary).view.DragStartPos = g_customMouseDrag.startPt;
+                      } else if (GetCapture() == hwnd) {
+                          ReleaseCapture();
+                      }
+                      g_customMouseDrag = {};
+                  } else if (g_customMouseDrag.triggerBtn == VK_LBUTTON) {
+                      ReleaseCapture();
+                      g_customMouseDrag = {};
+                      SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+                      return 0;
+                  } else {
+                      RECT rc;
+                      GetWindowRect(hwnd, &rc);
+                      POINT cursorPos;
+                      GetCursorPos(&cursorPos);
+                      GetPaneContext(PaneSlot::Primary).view.WindowDragStart = { rc.left, rc.top };
+                      GetPaneContext(PaneSlot::Primary).view.CursorDragStart = cursorPos;
+                      GetPaneContext(PaneSlot::Primary).view.IsMiddleDragWindow = true;
+                  }
+              }
+          }
+
           // Skip UI interactions (Toolbar, Window Controls, etc.) when Gallery covers screen (except filmstrip)
           if (!g_gallery.IsVisible() || g_gallery.GetMode() != GalleryMode::FullGrid) {
           // Toolbar Trigger
@@ -16447,31 +16893,6 @@ SKIP_EDGE_NAV:;
                   } else if (g_customMouseDrag.action == MouseActionTarget::ViewPan) {
                       if (CanPan(hwnd)) {
                           ViewPan_Begin(hwnd, g_customMouseDrag.startPt, pt, QuickView::ViewPanMode::HoldDrag);
-                      }
-                  } else if (g_customMouseDrag.action == MouseActionTarget::WindowDrag) {
-                      if (g_isFullScreen) {
-                          if (g_customMouseDrag.triggerBtn == VK_LBUTTON) {
-                              GetPaneContext(PaneSlot::Primary).view.IsPendingFullscreenExitDrag = true;
-                              GetPaneContext(PaneSlot::Primary).view.DragStartPos = g_customMouseDrag.startPt;
-                          } else {
-                              if (GetCapture() == hwnd) {
-                                  ReleaseCapture();
-                              }
-                          }
-                          g_customMouseDrag = {};
-                      } else if (g_customMouseDrag.triggerBtn == VK_LBUTTON) {
-                          ReleaseCapture();
-                          g_customMouseDrag = {};
-                          SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
-                          return 0;
-                      } else {
-                          RECT rc;
-                          GetWindowRect(hwnd, &rc);
-                          POINT cursorPos;
-                          GetCursorPos(&cursorPos);
-                          GetPaneContext(PaneSlot::Primary).view.WindowDragStart = { rc.left, rc.top };
-                          GetPaneContext(PaneSlot::Primary).view.CursorDragStart = cursorPos;
-                          GetPaneContext(PaneSlot::Primary).view.IsMiddleDragWindow = true;
                       }
                   } else if (g_customMouseDrag.action == MouseActionTarget::Zoom) {
                       if (GetPaneContext(PaneSlot::Primary).resource) {
@@ -16870,6 +17291,25 @@ SKIP_EDGE_NAV:;
         POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
         if (HandleOcrInputMessage(hwnd, WM_LBUTTONDBLCLK, wParam, pt)) {
             return 0;
+        }
+        if (g_gallery.IsVisible() &&
+            !g_settingsOverlay.IsVisible() &&
+            !QuickView::ExportPanel::GetInstance().IsVisible() &&
+            !AppContext::GetInstance().Dialog.IsVisible) {
+            RECT rcClient; GetClientRect(hwnd, &rcClient);
+            float winW = (float)(rcClient.right - rcClient.left);
+            float winH = (float)(rcClient.bottom - rcClient.top);
+            if (g_gallery.HitTestArea(pt.x, pt.y, winW, winH)) {
+                int dblIdx = -1;
+                if (g_gallery.OnLButtonDblClk((int)pt.x, (int)pt.y, dblIdx) && dblIdx >= 0) {
+                    FinishGallery(hwnd, GalleryFinishKind::Commit, dblIdx);
+                    if (g_gallery.GetMode() == GalleryMode::Hidden) {
+                        SetCursor(LoadCursor(nullptr, IDC_ARROW));
+                    }
+                    RequestRepaint(PaintLayer::All);
+                }
+                return 0;
+            }
         }
         if (IsMouseOverUI(hwnd, pt.x, pt.y)) {
             return 0; // Completely block double-click on ANY UI layer, overlay, floating bar, control or hotspot
@@ -17477,6 +17917,17 @@ SKIP_EDGE_NAV:;
                         RequestRepaint(PaintLayer::All);
                     } else {
                         RequestRepaint(PaintLayer::Gallery);
+                    }
+                } else {
+                    const uint8_t currentMods = GetCurrentMouseModifiers(VK_LBUTTON);
+                    if (g_config.GetMouseGestureAction(currentMods, MouseTrigger::LeftDrag) == MouseActionTarget::WindowDrag && !g_isFullScreen) {
+                        g_customMouseDrag.isPending = true;
+                        g_customMouseDrag.isDragging = false;
+                        g_customMouseDrag.triggerBtn = VK_LBUTTON;
+                        g_customMouseDrag.action = MouseActionTarget::WindowDrag;
+                        g_customMouseDrag.startPt = pt;
+                        g_customMouseDrag.startTime = GetTickCount();
+                        SetCapture(hwnd);
                     }
                 }
                 return 0;
@@ -18124,6 +18575,9 @@ SKIP_EDGE_NAV:;
                 }
                 case ToolbarButtonID::Gallery:
                     HandleHotkeyAction(hwnd, HotkeyAction::ToggleGallery);
+                    break;
+                case ToolbarButtonID::IndexerRelated:
+                    HandleHotkeyAction(hwnd, HotkeyAction::IndexerRelated);
                     break;
                 case ToolbarButtonID::CompareToggle:
                     if (IsCompareModeActive()) {
@@ -21023,6 +21477,7 @@ void StartNavigation(HWND hwnd, std::wstring path, [[maybe_unused]] bool showOSD
     if (IsCompareModeActive()) {
         RefreshCompareRawUI(hwnd);
     }
+    TriggerIndexerQueryForCurrentImage(hwnd, path);
     
     // Phase 2 Kick: queue-drop debounce (Titan only)
     if (isTitanNav) {
@@ -22829,7 +23284,14 @@ static bool RecycleFiles(const std::vector<std::wstring>& paths) {
     op.wFunc = FO_DELETE;
     op.pFrom = buf.c_str();
     op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
-    return SHFileOperationW(&op) == 0;
+    if (SHFileOperationW(&op) == 0) {
+        auto& ph = QuickView::PluginHost::Instance();
+        for (const auto& p : paths) {
+            ph.NotifyIndexerFileEvent(p, QVX_INDEX_FILE_DELETED);
+        }
+        return true;
+    }
+    return false;
 }
 
 // [RAW+JPEG Pairing] Ask which file(s) of a folded pair to recycle and carry it
@@ -23686,6 +24148,46 @@ bool HandleHotkeyAction(HWND hwnd, HotkeyAction action) {
             TriggerOcrOnPrimaryPane(hwnd, false);
         }
         return true;
+
+    case HotkeyAction::IndexerRelated: {
+        const std::wstring curPath = FileNavigator::GetPhysicalPath(GetPaneContext(PaneSlot::Primary).path);
+        if (g_allDupSessionActive && !g_allDupSessionPluginId.empty()) {
+            const bool stillInspecting = g_allDupSessionInspectedPath.empty() ||
+                (!curPath.empty() && _wcsicmp(curPath.c_str(), g_allDupSessionInspectedPath.c_str()) == 0);
+            if (stillInspecting && OpenAllDuplicateGroupsGallery(hwnd, g_allDupSessionPluginId)) {
+                return true;
+            }
+            g_allDupSessionActive = false;
+            g_allDupSessionInspectedPath.clear();
+        }
+        if (g_indexerRelatedHits.empty() && !curPath.empty()) {
+            auto& ph = QuickView::PluginHost::Instance();
+            const std::string activeId = ph.GetActiveIndexerPluginId();
+            if (!activeId.empty()) {
+                const float minSim = ph.GetPluginParamNumber(activeId, "min_similarity", 0.85f);
+                const bool allowColorVar = ph.GetPluginParamNumber(activeId, "allow_color_variant", 0.0f) != 0.0f;
+                std::vector<QuickView::IndexerHitItem> freshHits;
+                if (ph.QueryIndexerRelatedByPath(activeId, curPath, minSim, allowColorVar, 64, freshHits) == QVX_OK && !freshHits.empty()) {
+                    g_indexerRelatedHits = std::move(freshHits);
+                    g_toolbar.SetIndexerRelatedCount(static_cast<uint32_t>(g_indexerRelatedHits.size()));
+                    RefreshToolbarSafeLayout(hwnd);
+                    RequestRepaint(PaintLayer::Static);
+                }
+            }
+        }
+        if (!g_indexerRelatedHits.empty()) {
+            const wchar_t* title = (AppStrings::g.Context_IndexerRelated && AppStrings::g.Context_IndexerRelated[0])
+                ? AppStrings::g.Context_IndexerRelated
+                : L"Similar / Related Images";
+            OpenGalleryFromIndexerHits(hwnd, g_indexerRelatedHits, curPath, title);
+        } else {
+            const wchar_t* noMatchMsg = (AppStrings::g.OSD_NoSimilarImagesFound && AppStrings::g.OSD_NoSimilarImagesFound[0])
+                ? AppStrings::g.OSD_NoSimilarImagesFound
+                : L"No similar images found under current matching rules";
+            g_osd.Show(hwnd, noMatchMsg, false, false, D2D1::ColorF(D2D1::ColorF::White), OSDPosition::Bottom, 2500);
+        }
+        return true;
+    }
 
     case HotkeyAction::SaveAs:
         if (IsCompareModeActive()) AppContext::GetInstance().Compare.contextPane = AppContext::GetInstance().Compare.activePane;

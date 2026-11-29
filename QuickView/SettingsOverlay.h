@@ -115,6 +115,7 @@ struct SettingsItem {
     bool isSuccess = false; // Green indicator
     bool isFailed = false;  // Red indicator
     bool isMultiLine = false; // Multi-line input mode for dialog
+    bool isMarqueeRemovable = false; // Single-line hover-marquee row with trailing delete button (onChange2)
 };
 
 struct SettingsTab {

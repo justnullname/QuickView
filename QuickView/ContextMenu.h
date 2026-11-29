@@ -52,6 +52,13 @@ enum ContextMenuCommand : UINT {
     // [Gallery] Group
     IDM_GALLERY_OPEN_COMPARE,
     IDM_GALLERY_OPEN_NEW_WINDOW,
+    IDM_GALLERY_SHOW_IN_EXPLORER,
+    IDM_GALLERY_COPY_PATH,
+    IDM_GALLERY_SELECT_ALL,
+    IDM_GALLERY_CLEAR_SELECTION,
+    IDM_GALLERY_SELECT_DUP_COPIES,
+    IDM_GALLERY_EXPAND_ALL_GROUPS,
+    IDM_GALLERY_COLLAPSE_ALL_GROUPS,
     IDM_GALLERY_DELETE,
 
 
@@ -60,6 +67,8 @@ enum ContextMenuCommand : UINT {
     IDM_SUPER_RESOLUTION,
     IDM_AI_ACTION,
     IDM_OCR_TEXT,
+    IDM_INDEXER_RELATED,
+    IDM_INDEXER_ALL_GROUPS,
     IDM_ROTATE_CW,
     IDM_ROTATE_CCW,
     IDM_FLIP_H,
@@ -120,4 +129,4 @@ enum ContextMenuCommand : UINT {
 /// <param name="isAnimated">Whether current image is animated</param>
 void ShowContextMenu(HWND hwnd, POINT pt, bool hasImage, bool needsExtensionFix, bool isWindowLocked, bool showInfoPanel, bool infoPanelExpanded, bool alwaysOnTop, bool renderRaw, bool isRawFile, bool isFullscreen, bool isCrossMonitor, bool isCompareMode, bool isAnimated, bool isPixelArtMode, int cmsMode, bool enableSoftProofing, const std::wstring& softProofProfilePath, bool isBookMode = false);
 
-void ShowGalleryContextMenu(HWND hwnd, POINT pt);
+void ShowGalleryContextMenu(HWND hwnd, POINT pt, size_t multiSelectCount = 0, bool hasGroups = false);

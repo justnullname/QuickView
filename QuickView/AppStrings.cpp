@@ -786,7 +786,24 @@ static constexpr char kBlob_EN[] =
     /* Toolbar_Tooltip_OcrSelectAll */ "Select All (Ctrl+A)\0"
     /* Settings_Header_Ocr */ "Text Recognition (OCR)\0"
     /* Settings_Label_OcrAutoLiveText */ "Auto Live Text on image view\0"
-    /* Settings_Tooltip_OcrAutoLiveText */ "Default off. When enabled, automatically runs OCR on static images after a short dwell to enable direct text selection.\0";
+    /* Settings_Tooltip_OcrAutoLiveText */ "Default off. When enabled, automatically runs OCR on static images after a short dwell to enable direct text selection.\0"
+    /* Context_IndexerRelated */ "Find Similar Images\0"
+    /* OSD_NoSimilarImagesFound */ "No similar images found under current matching rules\0"
+    /* Settings_Label_IndexerWatchFolders */ "Indexed Folders\0"
+    /* Settings_Button_IndexerAddFolders */ "+ Add Folders...\0"
+    /* Settings_Label_IndexerContinueBg */ "Continue Scan After Exit\0"
+    /* Settings_Label_IndexerControl */ "Indexing Control\0"
+    /* Settings_Format_IndexerScanning */ "Scanning %llu / %llu (%d%%)\0"
+    /* Settings_Status_IndexerPreparing */ "Preparing scan...\0"
+    /* Settings_Format_IndexerIndexedScanNow */ "Indexed %llu · Scan Now\0"
+    /* Settings_Button_IndexerStartScan */ "Start Background Scan\0"
+    /* Settings_Label_IndexerRebuild */ "Rebuild Index\0"
+    /* Settings_Button_IndexerRebuild */ "Clear & Full Rescan\0"
+    /* Settings_Label_IndexerDupGroups */ "Duplicate Groups\0"
+    /* Settings_Button_IndexerBrowseDupGroups */ "Browse All Duplicate Groups\0"
+    /* OSD_NoDuplicateGroupsFound */ "No duplicate image groups found\0"
+    /* OSD_IndexerModelChanged */ "Model changed. Click scan to rebuild feature index\0"
+    /* Settings_Button_IndexerRescanForModel */ "Model changed · Click to re-index\0";
 static constexpr char kBlob_CN[] =
     /* CurrentLocale */ "zh-cn\0"
     /* OSD_NoImage */ "没有加载图片\0"
@@ -1563,7 +1580,24 @@ static constexpr char kBlob_CN[] =
     /* Toolbar_Tooltip_OcrSelectAll */ "全选文字 (Ctrl+A)\0"
     /* Settings_Header_Ocr */ "文字识别 (OCR)\0"
     /* Settings_Label_OcrAutoLiveText */ "看图时自动识别图中文字\0"
-    /* Settings_Tooltip_OcrAutoLiveText */ "默认关闭。开启后，看静态图驻留片刻将自动运行 OCR，可直接划词复制；关闭时仅按需触发。\0";
+    /* Settings_Tooltip_OcrAutoLiveText */ "默认关闭。开启后，看静态图驻留片刻将自动运行 OCR，可直接划词复制；关闭时仅按需触发。\0"
+    /* Context_IndexerRelated */ "查找相似图片\0"
+    /* OSD_NoSimilarImagesFound */ "当前匹配规则下未找到相似图片\0"
+    /* Settings_Label_IndexerWatchFolders */ "索引监控目录\0"
+    /* Settings_Button_IndexerAddFolders */ "+ 添加目录...\0"
+    /* Settings_Label_IndexerContinueBg */ "关闭窗口后后台继续扫描\0"
+    /* Settings_Label_IndexerControl */ "索引任务控制\0"
+    /* Settings_Format_IndexerScanning */ "扫描中 %llu / %llu (%d%%)\0"
+    /* Settings_Status_IndexerPreparing */ "正在准备扫描...\0"
+    /* Settings_Format_IndexerIndexedScanNow */ "已索引 %llu 张 · 立即增量扫描\0"
+    /* Settings_Button_IndexerStartScan */ "启动后台扫描\0"
+    /* Settings_Label_IndexerRebuild */ "重建全量索引\0"
+    /* Settings_Button_IndexerRebuild */ "清空并重新全量扫描\0"
+    /* Settings_Label_IndexerDupGroups */ "全库重复分组\0"
+    /* Settings_Button_IndexerBrowseDupGroups */ "浏览全部重复与相似分组\0"
+    /* OSD_NoDuplicateGroupsFound */ "当前匹配规则下未发现重复图片分组\0"
+    /* OSD_IndexerModelChanged */ "已切换模型，请点击扫描以重建特征索引\0"
+    /* Settings_Button_IndexerRescanForModel */ "模型已变更 · 点击重新索引\0";
 static constexpr char kBlob_TW[] =
     /* CurrentLocale */ "zh-tw\0"
     /* OSD_NoImage */ "沒有載入圖片\0"
@@ -2340,7 +2374,24 @@ static constexpr char kBlob_TW[] =
     /* Toolbar_Tooltip_OcrSelectAll */ "全選文字 (Ctrl+A)\0"
     /* Settings_Header_Ocr */ "文字辨識 (OCR)\0"
     /* Settings_Label_OcrAutoLiveText */ "檢視圖片時自動辨識文字\0"
-    /* Settings_Tooltip_OcrAutoLiveText */ "預設關閉。開啟後，靜態圖片駐留片刻將自動執行 OCR，可直接選取複製；關閉時僅依需求觸發。\0";
+    /* Settings_Tooltip_OcrAutoLiveText */ "預設關閉。開啟後，靜態圖片駐留片刻將自動執行 OCR，可直接選取複製；關閉時僅依需求觸發。\0"
+    /* Context_IndexerRelated */ "尋找相似圖片\0"
+    /* OSD_NoSimilarImagesFound */ "目前比對規則下未找到相似圖片\0"
+    /* Settings_Label_IndexerWatchFolders */ "索引監控目錄\0"
+    /* Settings_Button_IndexerAddFolders */ "+ 新增目錄...\0"
+    /* Settings_Label_IndexerContinueBg */ "關閉視窗後背景繼續掃描\0"
+    /* Settings_Label_IndexerControl */ "索引任務控制\0"
+    /* Settings_Format_IndexerScanning */ "掃描中 %llu / %llu (%d%%)\0"
+    /* Settings_Status_IndexerPreparing */ "正在準備掃描...\0"
+    /* Settings_Format_IndexerIndexedScanNow */ "已索引 %llu 張 · 立即增量掃描\0"
+    /* Settings_Button_IndexerStartScan */ "啟動背景掃描\0"
+    /* Settings_Label_IndexerRebuild */ "重建全量索引\0"
+    /* Settings_Button_IndexerRebuild */ "清空並重新全量掃描\0"
+    /* Settings_Label_IndexerDupGroups */ "全庫重複分組\0"
+    /* Settings_Button_IndexerBrowseDupGroups */ "瀏覽全部重複與相似分組\0"
+    /* OSD_NoDuplicateGroupsFound */ "目前比對規則下未發現重複圖片分組\0"
+    /* OSD_IndexerModelChanged */ "已切換模型，請點擊掃描以重建特徵索引\0"
+    /* Settings_Button_IndexerRescanForModel */ "模型已變更 · 點擊重新索引\0";
 static constexpr char kBlob_JA[] =
     /* CurrentLocale */ "ja-jp\0"
     /* OSD_NoImage */ "画像が読み込まれていません\0"
@@ -3117,7 +3168,24 @@ static constexpr char kBlob_JA[] =
     /* Toolbar_Tooltip_OcrSelectAll */ "すべて選択 (Ctrl+A)\0"
     /* Settings_Header_Ocr */ "テキスト認識 (OCR)\0"
     /* Settings_Label_OcrAutoLiveText */ "画像表示時に自動テキスト認識\0"
-    /* Settings_Tooltip_OcrAutoLiveText */ "既定はオフです。オンにすると静止画で少し待つと自動で OCR を実行し、文字選択が可能になります。\0";
+    /* Settings_Tooltip_OcrAutoLiveText */ "既定はオフです。オンにすると静止画で少し待つと自動で OCR を実行し、文字選択が可能になります。\0"
+    /* Context_IndexerRelated */ "類似画像を検索\0"
+    /* OSD_NoSimilarImagesFound */ "現在の条件では類似画像が見つかりませんでした\0"
+    /* Settings_Label_IndexerWatchFolders */ "インデックス監視フォルダ\0"
+    /* Settings_Button_IndexerAddFolders */ "+ フォルダを追加...\0"
+    /* Settings_Label_IndexerContinueBg */ "終了後もバックグラウンドでスキャン続行\0"
+    /* Settings_Label_IndexerControl */ "インデックス制御\0"
+    /* Settings_Format_IndexerScanning */ "スキャン中 %llu / %llu (%d%%)\0"
+    /* Settings_Status_IndexerPreparing */ "スキャンを準備中...\0"
+    /* Settings_Format_IndexerIndexedScanNow */ "%llu 件済 · 今すぐ差分スキャン\0"
+    /* Settings_Button_IndexerStartScan */ "バックグラウンドスキャン開始\0"
+    /* Settings_Label_IndexerRebuild */ "インデックス再構築\0"
+    /* Settings_Button_IndexerRebuild */ "クリアして全体を再スキャン\0"
+    /* Settings_Label_IndexerDupGroups */ "重複・類似グループ\0"
+    /* Settings_Button_IndexerBrowseDupGroups */ "すべての重複・類似グループを表示\0"
+    /* OSD_NoDuplicateGroupsFound */ "現在の条件では重複画像グループが見つかりませんでした\0"
+    /* OSD_IndexerModelChanged */ "モデルを変更しました。スキャンを実行してインデックスを再構築してください\0"
+    /* Settings_Button_IndexerRescanForModel */ "モデル変更済 · 再インデックス\0";
 static constexpr char kBlob_RU[] =
     /* CurrentLocale */ "ru-ru\0"
     /* OSD_NoImage */ "Изображение не загружено\0"
@@ -3894,7 +3962,24 @@ static constexpr char kBlob_RU[] =
     /* Toolbar_Tooltip_OcrSelectAll */ "Выделить всё (Ctrl+A)\0"
     /* Settings_Header_Ocr */ "Распознавание текста (OCR)\0"
     /* Settings_Label_OcrAutoLiveText */ "Автораспознавание текста при просмотре\0"
-    /* Settings_Tooltip_OcrAutoLiveText */ "По умолчанию выкл. При включении автоматически запускает OCR на статичных фото после паузы.\0";
+    /* Settings_Tooltip_OcrAutoLiveText */ "По умолчанию выкл. При включении автоматически запускает OCR на статичных фото после паузы.\0"
+    /* Context_IndexerRelated */ "Найти похожие\0"
+    /* OSD_NoSimilarImagesFound */ "Похожие изображения не найдены\0"
+    /* Settings_Label_IndexerWatchFolders */ "Индексируемые папки\0"
+    /* Settings_Button_IndexerAddFolders */ "+ Добавить папки...\0"
+    /* Settings_Label_IndexerContinueBg */ "Продолжать сканирование в фоне\0"
+    /* Settings_Label_IndexerControl */ "Управление индексом\0"
+    /* Settings_Format_IndexerScanning */ "Сканирование %llu / %llu (%d%%)\0"
+    /* Settings_Status_IndexerPreparing */ "Подготовка сканирования...\0"
+    /* Settings_Format_IndexerIndexedScanNow */ "Проиндексировано %llu · Обновить\0"
+    /* Settings_Button_IndexerStartScan */ "Запустить фоновое сканирование\0"
+    /* Settings_Label_IndexerRebuild */ "Перестроить индекс\0"
+    /* Settings_Button_IndexerRebuild */ "Очистить и пересканировать\0"
+    /* Settings_Label_IndexerDupGroups */ "Группы дубликатов\0"
+    /* Settings_Button_IndexerBrowseDupGroups */ "Показать все группы дубликатов\0"
+    /* OSD_NoDuplicateGroupsFound */ "Группы дубликатов не найдены\0"
+    /* OSD_IndexerModelChanged */ "Модель изменена. Нажмите сканирование для пересчёта индекса\0"
+    /* Settings_Button_IndexerRescanForModel */ "Модель изменена · Переиндексировать\0";
 static constexpr char kBlob_DE[] =
     /* CurrentLocale */ "de-de\0"
     /* OSD_NoImage */ "Kein Bild geladen\0"
@@ -4671,7 +4756,24 @@ static constexpr char kBlob_DE[] =
     /* Toolbar_Tooltip_OcrSelectAll */ "Alles auswählen (Strg+A)\0"
     /* Settings_Header_Ocr */ "Texterkennung (OCR)\0"
     /* Settings_Label_OcrAutoLiveText */ "Live-Text beim Öffnen automatisch erkennen\0"
-    /* Settings_Tooltip_OcrAutoLiveText */ "Standardmäßig aus. Wenn aktiv, wird OCR auf statischen Bildern nach kurzer Pause automatisch ausgeführt.\0";
+    /* Settings_Tooltip_OcrAutoLiveText */ "Standardmäßig aus. Wenn aktiv, wird OCR auf statischen Bildern nach kurzer Pause automatisch ausgeführt.\0"
+    /* Context_IndexerRelated */ "Ähnliche Bilder suchen\0"
+    /* OSD_NoSimilarImagesFound */ "Keine ähnlichen Bilder gefunden\0"
+    /* Settings_Label_IndexerWatchFolders */ "Indexierte Ordner\0"
+    /* Settings_Button_IndexerAddFolders */ "+ Ordner hinzufügen...\0"
+    /* Settings_Label_IndexerContinueBg */ "Scan nach Beenden fortsetzen\0"
+    /* Settings_Label_IndexerControl */ "Index-Steuerung\0"
+    /* Settings_Format_IndexerScanning */ "Scanne %llu / %llu (%d%%)\0"
+    /* Settings_Status_IndexerPreparing */ "Scan wird vorbereitet...\0"
+    /* Settings_Format_IndexerIndexedScanNow */ "%llu indexiert · Jetzt scannen\0"
+    /* Settings_Button_IndexerStartScan */ "Hintergrund-Scan starten\0"
+    /* Settings_Label_IndexerRebuild */ "Index neu aufbauen\0"
+    /* Settings_Button_IndexerRebuild */ "Leeren & vollständig scannen\0"
+    /* Settings_Label_IndexerDupGroups */ "Duplikat-Gruppen\0"
+    /* Settings_Button_IndexerBrowseDupGroups */ "Alle Duplikat-Gruppen anzeigen\0"
+    /* OSD_NoDuplicateGroupsFound */ "Keine Duplikat-Gruppen gefunden\0"
+    /* OSD_IndexerModelChanged */ "Modell geändert. Zum Neuaufbau des Index Scannen starten\0"
+    /* Settings_Button_IndexerRescanForModel */ "Modell geändert · Neu indexieren\0";
 static constexpr char kBlob_ES[] =
     /* CurrentLocale */ "es-es\0"
     /* OSD_NoImage */ "No hay imagen cargada\0"
@@ -5448,7 +5550,24 @@ static constexpr char kBlob_ES[] =
     /* Toolbar_Tooltip_OcrSelectAll */ "Seleccionar todo (Ctrl+A)\0"
     /* Settings_Header_Ocr */ "Reconocimiento de texto (OCR)\0"
     /* Settings_Label_OcrAutoLiveText */ "Reconocer texto automáticamente al ver\0"
-    /* Settings_Tooltip_OcrAutoLiveText */ "Desactivado por defecto. Al activarlo, ejecuta OCR automáticamente tras una breve pausa en imágenes estáticas.\0";
+    /* Settings_Tooltip_OcrAutoLiveText */ "Desactivado por defecto. Al activarlo, ejecuta OCR automáticamente tras una breve pausa en imágenes estáticas.\0"
+    /* Context_IndexerRelated */ "Buscar imágenes similares\0"
+    /* OSD_NoSimilarImagesFound */ "No se encontraron imágenes similares\0"
+    /* Settings_Label_IndexerWatchFolders */ "Carpetas indexadas\0"
+    /* Settings_Button_IndexerAddFolders */ "+ Añadir carpetas...\0"
+    /* Settings_Label_IndexerContinueBg */ "Continuar escaneo en segundo plano\0"
+    /* Settings_Label_IndexerControl */ "Control de indexación\0"
+    /* Settings_Format_IndexerScanning */ "Escaneando %llu / %llu (%d%%)\0"
+    /* Settings_Status_IndexerPreparing */ "Preparando escaneo...\0"
+    /* Settings_Format_IndexerIndexedScanNow */ "%llu indexadas · Escanear ahora\0"
+    /* Settings_Button_IndexerStartScan */ "Iniciar escaneo en segundo plano\0"
+    /* Settings_Label_IndexerRebuild */ "Reconstruir índice\0"
+    /* Settings_Button_IndexerRebuild */ "Limpiar y reescanear todo\0"
+    /* Settings_Label_IndexerDupGroups */ "Grupos de duplicados\0"
+    /* Settings_Button_IndexerBrowseDupGroups */ "Ver todos los grupos duplicados\0"
+    /* OSD_NoDuplicateGroupsFound */ "No se encontraron grupos de imágenes duplicadas\0"
+    /* OSD_IndexerModelChanged */ "Modelo cambiado. Haz clic en escanear para reconstruir el índice\0"
+    /* Settings_Button_IndexerRescanForModel */ "Modelo cambiado · Reindexar\0";
 static constexpr char kBlob_FR[] =
     /* CurrentLocale */ "fr-fr\0"
     /* OSD_NoImage */ "No image loaded\0"
@@ -6225,7 +6344,24 @@ static constexpr char kBlob_FR[] =
     /* Toolbar_Tooltip_OcrSelectAll */ "Tout sélectionner (Ctrl+A)\0"
     /* Settings_Header_Ocr */ "Reconnaissance de texte (OCR)\0"
     /* Settings_Label_OcrAutoLiveText */ "Reconnaissance auto du texte à l'ouverture\0"
-    /* Settings_Tooltip_OcrAutoLiveText */ "Désactivé par défaut. Lance automatiquement l'OCR après une courte pause sur les images fixes.\0";
+    /* Settings_Tooltip_OcrAutoLiveText */ "Désactivé par défaut. Lance automatiquement l'OCR après une courte pause sur les images fixes.\0"
+    /* Context_IndexerRelated */ "Trouver des images similaires\0"
+    /* OSD_NoSimilarImagesFound */ "Aucune image similaire trouvée\0"
+    /* Settings_Label_IndexerWatchFolders */ "Dossiers indexés\0"
+    /* Settings_Button_IndexerAddFolders */ "+ Ajouter des dossiers...\0"
+    /* Settings_Label_IndexerContinueBg */ "Poursuivre le scan en arrière-plan\0"
+    /* Settings_Label_IndexerControl */ "Contrôle d'indexation\0"
+    /* Settings_Format_IndexerScanning */ "Scan %llu / %llu (%d%%)\0"
+    /* Settings_Status_IndexerPreparing */ "Préparation du scan...\0"
+    /* Settings_Format_IndexerIndexedScanNow */ "%llu indexées · Scanner maintenant\0"
+    /* Settings_Button_IndexerStartScan */ "Lancer le scan en arrière-plan\0"
+    /* Settings_Label_IndexerRebuild */ "Reconstruire l'index\0"
+    /* Settings_Button_IndexerRebuild */ "Effacer et tout rescanner\0"
+    /* Settings_Label_IndexerDupGroups */ "Groupes de doublons\0"
+    /* Settings_Button_IndexerBrowseDupGroups */ "Parcourir tous les doublons\0"
+    /* OSD_NoDuplicateGroupsFound */ "Aucun groupe d'images en double trouvé\0"
+    /* OSD_IndexerModelChanged */ "Modèle modifié. Lancez le scan pour reconstruire l'index\0"
+    /* Settings_Button_IndexerRescanForModel */ "Modèle modifié · Réindexer\0";
 
 struct PackedLangBlob {
     const char* data;
@@ -6378,6 +6514,11 @@ std::wstring GetHotkeyActionName(HotkeyAction action) {
     case HotkeyAction::OcrText: {
         needsCleaning = false;
         raw = AppStrings::g.Context_OcrText;
+        break;
+    }
+    case HotkeyAction::IndexerRelated: {
+        needsCleaning = false;
+        raw = AppStrings::g.Context_IndexerRelated;
         break;
     }
     case HotkeyAction::NavNext:
@@ -6799,6 +6940,7 @@ std::wstring GetMouseActionTargetName(::MouseActionTarget action) {
     case MouseActionTarget::PrevFrameOrPage:     return GetHotkeyActionName(HotkeyAction::AnimPrevFrame);
     case MouseActionTarget::ToggleBookMode:      return GetHotkeyActionName(HotkeyAction::ToggleBookMode);
     case MouseActionTarget::OcrText:             return GetHotkeyActionName(HotkeyAction::OcrText);
+    case MouseActionTarget::IndexerRelated:      return GetHotkeyActionName(HotkeyAction::IndexerRelated);
     case MouseActionTarget::PanVertical: {
         return PickLang({
             L"Pan Image Vertically",

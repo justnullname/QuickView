@@ -82,6 +82,25 @@ uint32_t ParseAnalyzerCap(std::string_view cap) noexcept {
     return 0u;
 }
 
+QVX_IndexerKind ParseIndexerKind(std::string_view kind) noexcept {
+    if (kind == "similarity") return QVX_INDEXER_KIND_SIMILARITY;
+    if (kind == "semantic") return QVX_INDEXER_KIND_SEMANTIC;
+    if (kind == "tagger") return QVX_INDEXER_KIND_TAGGER;
+    return QVX_INDEXER_KIND_UNKNOWN;
+}
+
+uint32_t ParseIndexerCap(std::string_view cap) noexcept {
+    if (cap == "watch_dir") return QVX_INDEXER_CAP_WATCH_DIR;
+    if (cap == "incremental") return QVX_INDEXER_CAP_INCREMENTAL;
+    if (cap == "query_by_path") return QVX_INDEXER_CAP_QUERY_BY_PATH;
+    if (cap == "query_by_image") return QVX_INDEXER_CAP_QUERY_BY_IMAGE;
+    if (cap == "query_by_text") return QVX_INDEXER_CAP_QUERY_BY_TEXT;
+    if (cap == "color_variant") return QVX_INDEXER_CAP_COLOR_VARIANT;
+    if (cap == "background_worker") return QVX_INDEXER_CAP_BACKGROUND_WORKER;
+    if (cap == "gpu") return QVX_INDEXER_CAP_GPU;
+    return 0u;
+}
+
 const PluginLocalizedText* FindBestLocale(const std::vector<PluginLocalizedText>& i18n, std::string_view lang) noexcept {
     if (i18n.empty()) return nullptr;
     for (const auto& item : i18n) {
@@ -235,6 +254,27 @@ bool TryParseManifestFile(const std::wstring& manifestPath, const std::wstring& 
                     }
                     if (outRecord.analyzerCaps == 0) {
                         outRecord.analyzerCaps = QVX_ANALYZER_CAP_OCR;
+                    }
+                }
+
+                // Parse indexer metadata (default to similarity when interface is declared without explicit block)
+                yyjson_val* indexerObj = yyjson_obj_get(root, "indexer");
+                if (yyjson_is_obj(indexerObj)) {
+                    outRecord.indexerKind = ParseIndexerKind(readStr(indexerObj, "kind"));
+                    yyjson_val* capsArr = yyjson_obj_get(indexerObj, "caps");
+                    if (yyjson_is_arr(capsArr)) {
+                        size_t idx = 0, max = 0;
+                        yyjson_val* item = nullptr;
+                        yyjson_arr_foreach(capsArr, idx, max, item) {
+                            if (yyjson_is_str(item)) {
+                                outRecord.indexerCaps |= ParseIndexerCap(yyjson_get_str(item));
+                            }
+                        }
+                    }
+                }
+                if (outRecord.HasInterface(QVX_IFACE_INDEXER)) {
+                    if (outRecord.indexerKind == QVX_INDEXER_KIND_UNKNOWN) {
+                        outRecord.indexerKind = QVX_INDEXER_KIND_SIMILARITY;
                     }
                 }
 

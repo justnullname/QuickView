@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <Shlobj.h>
+#include <shobjidl.h>
 #include <commdlg.h>
 #include "UpdateManager.h"
 #include <deque>
@@ -2931,6 +2932,99 @@ void SettingsOverlay::BuildVisualsTab(SettingsTab& tabVisuals) {
     };
     tabVisuals.items.push_back(std::move(itemGalleryMin));
 
+    // Gallery Backdrop Opacity & Detail List Columns (placed alongside Gallery visual settings)
+    {
+        const bool isZh = (AppStrings::g.CurrentLocale && wcsncmp(AppStrings::g.CurrentLocale, L"zh", 2) == 0);
+        static constexpr std::wstring_view kColLabelsEn[6] = {
+            L"Resolution", L"Size", L"Format", L"Location", L"Modified", L"Entropy"
+        };
+        static constexpr std::wstring_view kColLabelsZh[6] = {
+            L"分辨率", L"大小", L"格式", L"位置", L"修改时间", L"熵值"
+        };
+        const std::wstring_view* colLabels = isZh ? kColLabelsZh : kColLabelsEn;
+
+        SettingsItem itemGalleryAlpha = {
+            isZh ? L"画廊背景不透明度" : L"Gallery Backdrop Opacity",
+            OptionType::Slider, nullptr, &g_config.GalleryBackdropOpacity
+        };
+        itemGalleryAlpha.minVal = 0.0f;
+        itemGalleryAlpha.maxVal = 100.0f;
+        itemGalleryAlpha.step = 5.0f;
+        itemGalleryAlpha.displayFormat = L"%.0f %%";
+        itemGalleryAlpha.tooltipText = isZh
+            ? L"0% 表示跟随全局玻璃面板透明度；10%~100% 可提高详情列表阅读对比度"
+            : L"0% follows global panel opacity; 10%~100% overrides backdrop opacity for Detail view readability.";
+        itemGalleryAlpha.onLiveUpdate = []([[maybe_unused]] SettingsOverlay* overlay, SettingsItem* item) {
+            if (item && item->pFloatVal) {
+                float v = std::round(*item->pFloatVal / 5.0f) * 5.0f;
+                if (v > 0.0f && v < 10.0f) v = 0.0f;
+                *item->pFloatVal = std::clamp(v, 0.0f, 100.0f);
+                extern GalleryOverlay g_gallery;
+                if (g_gallery.IsVisible()) {
+                    extern void RequestRepaint(QuickView::PaintLayer layer);
+                    RequestRepaint(QuickView::PaintLayer::Gallery);
+                }
+            }
+        };
+        itemGalleryAlpha.onChange = []([[maybe_unused]] SettingsOverlay* overlay, SettingsItem* item) {
+            if (item && item->pFloatVal && *item->pFloatVal > 0.0f && *item->pFloatVal < 10.0f) {
+                *item->pFloatVal = 0.0f;
+            }
+            SaveConfig();
+            extern GalleryOverlay g_gallery;
+            if (g_gallery.IsVisible()) {
+                extern void RequestRepaint(QuickView::PaintLayer layer);
+                RequestRepaint(QuickView::PaintLayer::Gallery);
+            }
+        };
+        tabVisuals.items.push_back(std::move(itemGalleryAlpha));
+
+        static std::wstring s_galleryDetailColsStr;
+        s_galleryDetailColsStr.clear();
+        for (uint32_t bit = 0; bit < 6; ++bit) {
+            if ((g_config.GalleryDetailColumnsMask & (1u << bit)) != 0) {
+                if (!s_galleryDetailColsStr.empty()) s_galleryDetailColsStr.push_back(L',');
+                s_galleryDetailColsStr.append(colLabels[bit]);
+            }
+        }
+        SettingsItem itemGalleryCols;
+        itemGalleryCols.label = isZh ? L"画廊详情显示参数" : L"Gallery Detail Columns";
+        itemGalleryCols.type = OptionType::TagCloud;
+        itemGalleryCols.pStrVal = &s_galleryDetailColsStr;
+        {
+            const std::wstring_view opts[] = {
+                colLabels[0], colLabels[1], colLabels[2], colLabels[3], colLabels[4], colLabels[5]
+            };
+            AssignOptions(itemGalleryCols, opts);
+        }
+        itemGalleryCols.tagCloudNoLimit = true;
+        itemGalleryCols.tagCloudNoSort = true;
+        itemGalleryCols.onChange = []([[maybe_unused]] SettingsOverlay* overlay, SettingsItem* item) {
+            if (!item || !item->pStrVal) return;
+            const std::wstring wrapped = L"," + *item->pStrVal + L",";
+            auto hasToken = [&](std::wstring_view tok) -> bool {
+                std::wstring needle = L",";
+                needle.append(tok);
+                needle.push_back(L',');
+                return wrapped.find(needle) != std::wstring::npos;
+            };
+            uint32_t mask = 0;
+            for (uint32_t bit = 0; bit < 6; ++bit) {
+                if (hasToken(kColLabelsEn[bit]) || hasToken(kColLabelsZh[bit])) {
+                    mask |= (1u << bit);
+                }
+            }
+            g_config.GalleryDetailColumnsMask = mask;
+            SaveConfig();
+            extern GalleryOverlay g_gallery;
+            if (g_gallery.IsVisible()) {
+                extern void RequestRepaint(QuickView::PaintLayer layer);
+                RequestRepaint(QuickView::PaintLayer::Gallery);
+            }
+        };
+        tabVisuals.items.push_back(std::move(itemGalleryCols));
+    }
+
     SettingsItem itemBorderInd = { AppStrings::g.Settings_Label_ShowBorderIndicator, OptionType::Segment, nullptr, &g_config.BorderIndicatorCustomR, &g_config.ShowBorderIndicator, nullptr, 0, 0, {AppStrings::g.Settings_Option_Off, AppStrings::g.Settings_Option_BorderAccent, AppStrings::g.Settings_Option_Custom} };
     itemBorderInd.tooltipText = AppStrings::g.Settings_Tooltip_ShowBorderIndicator;
     itemBorderInd.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
@@ -3463,7 +3557,7 @@ void SettingsOverlay::BuildKeysTab(SettingsTab& tabKeys) {
         HotkeyAction::ToggleOverlay, HotkeyAction::OverlayAlphaUp, HotkeyAction::OverlayAlphaDown, HotkeyAction::OverlayTogglePassthrough
     };
     static constexpr HotkeyAction kPluginActions[] = {
-        HotkeyAction::SuperResolution, HotkeyAction::AiAction, HotkeyAction::OcrText
+        HotkeyAction::SuperResolution, HotkeyAction::AiAction, HotkeyAction::OcrText, HotkeyAction::IndexerRelated
     };
 
     auto appendGroup = [&](const wchar_t* titleZh, const wchar_t* titleEn, const auto& actionList) {
@@ -3965,14 +4059,113 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
         std::string pluginId;
         std::string assetId;
         std::wstring fileName;
+        std::wstring extraPath;
         std::string downloadUrl;
         std::string sha256;
         bool isUpdate = false;
         int dummyTag = 0;
     };
+    struct ActiveIndexerScanState {
+        std::string pluginId;
+        bool polling = false;
+        bool optimistic = false;
+        ULONGLONG launchTickMs = 0;
+        QVX_IndexerStatus status{};
+    };
+    static std::vector<ActiveIndexerScanState> s_indexerScans;
+    static std::mutex s_indexerScanMutex;
+
+    auto getIndexerScanState = [](const std::string& pluginId, ActiveIndexerScanState& outState) -> bool {
+        std::lock_guard<std::mutex> lock(s_indexerScanMutex);
+        for (const auto& s : s_indexerScans) {
+            if (s.pluginId == pluginId) {
+                outState = s;
+                return true;
+            }
+        }
+        return false;
+    };
+
+    static auto s_startIndexerPolling = [](SettingsOverlay* overlay, const std::string& pluginId, bool optimistic) {
+        if (pluginId.empty()) return;
+        bool needThread = false;
+        {
+            std::lock_guard<std::mutex> lock(s_indexerScanMutex);
+            ActiveIndexerScanState* entry = nullptr;
+            for (auto& s : s_indexerScans) {
+                if (s.pluginId == pluginId) { entry = &s; break; }
+            }
+            if (!entry) {
+                s_indexerScans.push_back(ActiveIndexerScanState{ pluginId, false, optimistic, GetTickCount64(), {} });
+                entry = &s_indexerScans.back();
+            }
+            if (optimistic) {
+                entry->optimistic = true;
+                entry->launchTickMs = GetTickCount64();
+            } else if (entry->launchTickMs == 0) {
+                entry->launchTickMs = GetTickCount64();
+            }
+            if (!entry->polling) {
+                entry->polling = true;
+                needThread = true;
+            }
+        }
+        if (!needThread) return;
+
+        QuickView::RunDetached([overlay, pluginId]() {
+            while (IsWindow(::g_mainHwnd)) {
+                QVX_IndexerStatus st{};
+                const bool ok = QuickView::PluginHost::Instance().GetIndexerStatus(pluginId, st);
+                const bool isScanning = (ok && st.state == QVX_INDEX_STATE_SCANNING);
+                bool shouldStop = false;
+                {
+                    std::lock_guard<std::mutex> lock(s_indexerScanMutex);
+                    for (auto& s : s_indexerScans) {
+                        if (s.pluginId == pluginId) {
+                            if (ok) s.status = st;
+                            if (isScanning) s.optimistic = false;
+                            const ULONGLONG elapsed = GetTickCount64() - s.launchTickMs;
+                            if (!isScanning && (!s.optimistic || elapsed > 2500ULL)) {
+                                s.polling = false;
+                                s.optimistic = false;
+                                shouldStop = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+                auto* payload = new PluginUiPayload{ overlay, true, {}, false };
+                PostSettingsUiEvent(SettingsUiEventKind::PluginProgress, payload);
+                if (shouldStop) break;
+                Sleep(250);
+            }
+            if (!IsWindow(::g_mainHwnd)) {
+                std::lock_guard<std::mutex> lock(s_indexerScanMutex);
+                for (auto& s : s_indexerScans) {
+                    if (s.pluginId == pluginId) {
+                        s.polling = false;
+                        s.optimistic = false;
+                        break;
+                    }
+                }
+            }
+        });
+    };
 
     static std::vector<QuickView::PluginRecord> s_installedRecords;
     static std::vector<PluginCardCache> s_cardCaches;
+    static std::vector<std::string> s_indexerModelDirtyIds;
+    static auto s_setIndexerModelDirty = [](const std::string& id, bool dirty) {
+        auto it = std::find(s_indexerModelDirtyIds.begin(), s_indexerModelDirtyIds.end(), id);
+        if (dirty) {
+            if (it == s_indexerModelDirtyIds.end()) s_indexerModelDirtyIds.push_back(id);
+        } else if (it != s_indexerModelDirtyIds.end()) {
+            s_indexerModelDirtyIds.erase(it);
+        }
+    };
+    static auto s_isIndexerModelDirty = [](const std::string& id) -> bool {
+        return std::find(s_indexerModelDirtyIds.begin(), s_indexerModelDirtyIds.end(), id) != s_indexerModelDirtyIds.end();
+    };
     static std::deque<PluginCardBinding> s_cardBindings;
     static std::deque<ParamUiBinding> s_paramBindings;
     static std::deque<ActionBinding> s_actionBindings;
@@ -4251,7 +4444,19 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                     if (card.presetIdx >= 0 && card.presetIdx < static_cast<int>(card.presets.size())) {
                         activePresetReady = card.presets[card.presetIdx].isInstalled;
                         activePresetId = card.presets[card.presetIdx].presetId;
-                        card.presetDesc = Utf8ToWide(card.presets[card.presetIdx].description);
+                    }
+                    card.presetDesc.clear();
+                    for (size_t pi = 0; pi < card.presets.size(); ++pi) {
+                        const std::wstring pName = Utf8ToWide(card.presets[pi].displayName);
+                        const std::wstring pDesc = Utf8ToWide(card.presets[pi].description);
+                        if (pName.empty() && pDesc.empty()) continue;
+                        if (!card.presetDesc.empty()) card.presetDesc += L"\n";
+                        card.presetDesc += L"\u2022 ";
+                        card.presetDesc += pName;
+                        if (!pDesc.empty()) {
+                            card.presetDesc += L": ";
+                            card.presetDesc += pDesc;
+                        }
                     }
                 }
 
@@ -4262,6 +4467,9 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                     itemAccordion.isNewOption = true;
                 } else if (rec.id == "com.quickview.ocr.ppocr_ncnn") {
                     // [NEW-Badge] Updated in v6.63.0 (PP-OCRv5 & QR/Barcode Recognition plugin)
+                    itemAccordion.isNewOption = true;
+                } else if (rec.id == "com.quickview.indexer.similarity_ncnn") {
+                    // [NEW-Badge] Added in v6.64.0 (Visual Similarity & Duplicate Indexer plugin)
                     itemAccordion.isNewOption = true;
                 }
                 itemAccordion.headerBtn1Tooltip = AppStrings::g.Settings_Button_OpenModelFolder;
@@ -4411,8 +4619,29 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                         if (auto* cb = s_findCardByPresetInt(item->pIntVal)) {
                             const int idx = *item->pIntVal;
                             if (idx >= 0 && idx < static_cast<int>(cb->presets.size())) {
-                                QuickView::PluginHost::Instance().SetPluginActivePreset(cb->pluginId, cb->presets[idx].presetId);
+                                auto& ph = QuickView::PluginHost::Instance();
+                                const std::string prevPreset = ph.GetPluginActivePreset(cb->pluginId);
+                                const std::string& nextPreset = cb->presets[idx].presetId;
+                                ph.SetPluginActivePreset(cb->pluginId, nextPreset);
                                 SaveConfig();
+                                if (!cb->isImageProcessor && !cb->isAnalyzer && prevPreset != nextPreset) {
+                                    QVX_IndexerStatus idxSt{};
+                                    if (ph.GetIndexerStatus(cb->pluginId, idxSt) && idxSt.indexed_files > 0) {
+                                        for (auto& cache : s_cardCaches) {
+                                            if (cache.pluginId == cb->pluginId) {
+                                                cache.probedDetails = false;
+                                                break;
+                                            }
+                                        }
+                                        extern HWND g_mainHwnd;
+                                        extern OSDState g_osd;
+                                        ::g_osd.Show(::g_mainHwnd,
+                                                     AppStrings::g.OSD_IndexerModelChanged,
+                                                     false, false, D2D1::ColorF(D2D1::ColorF::White), OSDPosition::Bottom, 3000);
+                                        // Record dirty flag so the Indexing Control button prompts re-indexing
+                                        s_setIndexerModelDirty(cb->pluginId, true);
+                                    }
+                                }
                                 if (overlay) overlay->RequestRebuild();
                                 extern HWND g_mainHwnd;
                                 if (cb->isImageProcessor) {
@@ -4903,6 +5132,212 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                     };
                     tabPlugins.items.push_back(std::move(itemShell));
                 }
+
+                // Generic Indexer Management Row (QVX_IFACE_INDEXER)
+                if (rec.HasInterface(QVX_IFACE_INDEXER)) {
+                    const auto watchRoots = pluginHost.GetIndexerWatchRoots(rec.id);
+                    QVX_IndexerStatus idxStatus{};
+                    const bool hasStatus = pluginHost.GetIndexerStatus(rec.id, idxStatus);
+
+                    ActiveIndexerScanState pollState{};
+                    const bool hasPollState = getIndexerScanState(rec.id, pollState);
+                    if (hasStatus && idxStatus.state == QVX_INDEX_STATE_SCANNING && (!hasPollState || !pollState.polling)) {
+                        s_startIndexerPolling(this, rec.id, false);
+                    }
+
+                    const bool usePollStatus = hasPollState && (pollState.polling || pollState.status.state == QVX_INDEX_STATE_SCANNING);
+                    const QVX_IndexerStatus& effStatus = (usePollStatus && (pollState.status.total_files > 0 || pollState.status.state == QVX_INDEX_STATE_SCANNING))
+                        ? pollState.status
+                        : idxStatus;
+                    const bool isScanning = (hasPollState && pollState.polling && (pollState.optimistic || pollState.status.state == QVX_INDEX_STATE_SCANNING))
+                        || (hasStatus && idxStatus.state == QVX_INDEX_STATE_SCANNING);
+
+                    auto& actAddDir = s_actionBindings.emplace_back();
+                    actAddDir.pluginId = rec.id;
+                    SettingsItem itemAddDir = { AppStrings::g.Settings_Label_IndexerWatchFolders, OptionType::ActionButton, nullptr, nullptr, &actAddDir.dummyTag };
+                    itemAddDir.buttonText = AppStrings::g.Settings_Button_IndexerAddFolders;
+                    itemAddDir.onChange = [](SettingsOverlay* overlay, SettingsItem* item) {
+                        if (!item || !item->pIntVal) return;
+                        if (auto* a = s_findActionByInt(item->pIntVal)) {
+                            Microsoft::WRL::ComPtr<IFileOpenDialog> dlg;
+                            if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) && dlg) {
+                                DWORD opts = 0;
+                                if (SUCCEEDED(dlg->GetOptions(&opts))) {
+                                    dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+                                }
+                                extern HWND g_mainHwnd;
+                                if (SUCCEEDED(dlg->Show(g_mainHwnd))) {
+                                    Microsoft::WRL::ComPtr<IShellItemArray> results;
+                                    if (SUCCEEDED(dlg->GetResults(&results)) && results) {
+                                        DWORD count = 0;
+                                        if (SUCCEEDED(results->GetCount(&count)) && count > 0) {
+                                            auto& ph = QuickView::PluginHost::Instance();
+                                            auto roots = ph.GetIndexerWatchRoots(a->pluginId);
+                                            bool changed = false;
+                                            for (DWORD i = 0; i < count; ++i) {
+                                                Microsoft::WRL::ComPtr<IShellItem> si;
+                                                PWSTR rawPath = nullptr;
+                                                if (SUCCEEDED(results->GetItemAt(i, &si)) && si &&
+                                                    SUCCEEDED(si->GetDisplayName(SIGDN_FILESYSPATH, &rawPath)) && rawPath) {
+                                                    std::wstring picked(rawPath);
+                                                    CoTaskMemFree(rawPath);
+                                                    bool dup = false;
+                                                    for (const auto& r : roots) {
+                                                        if (_wcsicmp(r.c_str(), picked.c_str()) == 0) { dup = true; break; }
+                                                    }
+                                                    if (!dup) {
+                                                        roots.push_back(std::move(picked));
+                                                        changed = true;
+                                                    }
+                                                }
+                                            }
+                                            if (changed) {
+                                                ph.SetIndexerWatchRoots(a->pluginId, roots);
+                                                extern void SaveConfig();
+                                                SaveConfig();
+                                            }
+                                            if (overlay) overlay->RequestRebuild();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    };
+                    tabPlugins.items.push_back(std::move(itemAddDir));
+
+                    for (size_t rIdx = 0; rIdx < watchRoots.size(); ++rIdx) {
+                        auto& actRoot = s_actionBindings.emplace_back();
+                        actRoot.pluginId = rec.id;
+                        actRoot.extraPath = watchRoots[rIdx];
+                        SettingsItem itemRoot = { L"", OptionType::ActionButton, nullptr, nullptr, &actRoot.dummyTag };
+                        itemRoot.buttonText = watchRoots[rIdx];
+                        itemRoot.isMarqueeRemovable = true;
+                        itemRoot.onChange = nullptr;
+                        itemRoot.onChange2 = [](SettingsOverlay* overlay, SettingsItem* item) {
+                            if (!item || !item->pIntVal) return;
+                            if (auto* a = s_findActionByInt(item->pIntVal)) {
+                                auto& ph = QuickView::PluginHost::Instance();
+                                auto roots = ph.GetIndexerWatchRoots(a->pluginId);
+                                auto it = std::remove_if(roots.begin(), roots.end(), [&](const std::wstring& r) {
+                                    return _wcsicmp(r.c_str(), a->extraPath.c_str()) == 0;
+                                });
+                                if (it != roots.end()) {
+                                    roots.erase(it, roots.end());
+                                    ph.SetIndexerWatchRoots(a->pluginId, roots);
+                                    extern void SaveConfig();
+                                    SaveConfig();
+                                }
+                                if (overlay) overlay->RequestRebuild();
+                            }
+                        };
+                        tabPlugins.items.push_back(std::move(itemRoot));
+                    }
+
+                    auto& bgBind = s_paramBindings.emplace_back();
+                    bgBind.pluginId = rec.id;
+                    bgBind.bVal = pluginHost.GetIndexerContinueInBackground(rec.id);
+                    SettingsItem itemBgScan = {
+                        AppStrings::g.Settings_Label_IndexerContinueBg,
+                        OptionType::Toggle,
+                        &bgBind.bVal
+                    };
+                    itemBgScan.onChange = [](SettingsOverlay*, SettingsItem* item) {
+                        if (!item || !item->pBoolVal) return;
+                        if (auto* pb = s_findParamByPtr(item->pBoolVal)) {
+                            QuickView::PluginHost::Instance().SetIndexerContinueInBackground(pb->pluginId, pb->bVal);
+                            extern void SaveConfig();
+                            SaveConfig();
+                        }
+                    };
+                    tabPlugins.items.push_back(std::move(itemBgScan));
+
+                    auto& actScan = s_actionBindings.emplace_back();
+                    actScan.pluginId = rec.id;
+                    wchar_t scanStatusBuf[128]{};
+                    float scanProgressVal = -1.0f;
+                    if (isScanning) {
+                        if (effStatus.total_files > 0) {
+                            const float ratio = std::clamp(
+                                static_cast<float>(effStatus.indexed_files) / static_cast<float>(effStatus.total_files),
+                                0.0f, 1.0f);
+                            const int pct = static_cast<int>(ratio * 100.0f + 0.5f);
+                            scanProgressVal = (std::max)(0.02f, ratio);
+                            swprintf_s(scanStatusBuf,
+                                       AppStrings::g.Settings_Format_IndexerScanning,
+                                       effStatus.indexed_files, effStatus.total_files, pct);
+                        } else {
+                            scanProgressVal = 0.02f;
+                            wcscpy_s(scanStatusBuf, AppStrings::g.Settings_Status_IndexerPreparing);
+                        }
+                    } else if (hasStatus && effStatus.total_files > 0) {
+                        if (s_isIndexerModelDirty(rec.id)) {
+                            wcscpy_s(scanStatusBuf, AppStrings::g.Settings_Button_IndexerRescanForModel);
+                        } else {
+                            swprintf_s(scanStatusBuf, AppStrings::g.Settings_Format_IndexerIndexedScanNow,
+                                       effStatus.indexed_files);
+                        }
+                    } else {
+                        wcscpy_s(scanStatusBuf, AppStrings::g.Settings_Button_IndexerStartScan);
+                    }
+                    SettingsItem itemScan = { AppStrings::g.Settings_Label_IndexerControl, OptionType::ActionButton, nullptr, nullptr, &actScan.dummyTag };
+                    itemScan.buttonText = scanStatusBuf;
+                    itemScan.progress = scanProgressVal;
+                    itemScan.isDisabled = watchRoots.empty();
+                    itemScan.onChange = [](SettingsOverlay* overlay, SettingsItem* item) {
+                        if (!item || !item->pIntVal) return;
+                        if (auto* a = s_findActionByInt(item->pIntVal)) {
+                            extern void SaveConfig();
+                            SaveConfig();
+                            s_setIndexerModelDirty(a->pluginId, false);
+                            QuickView::PluginHost::Instance().LaunchIndexerWorker(a->pluginId, false);
+                            s_startIndexerPolling(overlay, a->pluginId, true);
+                            if (overlay) overlay->RequestRebuild();
+                        }
+                    };
+                    tabPlugins.items.push_back(std::move(itemScan));
+
+                    auto& actRescan = s_actionBindings.emplace_back();
+                    actRescan.pluginId = rec.id;
+                    SettingsItem itemRescan = { AppStrings::g.Settings_Label_IndexerRebuild, OptionType::ActionButton, nullptr, nullptr, &actRescan.dummyTag };
+                    itemRescan.buttonText = AppStrings::g.Settings_Button_IndexerRebuild;
+                    itemRescan.isDisabled = watchRoots.empty() || isScanning;
+                    itemRescan.onChange = [](SettingsOverlay* overlay, SettingsItem* item) {
+                        if (!item || !item->pIntVal) return;
+                        if (auto* a = s_findActionByInt(item->pIntVal)) {
+                            extern void SaveConfig();
+                            SaveConfig();
+                            s_setIndexerModelDirty(a->pluginId, false);
+                            auto& ph = QuickView::PluginHost::Instance();
+                            ph.ClearIndexerData(a->pluginId);
+                            ph.LaunchIndexerWorker(a->pluginId, true);
+                            s_startIndexerPolling(overlay, a->pluginId, true);
+                            if (overlay) overlay->RequestRebuild();
+                        }
+                    };
+                    tabPlugins.items.push_back(std::move(itemRescan));
+
+                    auto& actBrowseGroups = s_actionBindings.emplace_back();
+                    actBrowseGroups.pluginId = rec.id;
+                    SettingsItem itemBrowseGroups = { AppStrings::g.Settings_Label_IndexerDupGroups, OptionType::ActionButton, nullptr, nullptr, &actBrowseGroups.dummyTag };
+                    itemBrowseGroups.buttonText = AppStrings::g.Settings_Button_IndexerBrowseDupGroups;
+                    itemBrowseGroups.isDisabled = isScanning || (!hasStatus || effStatus.indexed_files == 0);
+                    itemBrowseGroups.onChange = [](SettingsOverlay* overlay, SettingsItem* item) {
+                        if (!item || !item->pIntVal) return;
+                        if (auto* a = s_findActionByInt(item->pIntVal)) {
+                            extern bool OpenAllDuplicateGroupsGallery(HWND hwnd, const std::string& pluginId);
+                            extern HWND g_mainHwnd;
+                            extern OSDState g_osd;
+                            if (OpenAllDuplicateGroupsGallery(::g_mainHwnd, a->pluginId)) {
+                                if (overlay) overlay->SetVisible(false);
+                            } else {
+                                ::g_osd.Show(::g_mainHwnd,
+                                             AppStrings::g.OSD_NoDuplicateGroupsFound,
+                                             false, false, D2D1::ColorF(D2D1::ColorF::White), OSDPosition::Bottom, 2500);
+                            }
+                        }
+                    };
+                    tabPlugins.items.push_back(std::move(itemBrowseGroups));
+                }
             }
         } else {
             AddLabelItem(tabPlugins, AppStrings::g.Settings_Header_SrComponent, OptionType::Header);
@@ -4962,6 +5397,10 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
             const std::wstring wDesc = Utf8ToWide(rp.description);
             const std::wstring wAuthor = Utf8ToWide(rp.author);
             AddHeader(tabPlugins, wName + L" (v" + wVer + L") \u00b7 " + wAuthor);
+            if (!tabPlugins.items.empty() && rp.id == "com.quickview.indexer.similarity_ncnn") {
+                // [NEW-Badge] Added in v6.64.0 (Visual Similarity & Duplicate Indexer plugin)
+                tabPlugins.items.back().isNewOption = true;
+            }
 
             const uint64_t mb = (rp.fileSize + 1024 * 1024 - 1) / (1024 * 1024);
             wchar_t pkgBuf[128]{};
@@ -6145,7 +6584,8 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
     const auto palette = GetSettingsThemePalette();
     
     // Check for deferred rebuild before rendering
-    if (m_pendingRebuild.exchange(false, std::memory_order_acq_rel)) {
+    const bool didRebuild = m_pendingRebuild.exchange(false, std::memory_order_acq_rel);
+    if (didRebuild) {
         BuildMenu();
     }
     
@@ -7514,9 +7954,85 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
                      }
 
                      using namespace QuickView::UI;
+                     const auto palette = GetSettingsThemePalette();
+
+                     if (item.isMarqueeRemovable) {
+                         const float delSize = btnH;
+                         if (item.onChange2 != nullptr && (btnRect.right - btnRect.left) > (delSize + 24.0f * s)) {
+                             item.interactRect2 = D2D1::RectF(btnRect.right - delSize, btnRect.top, btnRect.right, btnRect.bottom);
+                         } else {
+                             item.interactRect2 = {};
+                         }
+
+                         if (didRebuild && !m_isSliderDragging && !m_pActiveCombo && m_activeGestureDropdown.gestureIndex < 0 &&
+                             m_lastMouseY >= hudY + 50.0f * s && m_lastMouseY <= hudY + hudH &&
+                             m_lastMouseX >= btnRect.left && m_lastMouseX <= btnRect.right &&
+                             m_lastMouseY >= btnRect.top && m_lastMouseY <= btnRect.bottom) {
+                             m_pHoverItem = &item;
+                             isHovered = true;
+                             if (item.onChange2 != nullptr &&
+                                 m_lastMouseX >= item.interactRect2.left && m_lastMouseX <= item.interactRect2.right &&
+                                 m_lastMouseY >= item.interactRect2.top && m_lastMouseY <= item.interactRect2.bottom) {
+                                 item.isHovered2 = true;
+                                 item.isHovered = false;
+                             } else {
+                                 item.isHovered = true;
+                                 item.isHovered2 = false;
+                             }
+                         }
+
+                         const bool anyHover = isHovered || item.isHovered || item.isHovered2;
+                         GeekWidgets::DrawPillButton(pRT, btnRect, L"", ButtonStyle::Secondary, ButtonState::Normal, nullptr, s, ToWidgetPalette(palette));
+
+                         const float btnR = (btnRect.bottom - btnRect.top) * 0.5f;
+                         if (anyHover) {
+                             Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brushHoverBg;
+                             pRT->CreateSolidColorBrush(palette.hoverTint, &brushHoverBg);
+                             if (brushHoverBg) {
+                                 pRT->FillRoundedRectangle(D2D1::RoundedRect(btnRect, btnR, btnR), brushHoverBg.Get());
+                             }
+                             pRT->DrawRoundedRectangle(D2D1::RoundedRect(btnRect, btnR, btnR), m_brushAccent.Get(), 1.0f * s);
+                         }
+
+                         const float padX = 10.0f * s;
+                         const float rightInset = (anyHover && item.onChange2 != nullptr) ? (delSize + 4.0f * s) : padX;
+                         D2D1_RECT_F textRect = D2D1::RectF(btnRect.left + padX, btnRect.top, btnRect.right - rightInset, btnRect.bottom);
+                         if (m_textFormatItem && m_brushText) {
+                             m_textFormatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                             GeekWidgets::DrawMarqueeText(pRT, textRect, btnText, anyHover, item.isDisabled,
+                                                          m_textFormatItem.Get(), m_brushText.Get(), s, m_dwriteFactory.Get());
+                         }
+
+                         if (anyHover && item.onChange2 != nullptr) {
+                             D2D1_RECT_F delRect = D2D1::RectF(
+                                 item.interactRect2.left + 1.0f * s,
+                                 item.interactRect2.top + 1.0f * s,
+                                 item.interactRect2.right - 1.0f * s,
+                                 item.interactRect2.bottom - 1.0f * s);
+                             GeekWidgets::DrawPillButton(
+                                 pRT, delRect, L"\u2715", ButtonStyle::Destructive,
+                                 item.isHovered2 ? ButtonState::Hovered : ButtonState::Normal,
+                                 m_textFormatItem.Get(), s, ToWidgetPalette(palette));
+                         }
+
+                         if (isFocused) {
+                             pRT->DrawRoundedRectangle(D2D1::RoundedRect(btnRect, btnR, btnR), m_brushAccent.Get(), 1.5f * s);
+                         }
+                         break;
+                     }
+
+                     item.interactRect2 = {};
+                     if (didRebuild && !m_isSliderDragging && !m_pActiveCombo && m_activeGestureDropdown.gestureIndex < 0 &&
+                         m_lastMouseY >= hudY + 50.0f * s && m_lastMouseY <= hudY + hudH &&
+                         m_lastMouseX >= btnRect.left && m_lastMouseX <= btnRect.right &&
+                         m_lastMouseY >= btnRect.top && m_lastMouseY <= btnRect.bottom) {
+                         m_pHoverItem = &item;
+                         isHovered = true;
+                         item.isHovered = true;
+                     }
+
                      ButtonStyle style = item.isDestructive ? ButtonStyle::Destructive : ButtonStyle::Secondary;
                      ButtonState state = item.isDisabled ? ButtonState::Disabled : (isHovered ? ButtonState::Hovered : ButtonState::Normal);
-                     const auto palette = GetSettingsThemePalette();
 
                      GeekWidgets::DrawPillButton(pRT, btnRect, btnText, style, state, m_textFormatItem.Get(), s, ToWidgetPalette(palette));
 
@@ -8049,6 +8565,9 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
         pRT->PopLayer();
     }
     RenderTooltip(pRT);
+    if (didRebuild) {
+        OnMouseMove(m_lastMouseX, m_lastMouseY);
+    }
 } // End if (m_visible)
 
     // Draw Update Toast on Top (Always check)
@@ -9297,10 +9816,15 @@ SettingsAction SettingsOverlay::OnMouseMove(float x, float y) {
 
                 if (item.type != OptionType::Slider && (inR1 || inR2) && !m_pHoverItem) {
                     m_pHoverItem = &item;
-                    item.isHovered = inR1;
-                    item.isHovered2 = inR2;
-
-                    g_currentCursor = ::LoadCursor(NULL, IDC_HAND);
+                    if (item.type == OptionType::ActionButton && item.isMarqueeRemovable) {
+                        item.isHovered2 = inR2;
+                        item.isHovered = inR1 && !inR2;
+                        g_currentCursor = ::LoadCursor(NULL, (inR2 || item.onChange != nullptr) ? IDC_HAND : IDC_ARROW);
+                    } else {
+                        item.isHovered = inR1;
+                        item.isHovered2 = inR2;
+                        g_currentCursor = ::LoadCursor(NULL, IDC_HAND);
+                    }
 
                     // Sub-item Hit Testing
                     if (item.type == OptionType::AboutLinks) {
@@ -10013,8 +10537,15 @@ SettingsAction SettingsOverlay::OnLButtonDown(float x, float y) {
         // ActionButton
         if (m_pHoverItem->type == OptionType::ActionButton) {
             if (m_pHoverItem->isDisabled) return SettingsAction::RepaintStatic;
-            if (m_pHoverItem->onChange) m_pHoverItem->onChange(this, m_pHoverItem);
-            return SettingsAction::RepaintAll;
+            if (m_pHoverItem->isMarqueeRemovable && m_pHoverItem->isHovered2 && m_pHoverItem->onChange2) {
+                m_pHoverItem->onChange2(this, m_pHoverItem);
+                return SettingsAction::RepaintAll;
+            }
+            if (m_pHoverItem->onChange) {
+                m_pHoverItem->onChange(this, m_pHoverItem);
+                return SettingsAction::RepaintAll;
+            }
+            return SettingsAction::None;
         }
         // DualActionButton: Primary vs Secondary
         if (m_pHoverItem->type == OptionType::DualActionButton) {
@@ -10355,12 +10886,13 @@ void SettingsOverlay::RenderTooltip(ID2D1DeviceContext* pRT) {
     m_textFormatItem->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
 
     float padding = 12.0f * s;
-    float maxW = 300.0f * s;
+    const size_t tipLen = wcslen(tipText);
+    float maxW = (tipLen > 120 ? 380.0f : 300.0f) * s;
 
     ComPtr<IDWriteTextLayout> layout;
     HRESULT hr = m_dwriteFactory->CreateTextLayout(
         tipText,
-        (UINT32)wcslen(tipText),
+        (UINT32)tipLen,
         m_textFormatItem.Get(),
         maxW,
         5000.0f,
@@ -10381,6 +10913,8 @@ void SettingsOverlay::RenderTooltip(ID2D1DeviceContext* pRT) {
     D2D1_SIZE_F rtSize = pRT->GetSize();
     if (x + boxW > rtSize.width) x = rtSize.width - boxW - 8.0f * s;
     if (y + boxH > rtSize.height) y = rtSize.height - boxH - 8.0f * s;
+    if (x < 8.0f * s) x = 8.0f * s;
+    if (y < 8.0f * s) y = 8.0f * s;
 
     D2D1_RECT_F bgRect = D2D1::RectF(x, y, x + boxW, y + boxH);
     D2D1_ROUNDED_RECT roundedBg = D2D1::RoundedRect(bgRect, 4.0f * s, 4.0f * s);

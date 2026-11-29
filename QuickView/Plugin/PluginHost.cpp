@@ -445,6 +445,55 @@ const char* PluginHost::QvxHost_GetDataDir(void* ctx) noexcept {
     return static_cast<const HostServiceContext*>(ctx)->dataDirUtf8.c_str();
 }
 
+int32_t PluginHost::QvxHost_DecodeThumbnail(
+    void* ctx,
+    const char* filePathUtf8,
+    uint32_t maxEdge,
+    uint8_t** outBgra,
+    uint32_t* outW,
+    uint32_t* outH,
+    uint32_t* outStride
+) noexcept {
+    (void)ctx;
+    if (!filePathUtf8 || filePathUtf8[0] == '\0' || !outBgra || !outW || !outH || !outStride) {
+        return QVX_E_INVALIDARG;
+    }
+    *outBgra = nullptr;
+    *outW = 0;
+    *outH = 0;
+    *outStride = 0;
+
+    const std::wstring widePath = Utf8ToWide(filePathUtf8);
+    if (widePath.empty()) return QVX_E_INVALIDARG;
+
+    const DWORD attrs = GetFileAttributesW(widePath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        return QVX_E_MISSING_ASSET;
+    }
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return QVX_E_INVALIDARG;
+    }
+    // Cloud placeholder guard: never dehydrate OneDrive/iCloud files on background scan.
+    constexpr DWORD kRecallOnOpen = 0x00040000u;
+    constexpr DWORD kRecallOnDataAccess = 0x00400000u;
+    if ((attrs & (FILE_ATTRIBUTE_OFFLINE | kRecallOnOpen | kRecallOnDataAccess)) != 0) {
+        return QVX_S_FALSE;
+    }
+
+    auto& self = PluginHost::Instance();
+    HostThumbDecodeFn fn = nullptr;
+    void* ud = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(self.m_thumbDecodeMutex);
+        fn = self.m_hostThumbDecode;
+        ud = self.m_hostThumbDecodeUserData;
+    }
+    if (!fn) {
+        return QVX_E_NOTIMPL;
+    }
+    return fn(ud, filePathUtf8, maxEdge, outBgra, outW, outH, outStride);
+}
+
 void PluginHost::EnsureRegistryScannedLocked() const {
     if (!m_registryScanned) {
         m_registry.Scan(m_customRegistryRoot);
@@ -509,7 +558,9 @@ const PluginHost::PluginConfigState* PluginHost::FindConfigStateLocked(std::stri
 
 PluginHost::PluginConfigState& PluginHost::GetOrCreateConfigStateLocked(std::string_view pluginId) {
     if (auto* st = FindConfigStateLocked(pluginId)) return *st;
-    m_configStates.push_back(PluginConfigState{ std::string(pluginId), false, {}, {}, {} });
+    PluginConfigState st{};
+    st.pluginId = std::string(pluginId);
+    m_configStates.push_back(std::move(st));
     return m_configStates.back();
 }
 
@@ -533,7 +584,9 @@ void PluginHost::WaitForAllBgTasks() {
 }
 
 void PluginHost::ReleasePluginContextLocked(LoadedPlugin& lp) {
-    if ((lp.procVTable && lp.procContext) || (lp.analyzerVTable && lp.analyzerContext)) {
+    if ((lp.procVTable && lp.procContext) ||
+        (lp.analyzerVTable && lp.analyzerContext) ||
+        (lp.indexerVTable && lp.indexerReaderCtx)) {
         WaitForAllInFlight();
         if (lp.procVTable && lp.procContext) {
             lp.procVTable->destroy_context(lp.procContext);
@@ -546,6 +599,13 @@ void PluginHost::ReleasePluginContextLocked(LoadedPlugin& lp) {
             lp.analyzerContext = nullptr;
             lp.analyzerContextPresetId.clear();
             lp.analyzerLastUsedTickMs = 0;
+        }
+        if (lp.indexerVTable && lp.indexerReaderCtx) {
+            if (lp.indexerVTable->destroy_context) {
+                lp.indexerVTable->destroy_context(lp.indexerReaderCtx);
+            }
+            lp.indexerReaderCtx = nullptr;
+            lp.indexerContextPresetId.clear();
         }
     }
 }
@@ -643,7 +703,7 @@ PluginHost::LoadedPlugin* PluginHost::EnsurePluginLoadedLocked(std::string_view 
     lp->services.alloc_buffer = &HostSvc_AllocBuffer;
     lp->services.free_buffer = &HostSvc_FreeBuffer;
     lp->services.log = &HostSvc_Log;
-    lp->services.decode_thumbnail = nullptr;
+    lp->services.decode_thumbnail = &PluginHost::QvxHost_DecodeThumbnail;
     lp->services.host_ctx = lp->serviceCtx.get();
 
     const QVX_PluginHeader* header = nullptr;
@@ -673,6 +733,16 @@ PluginHost::LoadedPlugin* PluginHost::EnsurePluginLoadedLocked(std::string_view 
             lp->analyzerVTable = analyzerVt;
             if (analyzerVt->set_language && !m_currentLanguage.empty()) {
                 analyzerVt->set_language(m_currentLanguage.c_str());
+            }
+        }
+    }
+    if (header->supported_interfaces & (1u << QVX_IFACE_INDEXER)) {
+        const auto* indexerVt = static_cast<const QVX_Indexer_VTable*>(
+            header->get_interface(QVX_IFACE_INDEXER, QVX_INDEXER_INTERFACE_VERSION));
+        if (indexerVt && indexerVt->struct_size >= sizeof(QVX_Indexer_VTable)) {
+            lp->indexerVTable = indexerVt;
+            if (indexerVt->set_language && !m_currentLanguage.empty()) {
+                indexerVt->set_language(m_currentLanguage.c_str());
             }
         }
     }
@@ -894,6 +964,30 @@ std::vector<PluginPresetEntry> PluginHost::GetPluginPresets(const std::string& p
         return result;
     }
 
+    if (lp->indexerVTable && lp->indexerVTable->get_preset_count && lp->indexerVTable->get_preset_info) {
+        const uint32_t count = lp->indexerVTable->get_preset_count();
+        std::vector<PluginPresetEntry> result;
+        result.reserve(count);
+
+        for (uint32_t i = 0; i < count; ++i) {
+            const QVX_IndexerPresetInfo* info = lp->indexerVTable->get_preset_info(i);
+            if (!info || info->struct_size < sizeof(QVX_IndexerPresetInfo) || !info->preset_id) continue;
+
+            PluginPresetEntry entry;
+            entry.presetId = info->preset_id;
+            entry.displayName = info->display_name ? info->display_name : info->preset_id;
+            entry.description = info->description ? info->description : "";
+            entry.requiredAssetId = info->required_asset_id ? info->required_asset_id : "";
+            entry.isInstalled = info->is_installed;
+            entry.assetSizeBytes = info->asset_size_bytes;
+            entry.assetDownloadUrl = info->asset_download_url ? info->asset_download_url : "";
+            entry.assetSha256 = info->asset_sha256 ? info->asset_sha256 : "";
+            linkAsset(entry);
+            result.push_back(std::move(entry));
+        }
+        return result;
+    }
+
     return {};
 }
 
@@ -1079,6 +1173,9 @@ void PluginHost::SetLanguage(const std::string& langCode) {
         if (lp && !lp->retired && lp->analyzerVTable && lp->analyzerVTable->set_language) {
             lp->analyzerVTable->set_language(m_currentLanguage.c_str());
         }
+        if (lp && !lp->retired && lp->indexerVTable && lp->indexerVTable->set_language) {
+            lp->indexerVTable->set_language(m_currentLanguage.c_str());
+        }
     }
 }
 
@@ -1103,8 +1200,30 @@ std::wstring PluginHost::GetWritablePluginsDirectory() const {
     return {};
 }
 
+void PluginHost::SetDataRootOverrideForTesting(const std::wstring& rootDir) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    for (auto& lp : m_loadedPlugins) {
+        if (!lp || lp->retired) continue;
+        ReleasePluginContextLocked(*lp);
+    }
+    m_testDataRootOverride = rootDir;
+    for (auto& lp : m_loadedPlugins) {
+        if (!lp || lp->retired || !lp->serviceCtx) continue;
+        lp->serviceCtx->dataDirUtf8 = NormalizeUtf8Path(GetWritablePluginDataDirectory(lp->pluginId));
+        if (!lp->serviceCtx->dataDirUtf8.empty()) {
+            SystemInfo::EnsureDirectoryRecursive(Utf8ToWide(lp->serviceCtx->dataDirUtf8));
+        }
+        if (lp->header && lp->header->notify_assets_changed) {
+            lp->header->notify_assets_changed();
+        }
+    }
+}
+
 std::wstring PluginHost::GetWritablePluginDataDirectory(std::string_view pluginId) const {
     const std::wstring safeId = SanitizePluginIdForPath(pluginId);
+    if (!m_testDataRootOverride.empty()) {
+        return JoinPath(m_testDataRootOverride, safeId);
+    }
     if (!SystemInfo::IsPackagedApp()) {
         const std::wstring exeDir = GetExecutableDirectory();
         if (!exeDir.empty()) {
@@ -1582,6 +1701,7 @@ void PluginHost::ResetToDefaults() {
     m_configStates.clear();
     m_activeUpscalerPluginId.clear();
     m_activeOcrPluginId.clear();
+    m_activeIndexerPluginId.clear();
     m_upscalerFallbackEnabled.store(false, std::memory_order_relaxed);
     m_upscalerFallbackPreset.clear();
     m_srAutoTrigger.store(false, std::memory_order_relaxed);
@@ -1635,14 +1755,17 @@ void PluginHost::LoadConfig(const wchar_t* iniPath) {
 
     wchar_t upscalerBuf[128]{};
     wchar_t ocrBuf[128]{};
+    wchar_t indexerBuf[128]{};
     const int debounceCheck = static_cast<int>(GetPrivateProfileIntW(L"Plugins", L"UpscalerDebounceMs", -1, iniPath));
     const bool hasPluginsSection = (GetPrivateProfileStringW(L"Plugins", L"ActiveUpscalerPluginId", L"", upscalerBuf, 128, iniPath) > 0) ||
                                    (GetPrivateProfileStringW(L"Plugins", L"ActiveOcrPluginId", L"", ocrBuf, 128, iniPath) > 0) ||
+                                   (GetPrivateProfileStringW(L"Plugins", L"ActiveIndexerPluginId", L"", indexerBuf, 128, iniPath) > 0) ||
                                    (debounceCheck >= 0);
 
     if (hasPluginsSection) {
         m_activeUpscalerPluginId = WideToUtf8(upscalerBuf);
         m_activeOcrPluginId = WideToUtf8(ocrBuf);
+        m_activeIndexerPluginId = WideToUtf8(indexerBuf);
         m_upscalerFallbackEnabled.store(GetPrivateProfileIntW(L"Plugins", L"UpscalerFallbackEnabled", 0, iniPath) != 0, std::memory_order_relaxed);
         wchar_t fallbackPresetBuf[128]{};
         const DWORD fpLen = GetPrivateProfileStringW(L"Plugins", L"UpscalerFallbackPreset", L"", fallbackPresetBuf, 128, iniPath);
@@ -1667,6 +1790,8 @@ void PluginHost::LoadConfig(const wchar_t* iniPath) {
         auto& st = GetOrCreateConfigStateLocked(pluginId);
         st.numParams.clear();
         st.strParams.clear();
+        st.watchRoots.clear();
+        st.continueInBackground = true;
 
         if (chars > 0) {
             const wchar_t* p = secBuf.data();
@@ -1680,6 +1805,21 @@ void PluginHost::LoadConfig(const wchar_t* iniPath) {
                         st.enabled = (parseIntVal(val, 0) != 0);
                     } else if (key == L"ActivePreset") {
                         st.activePresetId = WideToUtf8(val);
+                    } else if (key == L"ContinueInBackground") {
+                        st.continueInBackground = (parseIntVal(val, 1) != 0);
+                    } else if (key == L"WatchRoots") {
+                        size_t pos = 0;
+                        while (pos < val.size()) {
+                            const size_t sep = val.find(L'|', pos);
+                            const std::wstring_view seg = (sep == std::wstring_view::npos)
+                                ? val.substr(pos)
+                                : val.substr(pos, sep - pos);
+                            if (!seg.empty()) {
+                                st.watchRoots.emplace_back(seg);
+                            }
+                            if (sep == std::wstring_view::npos) break;
+                            pos = sep + 1;
+                        }
                     } else if (key.starts_with(L"Param.")) {
                         st.numParams.emplace_back(WideToUtf8(key.substr(6)), parseFloatVal(val, 0.0f));
                     } else if (key.starts_with(L"ParamStr.")) {
@@ -1699,6 +1839,9 @@ void PluginHost::LoadConfig(const wchar_t* iniPath) {
     }
     if (!m_activeUpscalerPluginId.empty() && !m_registry.FindById(m_activeUpscalerPluginId)) {
         sectionsToLoad.push_back(m_activeUpscalerPluginId);
+    }
+    if (!m_activeIndexerPluginId.empty() && !m_registry.FindById(m_activeIndexerPluginId)) {
+        sectionsToLoad.push_back(m_activeIndexerPluginId);
     }
     {
         std::vector<wchar_t> secNames;
@@ -1785,6 +1928,9 @@ void PluginHost::SaveConfig(const wchar_t* iniPath) const {
     if (!m_activeOcrPluginId.empty()) {
         appendEntry(L"ActiveOcrPluginId", Utf8ToWide(m_activeOcrPluginId));
     }
+    if (!m_activeIndexerPluginId.empty()) {
+        appendEntry(L"ActiveIndexerPluginId", Utf8ToWide(m_activeIndexerPluginId));
+    }
     appendEntry(L"UpscalerFallbackEnabled", m_upscalerFallbackEnabled.load(std::memory_order_relaxed) ? L"1" : L"0");
     if (!m_upscalerFallbackPreset.empty()) {
         appendEntry(L"UpscalerFallbackPreset", Utf8ToWide(m_upscalerFallbackPreset));
@@ -1814,6 +1960,20 @@ void PluginHost::SaveConfig(const wchar_t* iniPath) const {
         }
         for (const auto& kv : st.strParams) {
             appendEntry(L"ParamStr." + Utf8ToWide(kv.first), Utf8ToWide(kv.second));
+        }
+        if (!st.watchRoots.empty()) {
+            std::wstring joined;
+            for (const auto& r : st.watchRoots) {
+                if (r.empty()) continue;
+                if (!joined.empty()) joined.push_back(L'|');
+                joined.append(r);
+            }
+            if (!joined.empty()) appendEntry(L"WatchRoots", joined);
+        }
+        if (!st.continueInBackground) {
+            appendEntry(L"ContinueInBackground", L"0");
+        } else if (!st.watchRoots.empty()) {
+            appendEntry(L"ContinueInBackground", L"1");
         }
         const std::wstring sec = L"Plugin." + Utf8ToWide(st.pluginId);
         flushSection(sec.c_str());
@@ -2040,8 +2200,13 @@ void PluginHost::Shutdown() {
         const QVX_Analyzer_VTable* vtable;
         QVX_AnalyzerContext ctx;
     };
+    struct PendingDestroyIndexerCtx {
+        const QVX_Indexer_VTable* vtable;
+        QVX_IndexerContext ctx;
+    };
     std::vector<PendingDestroyCtx> pendingContexts;
     std::vector<PendingDestroyAnalyzerCtx> pendingAnalyzerContexts;
+    std::vector<PendingDestroyIndexerCtx> pendingIndexerContexts;
     std::vector<QVX_ShutdownFn> pendingShutdowns;
 
     {
@@ -2064,6 +2229,11 @@ void PluginHost::Shutdown() {
                 lp->analyzerContextPresetId.clear();
                 lp->analyzerLastUsedTickMs = 0;
             }
+            if (lp->indexerVTable && lp->indexerReaderCtx && lp->indexerVTable->destroy_context) {
+                pendingIndexerContexts.push_back({ lp->indexerVTable, lp->indexerReaderCtx });
+                lp->indexerReaderCtx = nullptr;
+                lp->indexerContextPresetId.clear();
+            }
             if (!lp->shutdownCalled && lp->hModule) {
                 lp->shutdownCalled = true;
                 auto pfnShutdown = reinterpret_cast<QVX_ShutdownFn>(GetProcAddress(lp->hModule, "qvx_shutdown"));
@@ -2077,6 +2247,9 @@ void PluginHost::Shutdown() {
         item.vtable->destroy_context(item.ctx);
     }
     for (const auto& item : pendingAnalyzerContexts) {
+        item.vtable->destroy_context(item.ctx);
+    }
+    for (const auto& item : pendingIndexerContexts) {
         item.vtable->destroy_context(item.ctx);
     }
     for (QVX_ShutdownFn pfnShutdown : pendingShutdowns) {
@@ -2725,6 +2898,409 @@ std::string PluginHost::GetLastExecutionLog() const {
 
 double PluginHost::GetLastDurationMs() const {
     return m_lastDurationMs.load(std::memory_order_relaxed);
+}
+
+// --- Generic Indexer Services (QVX_IFACE_INDEXER) ---
+void PluginHost::SetHostThumbDecodeCallback(HostThumbDecodeFn fn, void* userData) {
+    std::lock_guard<std::mutex> lock(m_thumbDecodeMutex);
+    m_hostThumbDecode = fn;
+    m_hostThumbDecodeUserData = userData;
+}
+
+std::string PluginHost::GetActiveIndexerPluginId() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    EnsureRegistryScannedLocked();
+    auto isEligible = [this](const PluginRecord& rec) -> bool {
+        return rec.HasInterface(QVX_IFACE_INDEXER) && IsPluginEnabled(rec.id);
+    };
+    if (!m_activeIndexerPluginId.empty()) {
+        if (const PluginRecord* rec = m_registry.FindById(m_activeIndexerPluginId); rec && isEligible(*rec)) {
+            return rec->id;
+        }
+    }
+    for (const auto& rec : m_registry.GetAll()) {
+        if (isEligible(rec)) {
+            return rec.id;
+        }
+    }
+    return {};
+}
+
+void PluginHost::SetActiveIndexerPluginId(const std::string& pluginId) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_activeIndexerPluginId = pluginId;
+}
+
+std::vector<PluginRecord> PluginHost::GetInstalledIndexerPlugins() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    EnsureRegistryScannedLocked();
+    std::vector<PluginRecord> out;
+    for (const auto& rec : m_registry.GetAll()) {
+        if (rec.HasInterface(QVX_IFACE_INDEXER)) {
+            out.push_back(rec);
+        }
+    }
+    return out;
+}
+
+std::vector<std::wstring> PluginHost::GetIndexerWatchRoots(std::string_view pluginId) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (const auto* st = FindConfigStateLocked(pluginId)) {
+        return st->watchRoots;
+    }
+    return {};
+}
+
+void PluginHost::SetIndexerWatchRoots(const std::string& pluginId, const std::vector<std::wstring>& roots) {
+    if (pluginId.empty()) return;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    auto& st = GetOrCreateConfigStateLocked(pluginId);
+    st.watchRoots = roots;
+
+    if (LoadedPlugin* lp = FindLoadedLocked(pluginId);
+        lp && lp->indexerVTable && lp->indexerReaderCtx && lp->indexerVTable->set_watch_roots) {
+        std::vector<std::string> utf8Dirs;
+        std::vector<const char*> ptrs;
+        utf8Dirs.reserve(roots.size());
+        ptrs.reserve(roots.size());
+        for (const auto& r : roots) {
+            if (r.empty()) continue;
+            utf8Dirs.push_back(NormalizeUtf8Path(r));
+            ptrs.push_back(utf8Dirs.back().c_str());
+        }
+        lp->indexerVTable->set_watch_roots(lp->indexerReaderCtx, ptrs.empty() ? nullptr : ptrs.data(), static_cast<uint32_t>(ptrs.size()));
+    }
+}
+
+bool PluginHost::GetIndexerContinueInBackground(std::string_view pluginId) const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (const auto* st = FindConfigStateLocked(pluginId)) {
+        return st->continueInBackground;
+    }
+    return true;
+}
+
+void PluginHost::SetIndexerContinueInBackground(const std::string& pluginId, bool enable) {
+    if (pluginId.empty()) return;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    GetOrCreateConfigStateLocked(pluginId).continueInBackground = enable;
+}
+
+int32_t PluginHost::ExecuteIndexerQuery(
+    const std::string& pluginId,
+    QVX_IndexQueryKind kind,
+    const std::wstring& filePath,
+    float minScore,
+    bool allowColorVariant,
+    uint32_t maxResults,
+    std::vector<IndexerHitItem>& outHits
+) {
+    outHits.clear();
+    if (pluginId.empty()) return QVX_E_INVALIDARG;
+    if (kind == QVX_INDEX_QUERY_BY_PATH && filePath.empty()) return QVX_E_INVALIDARG;
+
+    const QVX_Indexer_VTable* vtable = nullptr;
+    QVX_IndexerContext ctx = nullptr;
+
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        if (m_shuttingDown.load(std::memory_order_acquire)) return QVX_E_ABORT;
+        if (!IsPluginEnabled(pluginId)) return QVX_E_FAIL;
+
+        LoadedPlugin* lp = EnsurePluginLoadedLocked(pluginId);
+        if (!lp || !lp->indexerVTable || !lp->indexerVTable->create_context ||
+            !lp->indexerVTable->destroy_context || !lp->indexerVTable->query || !lp->indexerVTable->free_result) {
+            return QVX_E_NOTIMPL;
+        }
+
+        std::string targetPreset = GetPluginActivePreset(pluginId);
+        if (targetPreset.empty() && lp->indexerVTable->get_preset_count && lp->indexerVTable->get_preset_info) {
+            if (lp->indexerVTable->get_preset_count() > 0) {
+                if (const QVX_IndexerPresetInfo* first = lp->indexerVTable->get_preset_info(0); first && first->preset_id) {
+                    targetPreset = first->preset_id;
+                }
+            }
+        }
+
+        if (lp->indexerReaderCtx && lp->indexerContextPresetId != targetPreset) {
+            WaitForAllInFlight();
+            lp->indexerVTable->destroy_context(lp->indexerReaderCtx);
+            lp->indexerReaderCtx = nullptr;
+            lp->indexerContextPresetId.clear();
+        }
+
+        if (!lp->indexerReaderCtx) {
+            lp->indexerReaderCtx = lp->indexerVTable->create_context(
+                targetPreset.empty() ? nullptr : targetPreset.c_str(), true);
+            lp->indexerContextPresetId = lp->indexerReaderCtx ? targetPreset : std::string();
+            if (lp->indexerReaderCtx && lp->indexerVTable->set_watch_roots) {
+                const auto* st = FindConfigStateLocked(pluginId);
+                if (st && !st->watchRoots.empty()) {
+                    std::vector<std::string> utf8Dirs;
+                    std::vector<const char*> ptrs;
+                    utf8Dirs.reserve(st->watchRoots.size());
+                    ptrs.reserve(st->watchRoots.size());
+                    for (const auto& r : st->watchRoots) {
+                        if (r.empty()) continue;
+                        utf8Dirs.push_back(NormalizeUtf8Path(r));
+                        ptrs.push_back(utf8Dirs.back().c_str());
+                    }
+                    lp->indexerVTable->set_watch_roots(lp->indexerReaderCtx, ptrs.empty() ? nullptr : ptrs.data(), static_cast<uint32_t>(ptrs.size()));
+                }
+            }
+        }
+        if (!lp->indexerReaderCtx) return QVX_E_FAIL;
+
+        vtable = lp->indexerVTable;
+        ctx = lp->indexerReaderCtx;
+
+        std::lock_guard<std::mutex> fl(m_inFlightMutex);
+        ++m_inFlightCount;
+    }
+
+    struct InFlightGuard {
+        std::mutex& mtx;
+        std::condition_variable& cv;
+        uint32_t& count;
+        ~InFlightGuard() {
+            {
+                std::lock_guard<std::mutex> fl(mtx);
+                if (count > 0) --count;
+            }
+            cv.notify_all();
+        }
+    } guard{ m_inFlightMutex, m_inFlightCv, m_inFlightCount };
+
+    const std::string pathUtf8 = (kind == QVX_INDEX_QUERY_BY_PATH) ? WideToUtf8(filePath) : std::string();
+    QVX_IndexerQuery q{};
+    q.struct_size = sizeof(QVX_IndexerQuery);
+    q.kind = kind;
+    q.file_path_utf8 = pathUtf8.empty() ? nullptr : pathUtf8.c_str();
+    q.min_score = minScore;
+    q.max_results = maxResults;
+    q.allow_color_variant = allowColorVariant;
+
+    QVX_IndexerResult res{};
+    res.struct_size = sizeof(QVX_IndexerResult);
+    const int32_t hr = vtable->query(ctx, &q, &res);
+    if (hr == QVX_OK && res.hit_count > 0 && res.hits) {
+        const char* pool = res.utf8_pool;
+        const uint32_t poolBytes = res.utf8_pool_bytes;
+        auto sliceUtf8 = [pool, poolBytes](uint32_t off, uint32_t len) -> std::string {
+            if (!pool || len == 0 || off >= poolBytes) return {};
+            const uint32_t avail = poolBytes - off;
+            return std::string(pool + off, (std::min)(len, avail));
+        };
+
+        outHits.reserve(res.hit_count);
+        for (uint32_t i = 0; i < res.hit_count; ++i) {
+            const QVX_IndexerHit& h = res.hits[i];
+            IndexerHitItem item;
+            item.filePath = Utf8ToWide(sliceUtf8(h.path_utf8_offset, h.path_utf8_len));
+            item.badgeText = sliceUtf8(h.badge_utf8_offset, h.badge_utf8_len);
+            item.visualScore = h.visual_score;
+            item.colorScore = h.color_score;
+            item.groupId = h.group_id;
+            item.flags = h.flags;
+            if (!item.filePath.empty()) {
+                outHits.push_back(std::move(item));
+            }
+        }
+    }
+    vtable->free_result(ctx, &res);
+    return hr;
+}
+
+int32_t PluginHost::QueryIndexerRelatedByPath(
+    const std::string& pluginId,
+    const std::wstring& filePath,
+    float minScore,
+    bool allowColorVariant,
+    uint32_t maxResults,
+    std::vector<IndexerHitItem>& outHits
+) {
+    return ExecuteIndexerQuery(pluginId, QVX_INDEX_QUERY_BY_PATH, filePath, minScore, allowColorVariant, maxResults, outHits);
+}
+
+int32_t PluginHost::QueryIndexerAllGroups(
+    const std::string& pluginId,
+    float minScore,
+    bool allowColorVariant,
+    uint32_t maxResults,
+    std::vector<IndexerHitItem>& outHits
+) {
+    return ExecuteIndexerQuery(pluginId, QVX_INDEX_QUERY_ALL_GROUPS, {}, minScore, allowColorVariant, maxResults, outHits);
+}
+
+void PluginHost::NotifyIndexerFileEvent(const std::wstring& filePath, uint32_t eventKind) {
+    if (filePath.empty() || m_shuttingDown.load(std::memory_order_acquire)) return;
+    const std::string pathUtf8 = WideToUtf8(filePath);
+    if (pathUtf8.empty()) return;
+
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    for (const auto& lp : m_loadedPlugins) {
+        if (!lp || lp->retired || !lp->indexerVTable || !lp->indexerReaderCtx) continue;
+        if (lp->indexerVTable->on_file_event) {
+            lp->indexerVTable->on_file_event(lp->indexerReaderCtx, pathUtf8.c_str(), eventKind);
+        }
+    }
+}
+
+bool PluginHost::GetIndexerStatus(const std::string& pluginId, QVX_IndexerStatus& outStatus) {
+    outStatus = {};
+    outStatus.struct_size = sizeof(QVX_IndexerStatus);
+    if (pluginId.empty()) return false;
+
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    LoadedPlugin* lp = EnsurePluginLoadedLocked(pluginId);
+    if (!lp || !lp->indexerVTable || !lp->indexerVTable->get_status ||
+        !lp->indexerVTable->create_context || !lp->indexerVTable->destroy_context) {
+        return false;
+    }
+    if (!lp->indexerReaderCtx) {
+        const std::string targetPreset = GetPluginActivePreset(pluginId);
+        lp->indexerReaderCtx = lp->indexerVTable->create_context(
+            targetPreset.empty() ? nullptr : targetPreset.c_str(), true);
+        lp->indexerContextPresetId = lp->indexerReaderCtx ? targetPreset : std::string();
+    }
+    if (!lp->indexerReaderCtx) return false;
+    return lp->indexerVTable->get_status(lp->indexerReaderCtx, &outStatus) == QVX_OK;
+}
+
+bool PluginHost::ClearIndexerData(const std::string& pluginId) {
+    if (pluginId.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    LoadedPlugin* lp = EnsurePluginLoadedLocked(pluginId);
+    if (!lp || !lp->indexerVTable || !lp->indexerVTable->clear_index ||
+        !lp->indexerVTable->create_context || !lp->indexerVTable->destroy_context) {
+        return false;
+    }
+    if (!lp->indexerReaderCtx) {
+        const std::string targetPreset = GetPluginActivePreset(pluginId);
+        lp->indexerReaderCtx = lp->indexerVTable->create_context(
+            targetPreset.empty() ? nullptr : targetPreset.c_str(), true);
+        lp->indexerContextPresetId = lp->indexerReaderCtx ? targetPreset : std::string();
+    }
+    if (!lp->indexerReaderCtx) return false;
+    return lp->indexerVTable->clear_index(lp->indexerReaderCtx) == QVX_OK;
+}
+
+bool PluginHost::LaunchIndexerWorker(const std::string& pluginId, bool fullRescan) {
+    if (pluginId.empty() || m_shuttingDown.load(std::memory_order_acquire)) return false;
+    const std::wstring exePath = GetCurrentExeFullPath();
+    if (exePath.empty()) return false;
+
+    std::wstring cmdLine = L"\"" + exePath + L"\" --indexer-worker \"" + Utf8ToWide(pluginId) + L"\"";
+    if (fullRescan) {
+        cmdLine += L" --full-rescan";
+    }
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    const BOOL ok = CreateProcessW(
+        exePath.c_str(),
+        cmdLine.data(),
+        nullptr,
+        nullptr,
+        FALSE,
+        DETACHED_PROCESS | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+        nullptr,
+        nullptr,
+        &si,
+        &pi
+    );
+    if (!ok) return false;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+int PluginHost::RunIndexerWorkerProcess(const std::string& pluginId, bool fullRescan, bool skipCloudPlaceholders) {
+    if (pluginId.empty()) return 2;
+
+    std::wstring mutexName = L"Local\\QuickView_IndexerWorker_";
+    for (char c : pluginId) {
+        const bool okChar = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                            (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        mutexName.push_back(okChar ? static_cast<wchar_t>(c) : L'_');
+    }
+    HANDLE hMutex = CreateMutexW(nullptr, FALSE, mutexName.c_str());
+    if (!hMutex) return 3;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(hMutex);
+        return 0; // Another worker instance is already running for this plugin.
+    }
+    struct ScopedMutex {
+        HANDLE h = nullptr;
+        ~ScopedMutex() { if (h) CloseHandle(h); }
+    } mutexGuard{ hMutex };
+
+    // Apply idle priority + Windows 11 EcoQoS throttling for unobtrusive background indexing.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
+#ifdef PROCESS_POWER_THROTTLING_CURRENT_VERSION
+    PROCESS_POWER_THROTTLING_STATE powerState{};
+    powerState.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    powerState.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    powerState.StateMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &powerState, sizeof(powerState));
+#endif
+
+    const QVX_Indexer_VTable* vtable = nullptr;
+    std::string targetPreset;
+    std::vector<std::wstring> watchRoots;
+    bool continueBg = true;
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        LoadedPlugin* lp = EnsurePluginLoadedLocked(pluginId);
+        if (!lp || !lp->indexerVTable || !lp->indexerVTable->create_context ||
+            !lp->indexerVTable->destroy_context || !lp->indexerVTable->run_worker) {
+            return 4;
+        }
+        vtable = lp->indexerVTable;
+        targetPreset = GetPluginActivePreset(pluginId);
+        if (targetPreset.empty() && vtable->get_preset_count && vtable->get_preset_info) {
+            if (vtable->get_preset_count() > 0) {
+                if (const QVX_IndexerPresetInfo* first = vtable->get_preset_info(0); first && first->preset_id) {
+                    targetPreset = first->preset_id;
+                }
+            }
+        }
+        if (const auto* st = FindConfigStateLocked(pluginId)) {
+            watchRoots = st->watchRoots;
+            continueBg = st->continueInBackground;
+        }
+    }
+
+    QVX_IndexerContext writerCtx = vtable->create_context(
+        targetPreset.empty() ? nullptr : targetPreset.c_str(), false);
+    if (!writerCtx) return 5;
+
+    if (vtable->set_watch_roots) {
+        std::vector<std::string> utf8Dirs;
+        std::vector<const char*> ptrs;
+        utf8Dirs.reserve(watchRoots.size());
+        ptrs.reserve(watchRoots.size());
+        for (const auto& r : watchRoots) {
+            if (r.empty()) continue;
+            utf8Dirs.push_back(NormalizeUtf8Path(r));
+            ptrs.push_back(utf8Dirs.back().c_str());
+        }
+        vtable->set_watch_roots(writerCtx, ptrs.empty() ? nullptr : ptrs.data(), static_cast<uint32_t>(ptrs.size()));
+    }
+
+    QVX_IndexerWorkerConfig cfg{};
+    cfg.struct_size = sizeof(QVX_IndexerWorkerConfig);
+    cfg.continue_after_host_exit = continueBg;
+    cfg.skip_cloud_placeholders = skipCloudPlaceholders;
+    cfg.full_rescan = fullRescan;
+    cfg.max_memory_mb = 1024;
+    cfg.parent_pid = 0;
+
+    QVX_CancelToken cancel{};
+    const int32_t hr = vtable->run_worker(writerCtx, &cfg, cancel, nullptr, nullptr);
+    vtable->destroy_context(writerCtx);
+    return (hr == QVX_OK) ? 0 : 1;
 }
 
 } // namespace QuickView

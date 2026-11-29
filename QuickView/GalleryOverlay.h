@@ -4,9 +4,18 @@
 #include "GeekIconRenderer.h"
 #include "ThumbnailManager.h"
 #include "pch.h"
+#include <mutex>
 
 
 enum class GalleryMode { Hidden, Filmstrip, FullGrid };
+
+struct GalleryCustomItem {
+  std::wstring filePath;
+  std::wstring badgeText;
+  size_t imageId = 0;
+  uint32_t groupId = 0;
+  std::wstring subtitleText;
+};
 
 class GalleryOverlay {
 public:
@@ -31,10 +40,28 @@ public:
   bool OnLButtonDown(int x, int y);
   bool OnMouseMove(int x, int y);
   bool OnLButtonUp(int x, int y, int &outSelectedIndex);
+  bool OnLButtonDblClk(int x, int y, int &outSelectedIndex);
 
   // State Control
   void Open(int currentIndex, GalleryMode targetMode = GalleryMode::Filmstrip, bool freezeDismissal = false);
+  void OpenCustomItems(std::vector<GalleryCustomItem> items, std::wstring headerTitle, GalleryMode targetMode = GalleryMode::FullGrid);
   void Close(bool keepSelection = false); // Default: reset selection
+  bool IsCustomItemsMode() const { return m_customMode; }
+  const GalleryCustomItem* GetCustomItem(int index) const {
+    if (!m_customMode || index < 0 || index >= (int)m_customItems.size()) return nullptr;
+    return &m_customItems[index];
+  }
+  const std::wstring& GetItemPath(int index) const { return GetItemFilePath(index); }
+  size_t GetMultiSelectedCount() const;
+  bool IsItemMultiSelected(int index) const;
+  std::vector<int> GetMultiSelectedIndices() const;
+  void SelectAllItems();
+  void ClearMultiSelection();
+  void SelectDuplicateCopies();
+  bool HasGroupedCustomItems() const;
+  void CollapseAllGroups();
+  void ExpandAllGroups();
+  void RemoveCustomIndices(const std::vector<int>& indices);
 
   // FullGrid expand slider: 2-column min-thumb client width, and [min, max] window range.
   static float TwoColumnMinClientWidth(float uiScale);
@@ -230,6 +257,85 @@ private:
   bool m_gridSliderHover = false;
   bool m_gridSliderDragging = false;
   bool m_gridAutoHover = false;
+  bool m_gridViewBtnHover = false;
+  bool m_detailViewBtnHover = false;
+
+  std::vector<uint8_t> m_multiSelected;
+  int m_multiAnchor = -1;
+
+  // Session persistence across temporary image inspection
+  std::vector<std::wstring> m_savedMultiSelectPaths;
+  std::vector<uint32_t> m_savedCollapsedGroups;
+  float m_savedCustomScrollTop = 0.0f;
+  std::wstring m_savedCustomTitle;
+
+  // Group collapsing & visible index projection
+  std::vector<uint32_t> m_collapsedGroups;
+  std::vector<int> m_visibleIndices;
+  struct VisibleGridPos {
+    int col = 0;
+    int row = 0;
+  };
+  mutable std::vector<VisibleGridPos> m_visibleGridPos;
+  mutable int m_visibleTotalRows = 0;
+  mutable int m_cachedLayoutCols = 0;
+  mutable bool m_layoutDirty = true;
+  void EnsureVisibleGridLayout(int gridCols) const;
+  void RebuildVisibleIndices();
+  size_t GetVisibleItemCount() const;
+  int VisibleToRealIndex(int visIdx) const;
+  int RealToVisibleIndex(int realIdx) const;
+  bool IsGroupCollapsed(uint32_t groupId) const;
+  uint32_t GetGroupTotalCount(uint32_t groupId) const;
+  bool IsGroupHead(int realIdx) const;
+  void ToggleGroupCollapse(uint32_t groupId);
+  D2D1_RECT_F GetGroupCollapseHitRect(const D2D1_RECT_F& cellRect, float scale) const;
+  int GetDetailColumnCount(float availWidth, float scale) const;
+
+  struct DetailCardLayout {
+    D2D1_RECT_F cardRect{};
+    D2D1_RECT_F collapseRect{};
+    D2D1_RECT_F checkboxHitRect{};
+    D2D1_RECT_F thumbRect{};
+    float infoLeft = 0.0f;
+    float infoRight = 0.0f;
+    bool hasCollapse = false;
+  };
+  struct GridCardLayout {
+    D2D1_RECT_F checkboxHitRect{};
+    D2D1_RECT_F collapseVisualRect{};
+    D2D1_RECT_F collapseHitRect{};
+    D2D1_RECT_F previewBtnRect{};
+    D2D1_RECT_F previewHitRect{};
+    bool hasCollapse = false;
+  };
+  DetailCardLayout ComputeDetailCardLayout(const D2D1_RECT_F& cellRect, int realIdx, float scale) const;
+  GridCardLayout ComputeGridCardLayout(const D2D1_RECT_F& cellRect, int realIdx, float scale) const;
+
+  int m_lastSingleClickToggledIdx = -1;
+  uint8_t m_lastSingleClickPrevState = 0;
+  ULONGLONG m_lastSingleClickTickMs = 0;
+
+  struct DetailMetaEntry {
+    std::wstring path;
+    uint64_t fileSize = 0;
+    std::wstring modifiedText;
+    std::wstring formatText;
+    std::wstring dirText;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    double entropy = 0.0;
+    bool basicReady = false;
+    bool dimReady = false;
+    bool entropyReady = false;
+    bool entropyQueued = false;
+  };
+  mutable std::mutex m_detailMetaMutex;
+  mutable std::vector<DetailMetaEntry> m_detailMetaCache;
+  DetailMetaEntry GetOrQueueDetailMeta(int index, const std::wstring& path, ImageID imgId, bool wantEntropy) const;
+  bool IsDetailViewActive() const;
+  D2D1_RECT_F GetCheckboxHitRect(const D2D1_RECT_F& cellRect, float scale) const;
+  void ToggleMultiSelect(int index, bool shiftRange);
 
   // D2D Resources
   ComPtr<ID2D1SolidColorBrush> m_brushBg;
@@ -252,6 +358,13 @@ private:
   QuickView::UI::GeekGlass::GeekGlassEngine m_geekGlass;
 
   bool m_restoreInfoPanel = false;
+  bool m_customMode = false;
+  std::vector<GalleryCustomItem> m_customItems;
+  std::wstring m_customTitle;
+
+  size_t GetItemCount() const;
+  ImageID GetItemImageID(int index) const;
+  const std::wstring& GetItemFilePath(int index) const;
 
   void EnsureVisible(int index, const D2D1_SIZE_F &size, bool smooth = true);
   D2D1_RECT_F GetItemRect(int index, float winW) const;

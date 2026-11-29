@@ -412,6 +412,7 @@ private:
     ComPtr<ID2D1StrokeStyle> m_roundStrokeStyle;
     bool m_marqueeStaticActive = false;
     bool m_marqueeDynamicActive = false;
+    bool m_marqueeGalleryActive = false;
     bool m_marqueeTimerActive = false;
     void DrawDecodingStatus(ID2D1DeviceContext* dc, HWND hwnd);
     void DrawWelcomeScreen(ID2D1DeviceContext* dc);

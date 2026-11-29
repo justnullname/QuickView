@@ -783,7 +783,9 @@ bool UIRenderer::RenderAll(HWND hwnd, float deltaTime) {
     if (m_isGalleryDirty) {
         ID2D1DeviceContext* dc = m_compEngine->BeginLayerUpdate(UILayer::Gallery, nullptr);
         if (dc) {
+            QuickView::UI::GeekWidgets::BeginMarqueePass();
             RenderGalleryLayer(dc);
+            m_marqueeGalleryActive = QuickView::UI::GeekWidgets::EndMarqueePass();
             m_compEngine->EndLayerUpdate(UILayer::Gallery);
             m_isGalleryDirty = false;
             rendered = true;
@@ -830,6 +832,7 @@ bool UIRenderer::RenderAll(HWND hwnd, float deltaTime) {
 
     const bool wantMarquee =
         (m_marqueeStaticActive && (g_settingsOverlay.IsVisible() || QuickView::ExportPanel::GetInstance().IsVisible())) ||
+        (m_marqueeGalleryActive && g_gallery.IsVisible()) ||
         (m_marqueeDynamicActive && AppContext::GetInstance().Dialog.IsVisible);
     if (wantMarquee && !m_marqueeTimerActive) {
         ::SetTimer(hwnd, 3003, 33, nullptr);

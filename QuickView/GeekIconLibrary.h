@@ -113,6 +113,8 @@ namespace GeekIcons {
     extern const VectorIcon BookVector;           // Open Book (Multi-page / Comic)
     extern const VectorIcon OcrVector;            // Viewfinder + T (OCR Text Recognition)
     extern const VectorIcon SelectAllVector;      // Rounded frame + inner solid rounded rect
+    extern const VectorIcon SimilarImagesVector;  // Stacked duplicate/similar photos (back frame + front photo with sun & mountains)
+    extern const VectorIcon GalleryDetailVector;  // Detail list view icon (2 stacked squares + 2 horizontal bars)
 
     // --- Legacy Mapping Aliases (now pointing to Vectors) ---
     inline IconGlyph Open        = &OpenVector;
@@ -172,6 +174,8 @@ namespace GeekIcons {
     inline IconGlyph AiAction         = &AiActionVector;
     inline IconGlyph Ocr              = &OcrVector;
     inline IconGlyph SelectAll        = &SelectAllVector;
+    inline IconGlyph SimilarImages    = &SimilarImagesVector;
+    inline IconGlyph GalleryDetail    = &GalleryDetailVector;
 
     // --- Aliases & Batch 1 Mapping ---
     inline IconGlyph Close            = &CancelVector;

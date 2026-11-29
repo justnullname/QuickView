@@ -15,6 +15,7 @@
 #include "abi/qvx_core.h"
 #include "abi/qvx_processor.h"
 #include "abi/qvx_analyzer.h"
+#include "abi/qvx_indexer.h"
 #include "abi/qvx_shell_ext.h"
 #include <windows.h>
 #include <d3d11.h>
@@ -121,6 +122,25 @@ struct PluginAssetEntry {
     bool isRequired = false;
 };
 
+struct IndexerHitItem {
+    std::wstring filePath;
+    std::string badgeText;
+    float visualScore = 0.0f;
+    float colorScore = 0.0f;
+    uint32_t groupId = 0;
+    uint32_t flags = 0;
+};
+
+using HostThumbDecodeFn = int32_t (*)(
+    void* userData,
+    const char* filePathUtf8,
+    uint32_t maxEdge,
+    uint8_t** outBgra,
+    uint32_t* outW,
+    uint32_t* outH,
+    uint32_t* outStride
+);
+
 class PluginHost {
 public:
     static PluginHost& Instance() noexcept {
@@ -163,6 +183,7 @@ public:
     std::string GetLanguage() const;
 
     // --- Universal Package & Asset Management ---
+    void SetDataRootOverrideForTesting(const std::wstring& rootDir);
     std::wstring GetWritablePluginsDirectory() const;
     std::wstring GetWritablePluginDataDirectory(std::string_view pluginId) const;
     void OpenPluginDataDirectory(std::string_view pluginId) const;
@@ -216,6 +237,38 @@ public:
     );
     void ReleaseIdleAnalyzerContexts(uint64_t idleTimeoutMs = 60000);
     void ReleaseAnalyzerContextNow(std::string_view pluginId = {});
+
+    // --- Generic Indexer Services (QVX_IFACE_INDEXER) ---
+    void SetHostThumbDecodeCallback(HostThumbDecodeFn fn, void* userData);
+    std::string GetActiveIndexerPluginId() const;
+    void SetActiveIndexerPluginId(const std::string& pluginId);
+    std::vector<PluginRecord> GetInstalledIndexerPlugins() const;
+
+    std::vector<std::wstring> GetIndexerWatchRoots(std::string_view pluginId) const;
+    void SetIndexerWatchRoots(const std::string& pluginId, const std::vector<std::wstring>& roots);
+    bool GetIndexerContinueInBackground(std::string_view pluginId) const;
+    void SetIndexerContinueInBackground(const std::string& pluginId, bool enable);
+
+    int32_t QueryIndexerRelatedByPath(
+        const std::string& pluginId,
+        const std::wstring& filePath,
+        float minScore,
+        bool allowColorVariant,
+        uint32_t maxResults,
+        std::vector<IndexerHitItem>& outHits
+    );
+    int32_t QueryIndexerAllGroups(
+        const std::string& pluginId,
+        float minScore,
+        bool allowColorVariant,
+        uint32_t maxResults,
+        std::vector<IndexerHitItem>& outHits
+    );
+    void NotifyIndexerFileEvent(const std::wstring& filePath, uint32_t eventKind);
+    bool GetIndexerStatus(const std::string& pluginId, QVX_IndexerStatus& outStatus);
+    bool ClearIndexerData(const std::string& pluginId);
+    bool LaunchIndexerWorker(const std::string& pluginId, bool fullRescan);
+    int RunIndexerWorkerProcess(const std::string& pluginId, bool fullRescan, bool skipCloudPlaceholders = true);
 
     // --- Generic Shell Extension Services (QVX_IFACE_SHELL_EXT) ---
     void SetInProcThumbLookupCallback(QVX_InProcThumbLookupFn fn, void* userData);
@@ -291,12 +344,24 @@ private:
     PluginHost(const PluginHost&) = delete;
     PluginHost& operator=(const PluginHost&) = delete;
 
+    int32_t ExecuteIndexerQuery(
+        const std::string& pluginId,
+        QVX_IndexQueryKind kind,
+        const std::wstring& filePath,
+        float minScore,
+        bool allowColorVariant,
+        uint32_t maxResults,
+        std::vector<IndexerHitItem>& outHits
+    );
+
     struct PluginConfigState {
         std::string pluginId;
         bool enabled = false;
         std::string activePresetId;
         std::vector<std::pair<std::string, float>> numParams;
         std::vector<std::pair<std::string, std::string>> strParams;
+        std::vector<std::wstring> watchRoots;
+        bool continueInBackground = true;
     };
 
     struct HostServiceContext {
@@ -313,11 +378,14 @@ private:
         const QVX_PluginHeader* header = nullptr;
         const QVX_Processor_VTable* procVTable = nullptr;
         const QVX_Analyzer_VTable* analyzerVTable = nullptr;
+        const QVX_Indexer_VTable* indexerVTable = nullptr;
         const QVX_ShellExt_VTable* shellExtVTable = nullptr;
         QVX_ProcContext procContext = nullptr;
         QVX_AnalyzerContext analyzerContext = nullptr;
+        QVX_IndexerContext indexerReaderCtx = nullptr;
         std::string contextPresetId;
         std::string analyzerContextPresetId;
+        std::string indexerContextPresetId;
         std::atomic<uint64_t> analyzerLastUsedTickMs{0};
         std::atomic<uint32_t> analyzerInFlight{0};
         ID3D11Device* cachedDevice = nullptr;
@@ -327,6 +395,15 @@ private:
 
     static const char* QvxHost_GetPluginDir(void* ctx) noexcept;
     static const char* QvxHost_GetDataDir(void* ctx) noexcept;
+    static int32_t QvxHost_DecodeThumbnail(
+        void* ctx,
+        const char* filePathUtf8,
+        uint32_t maxEdge,
+        uint8_t** outBgra,
+        uint32_t* outW,
+        uint32_t* outH,
+        uint32_t* outStride
+    ) noexcept;
 
     void EnsureRegistryScannedLocked() const;
     PluginConfigState* FindConfigStateLocked(std::string_view pluginId);
@@ -360,13 +437,15 @@ private:
     mutable PluginRegistry m_registry;
     mutable bool m_registryScanned = false;
     std::wstring m_customRegistryRoot;
+    std::wstring m_testDataRootOverride;
 
     std::vector<std::unique_ptr<LoadedPlugin>> m_loadedPlugins;
     std::vector<PluginConfigState> m_configStates;
 
-    // Active Upscaler & OCR behavioral configuration (atomic fast reads)
+    // Active Upscaler, OCR & Indexer behavioral configuration (atomic fast reads)
     std::string m_activeUpscalerPluginId;
     std::string m_activeOcrPluginId;
+    std::string m_activeIndexerPluginId;
     std::atomic<bool> m_upscalerFallbackEnabled{false};
     std::string m_upscalerFallbackPreset;
     std::atomic<bool> m_srAutoTrigger{false};
@@ -388,6 +467,9 @@ private:
 
     QVX_InProcThumbLookupFn m_inProcThumbLookup = nullptr;
     void* m_inProcThumbUserData = nullptr;
+    std::mutex m_thumbDecodeMutex;
+    HostThumbDecodeFn m_hostThumbDecode = nullptr;
+    void* m_hostThumbDecodeUserData = nullptr;
 };
 
 using PluginManager = PluginHost;

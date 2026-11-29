@@ -10,7 +10,12 @@
 #include "GeekContextMenu.h"
 #include "UIRenderer.h"
 #include "ThemePalette.h"
+#include "GeekWidgets.h"
+#include "AsyncJob.h"
+#include <wincodec.h>
+#include <shlwapi.h>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 extern void RequestRepaint(QuickView::PaintLayer layerMask);
@@ -46,6 +51,61 @@ static D2D1_RECT_F GetCenterCropRect(D2D1_SIZE_F imgSize, D2D1_RECT_F destRect) 
         srcRect = D2D1::RectF(0, offset, imgSize.width, offset + cropH);
     }
     return srcRect;
+}
+
+static inline bool PtInRectF(const D2D1_RECT_F& r, float x, float y) noexcept {
+    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+}
+
+static std::wstring FormatTailEllipsisPath(
+    std::wstring_view path,
+    float maxWidth,
+    IDWriteTextFormat* fmt,
+    IDWriteFactory* factory
+) {
+    if (path.empty() || maxWidth <= 0.0f || !fmt || !factory) {
+        return std::wstring(path);
+    }
+    auto measureWidth = [&](std::wstring_view s) -> float {
+        ComPtr<IDWriteTextLayout> layout;
+        if (SUCCEEDED(factory->CreateTextLayout(s.data(), static_cast<UINT32>(s.length()), fmt, 4096.0f, 64.0f, &layout)) && layout) {
+            DWRITE_TEXT_METRICS m{};
+            if (SUCCEEDED(layout->GetMetrics(&m))) return m.width;
+        }
+        return 0.0f;
+    };
+    if (measureWidth(path) <= maxWidth) {
+        return std::wstring(path);
+    }
+
+    size_t lo = 1;
+    size_t hi = path.length();
+    size_t bestLen = 1;
+    std::wstring candidate;
+    while (lo <= hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        candidate.assign(L"...");
+        candidate.append(path.substr(path.length() - mid));
+        if (measureWidth(candidate) <= maxWidth) {
+            bestLen = mid;
+            lo = mid + 1;
+        } else {
+            if (mid == 0) break;
+            hi = mid - 1;
+        }
+    }
+
+    std::wstring_view tail = path.substr(path.length() - bestLen);
+    const size_t slashScanMax = (tail.length() * 3u) / 10u;
+    for (size_t k = 0; k < slashScanMax; ++k) {
+        if (tail[k] == L'\\' || tail[k] == L'/') {
+            tail = tail.substr(k);
+            break;
+        }
+    }
+    std::wstring out = L"...";
+    out.append(tail);
+    return out;
 }
 
 GalleryOverlay::GalleryOverlay() {}
@@ -93,7 +153,7 @@ float GalleryOverlay::ClampMinSize(float value, HWND hwnd, float uiScale) {
 float GalleryOverlay::GetFilmCellSize() const {
     float preferredH = g_config.GalleryFilmstripHeight;
     
-    if (!m_pNav || m_pNav->Count() == 0) return preferredH;
+    if (GetItemCount() == 0) return preferredH;
     
     // Get visual size of current image
     D2D1_SIZE_F imgSize = GetVisualImageSize();
@@ -141,7 +201,604 @@ void GalleryOverlay::Initialize(ThumbnailManager* pThumbMgr, FileNavigator* pNav
         m_preferredCellWidth = (float)std::clamp(g_config.GalleryThumbnailSize, 80, 300);
 }
 
+size_t GalleryOverlay::GetItemCount() const {
+    if (m_customMode) return m_customItems.size();
+    return m_pNav ? m_pNav->Count() : 0;
+}
+
+ImageID GalleryOverlay::GetItemImageID(int index) const {
+    if (m_customMode) {
+        if (index >= 0 && index < (int)m_customItems.size()) return m_customItems[index].imageId;
+        return 0;
+    }
+    return m_pNav ? m_pNav->GetImageID(index) : 0;
+}
+
+const std::wstring& GalleryOverlay::GetItemFilePath(int index) const {
+    static const std::wstring kEmpty;
+    if (m_customMode) {
+        if (index >= 0 && index < (int)m_customItems.size()) return m_customItems[index].filePath;
+        return kEmpty;
+    }
+    return m_pNav ? m_pNav->TryGetCachedFile(index) : kEmpty;
+}
+
+bool GalleryOverlay::IsDetailViewActive() const {
+    return (m_gridProgress > 0.5f && g_config.GalleryViewStyle == 1);
+}
+
+size_t GalleryOverlay::GetMultiSelectedCount() const {
+    size_t cnt = 0;
+    for (uint8_t f : m_multiSelected) {
+        if (f) ++cnt;
+    }
+    return cnt;
+}
+
+bool GalleryOverlay::IsItemMultiSelected(int index) const {
+    if (index < 0 || index >= (int)m_multiSelected.size()) return false;
+    return m_multiSelected[index] != 0;
+}
+
+std::vector<int> GalleryOverlay::GetMultiSelectedIndices() const {
+    std::vector<int> out;
+    const size_t total = GetItemCount();
+    const size_t lim = (std::min)(total, m_multiSelected.size());
+    for (size_t i = 0; i < lim; ++i) {
+        if (m_multiSelected[i]) out.push_back(static_cast<int>(i));
+    }
+    return out;
+}
+
+void GalleryOverlay::SelectAllItems() {
+    const size_t total = GetItemCount();
+    m_multiSelected.assign(total, 1);
+    m_multiAnchor = (total > 0) ? 0 : -1;
+    RequestRepaint(QuickView::PaintLayer::Gallery);
+}
+
+void GalleryOverlay::ClearMultiSelection() {
+    m_multiSelected.clear();
+    m_savedMultiSelectPaths.clear();
+    m_multiAnchor = -1;
+    RequestRepaint(QuickView::PaintLayer::Gallery);
+}
+
+bool GalleryOverlay::HasGroupedCustomItems() const {
+    if (!m_customMode) return false;
+    for (const auto& item : m_customItems) {
+        if (item.groupId > 0) return true;
+    }
+    return false;
+}
+
+void GalleryOverlay::SelectDuplicateCopies() {
+    const size_t total = GetItemCount();
+    m_multiSelected.assign(total, 0);
+    m_multiAnchor = -1;
+    if (m_customMode) {
+        uint32_t lastGid = 0;
+        bool seenFirstInGroup = false;
+        for (size_t i = 0; i < m_customItems.size(); ++i) {
+            const uint32_t gid = m_customItems[i].groupId;
+            if (gid == 0) continue;
+            if (gid != lastGid) {
+                lastGid = gid;
+                seenFirstInGroup = true; // Keep first item of each group
+            } else if (seenFirstInGroup) {
+                m_multiSelected[i] = 1;
+                if (m_multiAnchor < 0) m_multiAnchor = static_cast<int>(i);
+            }
+        }
+    }
+    RequestRepaint(QuickView::PaintLayer::Gallery);
+}
+
+void GalleryOverlay::RemoveCustomIndices(const std::vector<int>& indices) {
+    if (!m_customMode || indices.empty()) return;
+    std::vector<uint8_t> removeMask(m_customItems.size(), 0);
+    for (int idx : indices) {
+        if (idx >= 0 && idx < (int)m_customItems.size()) {
+            removeMask[static_cast<size_t>(idx)] = 1;
+        }
+    }
+    std::vector<GalleryCustomItem> kept;
+    kept.reserve(m_customItems.size());
+    for (size_t i = 0; i < m_customItems.size(); ++i) {
+        if (!removeMask[i]) kept.push_back(std::move(m_customItems[i]));
+    }
+    m_customItems = std::move(kept);
+    m_multiSelected.clear();
+    m_savedMultiSelectPaths.clear();
+    m_multiAnchor = -1;
+    m_hoverIndex = -1;
+    RebuildVisibleIndices();
+    if (m_customItems.empty()) {
+        Close(false);
+        return;
+    }
+    if (m_selectedIndex >= (int)m_customItems.size()) {
+        m_selectedIndex = (int)m_customItems.size() - 1;
+    }
+    RequestRepaint(QuickView::PaintLayer::Gallery);
+}
+
+bool GalleryOverlay::IsGroupCollapsed(uint32_t groupId) const {
+    if (groupId == 0) return false;
+    return std::find(m_collapsedGroups.begin(), m_collapsedGroups.end(), groupId) != m_collapsedGroups.end();
+}
+
+uint32_t GalleryOverlay::GetGroupTotalCount(uint32_t groupId) const {
+    if (!m_customMode || groupId == 0) return 0;
+    uint32_t cnt = 0;
+    for (const auto& it : m_customItems) {
+        if (it.groupId == groupId) ++cnt;
+    }
+    return cnt;
+}
+
+bool GalleryOverlay::IsGroupHead(int realIdx) const {
+    if (!m_customMode || realIdx < 0 || realIdx >= (int)m_customItems.size()) return false;
+    const uint32_t gid = m_customItems[realIdx].groupId;
+    if (gid == 0) return false;
+    return (realIdx == 0) || (m_customItems[realIdx - 1].groupId != gid);
+}
+
+void GalleryOverlay::RebuildVisibleIndices() {
+    m_visibleIndices.clear();
+    m_layoutDirty = true;
+    if (!m_customMode) return;
+    m_visibleIndices.reserve(m_customItems.size());
+    uint32_t prevGid = 0;
+    bool prevCollapsed = false;
+    for (size_t i = 0; i < m_customItems.size(); ++i) {
+        const uint32_t gid = m_customItems[i].groupId;
+        const bool isHead = (gid == 0) || (i == 0) || (gid != prevGid);
+        if (isHead) {
+            prevGid = gid;
+            prevCollapsed = (gid > 0) && IsGroupCollapsed(gid);
+            m_visibleIndices.push_back(static_cast<int>(i));
+        } else if (!prevCollapsed) {
+            m_visibleIndices.push_back(static_cast<int>(i));
+        }
+    }
+}
+
+void GalleryOverlay::EnsureVisibleGridLayout(int gridCols) const {
+    const size_t visCount = GetVisibleItemCount();
+    const int cols = (std::max)(1, gridCols);
+    if (!m_layoutDirty && m_cachedLayoutCols == cols && m_visibleGridPos.size() == visCount) {
+        return;
+    }
+    m_visibleGridPos.resize(visCount);
+    if (!m_customMode) {
+        for (size_t v = 0; v < visCount; ++v) {
+            m_visibleGridPos[v] = { static_cast<int>(v % static_cast<size_t>(cols)),
+                                    static_cast<int>(v / static_cast<size_t>(cols)) };
+        }
+        m_visibleTotalRows = static_cast<int>((visCount + static_cast<size_t>(cols) - 1) / static_cast<size_t>(cols));
+    } else {
+        int curCol = 0;
+        int curRow = 0;
+        uint32_t prevGid = 0;
+        bool prevGroupCollapsed = false;
+        for (size_t v = 0; v < visCount; ++v) {
+            const int realIdx = m_visibleIndices[v];
+            const uint32_t gid = (realIdx >= 0 && realIdx < static_cast<int>(m_customItems.size()))
+                ? m_customItems[static_cast<size_t>(realIdx)].groupId : 0u;
+            const bool curCollapsed = (gid > 0) && IsGroupCollapsed(gid);
+            if (v > 0 && gid > 0 && gid != prevGid && curCol != 0 && !(prevGroupCollapsed && curCollapsed)) {
+                ++curRow;
+                curCol = 0;
+            }
+            m_visibleGridPos[v] = { curCol, curRow };
+            prevGid = gid;
+            prevGroupCollapsed = curCollapsed;
+            if (++curCol >= cols) {
+                curCol = 0;
+                ++curRow;
+            }
+        }
+        m_visibleTotalRows = (visCount == 0) ? 0 : (m_visibleGridPos.back().row + 1);
+    }
+    m_cachedLayoutCols = cols;
+    m_layoutDirty = false;
+}
+
+size_t GalleryOverlay::GetVisibleItemCount() const {
+    if (m_customMode) {
+        return m_visibleIndices.size();
+    }
+    return GetItemCount();
+}
+
+int GalleryOverlay::VisibleToRealIndex(int visIdx) const {
+    if (m_customMode) {
+        if (visIdx >= 0 && visIdx < (int)m_visibleIndices.size()) {
+            return m_visibleIndices[static_cast<size_t>(visIdx)];
+        }
+        return -1;
+    }
+    return visIdx;
+}
+
+int GalleryOverlay::RealToVisibleIndex(int realIdx) const {
+    if (!m_customMode) return realIdx;
+    for (size_t v = 0; v < m_visibleIndices.size(); ++v) {
+        if (m_visibleIndices[v] == realIdx) return static_cast<int>(v);
+    }
+    if (realIdx >= 0 && realIdx < (int)m_customItems.size() && m_customItems[realIdx].groupId > 0) {
+        const uint32_t gid = m_customItems[realIdx].groupId;
+        for (size_t v = 0; v < m_visibleIndices.size(); ++v) {
+            const int ri = m_visibleIndices[v];
+            if (ri >= 0 && ri < (int)m_customItems.size() && m_customItems[ri].groupId == gid) {
+                return static_cast<int>(v);
+            }
+        }
+    }
+    return m_visibleIndices.empty() ? -1 : 0;
+}
+
+void GalleryOverlay::ToggleGroupCollapse(uint32_t groupId) {
+    if (!m_customMode || groupId == 0) return;
+    auto it = std::find(m_collapsedGroups.begin(), m_collapsedGroups.end(), groupId);
+    if (it != m_collapsedGroups.end()) {
+        m_collapsedGroups.erase(it);
+    } else {
+        m_collapsedGroups.push_back(groupId);
+    }
+    RebuildVisibleIndices();
+    RequestRepaint(QuickView::PaintLayer::Gallery);
+}
+
+void GalleryOverlay::CollapseAllGroups() {
+    if (!m_customMode || m_customItems.empty()) return;
+    m_collapsedGroups.clear();
+    for (size_t i = 0; i < m_customItems.size(); ++i) {
+        const uint32_t gid = m_customItems[i].groupId;
+        if (gid > 0 && IsGroupHead(static_cast<int>(i)) && GetGroupTotalCount(gid) >= 2) {
+            if (std::find(m_collapsedGroups.begin(), m_collapsedGroups.end(), gid) == m_collapsedGroups.end()) {
+                m_collapsedGroups.push_back(gid);
+            }
+        }
+    }
+    RebuildVisibleIndices();
+    RequestRepaint(QuickView::PaintLayer::Gallery);
+}
+
+void GalleryOverlay::ExpandAllGroups() {
+    if (!m_customMode || m_collapsedGroups.empty()) return;
+    m_collapsedGroups.clear();
+    RebuildVisibleIndices();
+    RequestRepaint(QuickView::PaintLayer::Gallery);
+}
+
+D2D1_RECT_F GalleryOverlay::GetGroupCollapseHitRect(const D2D1_RECT_F& cellRect, float scale) const {
+    const float w = 78.0f * scale;
+    const float h = 24.0f * scale;
+    return D2D1::RectF(cellRect.right - w - 2.0f * scale, cellRect.top + 2.0f * scale, cellRect.right - 2.0f * scale, cellRect.top + 2.0f * scale + h);
+}
+
+int GalleryOverlay::GetDetailColumnCount(float availWidth, float scale) const {
+    const uint32_t mask = g_config.GalleryDetailColumnsMask & 0x3Fu;
+    const int bitCount = std::popcount(mask);
+    float minColW = 320.0f * scale;
+    if (bitCount >= 5) minColW = 480.0f * scale;
+    else if (bitCount >= 3) minColW = 400.0f * scale;
+    return std::clamp(static_cast<int>(availWidth / (minColW + 1e-5f)), 1, 4);
+}
+
+D2D1_RECT_F GalleryOverlay::GetCheckboxHitRect(const D2D1_RECT_F& cellRect, float scale) const {
+    if (IsDetailViewActive()) {
+        return D2D1::RectF(cellRect.left, cellRect.top, cellRect.left + 32.0f * scale, cellRect.bottom);
+    }
+    const float sz = 30.0f * scale;
+    const float pad = 2.0f * scale;
+    return D2D1::RectF(cellRect.left + pad, cellRect.top + pad, cellRect.left + pad + sz, cellRect.top + pad + sz);
+}
+
+GalleryOverlay::DetailCardLayout GalleryOverlay::ComputeDetailCardLayout(const D2D1_RECT_F& cellRect, int realIdx, float scale) const {
+    DetailCardLayout out;
+    const uint32_t gid = (m_customMode && realIdx >= 0 && realIdx < (int)m_customItems.size())
+        ? m_customItems[static_cast<size_t>(realIdx)].groupId : 0u;
+    const bool isHead = (gid > 0) && IsGroupHead(realIdx);
+    out.hasCollapse = isHead && (GetGroupTotalCount(gid) >= 2);
+    const float memberIndent = (m_customMode && gid > 0 && !isHead) ? (14.0f * scale) : 0.0f;
+    out.cardRect = D2D1::RectF(cellRect.left + memberIndent, cellRect.top, cellRect.right, cellRect.bottom);
+
+    float x = out.cardRect.left + (gid > 0 ? 5.0f * scale : 2.0f * scale);
+    if (out.hasCollapse) {
+        out.collapseRect = D2D1::RectF(x, out.cardRect.top + 3.0f * scale, x + 34.0f * scale, out.cardRect.bottom - 3.0f * scale);
+        x = out.collapseRect.right + 2.0f * scale;
+    }
+    out.checkboxHitRect = D2D1::RectF(x, out.cardRect.top, x + 26.0f * scale, out.cardRect.bottom);
+    x = out.checkboxHitRect.right + 4.0f * scale;
+
+    const float rowH = out.cardRect.bottom - out.cardRect.top;
+    const float thumbPad = 6.0f * scale;
+    const float thumbSide = (std::max)(24.0f * scale, rowH - thumbPad * 2.0f);
+    out.thumbRect = D2D1::RectF(
+        std::round(x),
+        std::round(out.cardRect.top + thumbPad),
+        std::round(x + thumbSide),
+        std::round(out.cardRect.top + thumbPad + thumbSide));
+    out.infoLeft = out.thumbRect.right + 12.0f * scale;
+    out.infoRight = out.cardRect.right - 12.0f * scale;
+    return out;
+}
+
+GalleryOverlay::GridCardLayout GalleryOverlay::ComputeGridCardLayout(const D2D1_RECT_F& cellRect, int realIdx, float scale) const {
+    GridCardLayout out;
+    out.checkboxHitRect = D2D1::RectF(cellRect.left, cellRect.top, cellRect.left + 26.0f * scale, cellRect.top + 28.0f * scale);
+
+    const uint32_t gid = (m_customMode && realIdx >= 0 && realIdx < (int)m_customItems.size())
+        ? m_customItems[static_cast<size_t>(realIdx)].groupId : 0u;
+    const bool isHead = (gid > 0) && IsGroupHead(realIdx);
+    const uint32_t groupTotal = isHead ? GetGroupTotalCount(gid) : 0u;
+    out.hasCollapse = isHead && (groupTotal >= 2);
+    if (out.hasCollapse) {
+        const bool collapsed = IsGroupCollapsed(gid);
+        wchar_t labelBuf[32]{};
+        if (collapsed) {
+            swprintf_s(labelBuf, L"\u25B8 #%u (+%u)", gid, groupTotal - 1);
+        } else {
+            swprintf_s(labelBuf, L"\u25BE #%u", gid);
+        }
+        const float chipLeft = cellRect.left + 26.0f * scale;
+        const float chipTop = cellRect.top + 6.0f * scale;
+        const float chipH = 16.0f * scale;
+        const size_t labelLen = wcslen(labelBuf);
+        float desiredW = (8.0f + 4.8f * static_cast<float>(labelLen)) * scale;
+        if (m_dwriteFactory && m_textFormatBadge) {
+            const DWRITE_WORD_WRAPPING prevWrap = m_textFormatBadge->GetWordWrapping();
+            m_textFormatBadge->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            ComPtr<IDWriteTextLayout> layout;
+            if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                    labelBuf, static_cast<UINT32>(labelLen), m_textFormatBadge.Get(),
+                    400.0f * scale, chipH, &layout)) && layout) {
+                DWRITE_TEXT_METRICS m{};
+                if (SUCCEEDED(layout->GetMetrics(&m)) && m.width > 0.0f) {
+                    desiredW = std::ceil(m.width) + 8.0f * scale;
+                }
+            }
+            m_textFormatBadge->SetWordWrapping(prevWrap);
+        }
+        const float maxW = (std::max)(24.0f * scale, (cellRect.right - 6.0f * scale) - chipLeft);
+        const float chipW = (std::min)(desiredW, maxW);
+        out.collapseVisualRect = D2D1::RectF(chipLeft, chipTop, chipLeft + chipW, chipTop + chipH);
+        out.collapseHitRect = D2D1::RectF(
+            chipLeft,
+            cellRect.top,
+            (std::min)(cellRect.right, chipLeft + chipW + 6.0f * scale),
+            chipTop + chipH + 6.0f * scale);
+    }
+
+    const float btnSz = 24.0f * scale;
+    const float mR = 6.0f * scale;
+    const float mB = 8.0f * scale;
+    out.previewBtnRect = D2D1::RectF(cellRect.right - mR - btnSz, cellRect.bottom - mB - btnSz, cellRect.right - mR, cellRect.bottom - mB);
+    out.previewHitRect = D2D1::RectF(out.previewBtnRect.left - 4.0f * scale, out.previewBtnRect.top - 4.0f * scale, cellRect.right, cellRect.bottom);
+    return out;
+}
+
+void GalleryOverlay::ToggleMultiSelect(int index, bool shiftRange) {
+    const size_t total = GetItemCount();
+    if (index < 0 || index >= (int)total) return;
+    if (m_multiSelected.size() != total) {
+        m_multiSelected.resize(total, 0);
+    }
+    if (shiftRange && m_multiAnchor >= 0 && m_multiAnchor < (int)total) {
+        const int lo = (std::min)(m_multiAnchor, index);
+        const int hi = (std::max)(m_multiAnchor, index);
+        for (int k = lo; k <= hi; ++k) {
+            m_multiSelected[static_cast<size_t>(k)] = 1;
+        }
+    } else {
+        m_multiSelected[static_cast<size_t>(index)] = m_multiSelected[static_cast<size_t>(index)] ? 0 : 1;
+        m_multiAnchor = index;
+    }
+    m_selectedIndex = index;
+    RequestRepaint(QuickView::PaintLayer::Gallery);
+}
+
+static bool ComputeWicDimAndEntropy(
+    const std::wstring& path,
+    bool needDim,
+    bool needEntropy,
+    uint32_t& outW,
+    uint32_t& outH,
+    double& outEntropy
+) {
+    if (path.empty() || path.find(L'|') != std::wstring::npos) return false;
+    const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool didInit = SUCCEEDED(hrCo);
+    struct CoGuard { bool active; ~CoGuard() { if (active) CoUninitialize(); } } coGuard{ didInit };
+
+    ComPtr<IWICImagingFactory> factory;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) || !factory) {
+        return false;
+    }
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) || !decoder) {
+        return false;
+    }
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, &frame)) || !frame) {
+        return false;
+    }
+    UINT w = 0, h = 0;
+    if (FAILED(frame->GetSize(&w, &h)) || w == 0 || h == 0) {
+        return false;
+    }
+    if (needDim) {
+        outW = w;
+        outH = h;
+    }
+    if (needEntropy) {
+        ComPtr<IWICBitmapSource> src = frame;
+        constexpr UINT kMaxEdge = 192;
+        UINT sw = w, sh = h;
+        if (w > kMaxEdge || h > kMaxEdge) {
+            if (w >= h) {
+                sw = kMaxEdge;
+                sh = (std::max)(1u, static_cast<UINT>((static_cast<uint64_t>(h) * kMaxEdge) / w));
+            } else {
+                sh = kMaxEdge;
+                sw = (std::max)(1u, static_cast<UINT>((static_cast<uint64_t>(w) * kMaxEdge) / h));
+            }
+            ComPtr<IWICBitmapScaler> scaler;
+            if (SUCCEEDED(factory->CreateBitmapScaler(&scaler)) && scaler &&
+                SUCCEEDED(scaler->Initialize(src.Get(), sw, sh, WICBitmapInterpolationModeLinear))) {
+                src = scaler;
+            } else {
+                sw = w;
+                sh = h;
+            }
+        }
+        ComPtr<IWICFormatConverter> conv;
+        if (SUCCEEDED(factory->CreateFormatConverter(&conv)) && conv &&
+            SUCCEEDED(conv->Initialize(src.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+            const UINT stride = sw * 4;
+            std::vector<uint8_t> pixels(static_cast<size_t>(stride) * sh);
+            if (SUCCEEDED(conv->CopyPixels(nullptr, stride, static_cast<UINT>(pixels.size()), pixels.data()))) {
+                uint32_t hist[256]{};
+                const uint64_t total = static_cast<uint64_t>(sw) * sh;
+                for (UINT y = 0; y < sh; ++y) {
+                    const uint8_t* row = pixels.data() + static_cast<size_t>(y) * stride;
+                    for (UINT x = 0; x < sw; ++x) {
+                        const uint32_t b = row[x * 4 + 0];
+                        const uint32_t g = row[x * 4 + 1];
+                        const uint32_t r = row[x * 4 + 2];
+                        const uint32_t lum = (77u * r + 150u * g + 29u * b) >> 8;
+                        ++hist[lum & 0xFFu];
+                    }
+                }
+                if (total > 0) {
+                    double ent = 0.0;
+                    const double invTotal = 1.0 / static_cast<double>(total);
+                    for (uint32_t c : hist) {
+                        if (c == 0) continue;
+                        const double p = static_cast<double>(c) * invTotal;
+                        ent -= p * std::log2(p);
+                    }
+                    outEntropy = ent;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+GalleryOverlay::DetailMetaEntry GalleryOverlay::GetOrQueueDetailMeta(
+    int, const std::wstring& path, ImageID imgId, bool wantEntropy
+) const {
+    DetailMetaEntry result;
+    if (path.empty()) return result;
+
+    bool needWorker = false;
+    bool workerNeedDim = false;
+    bool workerNeedEntropy = false;
+
+    {
+        std::lock_guard<std::mutex> lock(m_detailMetaMutex);
+        DetailMetaEntry* found = nullptr;
+        for (auto& e : m_detailMetaCache) {
+            if (_wcsicmp(e.path.c_str(), path.c_str()) == 0) {
+                found = &e;
+                break;
+            }
+        }
+        if (!found) {
+            if (m_detailMetaCache.size() > 1024) {
+                m_detailMetaCache.erase(m_detailMetaCache.begin(), m_detailMetaCache.begin() + 256);
+            }
+            DetailMetaEntry entry;
+            entry.path = path;
+            const size_t slash = path.find_last_of(L"\\/");
+            if (slash != std::wstring::npos && slash > 0) {
+                entry.dirText = path.substr(0, slash);
+            }
+            if (const wchar_t* ext = PathFindExtensionW(path.c_str()); ext && ext[0] == L'.' && ext[1] != L'\0') {
+                std::wstring fmt(ext + 1);
+                for (wchar_t& ch : fmt) ch = towupper(ch);
+                entry.formatText = std::move(fmt);
+            }
+            WIN32_FILE_ATTRIBUTE_DATA fad{};
+            if (path.find(L'|') == std::wstring::npos && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
+                entry.fileSize = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+                FILETIME localFt{};
+                SYSTEMTIME st{};
+                if (FileTimeToLocalFileTime(&fad.ftLastWriteTime, &localFt) && FileTimeToSystemTime(&localFt, &st)) {
+                    wchar_t dtBuf[32]{};
+                    swprintf_s(dtBuf, L"%04u-%02u-%02u %02u:%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+                    entry.modifiedText = dtBuf;
+                }
+            }
+            entry.basicReady = true;
+            m_detailMetaCache.push_back(std::move(entry));
+            found = &m_detailMetaCache.back();
+        }
+
+        if (!found->dimReady && m_pThumbMgr) {
+            const auto info = m_pThumbMgr->GetImageInfo(imgId);
+            if (info.isValid && !info.isFailed && info.origWidth > 0 && info.origHeight > 0) {
+                found->width = static_cast<uint32_t>(info.origWidth);
+                found->height = static_cast<uint32_t>(info.origHeight);
+                if (found->fileSize == 0 && info.fileSize > 0) found->fileSize = info.fileSize;
+                found->dimReady = true;
+            }
+        }
+
+        workerNeedDim = !found->dimReady;
+        workerNeedEntropy = wantEntropy && !found->entropyReady;
+        if ((workerNeedDim || workerNeedEntropy) && !found->entropyQueued) {
+            found->entropyQueued = true;
+            needWorker = true;
+        }
+        result = *found;
+    }
+
+    if (needWorker) {
+        QuickView::RunDetached([this, path, workerNeedDim, workerNeedEntropy]() {
+            uint32_t w = 0, h = 0;
+            double ent = 0.0;
+            const bool ok = ComputeWicDimAndEntropy(path, workerNeedDim, workerNeedEntropy, w, h, ent);
+            {
+                std::lock_guard<std::mutex> lock(m_detailMetaMutex);
+                for (auto& e : m_detailMetaCache) {
+                    if (_wcsicmp(e.path.c_str(), path.c_str()) == 0) {
+                        e.entropyQueued = false;
+                        if (ok && workerNeedDim && w > 0 && h > 0) {
+                            e.width = w;
+                            e.height = h;
+                            e.dimReady = true;
+                        }
+                        if (ok && workerNeedEntropy) {
+                            e.entropy = ent;
+                            e.entropyReady = true;
+                        }
+                        break;
+                    }
+                }
+            }
+            if (ok) {
+                RequestRepaint(QuickView::PaintLayer::Gallery);
+                if (g_mainHwnd) ::PostMessageW(g_mainHwnd, WM_APP + 4, 0, 0);
+            }
+        });
+    }
+
+    return result;
+}
+
 void GalleryOverlay::Open(int currentIndex, GalleryMode targetMode, bool freezeDismissal) {
+    m_customMode = false;
+    m_customItems.clear();
+    m_customTitle.clear();
+    m_multiSelected.clear();
+    m_collapsedGroups.clear();
+    m_visibleIndices.clear();
+    m_multiAnchor = -1;
     if (m_pNav) {
         m_pNav->EnsureMaterialized(true);
     }
@@ -155,6 +812,7 @@ void GalleryOverlay::Open(int currentIndex, GalleryMode targetMode, bool freezeD
     m_targetGridProgress = (targetMode == GalleryMode::FullGrid) ? 1.0f : 0.0f;
     m_selectedIndex = currentIndex;
     m_lastSyncedNavIndex = -2;
+    m_layoutDirty = true;
     
     // Save and hide Info Panel (Only for FullGrid, keep open for Filmstrip)
     if (targetMode == GalleryMode::FullGrid && g_runtime.ShowInfoPanel) {
@@ -189,7 +847,93 @@ void GalleryOverlay::Open(int currentIndex, GalleryMode targetMode, bool freezeD
     RequestRepaint(QuickView::PaintLayer::Gallery);
 }
 
+void GalleryOverlay::OpenCustomItems(std::vector<GalleryCustomItem> items, std::wstring headerTitle, GalleryMode targetMode) {
+    if (items.empty()) return;
+    m_customMode = true;
+    m_customItems = std::move(items);
+    m_customTitle = std::move(headerTitle);
+    m_multiSelected.clear();
+    m_multiAnchor = -1;
+
+    // Session persistence: restore previously checked paths & collapse/scroll state when re-entering
+    if (!m_savedMultiSelectPaths.empty()) {
+        size_t matched = 0;
+        std::vector<uint8_t> restored(m_customItems.size(), 0);
+        for (size_t i = 0; i < m_customItems.size(); ++i) {
+            for (const auto& savedP : m_savedMultiSelectPaths) {
+                if (_wcsicmp(m_customItems[i].filePath.c_str(), savedP.c_str()) == 0) {
+                    restored[i] = 1;
+                    ++matched;
+                    if (m_multiAnchor < 0) m_multiAnchor = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        if (matched > 0) {
+            m_multiSelected = std::move(restored);
+        } else {
+            m_savedMultiSelectPaths.clear();
+        }
+    }
+
+    const bool sameSession = (!m_savedCustomTitle.empty() && m_customTitle == m_savedCustomTitle);
+    if (sameSession) {
+        m_collapsedGroups = m_savedCollapsedGroups;
+    } else {
+        m_collapsedGroups.clear();
+    }
+    RebuildVisibleIndices();
+
+    m_mode = targetMode;
+    m_targetProgress = 1.0f;
+    m_targetGridProgress = (targetMode == GalleryMode::FullGrid) ? 1.0f : 0.0f;
+    m_selectedIndex = 0;
+    m_lastSyncedNavIndex = -2;
+
+    if (targetMode == GalleryMode::FullGrid && g_runtime.ShowInfoPanel) {
+        m_restoreInfoPanel = true;
+        g_runtime.ShowInfoPanel = false;
+        g_toolbar.SetExifState(false);
+        RequestRepaint(QuickView::PaintLayer::Static);
+    }
+
+    m_scrollTop = sameSession ? m_savedCustomScrollTop : 0.0f;
+    m_scrollLeft = 0.0f;
+    m_targetScrollLeft = -1.0f;
+    m_hoverIndex = -1;
+    m_velocityX = 0.0f;
+    m_lastUserScrollTime = 0;
+    m_recenterPending = false;
+    m_needsEnsureVisible = !sameSession;
+    m_dragYOffset = 0.0f;
+    m_dismissalTimer = 0.0f;
+    m_hoverDelayTimer = 0.0f;
+    m_expandHoverTimer = 0.0f;
+    m_isLButtonDown = false;
+    m_dragMode = DragMode::None;
+    m_freezeDismissalUntilEnter = false;
+
+    m_appliedThumbTier = (m_preferredCellWidth >= 210.0f) ? 512 : 320;
+    if (m_pThumbMgr) {
+        m_pThumbMgr->SetTargetSize(m_appliedThumbTier);
+    }
+
+    RequestRepaint(QuickView::PaintLayer::Gallery);
+}
+
 void GalleryOverlay::Close(bool keepSelection) {
+    if (m_customMode && !m_customItems.empty()) {
+        m_savedCustomTitle = m_customTitle;
+        m_savedCollapsedGroups = m_collapsedGroups;
+        m_savedCustomScrollTop = m_scrollTop;
+        m_savedMultiSelectPaths.clear();
+        for (size_t i = 0; i < (std::min)(m_customItems.size(), m_multiSelected.size()); ++i) {
+            if (m_multiSelected[i]) {
+                m_savedMultiSelectPaths.push_back(m_customItems[i].filePath);
+            }
+        }
+    }
+
     m_targetProgress = 0.0f;
     m_targetGridProgress = 0.0f;
     m_mode = GalleryMode::Hidden;
@@ -198,6 +942,18 @@ void GalleryOverlay::Close(bool keepSelection) {
     m_freezeDismissalUntilEnter = false;
     if (!keepSelection) {
         m_selectedIndex = -1;
+        m_customMode = false;
+        m_customItems.clear();
+        m_customTitle.clear();
+        m_multiSelected.clear();
+        m_collapsedGroups.clear();
+        m_visibleIndices.clear();
+        m_visibleGridPos.clear();
+        m_visibleTotalRows = 0;
+        m_layoutDirty = true;
+        m_multiAnchor = -1;
+        std::lock_guard<std::mutex> lock(m_detailMetaMutex);
+        m_detailMetaCache.clear();
     }
     if (m_pThumbMgr) m_pThumbMgr->ClearQueue();
     
@@ -442,7 +1198,7 @@ void GalleryOverlay::Update(float deltaTime, HWND hwnd) {
 
         // Follow navigator index only when it *changes* (and is valid). A directory
         // Initialize leaves Index() == -1; do not clobber arrow-key selection every tick.
-        if (m_pNav) {
+        if (!m_customMode && m_pNav) {
             int navIdx = m_pNav->Index();
             if (navIdx != m_lastSyncedNavIndex) {
                 m_lastSyncedNavIndex = navIdx;
@@ -520,12 +1276,12 @@ void GalleryOverlay::DiscardDeviceResources() {
 void GalleryOverlay::Render(ID2D1DeviceContext *pDC, const D2D1_SIZE_F &size,
                              ID2D1CommandList *pBgCmdList,
                              const D2D1_MATRIX_3X2_F &bgTransform) {
-    if (!pDC || !m_pNav || m_pNav->Count() == 0) return;
+    if (!pDC || GetItemCount() == 0) return;
     if (m_mode == GalleryMode::Hidden && m_transitionProgress <= 0.001f) return;
 
     // Ensure all D2D device brushes are initialized atomically regardless of render branches
     CreateDeviceResources(pDC);
-    if (!IsVisible() || !m_pThumbMgr || !m_pNav) return;
+    if (!IsVisible() || !m_pThumbMgr || (!m_customMode && !m_pNav)) return;
     
     // Dynamic columns calculation based on preferred thumbnail size and available width
     float scale = g_uiScale > 0.0f ? g_uiScale : 1.0f;
@@ -561,10 +1317,12 @@ void GalleryOverlay::Render(ID2D1DeviceContext *pDC, const D2D1_SIZE_F &size,
     glassConfig.theme = IsLightThemeActive() ? QuickView::UI::GeekGlass::ThemeMode::Light : QuickView::UI::GeekGlass::ThemeMode::Dark;
     glassConfig.tintProfile = g_config.GlassTintProfile;
     
-    // Boost gallery background opacity by a coefficient (e.g. 1.3x) to improve readability over complex image details.
+    // Boost gallery background opacity by a coefficient (e.g. 1.3x), or honor explicit GalleryBackdropOpacity setting.
     float galleryOpacityCoeff = 1.30f; 
     float boostedTintAlpha = (std::min)(1.0f, g_config.GlassTintAlpha * galleryOpacityCoeff);
-    float boostedOpacity = (std::min)(1.0f, (g_config.GlassPanelsOpacity / 100.0f) * galleryOpacityCoeff);
+    float boostedOpacity = (g_config.GalleryBackdropOpacity >= 10.0f)
+        ? std::clamp(g_config.GalleryBackdropOpacity / 100.0f, 0.10f, 1.0f)
+        : (std::min)(1.0f, (g_config.GlassPanelsOpacity / 100.0f) * galleryOpacityCoeff);
 
     glassConfig.customTintColor = D2D1::ColorF(g_config.GlassCustomTintR, g_config.GlassCustomTintG, g_config.GlassCustomTintB, boostedTintAlpha);
     glassConfig.tintAlpha = boostedTintAlpha;
@@ -688,35 +1446,42 @@ void GalleryOverlay::Render(ID2D1DeviceContext *pDC, const D2D1_SIZE_F &size,
         }
     }
     
-    size_t count = m_pNav->Count();
+    size_t count = GetItemCount();
     if (count == 0) return;
+    const size_t visCount = GetVisibleItemCount();
+    if (visCount == 0) return;
     
     // Save state
     D2D1_MATRIX_3X2_F originalTransform;
     pDC->GetTransform(&originalTransform);
     
     // 3. Layout calculation & Interpolation
-    // 3. Layout calculation & Interpolation
-    int gridCols = m_cols;
-    if (gridCols < 1) gridCols = 1;
+    const bool isDetailView = IsDetailViewActive();
+    const int detailCols = isDetailView ? GetDetailColumnCount(availWidth, scale) : 1;
+    int gridCols = isDetailView ? detailCols : (std::max)(1, m_cols);
+    const float detailHGap = 10.0f * scale;
+    const float detailVGap = 8.0f * scale;
     
     // Dynamic GAP based on cell size to maintain spatial feel during zoom
-    float gridCellW = availWidth / (gridCols + (gridCols - 1) * gapRatio);
-    float gridGap = gridCellW * gapRatio;
+    float gridCellW = isDetailView
+        ? (availWidth - (detailCols - 1) * detailHGap) / static_cast<float>(detailCols)
+        : (availWidth / (gridCols + (gridCols - 1) * gapRatio));
+    float gridGap = isDetailView ? detailVGap : (gridCellW * gapRatio);
     
     float filmCellW = GetFilmCellSize() * scale;
     float filmGap = filmCellW * gapRatio;
     
-    float currentGap = filmGap + (gridGap - filmGap) * m_gridProgress;
-    float gridCellH = gridCellW;
+    float currentGap = isDetailView ? gridGap : (filmGap + (gridGap - filmGap) * m_gridProgress);
+    float gridCellH = isDetailView ? (std::clamp(m_preferredCellWidth * 0.54f, 62.0f, 118.0f) * scale) : gridCellW;
     m_cellHeight = gridCellH;
     
-    int gridRows = (int)((count + gridCols - 1) / gridCols);
+    EnsureVisibleGridLayout(gridCols);
+    int gridRows = m_visibleTotalRows;
     float barPadding = (m_gridProgress > 0.5f) ? BOTTOM_BAR_HEIGHT * scale : 0.0f;
     m_maxScroll = std::max(0.0f, currentPadding * 2 + gridRows * (gridCellH + currentGap) - currentGap + barPadding - size.height);
     
     float filmLeftMargin = FILM_LEFT_MARGIN * scale;
-    m_maxScrollLeft = std::max(0.0f, filmLeftMargin * 2.0f + count * (filmCellW + currentGap) - currentGap - size.width);
+    m_maxScrollLeft = std::max(0.0f, filmLeftMargin * 2.0f + visCount * (filmCellW + currentGap) - currentGap - size.width);
     
     // If newly opened or size changed, ensure selection is visible (centered)
     if (m_needsEnsureVisible && m_selectedIndex >= 0) {
@@ -730,8 +1495,8 @@ void GalleryOverlay::Render(ID2D1DeviceContext *pDC, const D2D1_SIZE_F &size,
     
     // Virtualization / visible range check (Frustum Culling)
     int startIdx = 0;
-    int endIdx = (int)count - 1;
-    int centerIdx = (int)m_selectedIndex;
+    int endIdx = (int)visCount - 1;
+    int centerIdx = RealToVisibleIndex((int)m_selectedIndex);
     if (centerIdx < 0) centerIdx = 0;
     
     // Prioritize thumbnail loading around visible center index
@@ -748,14 +1513,350 @@ void GalleryOverlay::Render(ID2D1DeviceContext *pDC, const D2D1_SIZE_F &size,
     
     const D2D1_COLOR_F starAccentColor = QuickView::UI::Theme::ClampCustomAccentText(
         tp.isLight ? tp.accentFill : tp.accentText, false);
+    const size_t multiSelectedCount = GetMultiSelectedCount();
+    const bool hasMultiMode = (multiSelectedCount > 0);
+    const uint32_t colMask = g_config.GalleryDetailColumnsMask;
+
+    static constexpr D2D1_COLOR_F kGroupPalette[4] = {
+        { 0.25f, 0.65f, 1.00f, 1.0f },
+        { 0.18f, 0.80f, 0.56f, 1.0f },
+        { 0.96f, 0.66f, 0.22f, 1.0f },
+        { 0.72f, 0.48f, 0.98f, 1.0f }
+    };
+
+    auto drawThumbImageToRect = [&](const D2D1_RECT_F& targetRect, float cornerR, ImageID imgId, const std::wstring& path, int idx) {
+        auto bmp = m_pThumbMgr->GetThumbnail(imgId, path.c_str(), pDC);
+        if (bmp && !m_isZooming && !m_gridSliderDragging && m_pThumbMgr->NeedsUpgrade(imgId)) {
+            int prio = std::abs(idx - centerIdx);
+            m_pThumbMgr->QueueRequest(imgId, path.c_str(), prio);
+        }
+        if (bmp) {
+            ComPtr<ID2D1BitmapBrush> bmpBrush;
+            HRESULT hr = pDC->CreateBitmapBrush(bmp.Get(), &bmpBrush);
+            if (SUCCEEDED(hr) && bmpBrush) {
+                bmpBrush->SetExtendModeX(D2D1_EXTEND_MODE_CLAMP);
+                bmpBrush->SetExtendModeY(D2D1_EXTEND_MODE_CLAMP);
+                bmpBrush->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+
+                D2D1_SIZE_F bmpSize = bmp->GetSize();
+                D2D1_RECT_F src = GetCenterCropRect(bmpSize, targetRect);
+                float scaleX = (targetRect.right - targetRect.left) / (src.right - src.left);
+                float scaleY = (targetRect.bottom - targetRect.top) / (src.bottom - src.top);
+                D2D1_MATRIX_3X2_F trans = D2D1::Matrix3x2F::Scale(scaleX, scaleY) *
+                                          D2D1::Matrix3x2F::Translation(targetRect.left - src.left * scaleX, targetRect.top - src.top * scaleY);
+                bmpBrush->SetTransform(trans);
+
+                pDC->FillRoundedRectangle(D2D1::RoundedRect(targetRect, cornerR, cornerR), bmpBrush.Get());
+                return;
+            }
+        }
+        if (m_brushBg) {
+            D2D1_COLOR_F phBase = isLight ? D2D1::ColorF(0.85f, 0.85f, 0.85f, 1.0f) : D2D1::ColorF(0.2f, 0.2f, 0.2f, 1.0f);
+            phBase.a *= m_transitionProgress;
+            m_brushBg->SetColor(phBase);
+            m_brushBg->SetOpacity(1.0f);
+            pDC->FillRoundedRectangle(D2D1::RoundedRect(targetRect, cornerR, cornerR), m_brushBg.Get());
+        }
+        if (!bmp && !m_isZooming) {
+            int prio = std::abs(idx - centerIdx);
+            m_pThumbMgr->QueueRequest(imgId, path.c_str(), prio);
+        }
+    };
+
+    auto drawCheckbox = [&](const D2D1_RECT_F& hostRect, bool checked) {
+        const float boxSz = 16.0f * scale;
+        const float pad = 6.0f * scale;
+        D2D1_RECT_F cb = D2D1::RectF(hostRect.left + pad, hostRect.top + pad, hostRect.left + pad + boxSz, hostRect.top + pad + boxSz);
+        const float cbR = 4.0f * scale;
+        if (checked) {
+            m_brushSelection->SetColor(tp.accentFill);
+            m_brushSelection->SetOpacity(m_transitionProgress);
+            pDC->FillRoundedRectangle(D2D1::RoundedRect(cb, cbR, cbR), m_brushSelection.Get());
+            if (m_brushText) {
+                D2D1_COLOR_F oldC = m_brushText->GetColor();
+                m_brushText->SetColor(D2D1::ColorF(D2D1::ColorF::White));
+                m_brushText->SetOpacity(m_transitionProgress);
+                D2D1_RECT_F chkR = D2D1::RectF(cb.left + 3.0f * scale, cb.top + 3.0f * scale, cb.right - 3.0f * scale, cb.bottom - 3.0f * scale);
+                QuickView::UI::GeekIconRenderer::DrawVectorIcon(pDC, GeekIcons::CheckVector, chkR, m_brushText.Get());
+                m_brushText->SetColor(oldC);
+                m_brushText->SetOpacity(1.0f);
+            }
+        } else {
+            m_brushBg->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.45f));
+            m_brushBg->SetOpacity(m_transitionProgress);
+            pDC->FillRoundedRectangle(D2D1::RoundedRect(cb, cbR, cbR), m_brushBg.Get());
+            D2D1_COLOR_F oldC = m_brushText->GetColor();
+            m_brushText->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.85f));
+            m_brushText->SetOpacity(m_transitionProgress);
+            pDC->DrawRoundedRectangle(D2D1::RoundedRect(cb, cbR, cbR), m_brushText.Get(), 1.2f * scale);
+            m_brushText->SetColor(oldC);
+            m_brushText->SetOpacity(1.0f);
+        }
+    };
+
+    auto drawCollapseChip = [&](const D2D1_RECT_F& chipRect, uint32_t gid, bool darkPill, bool singleLine) {
+        if (!m_brushText || !m_textFormatBadge || gid == 0) return;
+        const bool collapsed = IsGroupCollapsed(gid);
+        const uint32_t groupTotal = GetGroupTotalCount(gid);
+        const float r = 4.0f * scale;
+        const D2D1_COLOR_F gc = kGroupPalette[(gid - 1u) % 4u];
+        if (m_brushBg) {
+            D2D1_COLOR_F bg = darkPill
+                ? (collapsed
+                    ? D2D1::ColorF(gc.r, gc.g, gc.b, 0.88f)
+                    : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.58f))
+                : (isLight
+                    ? D2D1::ColorF(0.0f, 0.0f, 0.0f, collapsed ? 0.09f : 0.05f)
+                    : D2D1::ColorF(1.0f, 1.0f, 1.0f, collapsed ? 0.11f : 0.06f));
+            m_brushBg->SetColor(bg);
+            m_brushBg->SetOpacity(m_transitionProgress);
+            pDC->FillRoundedRectangle(D2D1::RoundedRect(chipRect, r, r), m_brushBg.Get());
+        }
+        if (!darkPill && m_brushOverlay) {
+            D2D1_COLOR_F bc = gc;
+            bc.a = m_transitionProgress * (collapsed ? 0.90f : 0.45f);
+            m_brushOverlay->SetColor(bc);
+            m_brushOverlay->SetOpacity(1.0f);
+            pDC->DrawRoundedRectangle(D2D1::RoundedRect(chipRect, r, r), m_brushOverlay.Get(), collapsed ? 1.25f * scale : 1.0f * scale);
+        }
+        wchar_t label[48]{};
+        if (singleLine) {
+            if (collapsed) {
+                swprintf_s(label, L"\u25B8 #%u (+%u)", gid, groupTotal > 1 ? (groupTotal - 1) : 0u);
+            } else {
+                swprintf_s(label, L"\u25BE #%u", gid);
+            }
+        } else {
+            if (collapsed) {
+                swprintf_s(label, L"\u25B8\n#%u\n(+%u)", gid, groupTotal > 1 ? (groupTotal - 1) : 0u);
+            } else {
+                swprintf_s(label, L"\u25BE\n#%u", gid);
+            }
+        }
+        const D2D1_COLOR_F prevTxt = m_brushText->GetColor();
+        const DWRITE_WORD_WRAPPING prevWrap = m_textFormatBadge->GetWordWrapping();
+        m_textFormatBadge->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        m_brushText->SetColor(darkPill ? D2D1::ColorF(D2D1::ColorF::White) : (collapsed ? starAccentColor : txtClr));
+        m_brushText->SetOpacity(m_transitionProgress * (darkPill && collapsed ? 1.0f : 0.95f));
+        pDC->PushAxisAlignedClip(chipRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        pDC->DrawText(label, static_cast<UINT32>(wcslen(label)), m_textFormatBadge.Get(), chipRect, m_brushText.Get());
+        pDC->PopAxisAlignedClip();
+        m_textFormatBadge->SetWordWrapping(prevWrap);
+        m_brushText->SetColor(prevTxt);
+        m_brushText->SetOpacity(1.0f);
+    };
+
+    auto buildCustomBadgeLabel = [&](int realIdx, uint32_t itemGroupId) -> std::wstring {
+        if (m_customMode && realIdx >= 0 && realIdx < (int)m_customItems.size()) {
+            const auto& customBadge = m_customItems[static_cast<size_t>(realIdx)].badgeText;
+            if (itemGroupId > 0) {
+                const bool isHead = IsGroupHead(realIdx);
+                const uint32_t groupTotal = GetGroupTotalCount(itemGroupId);
+                if (isHead && groupTotal >= 2) {
+                    return customBadge;
+                }
+                if (!customBadge.empty()) {
+                    wchar_t gb[64]{};
+                    swprintf_s(gb, L"#%u · %s", itemGroupId, customBadge.c_str());
+                    return gb;
+                }
+                wchar_t gb[32]{};
+                swprintf_s(gb, L"#%u", itemGroupId);
+                return gb;
+            }
+            return customBadge;
+        }
+        return {};
+    };
 
     // Single item draw lambda to keep Z-Order multipass loops clean and hyper-efficient
-    auto drawItem = [&](int i) {
-        D2D1_RECT_F cellRect = GetItemRect(i, size.width);
+    auto drawItem = [&](int visIdx) {
+        const int i = VisibleToRealIndex(visIdx);
+        if (i < 0) return;
+        D2D1_RECT_F cellRect = GetItemRect(visIdx, size.width);
         
         // Frustum Culling check
         if (cellRect.right < 0.0f || cellRect.left > size.width || cellRect.bottom < 0.0f || cellRect.top > galleryH) {
             return; // Skip out of bounds thumbnails
+        }
+
+        const bool isMultiChecked = IsItemMultiSelected(i);
+        const uint32_t itemGroupId = (m_customMode && i >= 0 && i < (int)m_customItems.size()) ? m_customItems[i].groupId : 0u;
+        ImageID imgId = GetItemImageID(i);
+        const std::wstring& path = GetItemFilePath(i);
+
+        if (isDetailView) {
+            const DetailCardLayout dlay = ComputeDetailCardLayout(cellRect, i, scale);
+            const D2D1_RECT_F cardRect = dlay.cardRect;
+            const float rowR = 7.0f * scale;
+            const bool hovered = (i == m_hoverIndex);
+            D2D1_COLOR_F cardBg = isLight
+                ? D2D1::ColorF(0.0f, 0.0f, 0.0f, isMultiChecked ? 0.10f : (hovered ? 0.07f : 0.035f))
+                : D2D1::ColorF(1.0f, 1.0f, 1.0f, isMultiChecked ? 0.13f : (hovered ? 0.09f : 0.045f));
+            if (m_brushBg) {
+                m_brushBg->SetColor(cardBg);
+                m_brushBg->SetOpacity(m_transitionProgress);
+                pDC->FillRoundedRectangle(D2D1::RoundedRect(cardRect, rowR, rowR), m_brushBg.Get());
+            }
+
+            if (itemGroupId > 0) {
+                D2D1_COLOR_F gc = kGroupPalette[(itemGroupId - 1u) % 4u];
+                gc.a = m_transitionProgress * 0.90f;
+                m_brushOverlay->SetColor(gc);
+                m_brushOverlay->SetOpacity(1.0f);
+                D2D1_RECT_F gBar = D2D1::RectF(cardRect.left, cardRect.top + 6.0f * scale, cardRect.left + 3.0f * scale, cardRect.bottom - 6.0f * scale);
+                pDC->FillRoundedRectangle(D2D1::RoundedRect(gBar, 1.5f * scale, 1.5f * scale), m_brushOverlay.Get());
+                if (dlay.hasCollapse && IsGroupCollapsed(itemGroupId)) {
+                    D2D1_COLOR_F stackC = gc;
+                    stackC.a = m_transitionProgress * 0.55f;
+                    m_brushOverlay->SetColor(stackC);
+                    D2D1_RECT_F stackBar = D2D1::RectF(cardRect.left + 12.0f * scale, cardRect.bottom - 2.0f * scale, cardRect.right - 12.0f * scale, cardRect.bottom);
+                    pDC->FillRoundedRectangle(D2D1::RoundedRect(stackBar, 1.0f * scale, 1.0f * scale), m_brushOverlay.Get());
+                }
+            }
+
+            if (isMultiChecked || i == m_selectedIndex) {
+                m_brushSelection->SetColor(tp.accentFill);
+                m_brushSelection->SetOpacity(m_transitionProgress * (isMultiChecked ? 0.95f : 0.65f));
+                pDC->DrawRoundedRectangle(D2D1::RoundedRect(cardRect, rowR, rowR), m_brushSelection.Get(), isMultiChecked ? 2.0f * scale : 1.25f * scale);
+                m_brushSelection->SetOpacity(1.0f);
+            }
+
+            if (dlay.hasCollapse) {
+                drawCollapseChip(dlay.collapseRect, itemGroupId, false, false);
+            }
+
+            const float rowH = cardRect.bottom - cardRect.top;
+            const D2D1_RECT_F thumbRect = dlay.thumbRect;
+            const float thumbR = std::round(5.0f * scale);
+            drawThumbImageToRect(thumbRect, thumbR, imgId, path, visIdx);
+
+            if (isMultiChecked || hovered || hasMultiMode) {
+                D2D1_RECT_F cbZone = D2D1::RectF(
+                    dlay.checkboxHitRect.left - 1.0f * scale,
+                    cardRect.top + (rowH - 28.0f * scale) * 0.5f,
+                    dlay.checkboxHitRect.right + 2.0f * scale,
+                    cardRect.top + (rowH + 28.0f * scale) * 0.5f);
+                drawCheckbox(cbZone, isMultiChecked);
+            }
+
+            // Right-side metadata block
+            const float infoLeft = dlay.infoLeft;
+            const float infoRight = dlay.infoRight;
+            if (infoRight > infoLeft + 20.0f * scale && m_textFormat && m_textFormatStats && m_brushText) {
+                const bool wantEntropy = (colMask & (1u << 5)) != 0;
+                DetailMetaEntry meta = GetOrQueueDetailMeta(i, path, imgId, wantEntropy);
+
+                const size_t slashPos = path.find_last_of(L"\\/");
+                std::wstring_view fileName = (slashPos != std::wstring::npos) ? std::wstring_view(path).substr(slashPos + 1) : std::wstring_view(path);
+
+                std::wstring badgeLabel = m_customMode
+                    ? buildCustomBadgeLabel(i, itemGroupId)
+                    : ((m_pNav && m_pNav->GetPairedRaw(imgId)) ? FileNavigator::PairedRawLabel(*m_pNav->GetPairedRaw(imgId)) : std::wstring{});
+
+                float badgeSpace = 0.0f;
+                if (!badgeLabel.empty() && m_textFormatBadge && m_brushBg) {
+                    const float bw = (12.0f + 6.5f * static_cast<float>(badgeLabel.length())) * scale;
+                    const float bh = 16.0f * scale;
+                    D2D1_RECT_F bRect = D2D1::RectF(infoRight - bw, cardRect.top + 8.0f * scale, infoRight, cardRect.top + 8.0f * scale + bh);
+                    m_brushBg->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.55f));
+                    m_brushBg->SetOpacity(m_transitionProgress);
+                    pDC->FillRoundedRectangle(D2D1::RoundedRect(bRect, 4.0f * scale, 4.0f * scale), m_brushBg.Get());
+
+                    D2D1_COLOR_F prevTxt = m_brushText->GetColor();
+                    m_brushText->SetColor(D2D1::ColorF(D2D1::ColorF::White));
+                    m_brushText->SetOpacity(m_transitionProgress * 0.95f);
+                    pDC->DrawText(badgeLabel.c_str(), static_cast<UINT32>(badgeLabel.length()), m_textFormatBadge.Get(), bRect, m_brushText.Get());
+                    m_brushText->SetColor(prevTxt);
+                    m_brushText->SetOpacity(1.0f);
+                    badgeSpace = bw + 8.0f * scale;
+                }
+
+                const DWRITE_WORD_WRAPPING wrap1 = m_textFormat->GetWordWrapping();
+                const DWRITE_WORD_WRAPPING wrap2 = m_textFormatStats->GetWordWrapping();
+                m_textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                m_textFormatStats->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                m_textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                m_textFormatStats->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+
+                D2D1_RECT_F titleClip = D2D1::RectF(infoLeft, cardRect.top + 6.0f * scale, (std::max)(infoLeft + 10.0f * scale, infoRight - badgeSpace), cardRect.top + 25.0f * scale);
+                pDC->PushAxisAlignedClip(titleClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                m_brushText->SetColor(txtClr);
+                m_brushText->SetOpacity(m_transitionProgress);
+                pDC->DrawText(fileName.data(), static_cast<UINT32>(fileName.length()), m_textFormat.Get(), titleClip, m_brushText.Get());
+                pDC->PopAxisAlignedClip();
+
+                // Build metrics line according to GalleryDetailColumnsMask
+                std::wstring metricsLine;
+                auto appendMetric = [&](std::wstring_view seg) {
+                    if (seg.empty()) return;
+                    if (!metricsLine.empty()) metricsLine.append(L"  |  ");
+                    metricsLine.append(seg);
+                };
+                if ((colMask & (1u << 0)) && meta.dimReady) {
+                    wchar_t dimBuf[40]{};
+                    swprintf_s(dimBuf, L"%u × %u", meta.width, meta.height);
+                    appendMetric(dimBuf);
+                }
+                if ((colMask & (1u << 1)) && meta.fileSize > 0) {
+                    wchar_t szBuf[40]{};
+                    if (meta.fileSize >= 1024ULL * 1024ULL) {
+                        swprintf_s(szBuf, L"%.2f MB", static_cast<double>(meta.fileSize) / (1024.0 * 1024.0));
+                    } else {
+                        swprintf_s(szBuf, L"%llu KB", (std::max)(1ULL, meta.fileSize / 1024ULL));
+                    }
+                    appendMetric(szBuf);
+                }
+                if ((colMask & (1u << 2)) && !meta.formatText.empty()) {
+                    appendMetric(meta.formatText);
+                }
+                if ((colMask & (1u << 4)) && !meta.modifiedText.empty()) {
+                    appendMetric(meta.modifiedText);
+                }
+                if (colMask & (1u << 5)) {
+                    if (meta.entropyReady) {
+                        wchar_t entBuf[32]{};
+                        swprintf_s(entBuf, L"Ent: %.2f", meta.entropy);
+                        appendMetric(entBuf);
+                    } else {
+                        appendMetric(L"Ent: ...");
+                    }
+                }
+
+                if (!metricsLine.empty()) {
+                    D2D1_RECT_F mClip = D2D1::RectF(infoLeft, cardRect.top + 27.0f * scale, infoRight, cardRect.top + 43.0f * scale);
+                    pDC->PushAxisAlignedClip(mClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    m_brushText->SetOpacity(m_transitionProgress * 0.78f);
+                    pDC->DrawText(metricsLine.c_str(), static_cast<UINT32>(metricsLine.length()), m_textFormatStats.Get(), mClip, m_brushText.Get());
+                    pDC->PopAxisAlignedClip();
+                }
+
+                if ((colMask & (1u << 3)) && rowH >= 60.0f * scale) {
+                    std::wstring_view locView = (!m_customMode || m_customItems[i].subtitleText.empty())
+                        ? std::wstring_view(meta.dirText)
+                        : std::wstring_view(m_customItems[i].subtitleText);
+                    if (!locView.empty()) {
+                        D2D1_RECT_F locClip = D2D1::RectF(infoLeft, cardRect.top + 43.0f * scale, infoRight, cardRect.bottom - 5.0f * scale);
+                        m_brushText->SetColor(txtClr);
+                        m_brushText->SetOpacity(m_transitionProgress * 0.58f);
+                        if (hovered) {
+                            QuickView::UI::GeekWidgets::DrawMarqueeText(
+                                pDC, locClip, locView, true, false, m_textFormatStats.Get(), m_brushText.Get(), scale, m_dwriteFactory.Get());
+                        } else {
+                            const std::wstring tailText = FormatTailEllipsisPath(
+                                locView, (std::max)(16.0f * scale, locClip.right - locClip.left), m_textFormatStats.Get(), m_dwriteFactory.Get());
+                            pDC->PushAxisAlignedClip(locClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                            pDC->DrawText(tailText.c_str(), static_cast<UINT32>(tailText.length()), m_textFormatStats.Get(), locClip, m_brushText.Get());
+                            pDC->PopAxisAlignedClip();
+                        }
+                    }
+                }
+
+                m_brushText->SetOpacity(1.0f);
+                m_textFormat->SetWordWrapping(wrap1);
+                m_textFormatStats->SetWordWrapping(wrap2);
+            }
+            return;
         }
         
         // Adaptive non-linear hover/selection expansion:
@@ -792,63 +1893,62 @@ void GalleryOverlay::Render(ID2D1DeviceContext *pDC, const D2D1_SIZE_F &size,
         const float thumbCornerRadius = std::round(6.0f * scale);
         
         // Draw thumbnail
-        ImageID imgId = m_pNav->GetImageID(i);
-        const std::wstring& path = m_pNav->TryGetCachedFile(i);
-        auto bmp = m_pThumbMgr->GetThumbnail(imgId, path.c_str(), pDC);
-        if (bmp && !m_isZooming && !m_gridSliderDragging && m_pThumbMgr->NeedsUpgrade(imgId)) {
-            int prio = std::abs(i - centerIdx);
-            m_pThumbMgr->QueueRequest(imgId, path.c_str(), prio);
-        }
-        
-        if (bmp) {
-            // Use BitmapBrush to draw with elegant rounded corners
-            ComPtr<ID2D1BitmapBrush> bmpBrush;
-            HRESULT hr = pDC->CreateBitmapBrush(bmp.Get(), &bmpBrush);
-            if (SUCCEEDED(hr) && bmpBrush) {
-                bmpBrush->SetExtendModeX(D2D1_EXTEND_MODE_CLAMP);
-                bmpBrush->SetExtendModeY(D2D1_EXTEND_MODE_CLAMP);
-                bmpBrush->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-                
-                D2D1_SIZE_F bmpSize = bmp->GetSize();
-                D2D1_RECT_F src = GetCenterCropRect(bmpSize, cellRect);
-                float scaleX = (cellRect.right - cellRect.left) / (src.right - src.left);
-                float scaleY = (cellRect.bottom - cellRect.top) / (src.bottom - src.top);
-                D2D1_MATRIX_3X2_F trans = D2D1::Matrix3x2F::Scale(scaleX, scaleY) * 
-                                          D2D1::Matrix3x2F::Translation(cellRect.left - src.left * scaleX, cellRect.top - src.top * scaleY);
-                bmpBrush->SetTransform(trans);
-                
-                pDC->FillRoundedRectangle(D2D1::RoundedRect(cellRect, thumbCornerRadius, thumbCornerRadius), bmpBrush.Get());
-            } else if (m_brushBg) {
-                // Fallback to placeholder box if CreateBitmapBrush fails
-                D2D1_COLOR_F phBase = isLight ? D2D1::ColorF(0.85f, 0.85f, 0.85f, 1.0f) : D2D1::ColorF(0.2f, 0.2f, 0.2f, 1.0f);
-                phBase.a *= m_transitionProgress;
-                m_brushBg->SetColor(phBase);
-                m_brushBg->SetOpacity(1.0f);
-                pDC->FillRoundedRectangle(D2D1::RoundedRect(cellRect, thumbCornerRadius, thumbCornerRadius), m_brushBg.Get());
-            }
-        } else {
-            // Draw placeholder box (matching rounded corners)
-            if (m_brushBg) {
-                D2D1_COLOR_F phBase = isLight ? D2D1::ColorF(0.85f, 0.85f, 0.85f, 1.0f) : D2D1::ColorF(0.2f, 0.2f, 0.2f, 1.0f);
-                phBase.a *= m_transitionProgress;
-                
-                m_brushBg->SetColor(phBase);
-                m_brushBg->SetOpacity(1.0f);
-                pDC->FillRoundedRectangle(D2D1::RoundedRect(cellRect, thumbCornerRadius, thumbCornerRadius), m_brushBg.Get());
-            }
+        drawThumbImageToRect(cellRect, thumbCornerRadius, imgId, path, visIdx);
 
-            // Queue request only if NOT actively columns-zooming (performance LOD)
-            if (!m_isZooming) {
-                int prio = std::abs(i - centerIdx);
-                m_pThumbMgr->QueueRequest(imgId, path.c_str(), prio);
+        const GridCardLayout glay = ComputeGridCardLayout(cellRect, i, scale);
+
+        // Group indicator stripe for custom grouped views
+        if (itemGroupId > 0) {
+            D2D1_COLOR_F gc = kGroupPalette[(itemGroupId - 1u) % 4u];
+            gc.a = m_transitionProgress * 0.90f;
+            m_brushOverlay->SetColor(gc);
+            m_brushOverlay->SetOpacity(1.0f);
+            D2D1_RECT_F gStrip = D2D1::RectF(cellRect.left + 2.0f * scale, cellRect.bottom - 5.0f * scale, cellRect.right - 2.0f * scale, cellRect.bottom - 2.0f * scale);
+            pDC->FillRoundedRectangle(D2D1::RoundedRect(gStrip, 1.5f * scale, 1.5f * scale), m_brushOverlay.Get());
+            if (glay.hasCollapse && IsGroupCollapsed(itemGroupId)) {
+                D2D1_COLOR_F stackC = gc;
+                stackC.a = m_transitionProgress * 0.55f;
+                m_brushOverlay->SetColor(stackC);
+                D2D1_RECT_F gStack = D2D1::RectF(cellRect.left + 8.0f * scale, cellRect.bottom - 8.5f * scale, cellRect.right - 8.0f * scale, cellRect.bottom - 6.5f * scale);
+                pDC->FillRoundedRectangle(D2D1::RoundedRect(gStack, 1.0f * scale, 1.0f * scale), m_brushOverlay.Get());
             }
+        }
+
+        // Group head collapse/expand fusion pill (top-left next to checkbox)
+        if (m_gridProgress > 0.5f && glay.hasCollapse) {
+            drawCollapseChip(glay.collapseVisualRect, itemGroupId, true, true);
+        }
+
+        // Multi-select checkbox (top-left, visible when checked, hovered, or in active multi-select)
+        if (m_gridProgress > 0.5f && (isMultiChecked || i == m_hoverIndex || hasMultiMode)) {
+            drawCheckbox(cellRect, isMultiChecked);
+        }
+
+        // Hover preview button (bottom-right) in Grid multi-select mode so single-click opens image cleanly
+        if (m_gridProgress > 0.5f && hasMultiMode && i == m_hoverIndex && m_brushBg && m_brushText) {
+            const float pr = 5.0f * scale;
+            m_brushBg->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.68f));
+            m_brushBg->SetOpacity(m_transitionProgress);
+            pDC->FillRoundedRectangle(D2D1::RoundedRect(glay.previewBtnRect, pr, pr), m_brushBg.Get());
+            const D2D1_COLOR_F oldC = m_brushText->GetColor();
+            m_brushText->SetColor(D2D1::ColorF(D2D1::ColorF::White));
+            m_brushText->SetOpacity(m_transitionProgress * 0.95f);
+            const D2D1_RECT_F iconR = D2D1::RectF(
+                glay.previewBtnRect.left + 4.0f * scale,
+                glay.previewBtnRect.top + 4.0f * scale,
+                glay.previewBtnRect.right - 4.0f * scale,
+                glay.previewBtnRect.bottom - 4.0f * scale);
+            QuickView::UI::GeekIconRenderer::DrawVectorIcon(pDC, GeekIcons::ZoomInVector, iconR, m_brushText.Get());
+            m_brushText->SetColor(oldC);
+            m_brushText->SetOpacity(1.0f);
         }
 
         // Selection border (drawn on top of thumbnail, perfectly concentric with zero gap, sharp 2px/4px)
-        if (i == m_selectedIndex) {
+        if (i == m_selectedIndex || isMultiChecked) {
             const float borderWidth = (scale >= 1.5f) ? 4.0f : 2.0f;
             const float borderOffset = borderWidth * 0.5f;
             const float borderRadius = thumbCornerRadius + borderOffset;
+            m_brushSelection->SetColor(tp.accentFill);
             m_brushSelection->SetOpacity(1.0f * m_transitionProgress);
             pDC->DrawRoundedRectangle(
                 D2D1::RoundedRect(D2D1::RectF(cellRect.left - borderOffset, cellRect.top - borderOffset, cellRect.right + borderOffset, cellRect.bottom + borderOffset), borderRadius, borderRadius),
@@ -864,7 +1964,7 @@ void GalleryOverlay::Render(ID2D1DeviceContext *pDC, const D2D1_SIZE_F &size,
             if (m_isZooming) {
                 rating = g_ratingStore.TryGet(imgId);
             } else {
-                const FileNavigator::PairedRaw* ratingRaw = m_pNav->GetPairedRaw(imgId);
+                const FileNavigator::PairedRaw* ratingRaw = (!m_customMode && m_pNav) ? m_pNav->GetPairedRaw(imgId) : nullptr;
                 rating = g_ratingStore.TryGetOrQueueRead(
                     imgId, path,
                     ratingRaw ? std::wstring_view(ratingRaw->path) : std::wstring_view{});
@@ -895,11 +1995,12 @@ void GalleryOverlay::Render(ID2D1DeviceContext *pDC, const D2D1_SIZE_F &size,
             }
         }
 
-        // [RAW+JPEG Pairing] "+CR3"-style badge: this item carries a hidden
-        // RAW. Theme-independent dark chip so it reads on any photo content.
+        // [RAW+JPEG Pairing / Custom Item Badge] Theme-independent dark chip so it reads on any photo content.
         if (m_brushBg && m_brushText && m_textFormatBadge) {
-            if (const FileNavigator::PairedRaw* pairedRaw = m_pNav->GetPairedRaw(imgId)) {
-                const std::wstring badgeText = FileNavigator::PairedRawLabel(*pairedRaw);
+            std::wstring badgeText = m_customMode
+                ? buildCustomBadgeLabel(i, itemGroupId)
+                : ((m_pNav && m_pNav->GetPairedRaw(imgId)) ? FileNavigator::PairedRawLabel(*m_pNav->GetPairedRaw(imgId)) : std::wstring{});
+            if (!badgeText.empty()) {
                 const float bw = (8.0f + 6.5f * (float)badgeText.length()) * g_uiScale;
                 const float bh = 15.0f * g_uiScale;
                 const float bm = 5.0f * g_uiScale;
@@ -919,33 +2020,36 @@ void GalleryOverlay::Render(ID2D1DeviceContext *pDC, const D2D1_SIZE_F &size,
         }
     };
     
+    const int selVisIdx = RealToVisibleIndex(m_selectedIndex);
+    const int hoverVisIdx = RealToVisibleIndex(m_hoverIndex);
+
     // Phase 1: Draw all standard (non-selected, non-hovered) thumbnails first
-    for (int i = 0; i < (int)count; ++i) {
-        if (i != m_selectedIndex && i != m_hoverIndex) {
-            drawItem(i);
+    for (int vis = 0; vis < (int)visCount; ++vis) {
+        if (vis != selVisIdx && vis != hoverVisIdx) {
+            drawItem(vis);
         }
     }
     
     // Phase 2: Draw the selected item above normal items
-    if (m_selectedIndex >= 0 && m_selectedIndex < (int)count && m_selectedIndex != m_hoverIndex) {
-        drawItem(m_selectedIndex);
+    if (selVisIdx >= 0 && selVisIdx < (int)visCount && selVisIdx != hoverVisIdx) {
+        drawItem(selVisIdx);
     }
     
     // Phase 3: Draw the hovered (enlarged) item on TOP of everything to guarantee it overlaps adjacent items without cutoff
-    if (m_hoverIndex >= 0 && m_hoverIndex < (int)count) {
-        drawItem(m_hoverIndex);
+    if (hoverVisIdx >= 0 && hoverVisIdx < (int)visCount) {
+        drawItem(hoverVisIdx);
     }
     
     pDC->PopAxisAlignedClip(); // Pop thumbsClip
     
-    // 4. Hover Tooltip Rendering
-    if (m_hoverIndex >= 0 && m_hoverIndex < (int)count) {
-        D2D1_RECT_F cellRect = GetItemRect(m_hoverIndex, size.width);
+    // 4. Hover Tooltip Rendering (suppressed in Detail view where metrics render inline)
+    if (!isDetailView && hoverVisIdx >= 0 && m_hoverIndex >= 0 && m_hoverIndex < (int)count) {
+        D2D1_RECT_F cellRect = GetItemRect(hoverVisIdx, size.width);
         
         if (cellRect.right >= 0.0f && cellRect.left <= size.width && cellRect.bottom >= 0.0f && cellRect.top <= galleryH) {
-            ImageID imgId = m_pNav->GetImageID(m_hoverIndex);
+            ImageID imgId = GetItemImageID(m_hoverIndex);
             ThumbnailManager::ImageInfo info = m_pThumbMgr->GetImageInfo(imgId);
-            const std::wstring& path = m_pNav->TryGetCachedFile(m_hoverIndex);
+            const std::wstring& path = GetItemFilePath(m_hoverIndex);
             size_t lastSlash = path.find_last_of(L"\\/");
             std::wstring_view filename = (lastSlash != std::wstring::npos) ? std::wstring_view(path).substr(lastSlash + 1) : std::wstring_view(path);
             
@@ -961,9 +2065,11 @@ void GalleryOverlay::Render(ID2D1DeviceContext *pDC, const D2D1_SIZE_F &size,
                 swprintf_s(statsBuf, L"Loading...");
             }
             // [RAW+JPEG Pairing] Flag the hidden RAW in the hover stats
-            if (const FileNavigator::PairedRaw* pairedRaw = m_pNav->GetPairedRaw(imgId); pairedRaw && !info.isFailed) {
-                wcscat_s(statsBuf, L"  •  ");
-                wcscat_s(statsBuf, FileNavigator::PairedRawLabel(*pairedRaw).c_str());
+            if (!m_customMode && m_pNav) {
+                if (const FileNavigator::PairedRaw* pairedRaw = m_pNav->GetPairedRaw(imgId); pairedRaw && !info.isFailed) {
+                    wcscat_s(statsBuf, L"  •  ");
+                    wcscat_s(statsBuf, FileNavigator::PairedRawLabel(*pairedRaw).c_str());
+                }
             }
 
             // [UX Fix] Auto-fit width based on content (filename and info text) using DWrite text layout measurements
@@ -1311,11 +2417,52 @@ void GalleryOverlay::Render(ID2D1DeviceContext *pDC, const D2D1_SIZE_F &size,
                 D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
         }
         
+        // --- Left: Minimalist Grid / Detail View Toggle Icons (no text buttons) ---
+        {
+            const float iconSz = 16.0f * scale;
+            const float iconY = barCenterY - iconSz * 0.5f;
+            const float gridBtnX = 18.0f * scale;
+            const float detailBtnX = gridBtnX + iconSz + 14.0f * scale;
+            D2D1_RECT_F gridBtnRect = D2D1::RectF(gridBtnX, iconY, gridBtnX + iconSz, iconY + iconSz);
+            D2D1_RECT_F detailBtnRect = D2D1::RectF(detailBtnX, iconY, detailBtnX + iconSz, iconY + iconSz);
+
+            auto drawViewBtn = [&](const D2D1_RECT_F& r, const GeekIcons::VectorIcon& icon, bool active, bool hovered) {
+                if (active) {
+                    m_brushSelection->SetColor(accClr);
+                    m_brushSelection->SetOpacity(opacityFinal);
+                    QuickView::UI::GeekIconRenderer::DrawVectorIcon(pDC, icon, r, m_brushSelection.Get());
+                } else {
+                    m_brushText->SetColor(txtClr);
+                    m_brushText->SetOpacity(opacityFinal * (hovered ? 0.90f : 0.45f));
+                    QuickView::UI::GeekIconRenderer::DrawVectorIcon(pDC, icon, r, m_brushText.Get());
+                }
+            };
+            drawViewBtn(gridBtnRect, GeekIcons::GalleryVector, g_config.GalleryViewStyle == 0, m_gridViewBtnHover);
+            drawViewBtn(detailBtnRect, GeekIcons::GalleryDetailVector, g_config.GalleryViewStyle == 1, m_detailViewBtnHover);
+        }
+
         // --- Close button ---
         float closeSize = 14.0f * scale;
         float closeX = size.width - 20.0f * scale - closeSize;
         float closeY = barCenterY - closeSize / 2.0f;
         D2D1_RECT_F closeRect = D2D1::RectF(closeX, closeY, closeX + closeSize, closeY + closeSize);
+
+        // --- Bottom-right selected count text (no action buttons) ---
+        if (multiSelectedCount > 0 && m_textFormatStats) {
+            const bool isZh = (AppStrings::g.CurrentLocale && wcsncmp(AppStrings::g.CurrentLocale, L"zh", 2) == 0);
+            wchar_t selBuf[64]{};
+            swprintf_s(selBuf, isZh ? L"已选 %zu 张" : L"%zu selected", multiSelectedCount);
+            m_brushText->SetColor(accClr);
+            m_brushText->SetOpacity(opacityFinal * 0.95f);
+            m_textFormatStats->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+            m_textFormatStats->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            D2D1_RECT_F selRect = D2D1::RectF(sliderRight + 24.0f * scale, barY, closeX - 16.0f * scale, barY + barH);
+            if (selRect.right > selRect.left + 20.0f * scale) {
+                pDC->DrawText(selBuf, static_cast<UINT32>(wcslen(selBuf)), m_textFormatStats.Get(), selRect, m_brushText.Get(),
+                    D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            }
+            m_textFormatStats->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
         
         if (m_gridCloseHover) {
             m_brushSelection->SetOpacity(opacityFinal);
@@ -1428,7 +2575,7 @@ bool GalleryOverlay::OnKeyDown(UINT key) {
             break;
         case VK_RIGHT:
             if (m_isPinned && m_mode == GalleryMode::Filmstrip) return false;
-            m_selectedIndex = std::min((int)m_pNav->Count() - 1, m_selectedIndex + 1);
+            m_selectedIndex = std::min((int)GetItemCount() - 1, m_selectedIndex + 1);
             EnsureVisible(m_selectedIndex, m_lastSize, true);
             break;
         case VK_UP:
@@ -1439,7 +2586,7 @@ bool GalleryOverlay::OnKeyDown(UINT key) {
             return false;
         case VK_DOWN:
             if (m_mode == GalleryMode::FullGrid) {
-                m_selectedIndex = std::min((int)m_pNav->Count() - 1, m_selectedIndex + m_cols);
+                m_selectedIndex = std::min((int)GetItemCount() - 1, m_selectedIndex + m_cols);
                 break;
             }
             return false;
@@ -1554,6 +2701,33 @@ bool GalleryOverlay::OnLButtonDown(int x, int y) {
         float barY = galleryH - barH;
         
         if (fy >= barY) {
+            // Left: Grid / Detail View Toggle Buttons
+            {
+                const float iconSz = 16.0f * scale;
+                const float gridBtnCx = 18.0f * scale + iconSz * 0.5f;
+                const float detailBtnCx = 18.0f * scale + iconSz + 14.0f * scale + iconSz * 0.5f;
+                const float btnCy = barY + barH * 0.5f;
+                const float hitR = 14.0f * scale;
+                if (fabsf(fx - gridBtnCx) <= hitR && fabsf(fy - btnCy) <= hitR) {
+                    if (g_config.GalleryViewStyle != 0) {
+                        g_config.GalleryViewStyle = 0;
+                        m_needsEnsureVisible = true;
+                        SaveConfig();
+                        RequestRepaint(QuickView::PaintLayer::Gallery);
+                    }
+                    return true;
+                }
+                if (fabsf(fx - detailBtnCx) <= hitR && fabsf(fy - btnCy) <= hitR) {
+                    if (g_config.GalleryViewStyle != 1) {
+                        g_config.GalleryViewStyle = 1;
+                        m_needsEnsureVisible = true;
+                        SaveConfig();
+                        RequestRepaint(QuickView::PaintLayer::Gallery);
+                    }
+                    return true;
+                }
+            }
+
             // Close button
             float closeSize = 14.0f * scale;
             float closeX = m_lastSize.width - 20.0f * scale - closeSize;
@@ -1618,10 +2792,15 @@ bool GalleryOverlay::OnLButtonDown(int x, int y) {
                 return true;
             }
             
-            return true; // Consume click on bar area (prevent thumbnail drag)
+            return false; // Empty bottom bar space can pass through to WindowDrag
         }
     }
     
+    // Clicking blank background in FullGrid / Detail passes through to WindowDrag
+    if (m_gridProgress > 0.5f && HitTest(fx, fy) < 0) {
+        return false;
+    }
+
     // Begin drag (axis undecided until slop threshold)
     m_isLButtonDown = true;
     m_dragMode = DragMode::None;
@@ -1694,6 +2873,21 @@ bool GalleryOverlay::OnMouseMove(int x, int y) {
         float barY = galleryH - barH;
         float barCenterY = barY + barH / 2.0f;
         
+        // Left view toggle icons hover
+        {
+            const float iconSz = 16.0f * scale;
+            const float gridBtnCx = 18.0f * scale + iconSz * 0.5f;
+            const float detailBtnCx = 18.0f * scale + iconSz + 14.0f * scale + iconSz * 0.5f;
+            const float hitR = 14.0f * scale;
+            const bool gridBtnHover = (fy >= barY && fabsf(fx - gridBtnCx) <= hitR && fabsf(fy - barCenterY) <= hitR);
+            const bool detailBtnHover = (fy >= barY && fabsf(fx - detailBtnCx) <= hitR && fabsf(fy - barCenterY) <= hitR);
+            if (gridBtnHover != m_gridViewBtnHover || detailBtnHover != m_detailViewBtnHover) {
+                m_gridViewBtnHover = gridBtnHover;
+                m_detailViewBtnHover = detailBtnHover;
+                changed = true;
+            }
+        }
+
         // Close button hover
         float closeSize = 14.0f * scale;
         float closeX = m_lastSize.width - 20.0f * scale - closeSize;
@@ -1749,10 +2943,12 @@ bool GalleryOverlay::OnMouseMove(int x, int y) {
         }
     } else {
         // Reset hover states when not in FullGrid
-        if (m_gridCloseHover || m_gridSliderHover || m_gridAutoHover) {
+        if (m_gridCloseHover || m_gridSliderHover || m_gridAutoHover || m_gridViewBtnHover || m_detailViewBtnHover) {
             m_gridCloseHover = false;
             m_gridSliderHover = false;
             m_gridAutoHover = false;
+            m_gridViewBtnHover = false;
+            m_detailViewBtnHover = false;
             changed = true;
         }
     }
@@ -1847,11 +3043,75 @@ bool GalleryOverlay::OnLButtonUp(int x, int y, int& outSelectedIndex) {
     float dx = (float)x - m_dragStartX;
     float dy = (float)y - m_dragStartY;
     float dist = sqrtf(dx * dx + dy * dy);
+    const float scale = g_uiScale > 0.0f ? g_uiScale : 1.0f;
     
     // If no significant movement (< slop threshold) → treat as click-to-select
-    if (dist < 8.0f) {
+    if (dist < 8.0f * scale) {
         int idx = HitTest((float)x, (float)y);
         if (idx >= 0) {
+            if (m_gridProgress > 0.5f) {
+                const float fx = static_cast<float>(x);
+                const float fy = static_cast<float>(y);
+                const int visIdx = RealToVisibleIndex(idx);
+                const D2D1_RECT_F cellRect = GetItemRect(visIdx, m_lastSize.width);
+                const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                const bool multiModeActive = (GetMultiSelectedCount() > 0);
+                const uint32_t gid = (m_customMode && idx < (int)m_customItems.size())
+                    ? m_customItems[static_cast<size_t>(idx)].groupId : 0u;
+
+                if (IsDetailViewActive()) {
+                    const DetailCardLayout dlay = ComputeDetailCardLayout(cellRect, idx, scale);
+                    if (dlay.hasCollapse && PtInRectF(dlay.collapseRect, fx, fy)) {
+                        ToggleGroupCollapse(gid);
+                        m_lastSingleClickToggledIdx = -1;
+                        outSelectedIndex = -1;
+                        return true;
+                    }
+                    if (!ctrlDown && !shiftDown && PtInRectF(dlay.thumbRect, fx, fy)) {
+                        m_lastSingleClickToggledIdx = -1;
+                        m_selectedIndex = idx;
+                        outSelectedIndex = idx;
+                        CommitSelectionState();
+                        return true;
+                    }
+                    m_lastSingleClickToggledIdx = -1;
+                    ToggleMultiSelect(idx, shiftDown);
+                    outSelectedIndex = -1;
+                    return true;
+                } else {
+                    const GridCardLayout glay = ComputeGridCardLayout(cellRect, idx, scale);
+                    if (glay.hasCollapse && PtInRectF(glay.collapseHitRect, fx, fy)) {
+                        ToggleGroupCollapse(gid);
+                        m_lastSingleClickToggledIdx = -1;
+                        outSelectedIndex = -1;
+                        return true;
+                    }
+                    if (multiModeActive && !ctrlDown && !shiftDown && PtInRectF(glay.previewHitRect, fx, fy)) {
+                        m_lastSingleClickToggledIdx = -1;
+                        m_selectedIndex = idx;
+                        outSelectedIndex = idx;
+                        CommitSelectionState();
+                        return true;
+                    }
+                    if (PtInRectF(glay.checkboxHitRect, fx, fy) || ctrlDown || shiftDown) {
+                        m_lastSingleClickToggledIdx = -1;
+                        ToggleMultiSelect(idx, shiftDown);
+                        outSelectedIndex = -1;
+                        return true;
+                    }
+                    if (multiModeActive) {
+                        const uint8_t prevState = IsItemMultiSelected(idx) ? 1 : 0;
+                        ToggleMultiSelect(idx, false);
+                        m_lastSingleClickToggledIdx = idx;
+                        m_lastSingleClickPrevState = prevState;
+                        m_lastSingleClickTickMs = GetTickCount64();
+                        outSelectedIndex = -1;
+                        return true;
+                    }
+                }
+            }
+            m_lastSingleClickToggledIdx = -1;
             m_selectedIndex = idx;
             outSelectedIndex = idx;
             CommitSelectionState();
@@ -1862,9 +3122,51 @@ bool GalleryOverlay::OnLButtonUp(int x, int y, int& outSelectedIndex) {
     return false; // Did not select a cell (it was a drag release)
 }
 
+bool GalleryOverlay::OnLButtonDblClk(int x, int y, int& outSelectedIndex) {
+    outSelectedIndex = -1;
+    if (!IsVisible() || m_gridProgress <= 0.5f) return false;
+    const float scale = g_uiScale > 0.0f ? g_uiScale : 1.0f;
+    const float fx = static_cast<float>(x);
+    const float fy = static_cast<float>(y);
+    const float galleryH = GetVisualHeight(m_lastSize.height);
+    if (fy >= galleryH - BOTTOM_BAR_HEIGHT * scale) return false;
+
+    const int idx = HitTest(fx, fy);
+    if (idx < 0) return false;
+
+    const int visIdx = RealToVisibleIndex(idx);
+    const D2D1_RECT_F cellRect = GetItemRect(visIdx, m_lastSize.width);
+    if (IsDetailViewActive()) {
+        const DetailCardLayout dlay = ComputeDetailCardLayout(cellRect, idx, scale);
+        if ((dlay.hasCollapse && PtInRectF(dlay.collapseRect, fx, fy)) ||
+            PtInRectF(dlay.checkboxHitRect, fx, fy)) {
+            return false;
+        }
+    } else {
+        const GridCardLayout glay = ComputeGridCardLayout(cellRect, idx, scale);
+        if ((glay.hasCollapse && PtInRectF(glay.collapseHitRect, fx, fy)) ||
+            PtInRectF(glay.checkboxHitRect, fx, fy)) {
+            return false;
+        }
+        // Revert the accidental toggle performed by the first click of this double-click
+        if (idx == m_lastSingleClickToggledIdx &&
+            (GetTickCount64() - m_lastSingleClickTickMs) <= static_cast<ULONGLONG>(GetDoubleClickTime()) + 100ULL &&
+            idx < static_cast<int>(m_multiSelected.size())) {
+            m_multiSelected[static_cast<size_t>(idx)] = m_lastSingleClickPrevState;
+        }
+    }
+    m_lastSingleClickToggledIdx = -1;
+
+    m_selectedIndex = idx;
+    outSelectedIndex = idx;
+    CommitSelectionState();
+    return true;
+}
+
 
 void GalleryOverlay::EnsureVisible(int index, const D2D1_SIZE_F& size, bool smooth) {
-    if (index < 0) return;
+    const int visIndex = RealToVisibleIndex(index);
+    if (visIndex < 0) return;
     
     float scale = g_uiScale > 0.0f ? g_uiScale : 1.0f;
     float currentPadding = PADDING * scale;
@@ -1881,19 +3183,25 @@ void GalleryOverlay::EnsureVisible(int index, const D2D1_SIZE_F& size, bool smoo
     
     if (m_mode == GalleryMode::FullGrid) {
         if (m_cellHeight <= 0.0f) return;
-        int row = index / m_cols;
-        float itemTop = currentPadding + row * (m_cellHeight + currentGap);
+        const bool isDetail = IsDetailViewActive();
+        const int cols = isDetail ? GetDetailColumnCount(availWidth, scale) : (std::max)(1, m_cols);
+        const float gap = isDetail ? (8.0f * scale) : currentGap;
+        EnsureVisibleGridLayout(cols);
+        int row = (visIndex < static_cast<int>(m_visibleGridPos.size()))
+            ? m_visibleGridPos[static_cast<size_t>(visIndex)].row
+            : (visIndex / cols);
+        float itemTop = currentPadding + row * (m_cellHeight + gap);
         float itemBottom = itemTop + m_cellHeight;
         
         if (itemTop < m_scrollTop) {
             m_scrollTop = itemTop;
-        } else if (itemBottom > m_scrollTop + size.height) {
-            m_scrollTop = itemBottom - size.height;
+        } else if (itemBottom > m_scrollTop + size.height - BOTTOM_BAR_HEIGHT * scale) {
+            m_scrollTop = (std::max)(0.0f, itemBottom - (size.height - BOTTOM_BAR_HEIGHT * scale));
         }
     } else {
         float cellW = GetFilmCellSize() * scale;
         float filmLeftMargin = FILM_LEFT_MARGIN * scale;
-        float itemLeft = filmLeftMargin + index * (cellW + currentGap);
+        float itemLeft = filmLeftMargin + visIndex * (cellW + currentGap);
         
         float itemCenter = itemLeft + cellW * 0.5f;
         float target = itemCenter - size.width * 0.5f;
@@ -1915,19 +3223,24 @@ D2D1_RECT_F GalleryOverlay::GetItemRect(int index, float winW) const {
     float scale = g_uiScale > 0.0f ? g_uiScale : 1.0f;
     float gridPadding = PADDING * scale;
     float availWidth = winW - gridPadding * 2;
-    int gridCols = m_cols;
-    if (gridCols < 1) gridCols = 1;
+    const bool isDetail = IsDetailViewActive();
+    const int detailCols = isDetail ? GetDetailColumnCount(availWidth, scale) : 1;
+    int gridCols = isDetail ? detailCols : (std::max)(1, m_cols);
+    const float detailHGap = 10.0f * scale;
+    const float detailVGap = 8.0f * scale;
     
     float gapRatio = 0.10f;
-    float gridCellW = availWidth / (gridCols + (gridCols - 1) * gapRatio);
-    float gridGap = gridCellW * gapRatio;
+    float gridCellW = isDetail
+        ? (availWidth - (detailCols - 1) * detailHGap) / static_cast<float>(detailCols)
+        : (availWidth / (gridCols + (gridCols - 1) * gapRatio));
+    float gridGap = isDetail ? detailVGap : (gridCellW * gapRatio);
     
     float filmCellW = GetFilmCellSize() * scale;
     float filmGap = filmCellW * gapRatio;
     
-    float currentGap = filmGap + (gridGap - filmGap) * m_gridProgress;
+    float currentGap = isDetail ? gridGap : (filmGap + (gridGap - filmGap) * m_gridProgress);
     
-    float gridCellH = gridCellW;
+    float gridCellH = isDetail ? (std::clamp(m_preferredCellWidth * 0.54f, 62.0f, 118.0f) * scale) : gridCellW;
     
     float filmCellH = GetFilmCellSize() * scale;
     float filmLeftMargin = FILM_LEFT_MARGIN * scale;
@@ -1936,9 +3249,16 @@ D2D1_RECT_F GalleryOverlay::GetItemRect(int index, float winW) const {
     float filmPadding = filmGap + 3.0f * scale;
     float fy = filmPadding + (gridPadding - filmPadding) * m_gridProgress;
     
+    EnsureVisibleGridLayout(gridCols);
     int col = index % gridCols;
     int row = index / gridCols;
-    float gx = gridPadding + col * (gridCellW + currentGap);
+    if (index >= 0 && index < static_cast<int>(m_visibleGridPos.size())) {
+        col = m_visibleGridPos[static_cast<size_t>(index)].col;
+        row = m_visibleGridPos[static_cast<size_t>(index)].row;
+    }
+    float gx = isDetail
+        ? (gridPadding + col * (gridCellW + detailHGap))
+        : (gridPadding + col * (gridCellW + currentGap));
     float gy = gridPadding + row * (gridCellH + currentGap) - m_scrollTop;
     
     float cx = fx + (gx - fx) * m_gridProgress;
@@ -1950,8 +3270,8 @@ D2D1_RECT_F GalleryOverlay::GetItemRect(int index, float winW) const {
 }
 
 int GalleryOverlay::HitTest(float x, float y) {
-    size_t count = m_pNav ? m_pNav->Count() : 0;
-    if (count == 0) return -1;
+    size_t visCount = GetVisibleItemCount();
+    if (visCount == 0) return -1;
     
     if (m_gridProgress < 0.2f) {
         float scale = g_uiScale > 0.0f ? g_uiScale : 1.0f;
@@ -1961,10 +3281,10 @@ int GalleryOverlay::HitTest(float x, float y) {
         }
     }
 
-    for (size_t i = 0; i < count; ++i) {
-        D2D1_RECT_F rect = GetItemRect((int)i, m_lastSize.width);
+    for (size_t v = 0; v < visCount; ++v) {
+        D2D1_RECT_F rect = GetItemRect((int)v, m_lastSize.width);
         if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
-            return (int)i;
+            return VisibleToRealIndex((int)v);
         }
     }
     return -1;

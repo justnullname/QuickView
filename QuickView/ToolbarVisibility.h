@@ -50,7 +50,9 @@ enum class ToolbarButtonID {
     Ocr,
     OcrCopy,
     OcrSelectAll,
-    OcrExit
+    OcrExit,
+    // Generic Indexer (e.g. Similar / Related images)
+    IndexerRelated
 };
 
 inline bool IsToolbarButtonVisibleInMode(
@@ -67,7 +69,8 @@ inline bool IsToolbarButtonVisibleInMode(
     bool compareHasAnim = false,
     bool isDirty = false,
     bool showDirtyRectButton = false,
-    bool ocrMode = false) {
+    bool ocrMode = false,
+    bool hasIndexerRelated = false) {
     auto isCompareButton = [](ToolbarButtonID btnId) {
         switch (btnId) {
         case ToolbarButtonID::CompareOpen:
@@ -207,6 +210,9 @@ inline bool IsToolbarButtonVisibleInMode(
     }
     if (id == ToolbarButtonID::GamutWarning && !isButtonEnabled) {
         return false;
+    }
+    if (id == ToolbarButtonID::IndexerRelated) {
+        return hasIndexerRelated;
     }
     return true;
 }

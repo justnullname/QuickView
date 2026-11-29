@@ -900,6 +900,25 @@ namespace AppStrings {
         const wchar_t* Settings_Label_OcrAutoLiveText = nullptr;
         const wchar_t* Settings_Tooltip_OcrAutoLiveText = nullptr;
 
+        // Visual Similarity Indexer
+        const wchar_t* Context_IndexerRelated = nullptr;
+        const wchar_t* OSD_NoSimilarImagesFound = nullptr;
+        const wchar_t* Settings_Label_IndexerWatchFolders = nullptr;
+        const wchar_t* Settings_Button_IndexerAddFolders = nullptr;
+        const wchar_t* Settings_Label_IndexerContinueBg = nullptr;
+        const wchar_t* Settings_Label_IndexerControl = nullptr;
+        const wchar_t* Settings_Format_IndexerScanning = nullptr;
+        const wchar_t* Settings_Status_IndexerPreparing = nullptr;
+        const wchar_t* Settings_Format_IndexerIndexedScanNow = nullptr;
+        const wchar_t* Settings_Button_IndexerStartScan = nullptr;
+        const wchar_t* Settings_Label_IndexerRebuild = nullptr;
+        const wchar_t* Settings_Button_IndexerRebuild = nullptr;
+        const wchar_t* Settings_Label_IndexerDupGroups = nullptr;
+        const wchar_t* Settings_Button_IndexerBrowseDupGroups = nullptr;
+        const wchar_t* OSD_NoDuplicateGroupsFound = nullptr;
+        const wchar_t* OSD_IndexerModelChanged = nullptr;
+        const wchar_t* Settings_Button_IndexerRescanForModel = nullptr;
+
     };
 
     inline Strings g{};

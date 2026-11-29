@@ -16,6 +16,7 @@ struct ToolbarButton {
     bool isWarning = false; // For FixExtension
     bool isHovered = false;
     bool isPaired = false;  // [RAW+JPEG Pairing] RawToggle switches a pair
+    uint32_t badgeCount = 0; // Generic numeric badge (e.g. IndexerRelated hits)
 };
 
 // Responsive hide: a group of buttons hidden together at the same priority level
@@ -54,7 +55,8 @@ public:
         bool isButtonEnabled = true,
         bool isButtonWarning = false,
         bool compareHasAnim = false,
-        bool isDirty = false);
+        bool isDirty = false,
+        bool hasIndexerRelated = false);
     
     bool IsVisible() const { return m_opacity > 0.0f; }
     bool GetTargetVisible() const { return m_targetVisible; }
@@ -132,6 +134,10 @@ public:
     // [Crop Mode]
     void SetCropMode(bool enabled);
     bool IsCropMode() const { return m_cropMode; }
+
+    // [Generic Indexer Related Count]
+    void SetIndexerRelatedCount(uint32_t count);
+    uint32_t GetIndexerRelatedCount() const { return m_indexerRelatedCount; }
     
     // [Phase 3] Get minimum required width for toolbar
     float GetMinWidth() const { return m_minRequiredWidth > 0.0f ? m_minRequiredWidth : (PADDING_X * 2 + 8 * BUTTON_SIZE + 7 * GAP) * m_uiScale; }
@@ -184,6 +190,7 @@ private:
     float m_animSpeedMult = 1.0f;
     float m_minRequiredWidth = 0.0f;
     float m_compareZoomStepPercent = 0.5f;
+    uint32_t m_indexerRelatedCount = 0;
     
     D2D1_ROUNDED_RECT m_bgRect = {};
     std::vector<ToolbarButton> m_buttons;

@@ -3,10 +3,15 @@
 #include "Plugin/PluginRegistry.h"
 #include "Plugin/abi/qvx_core.h"
 #include "Plugin/abi/qvx_processor.h"
+#include "Plugin/abi/qvx_indexer.h"
 #include "ArchiveVFS.h"
+#include "StringUtils.h"
 #include "SystemInfo.h"
 #include <d3d11.h>
+#include <wincodec.h>
 #include <wrl/client.h>
+#include <chrono>
+#include <cstdio>
 #include <type_traits>
 
 using Microsoft::WRL::ComPtr;
@@ -49,6 +54,7 @@ protected:
     ComPtr<ID3D11Device> m_d3dDevice;
     ComPtr<ID3D11DeviceContext> m_d3dContext;
     std::wstring m_tempIniPath;
+    std::wstring m_tempDataRoot;
 
     void SetUp() override {
         D3D_FEATURE_LEVEL featureLevels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1 };
@@ -69,18 +75,26 @@ protected:
 
         wchar_t tempPath[MAX_PATH]{};
         GetTempPathW(MAX_PATH, tempPath);
-        m_tempIniPath = std::wstring(tempPath) + L"QVX_Test_Settings_v3.ini";
+        const std::wstring pidStr = std::to_wstring(GetCurrentProcessId());
+        m_tempIniPath = std::wstring(tempPath) + L"QVX_Test_Settings_v3_" + pidStr + L".ini";
+        m_tempDataRoot = std::wstring(tempPath) + L"QVX_TestDataRoot_" + pidStr;
         DeleteFileW(m_tempIniPath.c_str());
+        DeleteDirTree(m_tempDataRoot);
+        ASSERT_TRUE(SystemInfo::EnsureDirectoryRecursive(m_tempDataRoot));
 
         auto& host = QuickView::PluginHost::Instance();
+        host.SetDataRootOverrideForTesting(m_tempDataRoot);
         host.ResetToDefaults();
         host.RefreshRegistry();
     }
 
     void TearDown() override {
         auto& host = QuickView::PluginHost::Instance();
-        host.RefreshRegistry();
         host.ResetToDefaults();
+        host.SetDataRootOverrideForTesting(L"");
+        host.RefreshRegistry();
+        DeleteDirTree(m_tempDataRoot);
+        RemoveDirectoryW(m_tempDataRoot.c_str());
         DeleteFileW(m_tempIniPath.c_str());
     }
 };
@@ -443,4 +457,547 @@ TEST_F(PluginHostTests, SecurityAndAbiRegressionGuards) {
         pShutdown(); // Idempotent double-shutdown
         FreeLibrary(hMod);
     }
+}
+
+TEST_F(PluginHostTests, IndexerAbiLayoutAndConstants) {
+    EXPECT_EQ(QVX_INDEXER_INTERFACE_VERSION, 0x00030000u);
+    EXPECT_TRUE(std::is_standard_layout_v<QVX_IndexerPresetInfo>);
+    EXPECT_TRUE(std::is_standard_layout_v<QVX_IndexerStatus>);
+    EXPECT_TRUE(std::is_standard_layout_v<QVX_IndexerQuery>);
+    EXPECT_TRUE(std::is_standard_layout_v<QVX_IndexerHit>);
+    EXPECT_TRUE(std::is_standard_layout_v<QVX_IndexerResult>);
+    EXPECT_TRUE(std::is_standard_layout_v<QVX_IndexerWorkerConfig>);
+    EXPECT_TRUE(std::is_standard_layout_v<QVX_Indexer_VTable>);
+}
+
+TEST_F(PluginHostTests, IndexerRegistryDiscoveryAndConfigPersistence) {
+    wchar_t tempPath[MAX_PATH]{};
+    ASSERT_GT(GetTempPathW(MAX_PATH, tempPath), 0u);
+    const std::wstring root = std::wstring(tempPath) + L"QVX_IdxRegTest_" + std::to_wstring(GetCurrentProcessId());
+    const std::wstring pDir = root + L"\\com.test.indexer";
+    DeleteDirTree(root);
+    ASSERT_TRUE(SystemInfo::EnsureDirectoryRecursive(pDir));
+
+    WriteTextFile(pDir + L"\\stub_idx.qvx", "NOT_A_PE_DLL");
+    WriteTextFile(pDir + L"\\manifest.json", R"({
+      "schema_version": 3,
+      "abi_version": "3.0.0",
+      "id": "com.test.indexer",
+      "version": "1.0.0",
+      "entry": "stub_idx.qvx",
+      "i18n": { "en-US": { "name": "Test Indexer", "desc": "Similarity Indexer" } },
+      "interfaces": ["indexer"],
+      "indexer": {
+        "kind": "similarity",
+        "caps": ["watch_dir", "incremental", "query_by_path", "color_variant", "background_worker"]
+      }
+    })");
+
+    QuickView::PluginRegistry reg;
+    reg.Scan(root);
+    const auto* idx = reg.FindById("com.test.indexer");
+    ASSERT_NE(idx, nullptr);
+    EXPECT_TRUE(idx->HasInterface(QVX_IFACE_INDEXER));
+    EXPECT_EQ(idx->indexerKind, QVX_INDEXER_KIND_SIMILARITY);
+    EXPECT_EQ(idx->indexerCaps,
+              QVX_INDEXER_CAP_WATCH_DIR | QVX_INDEXER_CAP_INCREMENTAL |
+              QVX_INDEXER_CAP_QUERY_BY_PATH | QVX_INDEXER_CAP_COLOR_VARIANT |
+              QVX_INDEXER_CAP_BACKGROUND_WORKER);
+
+    auto& host = QuickView::PluginHost::Instance();
+    host.SetActiveIndexerPluginId("com.test.indexer");
+    host.SetPluginEnabled("com.test.indexer", true);
+    host.SetIndexerWatchRoots("com.test.indexer", { L"D:\\Photos", L"E:\\Renders\\Out" });
+    host.SetIndexerContinueInBackground("com.test.indexer", false);
+    host.SaveConfig(m_tempIniPath.c_str());
+
+    host.ResetToDefaults();
+    host.LoadConfig(m_tempIniPath.c_str());
+
+    const auto loadedRoots = host.GetIndexerWatchRoots("com.test.indexer");
+    ASSERT_EQ(loadedRoots.size(), 2u);
+    EXPECT_EQ(loadedRoots[0], L"D:\\Photos");
+    EXPECT_EQ(loadedRoots[1], L"E:\\Renders\\Out");
+    EXPECT_FALSE(host.GetIndexerContinueInBackground("com.test.indexer"));
+
+    DeleteDirTree(root);
+    RemoveDirectoryW(root.c_str());
+}
+
+TEST_F(PluginHostTests, IndexerReadOnlyQueryColorVariantAndCloudGuard) {
+    wchar_t exeBuf[MAX_PATH * 2]{};
+    const DWORD exeLen = GetModuleFileNameW(nullptr, exeBuf, static_cast<DWORD>(std::size(exeBuf)));
+    ASSERT_GT(exeLen, 0u);
+    std::wstring exeDir(exeBuf, exeLen);
+    const size_t slash = exeDir.find_last_of(L"\\/");
+    ASSERT_NE(slash, std::wstring::npos);
+    exeDir.resize(slash);
+
+    const std::wstring mockQvxSrc = exeDir + L"\\qv_mock_indexer_test.qvx";
+    if (GetFileAttributesW(mockQvxSrc.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        GTEST_SKIP() << "qv_mock_indexer_test.qvx not found next to QuickViewTests.exe";
+    }
+
+    wchar_t tempPath[MAX_PATH]{};
+    ASSERT_GT(GetTempPathW(MAX_PATH, tempPath), 0u);
+    const std::wstring tempRoot = std::wstring(tempPath) + L"QVX_MockIdxTest_" + std::to_wstring(GetCurrentProcessId());
+    const std::wstring pluginDir = tempRoot + L"\\com.quickview.test.mock_indexer";
+    DeleteDirTree(tempRoot);
+    ASSERT_TRUE(SystemInfo::EnsureDirectoryRecursive(pluginDir));
+
+    const std::wstring stagedQvx = pluginDir + L"\\qv_mock_indexer_test.qvx";
+    ASSERT_TRUE(CopyFileW(mockQvxSrc.c_str(), stagedQvx.c_str(), FALSE));
+    WriteTextFile(pluginDir + L"\\manifest.json", R"({
+      "schema_version": 3,
+      "abi_version": "3.0.0",
+      "id": "com.quickview.test.mock_indexer",
+      "version": "1.0.0",
+      "entry": "qv_mock_indexer_test.qvx",
+      "i18n": { "en-US": { "name": "Mock Indexer", "desc": "Test Indexer" } },
+      "interfaces": ["indexer"],
+      "indexer": { "kind": "similarity", "caps": ["watch_dir", "query_by_path", "color_variant"] }
+    })");
+
+    auto& host = QuickView::PluginHost::Instance();
+    host.ResetToDefaults();
+    host.RefreshRegistry(tempRoot);
+    host.SetPluginEnabled("com.quickview.test.mock_indexer", true);
+    host.SetActiveIndexerPluginId("com.quickview.test.mock_indexer");
+
+    const auto installed = host.GetInstalledIndexerPlugins();
+    ASSERT_EQ(installed.size(), 1u);
+    EXPECT_EQ(host.GetActiveIndexerPluginId(), "com.quickview.test.mock_indexer");
+
+    std::vector<QuickView::IndexerHitItem> hits;
+    ASSERT_EQ(host.QueryIndexerRelatedByPath("com.quickview.test.mock_indexer", L"C:\\mock\\query.jpg", 0.90f, false, 16, hits), QVX_OK);
+    ASSERT_EQ(hits.size(), 1u);
+    EXPECT_EQ(hits[0].filePath, L"C:\\mock\\exact_dup.jpg");
+    EXPECT_NEAR(hits[0].visualScore, 1.0f, 0.001f);
+
+    ASSERT_EQ(host.QueryIndexerRelatedByPath("com.quickview.test.mock_indexer", L"C:\\mock\\query.jpg", 0.90f, true, 16, hits), QVX_OK);
+    ASSERT_EQ(hits.size(), 2u);
+    EXPECT_EQ(hits[1].filePath, L"C:\\mock\\color_variant.jpg");
+    EXPECT_TRUE((hits[1].flags & QVX_INDEX_HIT_COLOR_VARIANT) != 0);
+
+    host.NotifyIndexerFileEvent(L"C:\\mock\\exact_dup.jpg", QVX_INDEX_FILE_DELETED);
+    ASSERT_EQ(host.QueryIndexerRelatedByPath("com.quickview.test.mock_indexer", L"C:\\mock\\query.jpg", 0.90f, true, 16, hits), QVX_OK);
+    ASSERT_EQ(hits.size(), 1u);
+    EXPECT_EQ(hits[0].filePath, L"C:\\mock\\color_variant.jpg");
+
+    // Verify cloud placeholder guard blocks decode callback on FILE_ATTRIBUTE_OFFLINE files
+    const std::wstring probeOffline = tempRoot + L"\\offline_placeholder.jpg";
+    const std::wstring probeNormal = tempRoot + L"\\normal_local.jpg";
+    WriteTextFile(probeOffline, "placeholder");
+    WriteTextFile(probeNormal, "local");
+    ASSERT_TRUE(SetFileAttributesW(probeOffline.c_str(), FILE_ATTRIBUTE_OFFLINE));
+
+    int decodeCalls = 0;
+    host.SetHostThumbDecodeCallback(
+        [](void* ud, const char*, uint32_t, uint8_t** outBgra, uint32_t* outW, uint32_t* outH, uint32_t* outStride) -> int32_t {
+            auto* cnt = static_cast<int*>(ud);
+            (*cnt)++;
+            *outW = 1;
+            *outH = 1;
+            *outStride = 4;
+            *outBgra = static_cast<uint8_t*>(_aligned_malloc(4, 64));
+            return *outBgra ? QVX_OK : QVX_E_OUTOFMEMORY;
+        },
+        &decodeCalls);
+
+    host.SetPluginParamString("com.quickview.test.mock_indexer", "probe_decode_path", QuickView::WideToUtf8(probeOffline));
+    EXPECT_EQ(host.RunIndexerWorkerProcess("com.quickview.test.mock_indexer", false, true), 0);
+    EXPECT_EQ(decodeCalls, 0);
+
+    host.SetPluginParamString("com.quickview.test.mock_indexer", "probe_decode_path", QuickView::WideToUtf8(probeNormal));
+    EXPECT_EQ(host.RunIndexerWorkerProcess("com.quickview.test.mock_indexer", false, true), 0);
+    EXPECT_EQ(decodeCalls, 1);
+
+    host.SetHostThumbDecodeCallback(nullptr, nullptr);
+    SetFileAttributesW(probeOffline.c_str(), FILE_ATTRIBUTE_NORMAL);
+    DeleteFileW(probeOffline.c_str());
+    DeleteFileW(probeNormal.c_str());
+}
+
+namespace {
+
+int32_t TestWicThumbDecodeCallback(
+    void* ud,
+    const char* filePathUtf8,
+    uint32_t maxEdge,
+    uint8_t** outBgra,
+    uint32_t* outW,
+    uint32_t* outH,
+    uint32_t* outStride
+) {
+    auto* factory = static_cast<IWICImagingFactory*>(ud);
+    if (!factory || !filePathUtf8 || !outBgra || !outW || !outH || !outStride) return QVX_E_INVALIDARG;
+    const std::wstring widePath = QuickView::Utf8ToWide(filePathUtf8);
+    if (widePath.empty()) return QVX_E_INVALIDARG;
+
+    const HRESULT thrComHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    struct ScopedThrCom {
+        bool init = false;
+        ~ScopedThrCom() { if (init) CoUninitialize(); }
+    } thrComGuard{ SUCCEEDED(thrComHr) };
+
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(factory->CreateDecoderFromFilename(widePath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) || !decoder) {
+        return QVX_E_FAIL;
+    }
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, &frame)) || !frame) return QVX_E_FAIL;
+
+    UINT origW = 0, origH = 0;
+    if (FAILED(frame->GetSize(&origW, &origH)) || origW == 0 || origH == 0) return QVX_E_FAIL;
+
+    UINT orient = 1;
+    ComPtr<IWICMetadataQueryReader> metaReader;
+    if (SUCCEEDED(frame->GetMetadataQueryReader(&metaReader)) && metaReader) {
+        PROPVARIANT prop{};
+        PropVariantInit(&prop);
+        if (SUCCEEDED(metaReader->GetMetadataByName(L"System.Photo.Orientation", &prop)) ||
+            SUCCEEDED(metaReader->GetMetadataByName(L"/app1/ifd/{ushort=274}", &prop))) {
+            if (prop.vt == VT_UI2) orient = prop.uiVal;
+            else if (prop.vt == VT_UI4) orient = prop.ulVal;
+        }
+        PropVariantClear(&prop);
+    }
+
+    UINT dstW = origW, dstH = origH;
+    const UINT edgeLimit = (std::max)(64u, maxEdge);
+    if (origW > edgeLimit || origH > edgeLimit) {
+        if (origW >= origH) {
+            dstW = edgeLimit;
+            dstH = (std::max)(1u, static_cast<UINT>(static_cast<uint64_t>(origH) * edgeLimit / origW));
+        } else {
+            dstH = edgeLimit;
+            dstW = (std::max)(1u, static_cast<UINT>(static_cast<uint64_t>(origW) * edgeLimit / origH));
+        }
+    }
+
+    ComPtr<IWICBitmapSource> src = frame;
+    if (dstW != origW || dstH != origH) {
+        ComPtr<IWICBitmapScaler> scaler;
+        if (SUCCEEDED(factory->CreateBitmapScaler(&scaler)) && scaler &&
+            SUCCEEDED(scaler->Initialize(src.Get(), dstW, dstH, WICBitmapInterpolationModeLinear))) {
+            src = scaler;
+        } else {
+            dstW = origW;
+            dstH = origH;
+        }
+    }
+
+    ComPtr<IWICFormatConverter> conv;
+    if (FAILED(factory->CreateFormatConverter(&conv)) || !conv) return QVX_E_FAIL;
+    if (FAILED(conv->Initialize(src.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+        return QVX_E_FAIL;
+    }
+
+    ComPtr<IWICBitmapSource> finalSrc = conv;
+    if (orient >= 2 && orient <= 8) {
+        WICBitmapTransformOptions xform = WICBitmapTransformRotate0;
+        switch (orient) {
+            case 2: xform = WICBitmapTransformFlipHorizontal; break;
+            case 3: xform = WICBitmapTransformRotate180; break;
+            case 4: xform = WICBitmapTransformFlipVertical; break;
+            case 5: xform = static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal); break;
+            case 6: xform = WICBitmapTransformRotate90; break;
+            case 7: xform = static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal); break;
+            case 8: xform = WICBitmapTransformRotate270; break;
+            default: break;
+        }
+        // Cache tiny scaled frame in memory before flip/rotate to prevent WIC decoder re-entrancy stalls.
+        ComPtr<IWICBitmap> memBmp;
+        ComPtr<IWICBitmapFlipRotator> rotator;
+        if (SUCCEEDED(factory->CreateBitmapFromSource(conv.Get(), WICBitmapCacheOnLoad, &memBmp)) && memBmp &&
+            SUCCEEDED(factory->CreateBitmapFlipRotator(&rotator)) && rotator &&
+            SUCCEEDED(rotator->Initialize(memBmp.Get(), xform))) {
+            finalSrc = rotator;
+            finalSrc->GetSize(&dstW, &dstH);
+        }
+    }
+
+    const uint32_t stride = dstW * 4;
+    const size_t bytes = static_cast<size_t>(stride) * dstH;
+    auto* buf = static_cast<uint8_t*>(_aligned_malloc(bytes, 64));
+    if (!buf) return QVX_E_OUTOFMEMORY;
+    if (FAILED(finalSrc->CopyPixels(nullptr, stride, static_cast<UINT>(bytes), buf))) {
+        _aligned_free(buf);
+        return QVX_E_FAIL;
+    }
+    *outBgra = buf;
+    *outW = dstW;
+    *outH = dstH;
+    *outStride = stride;
+    return QVX_OK;
+}
+
+void WriteBmp24(const std::wstring& path, int w, int h, bool shiftColor, bool addBoxWatermark) {
+    const int rowBytes = ((w * 3 + 3) / 4) * 4;
+    const int imgBytes = rowBytes * h;
+    std::vector<uint8_t> data(54 + imgBytes, 0);
+    data[0] = 'B'; data[1] = 'M';
+    const uint32_t fileSize = 54 + imgBytes;
+    std::memcpy(&data[2], &fileSize, 4);
+    const uint32_t offBits = 54;
+    std::memcpy(&data[10], &offBits, 4);
+    const uint32_t hdrSize = 40;
+    std::memcpy(&data[14], &hdrSize, 4);
+    std::memcpy(&data[18], &w, 4);
+    std::memcpy(&data[22], &h, 4);
+    const uint16_t planes = 1, bpp = 24;
+    std::memcpy(&data[26], &planes, 2);
+    std::memcpy(&data[28], &bpp, 2);
+    std::memcpy(&data[34], &imgBytes, 4);
+
+    for (int y = 0; y < h; ++y) {
+        uint8_t* row = data.data() + 54 + static_cast<size_t>(y) * rowBytes;
+        for (int x = 0; x < w; ++x) {
+            const int checker = (((x / 16) + (y / 16)) & 1);
+            const double dx = static_cast<double>(x) - w * 0.5;
+            const double dy = static_cast<double>(y) - h * 0.5;
+            const bool inCircle = (dx * dx + dy * dy) < (w * 0.28) * (w * 0.28);
+            uint8_t r = inCircle ? (shiftColor ? 30 : 220) : (checker ? 210 : 50);
+            uint8_t g = inCircle ? (shiftColor ? 200 : 40) : (checker ? 220 : 60);
+            uint8_t b = inCircle ? (shiftColor ? 210 : 40) : (checker ? 240 : 80);
+            if (addBoxWatermark && x > w - 36 && y > h - 20) {
+                r = 255; g = 255; b = 255;
+            }
+            row[x * 3 + 0] = b;
+            row[x * 3 + 1] = g;
+            row[x * 3 + 2] = r;
+        }
+    }
+    HANDLE hf = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf != INVALID_HANDLE_VALUE) {
+        DWORD wr = 0;
+        WriteFile(hf, data.data(), static_cast<DWORD>(data.size()), &wr, nullptr);
+        CloseHandle(hf);
+    }
+}
+
+} // namespace
+
+TEST_F(PluginHostTests, RealSimilarityIndexerNcnnE2E) {
+    auto& host = QuickView::PluginHost::Instance();
+    QuickView::PluginRecord rec;
+    if (!host.FindInstalledPlugin("com.quickview.indexer.similarity_ncnn", rec)) {
+        GTEST_SKIP() << "com.quickview.indexer.similarity_ncnn not found in plugins directory.";
+    }
+
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    ComPtr<IWICImagingFactory> wicFactory;
+    ASSERT_TRUE(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wicFactory))));
+
+    host.ResetToDefaults();
+    host.SetPluginEnabled(rec.id, true);
+    host.SetActiveIndexerPluginId(rec.id);
+    host.SetHostThumbDecodeCallback(&TestWicThumbDecodeCallback, wicFactory.Get());
+
+    // Optional full dataset benchmark when QV_SIM_E2E_DIR is specified
+    wchar_t envDir[MAX_PATH * 2]{};
+    const DWORD envLen = GetEnvironmentVariableW(L"QV_SIM_E2E_DIR", envDir, static_cast<DWORD>(std::size(envDir)));
+    if (envLen > 0 && envLen < std::size(envDir)) {
+        const std::wstring dsRoot(envDir, envLen);
+        host.SetIndexerWatchRoots(rec.id, { dsRoot });
+        ASSERT_TRUE(host.ClearIndexerData(rec.id));
+
+        const auto t0 = std::chrono::steady_clock::now();
+        ASSERT_EQ(host.RunIndexerWorkerProcess(rec.id, false, true), 0);
+        const auto t1 = std::chrono::steady_clock::now();
+        const double scanMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+        QVX_IndexerStatus st{};
+        ASSERT_TRUE(host.GetIndexerStatus(rec.id, st));
+        EXPECT_GT(st.indexed_files, 50u);
+        EXPECT_GE(st.failed_files, 1u); // corrupt_poison_file.jpg handled safely
+
+        // Verify incremental no-op rescan is near-instant
+        const auto t2 = std::chrono::steady_clock::now();
+        ASSERT_EQ(host.RunIndexerWorkerProcess(rec.id, false, true), 0);
+        const auto t3 = std::chrono::steady_clock::now();
+        const double incMs = std::chrono::duration<double, std::milli>(t3 - t2).count();
+
+        // Parse ground_truth.tsv and verify all 3 goals
+        const std::wstring truthPath = dsRoot + L"\\ground_truth.tsv";
+        HANDLE hTruth = CreateFileW(truthPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        ASSERT_NE(hTruth, INVALID_HANDLE_VALUE);
+        LARGE_INTEGER fsz{};
+        ASSERT_TRUE(GetFileSizeEx(hTruth, &fsz));
+        std::string tsv(static_cast<size_t>(fsz.QuadPart), '\0');
+        DWORD br = 0;
+        ASSERT_TRUE(ReadFile(hTruth, tsv.data(), static_cast<DWORD>(tsv.size()), &br, nullptr));
+        CloseHandle(hTruth);
+
+        int exactTotal = 0, exactHits = 0;
+        int recompTotal = 0, recompHits = 0;
+        int editTotal = 0, editHits = 0;
+        int colorVarTotal = 0, colorVarFilteredOff = 0, colorVarFoundOn = 0;
+        int semTotal = 0, semHits = 0;
+        double queryTimeUsSum = 0.0;
+        int queryCount = 0;
+
+        auto containsPath = [](const std::vector<QuickView::IndexerHitItem>& hits, const std::wstring& target) {
+            for (const auto& h : hits) {
+                if (_wcsicmp(h.filePath.c_str(), target.c_str()) == 0) return true;
+            }
+            return false;
+        };
+
+        size_t pos = 0;
+        std::wstring firstSemanticBase;
+        while (pos < tsv.size()) {
+            size_t eol = tsv.find('\n', pos);
+            if (eol == std::string::npos) eol = tsv.size();
+            std::string_view line(tsv.data() + pos, eol - pos);
+            if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+            pos = eol + 1;
+            if (line.empty()) continue;
+
+            const size_t tA = line.find('\t');
+            const size_t tB = (tA == std::string_view::npos) ? std::string_view::npos : line.find('\t', tA + 1);
+            if (tA == std::string_view::npos || tB == std::string_view::npos) continue;
+
+            const std::string_view kind = line.substr(0, tA);
+            const std::wstring baseW = QuickView::Utf8ToWide(line.substr(tA + 1, tB - tA - 1));
+            const std::wstring varW = QuickView::Utf8ToWide(line.substr(tB + 1));
+
+            std::vector<QuickView::IndexerHitItem> hits;
+            if (kind == "color_variant") {
+                ++colorVarTotal;
+                ASSERT_EQ(host.QueryIndexerRelatedByPath(rec.id, baseW, 0.72f, false, 32, hits), QVX_OK);
+                if (!containsPath(hits, varW)) ++colorVarFilteredOff;
+                ASSERT_EQ(host.QueryIndexerRelatedByPath(rec.id, baseW, 0.72f, true, 32, hits), QVX_OK);
+                if (containsPath(hits, varW)) ++colorVarFoundOn;
+            } else {
+                const bool isSem = (kind == "semantic_series");
+                if (isSem && firstSemanticBase.empty()) firstSemanticBase = baseW;
+                const float thresh = isSem ? 0.35f : ((kind == "exact_copy" || kind == "recompress_format") ? 0.85f : 0.72f);
+                const auto q0 = std::chrono::steady_clock::now();
+                ASSERT_EQ(host.QueryIndexerRelatedByPath(rec.id, baseW, thresh, isSem, 32, hits), QVX_OK);
+                const auto q1 = std::chrono::steady_clock::now();
+                queryTimeUsSum += std::chrono::duration<double, std::micro>(q1 - q0).count();
+                ++queryCount;
+
+                const bool ok = containsPath(hits, varW);
+                if (!ok) {
+                    std::vector<QuickView::IndexerHitItem> allHits;
+                    host.QueryIndexerRelatedByPath(rec.id, baseW, 0.0f, true, 64, allHits);
+                    float foundScore = -1.0f;
+                    for (const auto& ah : allHits) {
+                        if (_wcsicmp(ah.filePath.c_str(), varW.c_str()) == 0) {
+                            foundScore = ah.visualScore;
+                            break;
+                        }
+                    }
+                    std::printf("  [MISS] kind=%.*s base=%s var=%s score=%.4f (totalHits=%zu)\n",
+                        static_cast<int>(kind.size()), kind.data(),
+                        QuickView::WideToUtf8(baseW).c_str(),
+                        QuickView::WideToUtf8(varW).c_str(),
+                        foundScore, allHits.size());
+                }
+                if (kind == "exact_copy") { ++exactTotal; if (ok) ++exactHits; }
+                else if (kind == "recompress_format") { ++recompTotal; if (ok) ++recompHits; }
+                else if (kind == "watermark" || kind == "resize" || kind == "crop") { ++editTotal; if (ok) ++editHits; }
+                else if (isSem) { ++semTotal; if (ok) ++semHits; }
+            }
+        }
+
+        if (!firstSemanticBase.empty()) {
+            std::vector<QuickView::IndexerHitItem> semTop;
+            host.QueryIndexerRelatedByPath(rec.id, firstSemanticBase, 0.35f, true, 5, semTop);
+            std::printf("[SEMANTIC TOP-5] query=%s\n", QuickView::WideToUtf8(firstSemanticBase).c_str());
+            for (size_t i = 0; i < semTop.size(); ++i) {
+                std::printf("  #%zu score=%.4f color=%.4f path=%s\n",
+                    i + 1, semTop[i].visualScore, semTop[i].colorScore,
+                    QuickView::WideToUtf8(semTop[i].filePath).c_str());
+            }
+        }
+
+        const double avgQueryUs = (queryCount > 0) ? (queryTimeUsSum / queryCount) : 0.0;
+        std::printf(
+            "\n[E2E BENCHMARK] indexed=%llu failed=%llu scanMs=%.1f incRescanMs=%.1f avgQueryUs=%.1f\n"
+            "  Goal1 Exact=%d/%d Recompress=%d/%d | Goal2 Edit=%d/%d ColorVarOff=%d/%d ColorVarOn=%d/%d | Goal3 Semantic=%d/%d\n",
+            static_cast<unsigned long long>(st.indexed_files),
+            static_cast<unsigned long long>(st.failed_files),
+            scanMs, incMs, avgQueryUs,
+            exactHits, exactTotal, recompHits, recompTotal,
+            editHits, editTotal, colorVarFilteredOff, colorVarTotal, colorVarFoundOn, colorVarTotal,
+            semHits, semTotal);
+
+        EXPECT_EQ(exactHits, exactTotal);
+        EXPECT_EQ(recompHits, recompTotal);
+        EXPECT_GE(editHits, editTotal - 1);
+        if (colorVarTotal > 0) {
+            EXPECT_GE(colorVarFilteredOff, colorVarTotal - 1);
+            EXPECT_GE(colorVarFoundOn, colorVarTotal - 1);
+        }
+        if (semTotal > 0) {
+            EXPECT_GE(semHits, (semTotal * 3) / 4);
+        }
+        EXPECT_LT(avgQueryUs, 5000.0);
+    } else {
+        // Fast self-contained smoke test (synthetic BMPs + poison file)
+        wchar_t tempPath[MAX_PATH]{};
+        ASSERT_GT(GetTempPathW(MAX_PATH, tempPath), 0u);
+        const std::wstring dir = std::wstring(tempPath) + L"QVX_RealSimSmoke_" + std::to_wstring(GetCurrentProcessId());
+        DeleteDirTree(dir);
+        ASSERT_TRUE(SystemInfo::EnsureDirectoryRecursive(dir));
+
+        const std::wstring imgOrig = dir + L"\\orig.bmp";
+        const std::wstring imgCopy = dir + L"\\orig_copy.bmp";
+        const std::wstring imgWm = dir + L"\\orig_wm.bmp";
+        const std::wstring imgColor = dir + L"\\orig_recolor.bmp";
+        const std::wstring imgPoison = dir + L"\\broken.jpg";
+
+        WriteBmp24(imgOrig, 160, 160, false, false);
+        ASSERT_TRUE(CopyFileW(imgOrig.c_str(), imgCopy.c_str(), FALSE));
+        WriteBmp24(imgWm, 160, 160, false, true);
+        WriteBmp24(imgColor, 160, 160, true, false);
+        WriteTextFile(imgPoison, "CORRUPT_HEADER_BYTES");
+
+        host.SetIndexerWatchRoots(rec.id, { dir });
+        ASSERT_TRUE(host.ClearIndexerData(rec.id));
+        ASSERT_EQ(host.RunIndexerWorkerProcess(rec.id, false, true), 0);
+
+        QVX_IndexerStatus st{};
+        ASSERT_TRUE(host.GetIndexerStatus(rec.id, st));
+        EXPECT_EQ(st.indexed_files, 4u);
+        EXPECT_EQ(st.failed_files, 1u);
+
+        std::vector<QuickView::IndexerHitItem> hits;
+        ASSERT_EQ(host.QueryIndexerRelatedByPath(rec.id, imgOrig, 0.85f, false, 16, hits), QVX_OK);
+        EXPECT_GE(hits.size(), 2u); // orig_copy + orig_wm, color_variant filtered out
+
+        bool sawCopy = false, sawWm = false, sawColor = false;
+        for (const auto& h : hits) {
+            if (_wcsicmp(h.filePath.c_str(), imgCopy.c_str()) == 0) sawCopy = true;
+            if (_wcsicmp(h.filePath.c_str(), imgWm.c_str()) == 0) sawWm = true;
+            if (_wcsicmp(h.filePath.c_str(), imgColor.c_str()) == 0) sawColor = true;
+        }
+        EXPECT_TRUE(sawCopy);
+        EXPECT_TRUE(sawWm);
+        EXPECT_FALSE(sawColor);
+
+        ASSERT_EQ(host.QueryIndexerRelatedByPath(rec.id, imgOrig, 0.80f, true, 16, hits), QVX_OK);
+        for (const auto& h : hits) {
+            if (_wcsicmp(h.filePath.c_str(), imgColor.c_str()) == 0) sawColor = true;
+        }
+        EXPECT_TRUE(sawColor);
+
+        // Delete event immediately updates query results
+        host.NotifyIndexerFileEvent(imgCopy, QVX_INDEX_FILE_DELETED);
+        ASSERT_EQ(host.QueryIndexerRelatedByPath(rec.id, imgOrig, 0.85f, false, 16, hits), QVX_OK);
+        sawCopy = false;
+        for (const auto& h : hits) {
+            if (_wcsicmp(h.filePath.c_str(), imgCopy.c_str()) == 0) sawCopy = true;
+        }
+        EXPECT_FALSE(sawCopy);
+
+        DeleteDirTree(dir);
+        RemoveDirectoryW(dir.c_str());
+    }
+
+    host.SetHostThumbDecodeCallback(nullptr, nullptr);
+    if (SUCCEEDED(comHr)) CoUninitialize();
 }

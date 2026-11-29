@@ -625,6 +625,85 @@ if(EXISTS "${NCNN_DIR}/include/ncnn")
         COMMENT "Deploying isolated ocr_ppocr_ncnn plugin assets, README, & manifest..."
     )
     add_dependencies(QuickView ocr_ppocr_ncnn)
+
+    # Visual Similarity & Semantic Indexer Plugin (NCNN Vulkan + SQLite3 WAL)
+    set(_qv_sim_manifest "${CMAKE_CURRENT_SOURCE_DIR}/plugins/indexer/indexer_similarity_ncnn/manifest.json")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_qv_sim_manifest}")
+    file(READ "${_qv_sim_manifest}" _qv_sim_manifest_json)
+    string(JSON _qv_sim_version ERROR_VARIABLE _qv_sim_ver_err GET "${_qv_sim_manifest_json}" "version")
+    if(NOT _qv_sim_version OR _qv_sim_ver_err)
+        message(FATAL_ERROR "Failed to read single-source version from ${_qv_sim_manifest}: ${_qv_sim_ver_err}")
+    endif()
+
+    set(_qv_sqlite_c "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite3/sqlite3.c")
+    set_source_files_properties("${_qv_sqlite_c}" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    add_library(SqliteSlim STATIC "${_qv_sqlite_c}")
+    set_target_properties(SqliteSlim PROPERTIES
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL"
+        POSITION_INDEPENDENT_CODE ON
+    )
+    target_include_directories(SqliteSlim PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite3")
+    target_compile_definitions(SqliteSlim PRIVATE
+        SQLITE_THREADSAFE=1
+        SQLITE_OMIT_LOAD_EXTENSION
+        SQLITE_DEFAULT_MEMSTATUS=0
+        SQLITE_ENABLE_FTS5=0
+        _CRT_SECURE_NO_WARNINGS
+    )
+    if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(SqliteSlim PRIVATE /utf-8 /Gw /Gy /w)
+    endif()
+
+    add_library(indexer_similarity_ncnn SHARED
+        plugins/indexer/indexer_similarity_ncnn/indexer_similarity_ncnn.cpp
+    )
+    set_target_properties(indexer_similarity_ncnn PROPERTIES
+        SUFFIX ".qvx"
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/indexer/indexer_similarity_ncnn"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/plugins/indexer/indexer_similarity_ncnn"
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/plugins/indexer/indexer_similarity_ncnn"
+    )
+    target_compile_definitions(indexer_similarity_ncnn PRIVATE UNICODE _UNICODE QVX_BUILDING_PLUGIN QVX_PLUGIN_VERSION_STR="${_qv_sim_version}")
+    if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(indexer_similarity_ncnn PRIVATE /W4 /WX /utf-8 /Gw /Gy /GR- /EHs-c- /GS /clang:-fno-exceptions /clang:-fno-ident)
+        target_link_options(indexer_similarity_ncnn PRIVATE
+            /DYNAMICBASE /NXCOMPAT
+            $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/OPT:REF;/OPT:ICF>
+        )
+    endif()
+    target_include_directories(indexer_similarity_ncnn PRIVATE
+        QuickView
+        plugins/indexer/indexer_similarity_ncnn
+        third_party/sqlite3
+        "${NCNN_DIR}/include"
+        "${NCNN_DIR}/include/ncnn"
+    )
+    target_link_libraries(indexer_similarity_ncnn PRIVATE
+        shlwapi.lib
+        SqliteSlim
+        "${NCNN_DIR}/lib/ncnn.lib"
+        "${NCNN_DIR}/lib/glslang.lib"
+    )
+    add_custom_command(TARGET indexer_similarity_ncnn POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/plugins/indexer/indexer_similarity_ncnn/models"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/plugins/indexer/indexer_similarity_ncnn/models"
+            "${CMAKE_BINARY_DIR}/plugins/indexer/indexer_similarity_ncnn/models"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/plugins/indexer/indexer_similarity_ncnn/README.md"
+            "${CMAKE_BINARY_DIR}/plugins/indexer/indexer_similarity_ncnn/README.md"
+        COMMAND ${CMAKE_COMMAND}
+            -DIN=${CMAKE_CURRENT_SOURCE_DIR}/plugins/indexer/indexer_similarity_ncnn/manifest.json
+            -DOUT=${CMAKE_BINARY_DIR}/plugins/indexer/indexer_similarity_ncnn/manifest.json
+            -DARCH=${NCNN_ARCH}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/StagePluginManifest.cmake"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/plugins/plugins_manifest.json"
+            "${CMAKE_BINARY_DIR}/plugins/plugins_manifest.json"
+        COMMENT "Deploying isolated indexer_similarity_ncnn plugin assets, README, & manifest..."
+    )
+    add_dependencies(QuickView indexer_similarity_ncnn)
 endif()
 
 # ============================================================================
@@ -694,6 +773,26 @@ if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     )
 endif()
 target_include_directories(qv_mock_ocr_test PRIVATE QuickView)
+
+# ============================================================================
+# Mock Indexer Plugin (for QuickViewTests E2E Verification)
+# ============================================================================
+add_library(qv_mock_indexer_test SHARED tests/mock_indexer_plugin/mock_indexer_plugin.cpp)
+set_target_properties(qv_mock_indexer_test PROPERTIES
+    SUFFIX ".qvx"
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}"
+)
+target_compile_definitions(qv_mock_indexer_test PRIVATE UNICODE _UNICODE QVX_BUILDING_PLUGIN)
+if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(qv_mock_indexer_test PRIVATE
+        /W4 /WX /utf-8 /Gw /Gy /GR- /EHs-c- /GS
+        /clang:-fno-exceptions /clang:-fno-ident
+    )
+endif()
+target_include_directories(qv_mock_indexer_test PRIVATE QuickView)
 
 # ============================================================================
 # Unit Tests
@@ -779,6 +878,12 @@ if(TARGET qv_shell_thumb)
 endif()
 if(TARGET qv_mock_ocr_test)
     add_dependencies(QuickViewTests qv_mock_ocr_test)
+endif()
+if(TARGET qv_mock_indexer_test)
+    add_dependencies(QuickViewTests qv_mock_indexer_test)
+endif()
+if(TARGET indexer_similarity_ncnn)
+    add_dependencies(QuickViewTests indexer_similarity_ncnn)
 endif()
 target_precompile_headers(QuickViewTests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:pch.h>)
 target_link_libraries(QuickViewTests PRIVATE 

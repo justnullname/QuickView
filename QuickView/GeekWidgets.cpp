@@ -167,6 +167,8 @@ void DrawPillButton(
     // 3. Text and Icon
     if (textFormat) {
         brush->SetColor(textClr);
+        const DWRITE_WORD_WRAPPING origWrap = textFormat->GetWordWrapping();
+        textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         if (icon != nullptr) {
             const float iconPad = 12.0f * s;
             const float iconSize = (std::min)(h * 0.55f, 18.0f * s);
@@ -177,13 +179,22 @@ void DrawPillButton(
             D2D1_RECT_F textRect = D2D1::RectF(iconRect.right + 8.0f * s, rect.top, rect.right - iconPad, rect.bottom);
             textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            dc->PushAxisAlignedClip(textRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             dc->DrawText(text.data(), static_cast<UINT32>(text.length()), textFormat, textRect, brush.Get());
+            dc->PopAxisAlignedClip();
         } else {
+            const float padX = 8.0f * s;
+            D2D1_RECT_F clipRect = (rect.right - rect.left > padX * 2.0f)
+                ? D2D1::RectF(rect.left + padX, rect.top, rect.right - padX, rect.bottom)
+                : rect;
             textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            dc->DrawText(text.data(), static_cast<UINT32>(text.length()), textFormat, rect, brush.Get());
+            dc->PushAxisAlignedClip(clipRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            dc->DrawText(text.data(), static_cast<UINT32>(text.length()), textFormat, clipRect, brush.Get());
+            dc->PopAxisAlignedClip();
         }
         textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        textFormat->SetWordWrapping(origWrap);
     }
 }
 

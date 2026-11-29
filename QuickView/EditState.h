@@ -368,6 +368,7 @@ enum class MouseActionTarget : int {
     PrevFrameOrPage,     // Previous animation frame or document/ICO page
     ToggleBookMode,      // Toggle multi-page/comic book mode
     OcrText,             // Recognize Text (OCR)
+    IndexerRelated,      // Find Similar / Related Images
     Count
 };
 
@@ -685,6 +686,7 @@ enum class HotkeyAction : uint8_t {
     SuperResolution,   // AI Super-Resolution (Default: Shift+S)
     AiAction,          // AI Actions Palette & Execution (Default: A)
     OcrText,           // OCR Text Recognition Overlay (Default: Alt+O)
+    IndexerRelated,    // Find Similar / Related Images (Default: Alt+D)
     Exit,              // Close Window / Exit App
     Undo,              // Undo last operation (Ctrl+Z)
     PanUp,
@@ -761,6 +763,7 @@ inline std::wstring_view HotkeyActionToString(HotkeyAction action) noexcept {
         case HotkeyAction::SuperResolution: return L"SuperResolution";
         case HotkeyAction::AiAction: return L"AiAction";
         case HotkeyAction::OcrText: return L"OcrText";
+        case HotkeyAction::IndexerRelated: return L"IndexerRelated";
         case HotkeyAction::ToggleSlideshow: return L"ToggleSlideshow";
         case HotkeyAction::ToggleSettings: return L"ToggleSettings";
         case HotkeyAction::Exit: return L"Exit";
@@ -822,6 +825,7 @@ inline HotkeyAction StringToHotkeyAction(std::wstring_view sv) noexcept {
     if (sv == L"SuperResolution") return HotkeyAction::SuperResolution;
     if (sv == L"AiAction") return HotkeyAction::AiAction;
     if (sv == L"OcrText") return HotkeyAction::OcrText;
+    if (sv == L"IndexerRelated") return HotkeyAction::IndexerRelated;
     if (sv == L"Rate0") return HotkeyAction::Rate0;
     if (sv == L"Rate1") return HotkeyAction::Rate1;
     if (sv == L"Rate2") return HotkeyAction::Rate2;
@@ -1230,6 +1234,7 @@ inline std::vector<HotkeyRule> GetDefaultHotkeyRules() {
         { HotkeyAction::SuperResolution,          { 'S', 2 /* Shift */ } },
         { HotkeyAction::AiAction,                 { 'A', 0 } },
         { HotkeyAction::OcrText,                  { 'O', 4 /* Alt */ } },
+        { HotkeyAction::IndexerRelated,           { 'D', 4 /* Alt */ } },
 
         // Panning (Strictly match b2d9198: Ctrl + Arrows, Ctrl+Shift + Arrows)
         { HotkeyAction::PanUp,                    { VK_UP, 1 /* Ctrl */ } },
@@ -1555,6 +1560,9 @@ struct AppConfig {
     int GalleryThumbnailSize = 0;       // 0=Auto(140px), 80~300=explicit pixel size
     float GalleryFilmstripHeight = 140.0f; // Preferred height of filmstrip in logical pixels
     float GalleryMinSize = 600.0f;      // FullGrid expand target, physical window px (2-col min … work-area max)
+    int GalleryViewStyle = 0;           // 0=Grid, 1=Detail
+    float GalleryBackdropOpacity = 0.0f;// 0.0=Follow global, 10.0~100.0=Explicit percentage
+    uint32_t GalleryDetailColumnsMask = 0x3Fu; // bit0:Res, bit1:Size, bit2:Format, bit3:Location, bit4:Modified, bit5:Entropy
     int PrefetchGear = 1;               // 0=Off, 1=Auto, 2=Eco, 3=Balanced, 4=Ultra
     int MemoryReclaimStrategy = 0;      // 0=Smart, 1=Aggressive, 2=OnDemand
     

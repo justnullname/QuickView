@@ -1,0 +1,57 @@
+{
+  "schema_version": 3,
+  "abi_version": "3.0.0",
+  "id": "com.quickview.indexer.similarity_ncnn",
+  "version": "0.2.1",
+  "author": "QuickView Core Team",
+  "entry": "indexer_similarity_ncnn.qvx",
+  "arch": "x64",
+  "sandbox_pref": "in_process",
+  "i18n": {
+    "en-US": {
+      "name": "Visual Similarity & Duplicate Indexer",
+      "desc": "High-speed local image deduplication, edited variant matching, and semantic similarity search powered by NCNN Vulkan, perceptual hashing, and SQLite."
+    },
+    "zh-CN": {
+      "name": "智能相似图与查重引擎",
+      "desc": "基于 NCNN Vulkan、感知哈希与嵌入式 SQLite 的极速本地查重、修改变体识别及语义相似图搜索引擎。"
+    },
+    "zh-TW": {
+      "name": "智慧相似圖與查重引擎",
+      "desc": "基於 NCNN Vulkan、感知雜湊與嵌入式 SQLite 的極速本機查重、修改變體識別及語意相似圖搜尋引擎。"
+    },
+    "ja-JP": {
+      "name": "類似・重複画像インデクサー",
+      "desc": "NCNN Vulkan・知覚ハッシュ・SQLite を活用した高速ローカル重複検出および類似画像検索プラグイン。"
+    },
+    "ru-RU": {
+      "name": "Индексатор дубликатов и похожих фото",
+      "desc": "Высокоскоростной локальный поиск дубликатов, изменённых копий и семантически похожих изображений на базе NCNN Vulkan и SQLite."
+    },
+    "de-DE": {
+      "name": "Ähnlichkeits- & Duplikat-Indexer",
+      "desc": "Schnelle lokale Duplikaterkennung, Variantenabgleich und semantische Bildsuche mit NCNN Vulkan und SQLite."
+    },
+    "es-ES": {
+      "name": "Indexador de Similitud y Duplicados",
+      "desc": "Búsqueda local ultrarrápida de duplicados, variantes editadas y similitud semántica con NCNN Vulkan y SQLite."
+    },
+    "fr-FR": {
+      "name": "Indexeur de Similarité et Doublons",
+      "desc": "Recherche locale ultrarapide de doublons, variantes retouchées et similarité sémantique avec NCNN Vulkan et SQLite."
+    }
+  },
+  "interfaces": ["indexer"],
+  "indexer": {
+    "kind": "similarity",
+    "caps": [
+      "watch_dir",
+      "incremental",
+      "query_by_path",
+      "query_by_image",
+      "color_variant",
+      "background_worker",
+      "gpu"
+    ]
+  }
+}

@@ -40,6 +40,7 @@ Toolbar::Toolbar() {
       {ToolbarButtonID::GamutWarning, Icons::Warning, {}, false, false},
 
       {ToolbarButtonID::CompareToggle, Icons::CompareToggle, {}, true, false},
+      {ToolbarButtonID::IndexerRelated, Icons::SimilarImages, {}, true, false},
 
       // Compare mode buttons (hidden in normal mode)
       {ToolbarButtonID::CompareOpen, Icons::Open, {}, true, false},
@@ -95,11 +96,12 @@ bool Toolbar::IsButtonVisibleInMode(
     bool isButtonEnabled,
     bool isButtonWarning,
     bool compareHasAnim,
-    bool isDirty) {
+    bool isDirty,
+    bool hasIndexerRelated) {
   return IsToolbarButtonVisibleInMode(
       id, cropMode, overlayMode, slideshowMode, compareMode, animMode,
       comicOrBookMode, bookModeAvailable, isButtonEnabled, isButtonWarning,
-      compareHasAnim, isDirty, g_config.ShowDirtyRectButton);
+      compareHasAnim, isDirty, g_config.ShowDirtyRectButton, false, hasIndexerRelated);
 }
 
 bool Toolbar::GetPageSeekTarget(uint32_t& outPage) const {
@@ -257,6 +259,7 @@ void Toolbar::UpdateLayout(float winW, float winH) {
       {ToolbarButtonID::LockSize},
       {ToolbarButtonID::BookMode},
       {ToolbarButtonID::Gallery},
+      {ToolbarButtonID::IndexerRelated},
       {ToolbarButtonID::CompareToggle},
       {ToolbarButtonID::Ocr},
       {ToolbarButtonID::Exif},
@@ -394,7 +397,7 @@ void Toolbar::UpdateLayout(float winW, float winH) {
       return IsButtonVisibleInMode(btn.id, false, false, false, m_compareMode, true, false, m_bookModeAvailable, btn.isEnabled, btn.isWarning, m_compareHasAnim, false);
     }
     const bool isDirty = GetPaneContext(PaneSlot::Primary).editState.IsDirty;
-    return IsButtonVisibleInMode(btn.id, false, false, false, m_compareMode, false, comicOrBookActive, m_bookModeAvailable, btn.isEnabled, btn.isWarning, m_compareHasAnim, isDirty);
+    return IsButtonVisibleInMode(btn.id, false, false, false, m_compareMode, false, comicOrBookActive, m_bookModeAvailable, btn.isEnabled, btn.isWarning, m_compareHasAnim, isDirty, m_indexerRelatedCount > 0);
   };
 
   // Helper: calculate total toolbar width for the current visible button set
@@ -607,6 +610,10 @@ const wchar_t *GetTooltipText(const ToolbarButton &btn) {
       return btn.isToggled ? AppStrings::g.Toolbar_Tooltip_SinglePage : AppStrings::g.Toolbar_Tooltip_DualPage;
     }
     return btn.isToggled ? AppStrings::g.Toolbar_Tooltip_NormalMode : AppStrings::g.Toolbar_Tooltip_CompareMode;
+  case ToolbarButtonID::IndexerRelated:
+    return (AppStrings::g.Context_IndexerRelated && AppStrings::g.Context_IndexerRelated[0])
+        ? AppStrings::g.Context_IndexerRelated
+        : L"Similar / Related Images";
   case ToolbarButtonID::CompareOpen:
     return AppStrings::g.Toolbar_Tooltip_CompareOpen;
   case ToolbarButtonID::CompareSwap:
@@ -896,6 +903,24 @@ void Toolbar::Render(ID2D1RenderTarget *pRT) {
       }
 
       GeekIconRenderer::DrawVectorIcon(pRT, *btn.iconGlyph, iconRect, pBrush);
+
+      if (btn.badgeCount > 0 && m_textFormatUI) {
+        wchar_t badgeBuf[16]{};
+        if (btn.badgeCount > 99) {
+          wcscpy_s(badgeBuf, L"99+");
+        } else {
+          swprintf_s(badgeBuf, L"%u", btn.badgeCount);
+        }
+        const D2D1_RECT_F badgeRect = D2D1::RectF(
+            btn.rect.left,
+            btn.rect.top - 1.0f * m_uiScale,
+            btn.rect.right - 2.0f * m_uiScale,
+            btn.rect.top + 11.0f * m_uiScale);
+        m_textFormatUI->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+        m_brushWork->SetColor(D2D1::ColorF(tp.accentText.r, tp.accentText.g, tp.accentText.b, 1.0f));
+        pRT->DrawText(badgeBuf, static_cast<UINT32>(wcslen(badgeBuf)), m_textFormatUI.Get(), badgeRect, m_brushWork.Get());
+        m_textFormatUI->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+      }
     }
 
     if ((m_compareMode || m_overlayMode) && m_compareStepRect.right > m_compareStepRect.left) {
@@ -1473,6 +1498,16 @@ void Toolbar::SetCropMode(bool enabled) {
   if (enabled) {
     m_targetVisible = true;
     m_opacity = 1.0f;
+  }
+}
+
+void Toolbar::SetIndexerRelatedCount(uint32_t count) {
+  m_indexerRelatedCount = count;
+  for (auto &btn : m_buttons) {
+    if (btn.id == ToolbarButtonID::IndexerRelated) {
+      btn.badgeCount = count;
+      btn.isToggled = (count > 0);
+    }
   }
 }
 
