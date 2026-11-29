@@ -20,66 +20,79 @@ extern FileNavigator& g_navigator;
 
 namespace Icons = GeekIcons;
 
+namespace {
+struct ToolbarButtonDef {
+  ToolbarButtonID id;
+  GeekIcons::IconGlyph icon;
+  bool defaultEnabled;
+  bool defaultToggled;
+};
+
+constexpr ToolbarButtonDef kToolbarButtonDefs[] = {
+    {ToolbarButtonID::Prev, &Icons::ChevronLeftVector, true, false},
+    {ToolbarButtonID::Next, &Icons::ChevronVector, true, false},
+    {ToolbarButtonID::RotateL, &Icons::TransformVector, true, false},
+    {ToolbarButtonID::RotateR, &Icons::TransformVector, true, false},
+    {ToolbarButtonID::FlipH, &Icons::FlipVector, true, false},
+
+    {ToolbarButtonID::LockSize, &Icons::LockVector, true, false},
+    {ToolbarButtonID::BookMode, &Icons::BookVector, false, false},
+    {ToolbarButtonID::Gallery, &Icons::GalleryVector, true, false},
+
+    {ToolbarButtonID::Exif, &Icons::InfoVector, true, false},
+    {ToolbarButtonID::Ocr, &Icons::OcrVector, true, false},
+    {ToolbarButtonID::RawToggle, &Icons::RawVector, false, false},
+    {ToolbarButtonID::FixExtension, &Icons::WarningVector, false, false},
+    {ToolbarButtonID::GamutWarning, &Icons::WarningVector, false, false},
+
+    {ToolbarButtonID::CompareToggle, &Icons::CompareToggleVector, true, false},
+    {ToolbarButtonID::IndexerRelated, &Icons::SimilarImagesVector, true, false},
+
+    // Compare mode buttons (hidden in normal mode)
+    {ToolbarButtonID::CompareOpen, &Icons::OpenVector, true, false},
+    {ToolbarButtonID::CompareSwap, &Icons::SwapVector, true, false},
+    {ToolbarButtonID::CompareLayout, &Icons::LayoutVector, true, false},
+    {ToolbarButtonID::CompareInfo, &Icons::InfoVector, true, false},
+    {ToolbarButtonID::CompareRawToggle, &Icons::RawVector, false, false},
+    {ToolbarButtonID::CompareDelete, &Icons::DeleteVector, true, false},
+    {ToolbarButtonID::CompareZoomIn, &Icons::ZoomInVector, true, false},
+    {ToolbarButtonID::CompareZoomOut, &Icons::ZoomOutVector, true, false},
+    {ToolbarButtonID::CompareSyncZoom, &Icons::LinkVector, true, true},
+    {ToolbarButtonID::CompareSyncPan, &Icons::PanVector, true, true},
+    {ToolbarButtonID::CompareSave, &Icons::SaveVector, true, false},
+    // Animation mode buttons (hidden in normal mode; AnimPlayPause also used in Compare mode)
+    {ToolbarButtonID::AnimPrevFrame, &Icons::SkipBackVector, true, false},
+    {ToolbarButtonID::AnimPlayPause, &Icons::PlayVector, true, false},
+    {ToolbarButtonID::AnimNextFrame, &Icons::SkipFwdVector, true, false},
+    {ToolbarButtonID::AnimDirtyRect, &Icons::DiagnosticVector, true, false},
+    {ToolbarButtonID::CompareExit, &Icons::ExitToolbarVector, true, false},
+    // Overlay mode buttons (hidden in normal mode)
+    {ToolbarButtonID::OverlayAlphaUp,     &Icons::ComboUpVector,    true, false},
+    {ToolbarButtonID::OverlayAlphaDown,   &Icons::ComboDownVector,  true, false},
+    {ToolbarButtonID::OverlayPassthrough, &Icons::PassthroughVector,true, false},
+    {ToolbarButtonID::OverlayExit,        &Icons::ExitToolbarVector,true, false},
+    // Slideshow mode buttons
+    {ToolbarButtonID::SlideshowImmersiveToggle, &Icons::EyeVector, true, false},
+    {ToolbarButtonID::SlideshowExit,            &Icons::ExitToolbarVector, true, false},
+    // Crop mode buttons
+    {ToolbarButtonID::CropCopy,   &Icons::CopyVector,        true, false},
+    {ToolbarButtonID::CropSave,   &Icons::SaveVector,        true, false},
+    {ToolbarButtonID::CropApply,  &Icons::CheckVector,       true, false},
+    {ToolbarButtonID::CropCancel, &Icons::ExitToolbarVector, true, false},
+    // OCR mode buttons
+    {ToolbarButtonID::OcrCopy,      &Icons::CopyVector,        true, false},
+    {ToolbarButtonID::OcrSelectAll, &Icons::SelectAllVector,   true, false},
+    {ToolbarButtonID::OcrExit,      &Icons::ExitToolbarVector, true, false},
+    // Pin at the very end
+    {ToolbarButtonID::Pin, &Icons::PinVector, true, false},
+};
+} // namespace
+
 Toolbar::Toolbar() {
-  // Define Buttons — each uses a pointer to vector icon data
-  m_buttons = {
-      {ToolbarButtonID::Prev, Icons::ChevronLeft, {}, true},
-      {ToolbarButtonID::Next, Icons::Chevron, {}, true},
-      {ToolbarButtonID::RotateL, Icons::Transform, {}, true},
-      {ToolbarButtonID::RotateR, Icons::Transform, {}, true},
-      {ToolbarButtonID::FlipH, Icons::Flip, {}, true},
-
-      {ToolbarButtonID::LockSize, Icons::Lock, {}, true, false},
-      {ToolbarButtonID::BookMode, Icons::Book, {}, false, false},
-      {ToolbarButtonID::Gallery, Icons::Gallery, {}, true},
-
-      {ToolbarButtonID::Exif, Icons::Info, {}, true, false},
-      {ToolbarButtonID::Ocr, Icons::Ocr, {}, true, false},
-      {ToolbarButtonID::RawToggle, Icons::Raw, {}, false, false},
-      {ToolbarButtonID::FixExtension, Icons::Warning, {}, false, false, false},
-      {ToolbarButtonID::GamutWarning, Icons::Warning, {}, false, false},
-
-      {ToolbarButtonID::CompareToggle, Icons::CompareToggle, {}, true, false},
-      {ToolbarButtonID::IndexerRelated, Icons::SimilarImages, {}, true, false},
-
-      // Compare mode buttons (hidden in normal mode)
-      {ToolbarButtonID::CompareOpen, Icons::Open, {}, true, false},
-      {ToolbarButtonID::CompareSwap, Icons::Swap, {}, true, false},
-      {ToolbarButtonID::CompareLayout, Icons::Layout, {}, true, false},
-      {ToolbarButtonID::CompareInfo, Icons::Info, {}, true, false},
-      {ToolbarButtonID::CompareRawToggle, Icons::Raw, {}, false, false},
-      {ToolbarButtonID::CompareDelete, Icons::Delete, {}, true, false},
-      {ToolbarButtonID::CompareZoomIn, Icons::ZoomIn, {}, true, false},
-      {ToolbarButtonID::CompareZoomOut, Icons::ZoomOut, {}, true, false},
-      {ToolbarButtonID::CompareSyncZoom, Icons::Link, {}, true, true},
-      {ToolbarButtonID::CompareSyncPan, Icons::Pan, {}, true, true},
-      {ToolbarButtonID::CompareSave, Icons::Save, {}, true, false},
-      // Animation mode buttons (hidden in normal mode; AnimPlayPause also used in Compare mode)
-      {ToolbarButtonID::AnimPrevFrame, Icons::SkipBack, {}, true, false},
-      {ToolbarButtonID::AnimPlayPause, Icons::Play, {}, true, false},
-      {ToolbarButtonID::AnimNextFrame, Icons::SkipFwd, {}, true, false},
-      {ToolbarButtonID::AnimDirtyRect, Icons::Diagnostic, {}, true, false},
-      {ToolbarButtonID::CompareExit, Icons::ExitToolbar, {}, true, false},
-      // Overlay mode buttons (hidden in normal mode)
-      {ToolbarButtonID::OverlayAlphaUp,     Icons::ComboUp,    {}, true, false},
-      {ToolbarButtonID::OverlayAlphaDown,   Icons::ComboDown,  {}, true, false},
-      {ToolbarButtonID::OverlayPassthrough, Icons::Passthrough,{}, true, false},
-      {ToolbarButtonID::OverlayExit,        Icons::ExitToolbar,  {}, true, false},
-      // Slideshow mode buttons
-      {ToolbarButtonID::SlideshowImmersiveToggle, Icons::Eye, {}, true, false},
-      {ToolbarButtonID::SlideshowExit,            Icons::ExitToolbar, {}, true, false},
-      // Crop mode buttons
-      {ToolbarButtonID::CropCopy,   Icons::Copy,        {}, true, false},
-      {ToolbarButtonID::CropSave,   Icons::Save,        {}, true, false},
-      {ToolbarButtonID::CropApply,  Icons::Check,       {}, true, false},
-      {ToolbarButtonID::CropCancel, Icons::ExitToolbar, {}, true, false},
-      // OCR mode buttons
-      {ToolbarButtonID::OcrCopy,      Icons::Copy,        {}, true, false},
-      {ToolbarButtonID::OcrSelectAll, Icons::SelectAll,   {}, true, false},
-      {ToolbarButtonID::OcrExit,      Icons::ExitToolbar, {}, true, false},
-      // Pin at the very end
-      {ToolbarButtonID::Pin, Icons::Pin, {}, true, false},
-  };
+  m_buttons.reserve(std::size(kToolbarButtonDefs));
+  for (const auto& def : kToolbarButtonDefs) {
+    m_buttons.push_back({def.id, def.icon, {}, def.defaultEnabled, def.defaultToggled});
+  }
 }
 
 Toolbar::~Toolbar() {}
@@ -199,258 +212,178 @@ void Toolbar::UpdateLayout(float winW, float winH) {
   const float padX = PADDING_X * m_uiScale;
   const float padY = PADDING_Y * m_uiScale;
   const float bottomMargin = BOTTOM_MARGIN * m_uiScale;
+  const float stepW = 56.0f * m_uiScale;
+  const float zoomGap = 2.0f * m_uiScale;
 
-  auto isCompareButton = [](ToolbarButtonID id) {
-    switch (id) {
-    case ToolbarButtonID::CompareOpen:
-    case ToolbarButtonID::CompareSwap:
-    case ToolbarButtonID::CompareLayout:
-    case ToolbarButtonID::CompareInfo:
-    case ToolbarButtonID::CompareDelete:
-    case ToolbarButtonID::CompareZoomIn:
-    case ToolbarButtonID::CompareZoomOut:
-    case ToolbarButtonID::CompareSyncZoom:
-    case ToolbarButtonID::CompareSyncPan:
-    case ToolbarButtonID::CompareRawToggle:
-    case ToolbarButtonID::CompareSave:
-    case ToolbarButtonID::CompareExit:
-      return true;
-    default:
-      return false;
-    }
-  };
-  auto isAlwaysVisible = [](ToolbarButtonID id) {
-    return id == ToolbarButtonID::Pin;
-  };
-
-  auto isCropButton = [](ToolbarButtonID id) {
-    return id == ToolbarButtonID::RotateL ||
-           id == ToolbarButtonID::RotateR ||
-           id == ToolbarButtonID::FlipH ||
-           id == ToolbarButtonID::CropCopy ||
-           id == ToolbarButtonID::CropSave ||
-           id == ToolbarButtonID::CropApply ||
-           id == ToolbarButtonID::CropCancel;
-  };
-  auto isOcrButton = [](ToolbarButtonID id) {
-    return id == ToolbarButtonID::OcrCopy ||
-           id == ToolbarButtonID::OcrSelectAll ||
-           id == ToolbarButtonID::OcrExit ||
-           id == ToolbarButtonID::Pin;
-  };
-
-  [[maybe_unused]] auto isNormalButton = [&](ToolbarButtonID id) {
-    return !isCompareButton(id) && id != ToolbarButtonID::AnimPlayPause && id != ToolbarButtonID::AnimPrevFrame && id != ToolbarButtonID::AnimNextFrame && id != ToolbarButtonID::AnimDirtyRect && !isAlwaysVisible(id);
-  };
-
-  // --- Responsive Hide Priority Tables (per mode) ---
-  // Each table lists groups of buttons to hide in order of decreasing priority.
-  // The LAST group in each table is the "core" group — if it can't fit, hide the entire toolbar.
-  static constexpr ResponsiveHideGroup kCropHideOrder[] = {
-      {ToolbarButtonID::FlipH},
-      {ToolbarButtonID::RotateL, ToolbarButtonID::RotateR},
-      {ToolbarButtonID::CropCopy},
-      {ToolbarButtonID::CropSave},
-      {ToolbarButtonID::CropApply, ToolbarButtonID::CropCancel},
-  };
-  static constexpr ResponsiveHideGroup kNormalHideOrder[] = {
-      {ToolbarButtonID::Pin},
-      {ToolbarButtonID::FlipH},
-      {ToolbarButtonID::LockSize},
-      {ToolbarButtonID::BookMode},
-      {ToolbarButtonID::Gallery},
-      {ToolbarButtonID::IndexerRelated},
-      {ToolbarButtonID::CompareToggle},
-      {ToolbarButtonID::Ocr},
-      {ToolbarButtonID::Exif},
-      {ToolbarButtonID::RotateL, ToolbarButtonID::RotateR},
-      {ToolbarButtonID::Prev, ToolbarButtonID::Next},  // Core — hide => hide toolbar
-  };
-  static constexpr ResponsiveHideGroup kCompareHideOrder[] = {
-      {ToolbarButtonID::Pin},
-      {ToolbarButtonID::CompareOpen},
-      {ToolbarButtonID::CompareSwap},
-      {ToolbarButtonID::CompareDelete},
-      {ToolbarButtonID::CompareRawToggle},
-      {ToolbarButtonID::AnimPlayPause},
-      {ToolbarButtonID::CompareZoomIn, ToolbarButtonID::CompareZoomOut},  // Zoom capsule group
-      {ToolbarButtonID::CompareInfo},
-      {ToolbarButtonID::CompareSyncPan},
-      {ToolbarButtonID::CompareSyncZoom},
-      {ToolbarButtonID::CompareLayout},
-      {ToolbarButtonID::CompareSave},
-      {ToolbarButtonID::CompareExit},  // Core
-  };
-  static constexpr ResponsiveHideGroup kAnimHideOrder[] = {
-      {ToolbarButtonID::Pin},
-      {ToolbarButtonID::LockSize},
-      {ToolbarButtonID::Exif},
-      {ToolbarButtonID::AnimDirtyRect},
-      {ToolbarButtonID::Prev, ToolbarButtonID::Next},
-      // AnimSpeed capsule hides when AnimNextFrame is hidden (they are visually adjacent)
-      {ToolbarButtonID::AnimPrevFrame, ToolbarButtonID::AnimNextFrame},
-      {ToolbarButtonID::AnimPlayPause},  // Core
-  };
-  static constexpr ResponsiveHideGroup kComicHideOrder[] = {
-      {ToolbarButtonID::Pin},
-      {ToolbarButtonID::BookMode},
-      {ToolbarButtonID::RotateL, ToolbarButtonID::RotateR},
-      {ToolbarButtonID::Gallery},
-      {ToolbarButtonID::CompareToggle},
-      {ToolbarButtonID::Ocr},
-      {ToolbarButtonID::Exif},
-      {ToolbarButtonID::Prev, ToolbarButtonID::Next},  // Core
-  };
-  // Overlay mode: minimal buttons, less likely to overflow but still covered
-  static constexpr ResponsiveHideGroup kOverlayHideOrder[] = {
-      {ToolbarButtonID::Pin},
-      {ToolbarButtonID::LockSize},
-      {ToolbarButtonID::CompareZoomIn, ToolbarButtonID::CompareZoomOut},
-      {ToolbarButtonID::OverlayPassthrough},
-      {ToolbarButtonID::OverlayAlphaUp, ToolbarButtonID::OverlayAlphaDown},
-      {ToolbarButtonID::OverlayExit},  // Core
-  };
-
-  static constexpr ResponsiveHideGroup kSlideshowHideOrder[] = {
-      {ToolbarButtonID::Pin},
-      {ToolbarButtonID::Exif},
-      {ToolbarButtonID::Gallery},
-      {ToolbarButtonID::SlideshowImmersiveToggle},
-      {ToolbarButtonID::AnimPrevFrame, ToolbarButtonID::AnimNextFrame},
-      {ToolbarButtonID::AnimPlayPause},
-      {ToolbarButtonID::SlideshowExit},  // Core
-  };
-
-  static constexpr ResponsiveHideGroup kOcrHideOrder[] = {
-      {ToolbarButtonID::Pin},
-      {ToolbarButtonID::OcrSelectAll},
-      {ToolbarButtonID::OcrCopy, ToolbarButtonID::OcrExit},  // Core
-  };
-
-  // Select the appropriate hide table for the current mode
   const bool comicOrBookActive = m_comicMode || m_bookModeActive;
-  const ResponsiveHideGroup* hideOrder = kNormalHideOrder;
-  int hideOrderCount = (int)std::size(kNormalHideOrder);
+  QuickView::ToolbarMode activeMode = QuickView::ToolbarMode::Standard;
   if (m_cropMode) {
-      hideOrder = kCropHideOrder;
-      hideOrderCount = (int)std::size(kCropHideOrder);
+    activeMode = QuickView::ToolbarMode::Crop;
   } else if (m_ocrMode) {
-      hideOrder = kOcrHideOrder;
-      hideOrderCount = (int)std::size(kOcrHideOrder);
-  } else if (m_overlayMode) {
-      hideOrder = kOverlayHideOrder;
-      hideOrderCount = (int)std::size(kOverlayHideOrder);
+    activeMode = QuickView::ToolbarMode::Ocr;
   } else if (m_slideshowMode) {
-      hideOrder = kSlideshowHideOrder;
-      hideOrderCount = (int)std::size(kSlideshowHideOrder);
+    activeMode = QuickView::ToolbarMode::Slideshow;
+  } else if (m_overlayMode) {
+    activeMode = QuickView::ToolbarMode::Overlay;
   } else if (comicOrBookActive) {
-      hideOrder = kComicHideOrder;
-      hideOrderCount = (int)std::size(kComicHideOrder);
+    activeMode = QuickView::ToolbarMode::ComicBook;
   } else if (m_compareMode) {
-      hideOrder = kCompareHideOrder;
-      hideOrderCount = (int)std::size(kCompareHideOrder);
+    activeMode = QuickView::ToolbarMode::Compare;
   } else if (m_animMode) {
-      hideOrder = kAnimHideOrder;
-      hideOrderCount = (int)std::size(kAnimHideOrder);
+    activeMode = QuickView::ToolbarMode::Animation;
   }
 
-  // Helper: check if a button ID is in the responsive hidden set
-  auto isResponsiveHidden = [this](ToolbarButtonID id) -> bool {
-      auto idx = static_cast<unsigned>(id);
-      return idx < 64 && (m_responsiveHiddenSet & (1ULL << idx)) != 0;
+  // O(1) lookup table from ToolbarButtonID -> ToolbarButton*
+  ToolbarButton* btnById[static_cast<size_t>(ToolbarButtonID::Count)]{};
+  for (auto& btn : m_buttons) {
+    btn.rect = D2D1::RectF(0, 0, 0, 0);
+    const auto idx = static_cast<size_t>(btn.id);
+    if (idx < std::size(btnById)) {
+      btnById[idx] = &btn;
+    }
+    if (btn.id == ToolbarButtonID::Pin) {
+      btn.isToggled = m_isPinned;
+      btn.iconGlyph = m_isPinned ? Icons::Unpin : Icons::Pin;
+    } else if (btn.id == ToolbarButtonID::LockSize) {
+      btn.isToggled = g_runtime.LockWindowSize;
+      btn.iconGlyph = g_runtime.LockWindowSize ? Icons::Lock : Icons::Unlock;
+    } else if (btn.id == ToolbarButtonID::CompareToggle) {
+      btn.iconGlyph = Icons::CompareToggle;
+    }
+  }
+
+  auto findBtn = [&](ToolbarButtonID id) -> ToolbarButton* {
+    const auto idx = static_cast<size_t>(id);
+    return (idx < std::size(btnById)) ? btnById[idx] : nullptr;
   };
 
-  auto isVisibleButton = [&](const ToolbarButton &btn) {
-    if (m_cropMode) {
-      return isCropButton(btn.id);
-    }
-    // Responsive hide check (applied on top of mode-based visibility)
-    if (isResponsiveHidden(btn.id)) return false;
-    if (m_ocrMode) {
-      return isOcrButton(btn.id);
-    }
+  bool compareDirty = false;
+  if (activeMode == QuickView::ToolbarMode::Compare) {
+    auto& primaryPane = GetPaneContext(PaneSlot::Primary);
+    auto& leftPane = GetPaneContext(PaneSlot::Left);
+    bool hasCrop = primaryPane.editState.HasCrop || leftPane.editState.HasCrop || g_cropState.IsActive;
+    bool hasSr = (primaryPane.metadata.HasSr && primaryPane.metadata.SrScale > 1.0f) ||
+                 (primaryPane.resource.promotedSrBitmap != nullptr) ||
+                 (primaryPane.resource.currentSrLevel > 1.001f) ||
+                 (leftPane.metadata.HasSr && leftPane.metadata.SrScale > 1.0f);
+    compareDirty = hasCrop || hasSr || primaryPane.editState.IsDirty || leftPane.editState.IsDirty;
+  }
+  const bool normalDirty = GetPaneContext(PaneSlot::Primary).editState.IsDirty;
 
-    if (btn.id == ToolbarButtonID::Gallery && (winH < 450.0f || winW < 600.0f)) {
+  auto isContextVisible = [&](const ToolbarButton& btn) -> bool {
+    if (btn.id == ToolbarButtonID::PageSeek) return false;
+    if (btn.id == ToolbarButtonID::Gallery && !m_cropMode && !m_ocrMode &&
+        (winH < 450.0f || winW < 600.0f)) {
       return false;
     }
-    if (btn.id == ToolbarButtonID::PageSeek) {
-      return false;
+    switch (activeMode) {
+    case QuickView::ToolbarMode::Crop:
+      return IsToolbarButtonVisibleInMode(btn.id, true, false, false, false, false, false, false);
+    case QuickView::ToolbarMode::Ocr:
+      return IsToolbarButtonVisibleInMode(btn.id, false, false, false, false, false, false, false,
+                                          true, false, false, false, false, true);
+    case QuickView::ToolbarMode::Slideshow:
+      return IsButtonVisibleInMode(btn.id, false, false, true, false, false, false,
+                                   m_bookModeAvailable, btn.isEnabled, btn.isWarning, m_compareHasAnim, false);
+    case QuickView::ToolbarMode::Overlay:
+      return IsButtonVisibleInMode(btn.id, false, true, false, false, false, false,
+                                   m_bookModeAvailable, btn.isEnabled, btn.isWarning, m_compareHasAnim, false);
+    case QuickView::ToolbarMode::Compare:
+      return IsButtonVisibleInMode(btn.id, false, false, false, true, false, false,
+                                   m_bookModeAvailable, btn.isEnabled, btn.isWarning, m_compareHasAnim, compareDirty);
+    case QuickView::ToolbarMode::Animation:
+      return IsButtonVisibleInMode(btn.id, false, false, false, m_compareMode, true, false,
+                                   m_bookModeAvailable, btn.isEnabled, btn.isWarning, m_compareHasAnim, false);
+    case QuickView::ToolbarMode::ComicBook:
+      return IsButtonVisibleInMode(btn.id, false, false, false, m_compareMode, false, true,
+                                   m_bookModeAvailable, btn.isEnabled, btn.isWarning, m_compareHasAnim, normalDirty, m_indexerRelatedCount > 0);
+    case QuickView::ToolbarMode::Standard:
+    default:
+      return IsButtonVisibleInMode(btn.id, false, false, false, false, false, false,
+                                   m_bookModeAvailable, btn.isEnabled, btn.isWarning, m_compareHasAnim, normalDirty, m_indexerRelatedCount > 0);
     }
-    if (m_slideshowMode) {
-      return IsButtonVisibleInMode(btn.id, false, false, true, false, false, false, m_bookModeAvailable, btn.isEnabled, btn.isWarning, m_compareHasAnim, false);
-    }
-    if (m_overlayMode) {
-      return IsButtonVisibleInMode(btn.id, false, true, false, false, false, false, m_bookModeAvailable, btn.isEnabled, btn.isWarning, m_compareHasAnim, false);
-    }
-    if (m_compareMode && !comicOrBookActive) {
-      auto& primaryPane = GetPaneContext(PaneSlot::Primary);
-      auto& leftPane = GetPaneContext(PaneSlot::Left);
-      bool hasCrop = primaryPane.editState.HasCrop || leftPane.editState.HasCrop || g_cropState.IsActive;
-      bool hasSr = (primaryPane.metadata.HasSr && primaryPane.metadata.SrScale > 1.0f) ||
-                   (primaryPane.resource.promotedSrBitmap != nullptr) ||
-                   (primaryPane.resource.currentSrLevel > 1.001f) ||
-                   (leftPane.metadata.HasSr && leftPane.metadata.SrScale > 1.0f);
-      bool isDirty = hasCrop || hasSr || primaryPane.editState.IsDirty || leftPane.editState.IsDirty;
-      return IsButtonVisibleInMode(btn.id, false, false, false, true, false, false, m_bookModeAvailable, btn.isEnabled, btn.isWarning, m_compareHasAnim, isDirty);
-    }
-    if (m_animMode && !comicOrBookActive) {
-      return IsButtonVisibleInMode(btn.id, false, false, false, m_compareMode, true, false, m_bookModeAvailable, btn.isEnabled, btn.isWarning, m_compareHasAnim, false);
-    }
-    const bool isDirty = GetPaneContext(PaneSlot::Primary).editState.IsDirty;
-    return IsButtonVisibleInMode(btn.id, false, false, false, m_compareMode, false, comicOrBookActive, m_bookModeAvailable, btn.isEnabled, btn.isWarning, m_compareHasAnim, isDirty, m_indexerRelatedCount > 0);
   };
 
-  // Helper: calculate total toolbar width for the current visible button set
-  auto calcTotalWidth = [&]() -> float {
-    int count = 0;
-    bool hasZoom = false;
-    bool hasSpeed = (m_animMode || m_slideshowMode) && !m_overlayMode;
-    for (const auto &btn : m_buttons) {
-      if (isVisibleButton(btn)) count++;
-      if ((m_compareMode || m_overlayMode) && (btn.id == ToolbarButtonID::CompareZoomIn || btn.id == ToolbarButtonID::CompareZoomOut)) {
-        if (isVisibleButton(btn)) hasZoom = true;
-      }
-    }
-    // If AnimNextFrame is hidden (responsive), the speed capsule should also vanish
-    if (hasSpeed && isResponsiveHidden(ToolbarButtonID::AnimNextFrame)) hasSpeed = false;
-
-    float w = padX * 2 + (count * buttonSize);
-    if (count > 1) w += (count - 1) * gap;
-    if ((m_compareMode || m_overlayMode) && hasZoom) {
-      const float zoomGap = 2.0f * m_uiScale;
-      w += (56.0f * m_uiScale) + (zoomGap * 2.0f) - gap;
-    }
-    if ((m_animMode || m_slideshowMode) && hasSpeed) {
-      const float speedGap = 2.0f * m_uiScale;
-      w += (56.0f * m_uiScale) + (speedGap * 2.0f) - gap;
-    }
-    return w;
+  struct ActiveSlot {
+    ToolbarButtonID id = ToolbarButtonID::None;
+    ToolbarButton* btn = nullptr;
+    ToolbarButton* secondaryBtn = nullptr; // CompareZoomOut for composite zoom group
+    bool hasZoomCapsule = false;
+    bool hasSpeedCapsule = false;
+    bool hidden = false;
+    float width = 0.0f;
   };
 
-  // --- Responsive Hide Loop ---
-  m_responsiveHiddenSet = 0;
+  ActiveSlot slots[QuickView::kMaxToolbarButtonsPerMode]{};
+  uint8_t slotCount = 0;
+
+  const auto& layout = g_config.ToolbarLayouts.Get(activeMode);
+  for (uint8_t i = 0; i < layout.count; ++i) {
+    const auto id = static_cast<ToolbarButtonID>(layout.order[i]);
+    if (layout.IsHidden(id)) continue;
+    ToolbarButton* btn = findBtn(id);
+    if (!btn || !isContextVisible(*btn)) continue;
+
+    ActiveSlot s{};
+    s.id = id;
+    s.btn = btn;
+    if (QuickView::IsToolbarZoomGroupAnchor(activeMode, id)) {
+      s.secondaryBtn = findBtn(ToolbarButtonID::CompareZoomOut);
+      s.hasZoomCapsule = true;
+      s.width = buttonSize + zoomGap + stepW + zoomGap + (s.secondaryBtn ? buttonSize : 0.0f);
+    } else if ((activeMode == QuickView::ToolbarMode::Animation ||
+                activeMode == QuickView::ToolbarMode::Slideshow) &&
+               id == ToolbarButtonID::AnimNextFrame) {
+      s.hasSpeedCapsule = true;
+      s.width = buttonSize + zoomGap + stepW;
+    } else {
+      s.width = buttonSize;
+    }
+    slots[slotCount++] = s;
+  }
+
+  auto calcTotalWidth = [&]() -> std::pair<float, int> {
+    float w = padX * 2.0f;
+    int visibleSlots = 0;
+    for (uint8_t i = 0; i < slotCount; ++i) {
+      if (slots[i].hidden) continue;
+      if (visibleSlots > 0) w += gap;
+      w += slots[i].width;
+      ++visibleSlots;
+    }
+    return { w, visibleSlots };
+  };
+
+  // Responsive hide (Scheme B): priority decreases from left to right.
+  // Hide rightmost non-required slots first when window is too narrow.
   m_windowTooNarrow = false;
-  float totalW = calcTotalWidth();
-
-  if (totalW > winW) {
-    // Progressively hide groups until it fits or we exhaust all groups
-    for (int g = 0; g < hideOrderCount; ++g) {
-      // Mark all buttons in this group as responsively hidden
-      for (int k = 0; k < 4 && hideOrder[g].ids[k] != ToolbarButtonID::None; ++k) {
-        auto idx = static_cast<unsigned>(hideOrder[g].ids[k]);
-        if (idx < 64) m_responsiveHiddenSet |= (1ULL << idx);
-      }
-      totalW = calcTotalWidth();
-      if (totalW <= winW) break;  // Fits now
-
-      // If we just hid the last (core) group and it still doesn't fit → hide entire toolbar
-      if (g == hideOrderCount - 1) {
-        m_windowTooNarrow = true;
-      }
+  auto [totalW, visibleSlots] = calcTotalWidth();
+  if (visibleSlots == 0) {
+    m_windowTooNarrow = true;
+  } else if (totalW > winW) {
+    for (int i = static_cast<int>(slotCount) - 1; i >= 0 && totalW > winW; --i) {
+      if (QuickView::IsToolbarButtonRequired(activeMode, slots[i].id)) continue;
+      slots[i].hidden = true;
+      std::tie(totalW, visibleSlots) = calcTotalWidth();
+    }
+    if (visibleSlots == 0 || totalW > winW) {
+      m_windowTooNarrow = true;
     }
   }
 
-  m_minRequiredWidth = totalW + (PADDING_X * 2 * m_uiScale);
+  m_minRequiredWidth = totalW + (PADDING_X * 2.0f * m_uiScale);
+
+  m_compareStepRect = D2D1::RectF(0, 0, 0, 0);
+  m_compareStepUpRect = D2D1::RectF(0, 0, 0, 0);
+  m_compareStepDownRect = D2D1::RectF(0, 0, 0, 0);
+  m_animSpeedRect = D2D1::RectF(0, 0, 0, 0);
+  m_animSpeedUpRect = D2D1::RectF(0, 0, 0, 0);
+  m_animSpeedDownRect = D2D1::RectF(0, 0, 0, 0);
+  m_animProgressRect = D2D1::RectF(0, 0, 0, 0);
+  if (m_windowTooNarrow) {
+    m_bgRect = D2D1::RoundedRect(D2D1::RectF(0, 0, 0, 0), 0.0f, 0.0f);
+    return;
+  }
 
   float startX = (winW - totalW) / 2.0f;
   const float effectiveBottom = winH - (std::max)(0.0f, m_safeBottomInset);
@@ -462,93 +395,61 @@ void Toolbar::UpdateLayout(float winW, float winH) {
                         20.0f * m_uiScale, 20.0f * m_uiScale // Capsule radius
       );
 
-  // Layout Buttons
+  // Layout visible slots left-to-right
   float cx = startX + padX;
   float cy = startY + padY;
-  const float stepW = 56.0f * m_uiScale;
   const float stepH = buttonSize * 0.78f;
   const float stepY = cy + (buttonSize - stepH) * 0.5f;
-  const float zoomGap = 2.0f * m_uiScale;
-  m_compareStepRect = D2D1::RectF(0, 0, 0, 0);
-  m_compareStepUpRect = D2D1::RectF(0, 0, 0, 0);
-  m_compareStepDownRect = D2D1::RectF(0, 0, 0, 0);
-  m_animSpeedRect = D2D1::RectF(0, 0, 0, 0);
-  m_animSpeedUpRect = D2D1::RectF(0, 0, 0, 0);
-  m_animSpeedDownRect = D2D1::RectF(0, 0, 0, 0);
-  m_animProgressRect = D2D1::RectF(0, 0, 0, 0);
-  bool stepInserted = false;
-  bool speedInserted = false;
-  
+
   const bool hasPageScrubber = HasPageScrubber();
   if (m_animMode || hasPageScrubber) {
-      // Expand upwards to capture pointer tip and frame/page text, contract downwards to avoid buttons (+2.0f)
-      m_animProgressRect = D2D1::RectF(m_bgRect.rect.left + 20.0f * m_uiScale, m_bgRect.rect.top - 28.0f * m_uiScale, m_bgRect.rect.right - 20.0f * m_uiScale, m_bgRect.rect.top + 2.0f * m_uiScale);
+    // Expand upwards to capture pointer tip and frame/page text, contract downwards to avoid buttons (+2.0f)
+    m_animProgressRect = D2D1::RectF(m_bgRect.rect.left + 20.0f * m_uiScale, m_bgRect.rect.top - 28.0f * m_uiScale,
+                                     m_bgRect.rect.right - 20.0f * m_uiScale, m_bgRect.rect.top + 2.0f * m_uiScale);
   }
   if (hasPageScrubber && !m_isDraggingProgress) {
-      m_animProgress = (m_pageTotal > 1)
-          ? static_cast<float>(std::min<uint32_t>(m_pageCurrent, m_pageTotal - 1)) / static_cast<float>(m_pageTotal - 1)
-          : 0.0f;
+    m_animProgress = (m_pageTotal > 1)
+        ? static_cast<float>(std::min<uint32_t>(m_pageCurrent, m_pageTotal - 1)) / static_cast<float>(m_pageTotal - 1)
+        : 0.0f;
   }
 
-  for (auto &btn : m_buttons) {
-    bool visible = isVisibleButton(btn);
-    // Sync Pin State
-    if (btn.id == ToolbarButtonID::Pin) {
-      btn.isToggled = m_isPinned;
-      btn.iconGlyph = m_isPinned ? Icons::Unpin : Icons::Pin;
-    }
-    if (btn.id == ToolbarButtonID::LockSize) {
-        btn.isToggled = g_runtime.LockWindowSize;
-        btn.iconGlyph = g_runtime.LockWindowSize ? Icons::Lock : Icons::Unlock;
-    }
+  for (uint8_t i = 0; i < slotCount; ++i) {
+    if (slots[i].hidden) continue;
+    auto& s = slots[i];
+    s.btn->rect = D2D1::RectF(cx, cy, cx + buttonSize, cy + buttonSize);
+    cx += buttonSize;
 
-    if (btn.id == ToolbarButtonID::CompareToggle) {
-      btn.iconGlyph = Icons::CompareToggle;
-    }
-
-    if (visible) {
-      btn.rect = D2D1::RectF(cx, cy, cx + buttonSize, cy + buttonSize);
-      cx += buttonSize + gap;
-
-      if ((m_compareMode || m_overlayMode) && btn.id == ToolbarButtonID::CompareZoomIn && !stepInserted) {
-        cx -= gap; // Backtrack to remove standard gap
-        cx += zoomGap; // Padding before capsule
-        m_compareStepRect = D2D1::RectF(cx, stepY, cx + stepW, stepY + stepH);
-        const float stepBtnW = 14.0f * m_uiScale;
-        m_compareStepUpRect = D2D1::RectF(m_compareStepRect.right - stepBtnW,
-                                          m_compareStepRect.top,
-                                          m_compareStepRect.right,
-                                          m_compareStepRect.top +
-                                              (stepH * 0.5f));
-        m_compareStepDownRect = D2D1::RectF(
-            m_compareStepRect.right - stepBtnW,
-            m_compareStepRect.top + (stepH * 0.5f),
-            m_compareStepRect.right, m_compareStepRect.bottom);
-        cx += stepW + zoomGap; // Capsule width + padding after
-        stepInserted = true;
+    if (s.hasZoomCapsule) {
+      cx += zoomGap;
+      m_compareStepRect = D2D1::RectF(cx, stepY, cx + stepW, stepY + stepH);
+      const float stepBtnW = 14.0f * m_uiScale;
+      m_compareStepUpRect = D2D1::RectF(m_compareStepRect.right - stepBtnW,
+                                        m_compareStepRect.top,
+                                        m_compareStepRect.right,
+                                        m_compareStepRect.top + (stepH * 0.5f));
+      m_compareStepDownRect = D2D1::RectF(m_compareStepRect.right - stepBtnW,
+                                          m_compareStepRect.top + (stepH * 0.5f),
+                                          m_compareStepRect.right, m_compareStepRect.bottom);
+      cx += stepW + zoomGap;
+      if (s.secondaryBtn) {
+        s.secondaryBtn->rect = D2D1::RectF(cx, cy, cx + buttonSize, cy + buttonSize);
+        cx += buttonSize;
       }
-      
-      if ((m_animMode || m_slideshowMode) && btn.id == ToolbarButtonID::AnimNextFrame &&
-          !speedInserted) {
-        cx -= gap; // Backtrack standard gap
-        const float speedGap = 2.0f * m_uiScale;
-        cx += speedGap;
-        m_animSpeedRect = D2D1::RectF(cx, stepY, cx + stepW, stepY + stepH);
-        const float sBtnW = 14.0f * m_uiScale;
-        m_animSpeedUpRect = D2D1::RectF(m_animSpeedRect.right - sBtnW,
-                                        m_animSpeedRect.top,
-                                        m_animSpeedRect.right,
-                                        m_animSpeedRect.top + (stepH * 0.5f));
-        m_animSpeedDownRect = D2D1::RectF(
-            m_animSpeedRect.right - sBtnW,
-            m_animSpeedRect.top + (stepH * 0.5f),
-            m_animSpeedRect.right, m_animSpeedRect.bottom);
-        cx += stepW + speedGap;
-        speedInserted = true;
-      }
-    } else {
-      btn.rect = D2D1::RectF(0, 0, 0, 0); // Hide
+    } else if (s.hasSpeedCapsule) {
+      cx += zoomGap;
+      m_animSpeedRect = D2D1::RectF(cx, stepY, cx + stepW, stepY + stepH);
+      const float sBtnW = 14.0f * m_uiScale;
+      m_animSpeedUpRect = D2D1::RectF(m_animSpeedRect.right - sBtnW,
+                                      m_animSpeedRect.top,
+                                      m_animSpeedRect.right,
+                                      m_animSpeedRect.top + (stepH * 0.5f));
+      m_animSpeedDownRect = D2D1::RectF(m_animSpeedRect.right - sBtnW,
+                                        m_animSpeedRect.top + (stepH * 0.5f),
+                                        m_animSpeedRect.right, m_animSpeedRect.bottom);
+      cx += stepW;
     }
+
+    cx += gap;
   }
 }
 
@@ -663,6 +564,20 @@ const wchar_t *GetTooltipText(const ToolbarButton &btn) {
   default:
     return nullptr;
   }
+}
+
+GeekIcons::IconGlyph Toolbar::GetButtonIcon(ToolbarButtonID id) noexcept {
+  for (const auto& def : kToolbarButtonDefs) {
+    if (def.id == id) return def.icon;
+  }
+  return nullptr;
+}
+
+const wchar_t* Toolbar::GetButtonLabel(ToolbarButtonID id) noexcept {
+  ToolbarButton tmp{};
+  tmp.id = id;
+  tmp.isEnabled = true;
+  return GetTooltipText(tmp);
 }
 
 void Toolbar::Render(ID2D1RenderTarget *pRT) {

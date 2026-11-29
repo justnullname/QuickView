@@ -14,6 +14,7 @@
 #include "FileNavigator.h"
 #include "MiniTiff.h"
 #include "ToolbarVisibility.h"
+#include "ToolbarConfig.h"
 #include <wincodec.h>
 #include <filesystem>
 #include <cstdio>
@@ -287,4 +288,83 @@ TEST(ToolbarVisibilityTest, DualPageReadingKeepsBookToolbarOverCompareToolbar) {
     EXPECT_FALSE(IsToolbarButtonVisibleInMode(ToolbarButtonID::CompareSwap,   false, false, false, true, false, true, true));
     EXPECT_FALSE(IsToolbarButtonVisibleInMode(ToolbarButtonID::CompareLayout, false, false, false, true, false, true, true));
     EXPECT_FALSE(IsToolbarButtonVisibleInMode(ToolbarButtonID::CompareExit,   false, false, false, true, false, true, true));
+}
+
+TEST(ToolbarConfigTest, RequiredProtectionAndTogglePartitionInvariant) {
+    using namespace QuickView;
+    ToolbarLayoutConfig cfg;
+    auto& compare = cfg.Get(ToolbarMode::Compare);
+    EXPECT_TRUE(compare.IsDefault(ToolbarMode::Compare));
+    EXPECT_TRUE(compare.Serialize(ToolbarMode::Compare).empty());
+
+    // CompareExit is required and cannot be hidden
+    uint8_t exitIdx = 0;
+    for (uint8_t i = 0; i < compare.count; ++i) {
+        if (compare.order[i] == static_cast<uint8_t>(ToolbarButtonID::CompareExit)) {
+            exitIdx = i;
+            break;
+        }
+    }
+    EXPECT_FALSE(compare.ToggleAt(ToolbarMode::Compare, exitIdx));
+    EXPECT_FALSE(compare.IsHidden(ToolbarButtonID::CompareExit));
+
+    // Hiding a non-required button moves it behind all visible buttons
+    const uint8_t origCount = compare.count;
+    EXPECT_TRUE(compare.ToggleAt(ToolbarMode::Compare, 0));
+    EXPECT_EQ(compare.VisibleCount(), origCount - 1);
+    EXPECT_TRUE(compare.IsHidden(static_cast<ToolbarButtonID>(compare.order[origCount - 1])));
+
+    // Roundtrip serialization preserves order and hidden mask
+    const std::wstring saved = compare.Serialize(ToolbarMode::Compare);
+    EXPECT_FALSE(saved.empty());
+    ToolbarModeLayout restored;
+    restored.Deserialize(ToolbarMode::Compare, saved);
+    EXPECT_EQ(restored.count, compare.count);
+    EXPECT_EQ(restored.hiddenMask, compare.hiddenMask);
+    for (uint8_t i = 0; i < compare.count; ++i) {
+        EXPECT_EQ(restored.order[i], compare.order[i]);
+    }
+}
+
+TEST(ToolbarConfigTest, StandardAllowsHidingPrevNextAndForwardCompatAppendsMissing) {
+    using namespace QuickView;
+    ToolbarLayoutConfig cfg;
+    auto& stdLayout = cfg.Get(ToolbarMode::Standard);
+    // Prev and Next are allowed to be hidden in Standard mode
+    EXPECT_TRUE(stdLayout.ToggleAt(ToolbarMode::Standard, 0));
+    EXPECT_TRUE(stdLayout.IsHidden(ToolbarButtonID::Prev));
+    EXPECT_TRUE(stdLayout.ToggleAt(ToolbarMode::Standard, 0));
+    EXPECT_TRUE(stdLayout.IsHidden(ToolbarButtonID::Next));
+
+    // Forward compatibility: partial CSV automatically appends newly introduced default buttons as visible
+    ToolbarModeLayout partial;
+    const std::wstring csv = std::to_wstring(static_cast<int>(ToolbarButtonID::Pin)) + L",-" +
+                             std::to_wstring(static_cast<int>(ToolbarButtonID::Prev));
+    partial.Deserialize(ToolbarMode::Standard, csv); // Pin visible, Prev hidden
+    EXPECT_EQ(partial.count, GetDefaultToolbarOrder(ToolbarMode::Standard).size());
+    EXPECT_FALSE(partial.IsHidden(ToolbarButtonID::Pin));
+    EXPECT_TRUE(partial.IsHidden(ToolbarButtonID::Prev));
+    EXPECT_FALSE(partial.IsHidden(ToolbarButtonID::Next)); // Auto-appended as visible
+    EXPECT_EQ(partial.order[0], static_cast<uint8_t>(ToolbarButtonID::Pin));
+}
+
+TEST(ToolbarConfigTest, MoveAndCompositeZoomAnchor) {
+    using namespace QuickView;
+    EXPECT_TRUE(IsToolbarZoomGroupAnchor(ToolbarMode::Compare, ToolbarButtonID::CompareZoomIn));
+    EXPECT_TRUE(IsToolbarZoomGroupAnchor(ToolbarMode::Overlay, ToolbarButtonID::CompareZoomIn));
+    EXPECT_FALSE(IsToolbarZoomGroupAnchor(ToolbarMode::Standard, ToolbarButtonID::CompareZoomIn));
+
+    ToolbarModeLayout crop;
+    crop.ResetToDefault(ToolbarMode::Crop);
+    // Reorder CropApply (required) to slot 0 while keeping it visible
+    uint8_t applyIdx = 0;
+    for (uint8_t i = 0; i < crop.count; ++i) {
+        if (crop.order[i] == static_cast<uint8_t>(ToolbarButtonID::CropApply)) {
+            applyIdx = i;
+            break;
+        }
+    }
+    EXPECT_TRUE(crop.MoveAndSetHidden(ToolbarMode::Crop, applyIdx, 0, false));
+    EXPECT_EQ(crop.order[0], static_cast<uint8_t>(ToolbarButtonID::CropApply));
+    EXPECT_FALSE(crop.MoveAndSetHidden(ToolbarMode::Crop, 0, crop.count, true));
 }

@@ -3127,6 +3127,47 @@ void SettingsOverlay::BuildVisualsTab(SettingsTab& tabVisuals) {
         if (g_config.LockBottomToolbar) g_toolbar.SetVisible(true);
     };
     tabVisuals.items.push_back(std::move(itemToolbar));
+
+    // Customize Toolbar: Mode selector + lightweight inline flow strip
+    {
+        auto stripShortcut = [](const wchar_t* s) -> std::wstring_view {
+            if (!s) return {};
+            if (const wchar_t* tab = wcschr(s, L'\t')) {
+                return std::wstring_view(s, static_cast<size_t>(tab - s));
+            }
+            return s;
+        };
+        SettingsItem itemTbMode;
+        itemTbMode.label = AppStrings::g.Settings_Label_CustomizeToolbar;
+        itemTbMode.tooltipText = AppStrings::g.Settings_Tooltip_CustomizeToolbar;
+        // [NEW-Badge] Added in v6.65.0 (Customizable per-mode toolbar)
+        itemTbMode.isNewOption = true;
+        itemTbMode.type = OptionType::ComboBox;
+        itemTbMode.pIntVal = &m_toolbarEditorMode;
+        const std::wstring_view modeOpts[] = {
+            stripShortcut(AppStrings::g.Toolbar_Tooltip_NormalMode),
+            stripShortcut(AppStrings::g.Toolbar_Tooltip_DualPage),
+            stripShortcut(AppStrings::g.Context_CompareMode),
+            stripShortcut(AppStrings::g.Settings_Option_ModeAnimation),
+            stripShortcut(AppStrings::g.Context_SlideshowMode),
+            stripShortcut(AppStrings::g.Context_OverlayMode),
+            stripShortcut(AppStrings::g.Context_Crop),
+            L"OCR"
+        };
+        AssignOptions(itemTbMode, modeOpts);
+        itemTbMode.onChange = [](SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
+            overlay->m_pActiveToolbarEditor = nullptr;
+            overlay->m_tbDragIdx = -1;
+            overlay->m_tbDropIdx = -1;
+            overlay->m_tbDragging = false;
+            overlay->m_tbHoverIdx = -1;
+        };
+        tabVisuals.items.push_back(std::move(itemTbMode));
+
+        SettingsItem itemTbEditor;
+        itemTbEditor.type = OptionType::ToolbarEditor;
+        tabVisuals.items.push_back(std::move(itemTbEditor));
+    }
     
     // Exif Panel Mode (Syncs to Runtime ShowInfoPanel)
     SettingsItem itemExif = { AppStrings::g.Settings_Label_ExifMode, OptionType::Segment, nullptr, nullptr, BindEnum(&g_config.ExifPanelMode), nullptr, 0, 0, {AppStrings::g.Settings_Option_Off, AppStrings::g.Settings_Option_Lite, AppStrings::g.Settings_Option_Full} };
@@ -3571,6 +3612,12 @@ void SettingsOverlay::BuildKeysTab(SettingsTab& tabKeys) {
                 item.tooltipText = AppStrings::g.Settings_Tooltip_CropModeHotkey;
             } else if (action == HotkeyAction::Loupe) {
                 item.tooltipText = AppStrings::g.Settings_Tooltip_LoupeHotkey;
+            } else if (action == HotkeyAction::OcrText) {
+                // [NEW-Badge] Added in v6.63.0 (OCR text recognition hotkey)
+                item.isNewOption = true;
+            } else if (action == HotkeyAction::IndexerRelated) {
+                // [NEW-Badge] Added in v6.64.0 (Find similar/related images hotkey)
+                item.isNewOption = true;
             }
             if (m_lastConflictAction == action && GetTickCount() - m_lastConflictTime < 3000) {
                 item.statusText = m_lastConflictMsg;
@@ -6288,9 +6335,19 @@ void SettingsOverlay::BuildMenu() {
     CancelSliderInputState();
     m_pActiveCombo = nullptr;
     m_comboHoverIdx = -1;
+    m_pActiveToolbarEditor = nullptr;
+    m_tbDragIdx = -1;
+    m_tbDropIdx = -1;
+    m_tbDragging = false;
+    m_tbHoverIdx = -1;
     m_comboScrollOffset = 0;
     CloseGestureDropdown();
     m_pActiveSlider = nullptr;
+    m_pActiveToolbarEditor = nullptr;
+    m_tbDragIdx = -1;
+    m_tbDropIdx = -1;
+    m_tbDragging = false;
+    m_tbHoverIdx = -1;
     m_pHoverItem = nullptr;
     m_pHoverTooltipItem = nullptr;
     m_pHoverTooltipOverrideText = nullptr;
@@ -6413,6 +6470,11 @@ void SettingsOverlay::SwitchTab(int delta) {
     ResetHotkeyCapture(false);
     m_pActiveCombo = nullptr;
     m_comboHoverIdx = -1;
+    m_pActiveToolbarEditor = nullptr;
+    m_tbDragIdx = -1;
+    m_tbDropIdx = -1;
+    m_tbDragging = false;
+    m_tbHoverIdx = -1;
     m_comboScrollOffset = 0;
     CloseGestureDropdown();
     if (m_editingGestureHasConflict) {
@@ -6424,6 +6486,11 @@ void SettingsOverlay::SwitchTab(int delta) {
         ClearGestureEditState();
     }
     m_pActiveSlider = nullptr;
+    m_pActiveToolbarEditor = nullptr;
+    m_tbDragIdx = -1;
+    m_tbDropIdx = -1;
+    m_tbDragging = false;
+    m_tbHoverIdx = -1;
     m_pHoverItem = nullptr;
     m_pHoverTooltipItem = nullptr;
     m_pHoverTooltipOverrideText = nullptr;
@@ -6519,6 +6586,11 @@ void SettingsOverlay::SetVisible(bool visible) {
     m_comboScrollOffset = 0;
     CloseGestureDropdown();
     m_pActiveSlider = nullptr;
+    m_pActiveToolbarEditor = nullptr;
+    m_tbDragIdx = -1;
+    m_tbDropIdx = -1;
+    m_tbDragging = false;
+    m_tbHoverIdx = -1;
     m_pHoverItem = nullptr;
     m_pHoverTooltipItem = nullptr;
     m_pHoverTooltipOverrideText = nullptr;
@@ -7564,6 +7636,164 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
                 item.rect = D2D1::RectF(rowContentX, headerTop, rowContentX + rowContentW, contentY);
                 item.interactRect = item.rect;
                 
+                m_settingsContentHeight = (contentY - startContentY > m_settingsContentHeight) ? (contentY - startContentY) : m_settingsContentHeight;
+                continue;
+            }
+            else if (item.type == OptionType::ToolbarEditor) {
+                const auto mode = static_cast<QuickView::ToolbarMode>(
+                    std::clamp(m_toolbarEditorMode, 0, static_cast<int>(QuickView::kToolbarModeCount) - 1));
+                const auto& layout = g_config.ToolbarLayouts.Get(mode);
+                const uint8_t visCount = layout.VisibleCount();
+                const bool hasHidden = (visCount < layout.count);
+
+                const float btnSz = 28.0f * s;
+                const float gapX = 4.0f * s;
+                const float gapY = 6.0f * s;
+                const float divW = 12.0f * s;
+                const float startY = contentY + 4.0f * s;
+                const float maxX = rowContentX + rowContentW;
+
+                item.optionRects.clear();
+                item.optionRects.reserve(static_cast<size_t>(layout.count) + 1);
+                m_tbDividerRect = D2D1::RectF(0, 0, 0, 0);
+
+                float cx = rowContentX;
+                float cy = startY;
+                for (uint8_t i = 0; i < layout.count; ++i) {
+                    if (hasHidden && i == visCount) {
+                        if (cx + divW + btnSz > maxX && cx > rowContentX) {
+                            cx = rowContentX;
+                            cy += btnSz + gapY;
+                        }
+                        m_tbDividerRect = D2D1::RectF(cx, cy + 4.0f * s, cx + divW, cy + btnSz - 4.0f * s);
+                        cx += divW;
+                    }
+                    if (cx + btnSz > maxX && cx > rowContentX) {
+                        cx = rowContentX;
+                        cy += btnSz + gapY;
+                    }
+                    item.optionRects.push_back(D2D1::RectF(cx, cy, cx + btnSz, cy + btnSz));
+                    cx += btnSz + gapX;
+                }
+
+                // Append trailing '|' divider + Reset button slot
+                if (cx + divW + btnSz > maxX && cx > rowContentX) {
+                    cx = rowContentX;
+                    cy += btnSz + gapY;
+                }
+                const D2D1_RECT_F resetDivRect = D2D1::RectF(cx, cy + 4.0f * s, cx + divW, cy + btnSz - 4.0f * s);
+                cx += divW;
+                const D2D1_RECT_F resetRect = D2D1::RectF(cx, cy, cx + btnSz, cy + btnSz);
+                item.optionRects.push_back(resetRect);
+
+                const float endY = cy + btnSz + 8.0f * s;
+                const bool editorVisible = !(endY < hudY || startY > hudY + hudH);
+
+                if (editorVisible) {
+                    // Draw '|' divider between visible and hidden sections
+                    if (hasHidden && m_tbDividerRect.right > m_tbDividerRect.left) {
+                        const float dx = (m_tbDividerRect.left + m_tbDividerRect.right) * 0.5f;
+                        pRT->FillRectangle(D2D1::RectF(dx - 0.5f * s, m_tbDividerRect.top, dx + 0.5f * s, m_tbDividerRect.bottom),
+                                           m_brushBorder.Get());
+                    }
+                    // Draw '|' divider before Reset button
+                    {
+                        const float dx = (resetDivRect.left + resetDivRect.right) * 0.5f;
+                        pRT->FillRectangle(D2D1::RectF(dx - 0.5f * s, resetDivRect.top, dx + 0.5f * s, resetDivRect.bottom),
+                                           m_brushBorder.Get());
+                    }
+
+                    const float iconSz = 15.0f * s;
+                    const float iconPad = (btnSz - iconSz) * 0.5f;
+                    for (uint8_t i = 0; i < layout.count; ++i) {
+                        const D2D1_RECT_F& r = item.optionRects[i];
+                        const auto id = static_cast<ToolbarButtonID>(layout.order[i]);
+                        const bool hidden = (i >= visCount);
+                        const bool hovered = (m_pHoverItem == &item && m_tbHoverIdx == static_cast<int>(i));
+                        const bool beingDragged = (m_tbDragging && m_pActiveToolbarEditor == &item && m_tbDragIdx == static_cast<int>(i));
+
+                        if (hovered && !m_tbDragging) {
+                            pRT->FillRoundedRectangle(D2D1::RoundedRect(r, 6.0f * s, 6.0f * s), m_brushControlBg.Get());
+                        }
+
+                        if (const auto glyph = Toolbar::GetButtonIcon(id)) {
+                            ID2D1SolidColorBrush* brush = hidden ? m_brushTextDim.Get() : m_brushText.Get();
+                            const float prevOp = brush->GetOpacity();
+                            if (beingDragged) {
+                                brush->SetOpacity(0.30f);
+                            } else if (hidden) {
+                                brush->SetOpacity(0.45f);
+                            }
+
+                            const D2D1_RECT_F iconR = D2D1::RectF(r.left + iconPad, r.top + iconPad, r.right - iconPad, r.bottom - iconPad);
+                            if (id == ToolbarButtonID::RotateL) {
+                                D2D1::Matrix3x2F origTx;
+                                pRT->GetTransform(&origTx);
+                                pRT->SetTransform(D2D1::Matrix3x2F::Scale(-1.0f, 1.0f, D2D1::Point2F((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f)) * origTx);
+                                QuickView::UI::GeekIconRenderer::DrawVectorIcon(pRT, *glyph, iconR, brush);
+                                pRT->SetTransform(origTx);
+                            } else {
+                                QuickView::UI::GeekIconRenderer::DrawVectorIcon(pRT, *glyph, iconR, brush);
+                            }
+                            brush->SetOpacity(prevOp);
+                        }
+
+                        // Subtle accent dot on required buttons
+                        if (QuickView::IsToolbarButtonRequired(mode, id)) {
+                            const float dotR = 2.0f * s;
+                            pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(r.right - 4.0f * s, r.bottom - 4.0f * s), dotR, dotR),
+                                             m_brushAccent.Get());
+                        }
+                    }
+
+                    // Draw trailing Reset icon button (matching standard slider '↺' reset style)
+                    {
+                        const bool isDefault = layout.IsDefault(mode);
+                        const bool hovered = (m_pHoverItem == &item && m_tbHoverIdx == static_cast<int>(layout.count));
+                        if (!isDefault) {
+                            QuickView::UI::GeekWidgets::DrawResetButton(
+                                pRT, resetRect, hovered && !m_tbDragging, m_textFormatItem.Get(), s, ToWidgetPalette(palette));
+                        } else if (m_textFormatItem) {
+                            m_textFormatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                            m_textFormatItem->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                            const float prevOp = m_brushTextDim->GetOpacity();
+                            m_brushTextDim->SetOpacity(0.35f);
+                            D2D1_RECT_F glyphR = resetRect;
+                            glyphR.top += 1.0f * s;
+                            pRT->DrawText(L"\u21BA", 1, m_textFormatItem.Get(), glyphR, m_brushTextDim.Get());
+                            m_brushTextDim->SetOpacity(prevOp);
+                            m_textFormatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                        }
+                    }
+
+                    // Draw drag insertion caret
+                    if (m_tbDragging && m_pActiveToolbarEditor == &item && m_tbDropIdx >= 0 && layout.count > 0) {
+                        float caretX = 0.0f;
+                        float caretTop = 0.0f;
+                        float caretBot = 0.0f;
+                        if (hasHidden && !m_tbDropHidden && m_tbDropIdx == static_cast<int>(visCount) && visCount > 0) {
+                            const auto& tr = item.optionRects[static_cast<size_t>(visCount - 1)];
+                            caretX = tr.right + gapX * 0.5f;
+                            caretTop = tr.top + 2.0f * s;
+                            caretBot = tr.bottom - 2.0f * s;
+                        } else if (m_tbDropIdx < static_cast<int>(layout.count)) {
+                            const auto& tr = item.optionRects[static_cast<size_t>(m_tbDropIdx)];
+                            caretX = tr.left - gapX * 0.5f;
+                            caretTop = tr.top + 2.0f * s;
+                            caretBot = tr.bottom - 2.0f * s;
+                        } else {
+                            const auto& tr = item.optionRects[static_cast<size_t>(layout.count - 1)];
+                            caretX = tr.right + gapX * 0.5f;
+                            caretTop = tr.top + 2.0f * s;
+                            caretBot = tr.bottom - 2.0f * s;
+                        }
+                        pRT->FillRectangle(D2D1::RectF(caretX - 1.0f * s, caretTop, caretX + 1.0f * s, caretBot), m_brushAccent.Get());
+                    }
+                }
+
+                contentY = endY;
+                item.rect = D2D1::RectF(rowContentX, startY, maxX, endY);
+                item.interactRect = item.rect;
                 m_settingsContentHeight = (contentY - startContentY > m_settingsContentHeight) ? (contentY - startContentY) : m_settingsContentHeight;
                 continue;
             }
@@ -9720,6 +9950,67 @@ SettingsAction SettingsOverlay::OnMouseMove(float x, float y) {
         return SettingsAction::RepaintStatic;
     }
 
+    // 1b. Dragging ToolbarEditor button?
+    if (m_pActiveToolbarEditor && m_tbDragIdx >= 0) {
+        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+            m_pActiveToolbarEditor = nullptr;
+            m_tbDragIdx = -1;
+            m_tbDropIdx = -1;
+            m_tbDragging = false;
+            return SettingsAction::RepaintStatic;
+        }
+        const float dx = x - m_tbDragStartX;
+        const float dy = y - m_tbDragStartY;
+        if (!m_tbDragging && (dx * dx + dy * dy) >= (16.0f * m_uiScale * m_uiScale)) {
+            m_tbDragging = true;
+        }
+        if (m_tbDragging) {
+            const auto mode = static_cast<QuickView::ToolbarMode>(
+                std::clamp(m_toolbarEditorMode, 0, static_cast<int>(QuickView::kToolbarModeCount) - 1));
+            const auto& layout = g_config.ToolbarLayouts.Get(mode);
+            const uint8_t visCount = layout.VisibleCount();
+            const int n = static_cast<int>(layout.count);
+
+            int bestSlot = m_tbDragIdx;
+            float bestDist = 1e9f;
+            for (int i = 0; i < n && i < static_cast<int>(m_pActiveToolbarEditor->optionRects.size()); ++i) {
+                const auto& r = m_pActiveToolbarEditor->optionRects[static_cast<size_t>(i)];
+                const float cy = (r.top + r.bottom) * 0.5f;
+                const float dyRow = fabsf(y - cy);
+                const float dLeft = fabsf(x - r.left) + dyRow * 4.0f;
+                if (dLeft < bestDist) {
+                    bestDist = dLeft;
+                    bestSlot = i;
+                }
+                const float dRight = fabsf(x - r.right) + dyRow * 4.0f;
+                if (dRight < bestDist) {
+                    bestDist = dRight;
+                    bestSlot = i + 1;
+                }
+            }
+
+            bool dropHidden = (bestSlot > static_cast<int>(visCount));
+            if (visCount < layout.count && m_tbDividerRect.right > m_tbDividerRect.left &&
+                bestSlot == static_cast<int>(visCount)) {
+                const float divMidX = (m_tbDividerRect.left + m_tbDividerRect.right) * 0.5f;
+                if (y >= m_tbDividerRect.top - 6.0f * m_uiScale && y <= m_tbDividerRect.bottom + 6.0f * m_uiScale && x > divMidX) {
+                    dropHidden = true;
+                }
+            }
+            const auto dragId = static_cast<ToolbarButtonID>(layout.order[static_cast<size_t>(m_tbDragIdx)]);
+            if (dropHidden && (QuickView::IsToolbarButtonRequired(mode, dragId) || (m_tbDragIdx < visCount && visCount <= 1))) {
+                dropHidden = false;
+                if (bestSlot > static_cast<int>(visCount)) bestSlot = static_cast<int>(visCount);
+            }
+
+            m_tbDropIdx = bestSlot;
+            m_tbDropHidden = dropHidden;
+        }
+        g_currentCursor = ::LoadCursor(NULL, m_tbDragging ? IDC_SIZEALL : IDC_HAND);
+        ::SetCursor(g_currentCursor);
+        return SettingsAction::RepaintStatic;
+    }
+
     // 2. Hit Test Items
     SettingsItem* oldHover = m_pHoverItem;
     m_pHoverItem = nullptr;
@@ -9851,6 +10142,39 @@ SettingsAction SettingsOverlay::OnMouseMove(float x, float y) {
                             m_pHoverItem = nullptr;
                             item.isHovered = false;
                             item.isHovered2 = false;
+                            g_currentCursor = ::LoadCursor(NULL, IDC_ARROW);
+                        }
+                    }
+
+                    if (item.type == OptionType::ToolbarEditor) {
+                        int hitIdx = -1;
+                        for (size_t oi = 0; oi < item.optionRects.size(); ++oi) {
+                            const auto& r = item.optionRects[oi];
+                            if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+                                hitIdx = static_cast<int>(oi);
+                                break;
+                            }
+                        }
+                        m_tbHoverIdx = hitIdx;
+                        if (hitIdx >= 0) {
+                            subPartIdx = hitIdx + 1;
+                            g_currentCursor = ::LoadCursor(NULL, IDC_HAND);
+                            const auto mode = static_cast<QuickView::ToolbarMode>(
+                                std::clamp(m_toolbarEditorMode, 0, static_cast<int>(QuickView::kToolbarModeCount) - 1));
+                            const auto& layout = g_config.ToolbarLayouts.Get(mode);
+                            if (hitIdx < static_cast<int>(layout.count)) {
+                                const wchar_t* tip = Toolbar::GetButtonLabel(static_cast<ToolbarButtonID>(layout.order[static_cast<size_t>(hitIdx)]));
+                                if (tip && tip[0] != L'\0') {
+                                    m_pHoverTooltipItem = &item;
+                                    m_pHoverTooltipOverrideText = tip;
+                                }
+                            } else if (hitIdx == static_cast<int>(layout.count) && !layout.IsDefault(mode)) {
+                                m_pHoverTooltipItem = &item;
+                                m_pHoverTooltipOverrideText = AppStrings::g.Settings_Label_Reset;
+                            }
+                        } else {
+                            m_pHoverItem = nullptr;
+                            item.isHovered = false;
                             g_currentCursor = ::LoadCursor(NULL, IDC_ARROW);
                         }
                     }
@@ -10362,6 +10686,45 @@ SettingsAction SettingsOverlay::OnLButtonDown(float x, float y) {
             return SettingsAction::RepaintStatic;
         }
 
+        // ToolbarEditor Click / Drag start
+        if (m_pHoverItem->type == OptionType::ToolbarEditor) {
+            const auto mode = static_cast<QuickView::ToolbarMode>(
+                std::clamp(m_toolbarEditorMode, 0, static_cast<int>(QuickView::kToolbarModeCount) - 1));
+            auto& layout = g_config.ToolbarLayouts.Get(mode);
+            int hitIdx = -1;
+            for (int i = 0; i < static_cast<int>(m_pHoverItem->optionRects.size()); ++i) {
+                const auto& r = m_pHoverItem->optionRects[static_cast<size_t>(i)];
+                if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+                    hitIdx = i;
+                    break;
+                }
+            }
+            if (hitIdx == static_cast<int>(layout.count)) {
+                if (!layout.IsDefault(mode)) {
+                    g_config.ToolbarLayouts.ResetMode(mode);
+                    SaveConfig();
+                    if (m_hwnd) {
+                        RECT rc{};
+                        GetClientRect(m_hwnd, &rc);
+                        g_toolbar.UpdateLayout(static_cast<float>(rc.right), static_cast<float>(rc.bottom));
+                    }
+                    return SettingsAction::RepaintAll;
+                }
+                return SettingsAction::RepaintStatic;
+            }
+            if (hitIdx >= 0 && hitIdx < static_cast<int>(layout.count)) {
+                m_pActiveToolbarEditor = m_pHoverItem;
+                m_tbDragIdx = hitIdx;
+                m_tbDropIdx = hitIdx;
+                m_tbDropHidden = (hitIdx >= static_cast<int>(layout.VisibleCount()));
+                m_tbDragging = false;
+                m_tbDragStartX = x;
+                m_tbDragStartY = y;
+                return SettingsAction::RepaintStatic;
+            }
+            return SettingsAction::RepaintStatic;
+        }
+
         // Hotkey binding row button
         if (m_pHoverItem->type == OptionType::HotkeyBindRow) {
             if (m_pHoverItem->isDisabled) return SettingsAction::RepaintStatic;
@@ -10616,6 +10979,32 @@ SettingsAction SettingsOverlay::OnLButtonDown(float x, float y) {
 }
 
 SettingsAction SettingsOverlay::OnLButtonUp([[maybe_unused]] float x, [[maybe_unused]] float y) {
+    if (m_pActiveToolbarEditor && m_tbDragIdx >= 0) {
+        const auto mode = static_cast<QuickView::ToolbarMode>(
+            std::clamp(m_toolbarEditorMode, 0, static_cast<int>(QuickView::kToolbarModeCount) - 1));
+        auto& layout = g_config.ToolbarLayouts.Get(mode);
+        bool changed = false;
+        if (!m_tbDragging) {
+            changed = layout.ToggleAt(mode, static_cast<uint8_t>(m_tbDragIdx));
+        } else if (m_tbDropIdx >= 0) {
+            changed = layout.MoveAndSetHidden(mode, static_cast<uint8_t>(m_tbDragIdx),
+                                              static_cast<uint8_t>(m_tbDropIdx), m_tbDropHidden);
+        }
+        m_pActiveToolbarEditor = nullptr;
+        m_tbDragIdx = -1;
+        m_tbDropIdx = -1;
+        m_tbDragging = false;
+        if (changed) {
+            SaveConfig();
+            if (m_hwnd) {
+                RECT rc{};
+                GetClientRect(m_hwnd, &rc);
+                g_toolbar.UpdateLayout(static_cast<float>(rc.right), static_cast<float>(rc.bottom));
+            }
+            return SettingsAction::RepaintAll;
+        }
+        return SettingsAction::RepaintStatic;
+    }
     if (m_isDraggingScrollbar) {
         m_isDraggingScrollbar = false;
         return SettingsAction::RepaintStatic;

@@ -6022,6 +6022,11 @@ void FlushConfigSnapshotToDiskLocked(
     sec.AddString(L"InfoPanelFullItemsCompare", cfg.InfoPanelFullItemsCompare);
     sec.AddInt(L"InfoPanelScale", cfg.InfoPanelScale);
     sec.AddString(L"RatingItemMigrated", L"1");
+    for (size_t m = 0; m < QuickView::kToolbarModeCount; ++m) {
+        wchar_t key[24];
+        swprintf_s(key, L"ToolbarLayout%u", static_cast<unsigned>(m));
+        sec.AddString(key, cfg.ToolbarLayouts.modes[m].Serialize(static_cast<QuickView::ToolbarMode>(m)));
+    }
     sec.Flush(L"Controls", pIni);
 
     // [Image]
@@ -6494,6 +6499,12 @@ void LoadConfig() {
     };
     for (const auto& f : kStrFields) {
         g_config.*(f.ptr) = ReadIniString(ini, f.sec, f.key, f.defVal, f.maxChars);
+    }
+    for (size_t m = 0; m < QuickView::kToolbarModeCount; ++m) {
+        wchar_t key[24];
+        swprintf_s(key, L"ToolbarLayout%u", static_cast<unsigned>(m));
+        std::wstring val = ReadIniString(ini, L"Controls", key, L"", 256);
+        g_config.ToolbarLayouts.modes[m].Deserialize(static_cast<QuickView::ToolbarMode>(m), val);
     }
 
     // Legacy migrations & derived constraints

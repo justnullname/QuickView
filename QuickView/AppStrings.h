@@ -918,6 +918,9 @@ namespace AppStrings {
         const wchar_t* OSD_NoDuplicateGroupsFound = nullptr;
         const wchar_t* OSD_IndexerModelChanged = nullptr;
         const wchar_t* Settings_Button_IndexerRescanForModel = nullptr;
+        const wchar_t* Settings_Label_CustomizeToolbar = nullptr;
+        const wchar_t* Settings_Tooltip_CustomizeToolbar = nullptr;
+        const wchar_t* Settings_Option_ModeAnimation = nullptr;
 
     };
 

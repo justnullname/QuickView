@@ -1,8 +1,10 @@
 #pragma once
+#include <cstdint>
 
 // Header-only toolbar button visibility rules shared by Toolbar.cpp and QuickViewTests.
-enum class ToolbarButtonID {
-    None,
+// IMPORTANT: Append-only! Underlying uint8_t values are persisted in quickview.ini.
+enum class ToolbarButtonID : uint8_t {
+    None = 0,
     Prev, Next,
     RotateL, RotateR, FlipH,
     LockSize, Gallery,
@@ -52,7 +54,8 @@ enum class ToolbarButtonID {
     OcrSelectAll,
     OcrExit,
     // Generic Indexer (e.g. Similar / Related images)
-    IndexerRelated
+    IndexerRelated,
+    Count
 };
 
 inline bool IsToolbarButtonVisibleInMode(

@@ -19,15 +19,15 @@ struct ToolbarButton {
     uint32_t badgeCount = 0; // Generic numeric badge (e.g. IndexerRelated hits)
 };
 
-// Responsive hide: a group of buttons hidden together at the same priority level
-struct ResponsiveHideGroup {
-    ToolbarButtonID ids[4]{}; // Up to 4 buttons per group, None-terminated
-};
+// Responsive hide uses left-to-right priority (rightmost non-required buttons hide first).
 
 class Toolbar {
 public:
     Toolbar();
     ~Toolbar();
+
+    static GeekIcons::IconGlyph GetButtonIcon(ToolbarButtonID id) noexcept;
+    static const wchar_t* GetButtonLabel(ToolbarButtonID id) noexcept;
 
     void Init(ID2D1RenderTarget* pRT);
     void UpdateLayout(float winW, float winH);
@@ -166,8 +166,7 @@ private:
 
     bool m_targetVisible = false;
     bool m_isPinned = false;
-    bool m_windowTooNarrow = false; // True only when even the last-priority buttons can't fit
-    uint64_t m_responsiveHiddenSet = 0; // Bitmask of ToolbarButtonID values hidden by responsive layout
+    bool m_windowTooNarrow = false; // True only when even required/remaining buttons can't fit
     bool m_compareMode = false;
     bool m_compareHasAnim = false;
     bool m_comicMode = false;

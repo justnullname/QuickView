@@ -11,6 +11,7 @@
 #include "LosslessTransform.h" // For EditQuality enum
 #include <d2d1.h>
 #include "ImageTypes.h"
+#include "ToolbarConfig.h"
 
 // EditQuality enum definition moved to LosslessTransform.h
 
@@ -1605,6 +1606,7 @@ struct AppConfig {
     std::wstring InfoPanelFullItemsCompare = L"Histogram,File,RAW,Rating,Size,Disk,Date,Camera,Exp,Lens,Focal,Profile,HDR,Flash,W.Bal,Meter,Prog,Program,Format,Sharp,Ent,BPP,GPS";
     int InfoPanelScale = 0; // 0=Global, 1=100%, 2=125%, 3=150%, 4=175%, 5=200%
     std::wstring InfoPanelLiteSeparator = L" \u00b7 ";
+    QuickView::ToolbarLayoutConfig ToolbarLayouts{};
     
     // --- File Association & Registry Maintenance ---
     std::wstring LastRegisteredVersion;

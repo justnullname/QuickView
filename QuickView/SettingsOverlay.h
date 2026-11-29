@@ -47,7 +47,8 @@ enum class OptionType {
     CopyrightLabel,
     HotkeyBindRow,
     MouseGestureRow,
-    TagCloud
+    TagCloud,
+    ToolbarEditor
 };
 
 struct SettingsItem {
@@ -444,5 +445,17 @@ private:
     std::wstring m_assocSummaryText;
     bool m_assocCatExpanded[static_cast<size_t>(QuickView::AssocExtCategory::Count)] = { true, true, false, false, false, false };
     bool m_assocCatToggles[static_cast<size_t>(QuickView::AssocExtCategory::Count)] = {};
+
+    // Toolbar Customizer state
+    int m_toolbarEditorMode = 0;
+    int m_tbHoverIdx = -1;
+    int m_tbDragIdx = -1;
+    int m_tbDropIdx = -1;
+    bool m_tbDropHidden = false;
+    bool m_tbDragging = false;
+    float m_tbDragStartX = 0.0f;
+    float m_tbDragStartY = 0.0f;
+    SettingsItem* m_pActiveToolbarEditor = nullptr;
+    D2D1_RECT_F m_tbDividerRect = {};
 };
 

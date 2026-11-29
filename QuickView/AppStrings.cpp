@@ -319,7 +319,7 @@ static constexpr char kBlob_EN[] =
     /* Settings_Label_SlideshowImmersive */ "Immersive Mode\0"
     /* Settings_Option_SlideshowNormal */ "Normal\0"
     /* Settings_Option_SlideshowSpotlight */ "Spotlight\0"
-    /* Settings_Label_ExifMode */ "EXIF Panel Mode\0"
+    /* Settings_Label_ExifMode */ "Always Show EXIF Panel\0"
     /* Settings_Label_ToolbarInfoDefault */ "Toolbar Info Default\0"
     /* Settings_Label_OpenFullScreenMode */ "Open Fullscreen\0"
     /* Settings_Label_FullScreenZoomMode */ "Fullscreen / Maximized Zoom Mode\0"
@@ -803,7 +803,10 @@ static constexpr char kBlob_EN[] =
     /* Settings_Button_IndexerBrowseDupGroups */ "Browse All Duplicate Groups\0"
     /* OSD_NoDuplicateGroupsFound */ "No duplicate image groups found\0"
     /* OSD_IndexerModelChanged */ "Model changed. Click scan to rebuild feature index\0"
-    /* Settings_Button_IndexerRescanForModel */ "Model changed · Click to re-index\0";
+    /* Settings_Button_IndexerRescanForModel */ "Model changed · Click to re-index\0"
+    /* Settings_Label_CustomizeToolbar */ "Customize Toolbar\0"
+    /* Settings_Tooltip_CustomizeToolbar */ "Click to show/hide, drag to reorder. Priority decreases left to right; lower-priority buttons hide first on narrow windows.\0"
+    /* Settings_Option_ModeAnimation */ "Animation\0";
 static constexpr char kBlob_CN[] =
     /* CurrentLocale */ "zh-cn\0"
     /* OSD_NoImage */ "没有加载图片\0"
@@ -1113,7 +1116,7 @@ static constexpr char kBlob_CN[] =
     /* Settings_Label_SlideshowImmersive */ "沉浸模式\0"
     /* Settings_Option_SlideshowNormal */ "普通\0"
     /* Settings_Option_SlideshowSpotlight */ "聚光灯\0"
-    /* Settings_Label_ExifMode */ "EXIF 面板模式\0"
+    /* Settings_Label_ExifMode */ "始终显示 EXIF 面板\0"
     /* Settings_Label_ToolbarInfoDefault */ "工具栏信息默认值\0"
     /* Settings_Label_OpenFullScreenMode */ "打开时全屏\0"
     /* Settings_Label_FullScreenZoomMode */ "全屏/最大化缩放模式\0"
@@ -1597,7 +1600,10 @@ static constexpr char kBlob_CN[] =
     /* Settings_Button_IndexerBrowseDupGroups */ "浏览全部重复与相似分组\0"
     /* OSD_NoDuplicateGroupsFound */ "当前匹配规则下未发现重复图片分组\0"
     /* OSD_IndexerModelChanged */ "已切换模型，请点击扫描以重建特征索引\0"
-    /* Settings_Button_IndexerRescanForModel */ "模型已变更 · 点击重新索引\0";
+    /* Settings_Button_IndexerRescanForModel */ "模型已变更 · 点击重新索引\0"
+    /* Settings_Label_CustomizeToolbar */ "自定义工具栏\0"
+    /* Settings_Tooltip_CustomizeToolbar */ "点击切换显隐，拖动调整顺序。优先级从左到右依次递减，自适应宽度时会优先隐藏低优先级按钮。\0"
+    /* Settings_Option_ModeAnimation */ "动画\0";
 static constexpr char kBlob_TW[] =
     /* CurrentLocale */ "zh-tw\0"
     /* OSD_NoImage */ "沒有載入圖片\0"
@@ -1907,7 +1913,7 @@ static constexpr char kBlob_TW[] =
     /* Settings_Label_SlideshowImmersive */ "沉浸模式\0"
     /* Settings_Option_SlideshowNormal */ "普通\0"
     /* Settings_Option_SlideshowSpotlight */ "聚光燈\0"
-    /* Settings_Label_ExifMode */ "EXIF 面板模式\0"
+    /* Settings_Label_ExifMode */ "始終顯示 EXIF 面板\0"
     /* Settings_Label_ToolbarInfoDefault */ "工具列資訊預設值\0"
     /* Settings_Label_OpenFullScreenMode */ "開啟時全螢幕\0"
     /* Settings_Label_FullScreenZoomMode */ "全螢幕/最大化縮放模式\0"
@@ -2391,7 +2397,10 @@ static constexpr char kBlob_TW[] =
     /* Settings_Button_IndexerBrowseDupGroups */ "瀏覽全部重複與相似分組\0"
     /* OSD_NoDuplicateGroupsFound */ "目前比對規則下未發現重複圖片分組\0"
     /* OSD_IndexerModelChanged */ "已切換模型，請點擊掃描以重建特徵索引\0"
-    /* Settings_Button_IndexerRescanForModel */ "模型已變更 · 點擊重新索引\0";
+    /* Settings_Button_IndexerRescanForModel */ "模型已變更 · 點擊重新索引\0"
+    /* Settings_Label_CustomizeToolbar */ "自訂工具列\0"
+    /* Settings_Tooltip_CustomizeToolbar */ "點擊切換顯示/隱藏，拖曳調整順序。優先順序由左至右遞減，視窗較窄時會優先隱藏低優先順序按鈕。\0"
+    /* Settings_Option_ModeAnimation */ "動畫\0";
 static constexpr char kBlob_JA[] =
     /* CurrentLocale */ "ja-jp\0"
     /* OSD_NoImage */ "画像が読み込まれていません\0"
@@ -2701,7 +2710,7 @@ static constexpr char kBlob_JA[] =
     /* Settings_Label_SlideshowImmersive */ "イマーシブモード\0"
     /* Settings_Option_SlideshowNormal */ "通常\0"
     /* Settings_Option_SlideshowSpotlight */ "スポットライト\0"
-    /* Settings_Label_ExifMode */ "EXIF パネルモード\0"
+    /* Settings_Label_ExifMode */ "EXIF パネルを常に表示\0"
     /* Settings_Label_ToolbarInfoDefault */ "ツールバー情報の既定値\0"
     /* Settings_Label_OpenFullScreenMode */ "全画面で開く\0"
     /* Settings_Label_FullScreenZoomMode */ "全画面/最大化ズームモード\0"
@@ -3185,7 +3194,10 @@ static constexpr char kBlob_JA[] =
     /* Settings_Button_IndexerBrowseDupGroups */ "すべての重複・類似グループを表示\0"
     /* OSD_NoDuplicateGroupsFound */ "現在の条件では重複画像グループが見つかりませんでした\0"
     /* OSD_IndexerModelChanged */ "モデルを変更しました。スキャンを実行してインデックスを再構築してください\0"
-    /* Settings_Button_IndexerRescanForModel */ "モデル変更済 · 再インデックス\0";
+    /* Settings_Button_IndexerRescanForModel */ "モデル変更済 · 再インデックス\0"
+    /* Settings_Label_CustomizeToolbar */ "ツールバーをカスタマイズ\0"
+    /* Settings_Tooltip_CustomizeToolbar */ "クリックで表示/非表示、ドラッグで並び替え。優先度は左から右へ低くなり、狭いウィンドウでは低優先度から非表示になります。\0"
+    /* Settings_Option_ModeAnimation */ "アニメーション\0";
 static constexpr char kBlob_RU[] =
     /* CurrentLocale */ "ru-ru\0"
     /* OSD_NoImage */ "Изображение не загружено\0"
@@ -3495,7 +3507,7 @@ static constexpr char kBlob_RU[] =
     /* Settings_Label_SlideshowImmersive */ "Режим погружения\0"
     /* Settings_Option_SlideshowNormal */ "Обычный\0"
     /* Settings_Option_SlideshowSpotlight */ "Прожектор\0"
-    /* Settings_Label_ExifMode */ "Режим панели EXIF\0"
+    /* Settings_Label_ExifMode */ "Всегда показывать панель EXIF\0"
     /* Settings_Label_ToolbarInfoDefault */ "Информация в панели по умолчанию\0"
     /* Settings_Label_OpenFullScreenMode */ "Полноэкранный режим при открытии\0"
     /* Settings_Label_FullScreenZoomMode */ "Масштаб (полный экран / развёрнуто)\0"
@@ -3979,7 +3991,10 @@ static constexpr char kBlob_RU[] =
     /* Settings_Button_IndexerBrowseDupGroups */ "Показать все группы дубликатов\0"
     /* OSD_NoDuplicateGroupsFound */ "Группы дубликатов не найдены\0"
     /* OSD_IndexerModelChanged */ "Модель изменена. Нажмите сканирование для пересчёта индекса\0"
-    /* Settings_Button_IndexerRescanForModel */ "Модель изменена · Переиндексировать\0";
+    /* Settings_Button_IndexerRescanForModel */ "Модель изменена · Переиндексировать\0"
+    /* Settings_Label_CustomizeToolbar */ "Настройка панели инструментов\0"
+    /* Settings_Tooltip_CustomizeToolbar */ "Нажмите для скрытия/показа, перетащите для порядка. Приоритет убывает слева направо; при узком окне сначала скрываются правые кнопки.\0"
+    /* Settings_Option_ModeAnimation */ "Анимация\0";
 static constexpr char kBlob_DE[] =
     /* CurrentLocale */ "de-de\0"
     /* OSD_NoImage */ "Kein Bild geladen\0"
@@ -4289,7 +4304,7 @@ static constexpr char kBlob_DE[] =
     /* Settings_Label_SlideshowImmersive */ "Immersiver Modus\0"
     /* Settings_Option_SlideshowNormal */ "Normal\0"
     /* Settings_Option_SlideshowSpotlight */ "Spotlight\0"
-    /* Settings_Label_ExifMode */ "EXIF-Panel-Modus\0"
+    /* Settings_Label_ExifMode */ "EXIF-Panel immer anzeigen\0"
     /* Settings_Label_ToolbarInfoDefault */ "Symbolleisten-Info Standard\0"
     /* Settings_Label_OpenFullScreenMode */ "Im Vollbildmodus öffnen\0"
     /* Settings_Label_FullScreenZoomMode */ "Vollbild- / Maximiert-Zoom-Modus\0"
@@ -4773,7 +4788,10 @@ static constexpr char kBlob_DE[] =
     /* Settings_Button_IndexerBrowseDupGroups */ "Alle Duplikat-Gruppen anzeigen\0"
     /* OSD_NoDuplicateGroupsFound */ "Keine Duplikat-Gruppen gefunden\0"
     /* OSD_IndexerModelChanged */ "Modell geändert. Zum Neuaufbau des Index Scannen starten\0"
-    /* Settings_Button_IndexerRescanForModel */ "Modell geändert · Neu indexieren\0";
+    /* Settings_Button_IndexerRescanForModel */ "Modell geändert · Neu indexieren\0"
+    /* Settings_Label_CustomizeToolbar */ "Symbolleiste anpassen\0"
+    /* Settings_Tooltip_CustomizeToolbar */ "Klicken zum Ein-/Ausblenden, Ziehen zum Sortieren. Priorität nimmt von links nach rechts ab; bei schmalem Fenster werden rechte Schaltflächen zuerst ausgeblendet.\0"
+    /* Settings_Option_ModeAnimation */ "Animation\0";
 static constexpr char kBlob_ES[] =
     /* CurrentLocale */ "es-es\0"
     /* OSD_NoImage */ "No hay imagen cargada\0"
@@ -5083,7 +5101,7 @@ static constexpr char kBlob_ES[] =
     /* Settings_Label_SlideshowImmersive */ "Modo inmersivo\0"
     /* Settings_Option_SlideshowNormal */ "Normal\0"
     /* Settings_Option_SlideshowSpotlight */ "Foco\0"
-    /* Settings_Label_ExifMode */ "Modo panel EXIF\0"
+    /* Settings_Label_ExifMode */ "Mostrar siempre panel EXIF\0"
     /* Settings_Label_ToolbarInfoDefault */ "Info de barra por defecto\0"
     /* Settings_Label_OpenFullScreenMode */ "Abrir en pantalla completa\0"
     /* Settings_Label_FullScreenZoomMode */ "Zoom en pantalla completa / maximizada\0"
@@ -5567,7 +5585,10 @@ static constexpr char kBlob_ES[] =
     /* Settings_Button_IndexerBrowseDupGroups */ "Ver todos los grupos duplicados\0"
     /* OSD_NoDuplicateGroupsFound */ "No se encontraron grupos de imágenes duplicadas\0"
     /* OSD_IndexerModelChanged */ "Modelo cambiado. Haz clic en escanear para reconstruir el índice\0"
-    /* Settings_Button_IndexerRescanForModel */ "Modelo cambiado · Reindexar\0";
+    /* Settings_Button_IndexerRescanForModel */ "Modelo cambiado · Reindexar\0"
+    /* Settings_Label_CustomizeToolbar */ "Personalizar barra de herramientas\0"
+    /* Settings_Tooltip_CustomizeToolbar */ "Clic para mostrar/ocultar, arrastrar para reordenar. La prioridad disminuye de izquierda a derecha; en ventanas estrechas se ocultan primero los botones de menor prioridad.\0"
+    /* Settings_Option_ModeAnimation */ "Animación\0";
 static constexpr char kBlob_FR[] =
     /* CurrentLocale */ "fr-fr\0"
     /* OSD_NoImage */ "No image loaded\0"
@@ -5877,7 +5898,7 @@ static constexpr char kBlob_FR[] =
     /* Settings_Label_SlideshowImmersive */ "Mode immersif\0"
     /* Settings_Option_SlideshowNormal */ "Normal\0"
     /* Settings_Option_SlideshowSpotlight */ "Projecteur\0"
-    /* Settings_Label_ExifMode */ "EXIF Panel Mode\0"
+    /* Settings_Label_ExifMode */ "Toujours afficher le panneau EXIF\0"
     /* Settings_Label_ToolbarInfoDefault */ "Toolbar Info Default\0"
     /* Settings_Label_OpenFullScreenMode */ "Open Fullscreen\0"
     /* Settings_Label_FullScreenZoomMode */ "Zoom plein écran / maximisé\0"
@@ -6361,7 +6382,10 @@ static constexpr char kBlob_FR[] =
     /* Settings_Button_IndexerBrowseDupGroups */ "Parcourir tous les doublons\0"
     /* OSD_NoDuplicateGroupsFound */ "Aucun groupe d'images en double trouvé\0"
     /* OSD_IndexerModelChanged */ "Modèle modifié. Lancez le scan pour reconstruire l'index\0"
-    /* Settings_Button_IndexerRescanForModel */ "Modèle modifié · Réindexer\0";
+    /* Settings_Button_IndexerRescanForModel */ "Modèle modifié · Réindexer\0"
+    /* Settings_Label_CustomizeToolbar */ "Personnaliser la barre d'outils\0"
+    /* Settings_Tooltip_CustomizeToolbar */ "Cliquez pour afficher/masquer, glissez pour réorganiser. La priorité diminue de gauche à droite ; sur fenêtre étroite, les boutons de droite sont masqués en premier.\0"
+    /* Settings_Option_ModeAnimation */ "Animation\0";
 
 struct PackedLangBlob {
     const char* data;
