@@ -2067,15 +2067,31 @@ void UIRenderer::DrawWin10WindowBorder(ID2D1DeviceContext* dc, HWND hwnd) {
         return;
     }
 
-    // Static layer context uses 96 DPI (1:1 physical pixels); draw an aliased 1px inner border.
+    // Static layer context uses 96 DPI (1:1 physical pixels); scale border thickness with window DPI
+    // to match native Windows 10 frames (1px @ 100%, 2px @ 200%).
+    UINT dpi = GetDpiForWindow(hwnd);
+    if (dpi == 0) {
+        dpi = 96;
+    }
+    int borderPx = GetSystemMetricsForDpi(SM_CXBORDER, dpi);
+    if (borderPx < 1) {
+        borderPx = (std::max)(1, static_cast<int>(std::lround(static_cast<float>(dpi) / 96.0f)));
+    }
+    const UINT minExtent = static_cast<UINT>(borderPx * 2);
+    if (m_width < minExtent || m_height < minExtent) {
+        return;
+    }
+
+    const float strokeW = static_cast<float>(borderPx);
+    const float halfStroke = strokeW * 0.5f;
     const D2D1_ANTIALIAS_MODE prevAA = dc->GetAntialiasMode();
     dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
     const D2D1_RECT_F borderRect = D2D1::RectF(
-        0.5f,
-        0.5f,
-        static_cast<float>(m_width) - 0.5f,
-        static_cast<float>(m_height) - 0.5f);
-    dc->DrawRectangle(borderRect, borderBrush.Get(), 1.0f);
+        halfStroke,
+        halfStroke,
+        static_cast<float>(m_width) - halfStroke,
+        static_cast<float>(m_height) - halfStroke);
+    dc->DrawRectangle(borderRect, borderBrush.Get(), strokeW);
     dc->SetAntialiasMode(prevAA);
 }
 

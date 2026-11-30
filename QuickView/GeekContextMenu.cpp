@@ -592,7 +592,8 @@ void GeekContextMenu::CreateResources() {
     m_d2dContext->CreateSolidColorBrush(
         L ? D2D1::ColorF(0, 0, 0, 0.10f) : D2D1::ColorF(0, 0, 0, 0.30f), &m_capsuleBorderBrush);
 
-    auto sz = m_d2dContext->GetSize();
+    const float diagW = (m_scale > 0.0f) ? (static_cast<float>(winSize.cx) / m_scale) : static_cast<float>(winSize.cx);
+    const float diagH = (m_scale > 0.0f) ? (static_cast<float>(winSize.cy) / m_scale) : static_cast<float>(winSize.cy);
     D2D1_GRADIENT_STOP stops[2];
     if (L) {
         stops[0] = { 0.0f, D2D1::ColorF(1, 1, 1, 0.30f) };
@@ -605,7 +606,7 @@ void GeekContextMenu::CreateResources() {
     m_d2dContext->CreateGradientStopCollection(stops, 2, &coll);
     if (coll) {
         m_d2dContext->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(sz.width, sz.height)),
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(diagW, diagH)),
             coll.Get(), &m_diagBrush);
     }
 }
@@ -895,20 +896,24 @@ float GeekContextMenu::GetDwmCornerRadiusDIP() const {
     return (m_scale > 0.0f) ? (physicalRadius / m_scale) : CORNER_R;
 }
 
-void GeekContextMenu::RenderBevel() {
-    auto sz = m_d2dContext->GetSize();
-    const float cr = GetDwmCornerRadiusDIP();
-    // Outer contrast border stays visible on bright/white images and Mica backdrops
+void GeekContextMenu::RenderBevel(float dipW, float dipH) {
+    if (dipW <= 0.0f || dipH <= 0.0f) return;
+
+    // On Windows 11 with rounded corners, DWM draws its own crisp 1px native system border.
+    // Drawing an additional D2D outer stroke creates a visible double-border / stepped edge.
+    const bool hasWin11NativeBorder = SystemInfo::IsWindows11OrGreater() && g_config.RoundedCorners;
+    if (hasWin11NativeBorder) return;
+
+    // On Windows 10 (or Win11 with square corners), draw a crisp, non-scalable 1 physical pixel
+    // border on all 4 sides using the menu's actual DIP bounds (not the larger DComp atlas size).
     if (m_bevelDarkBrush) {
-        D2D1_ROUNDED_RECT outerRR = D2D1::RoundedRect(
-            D2D1::RectF(0.5f, 0.5f, sz.width - 0.5f, sz.height - 0.5f), cr, cr);
-        m_d2dContext->DrawRoundedRectangle(outerRR, m_bevelDarkBrush.Get(), 1.0f);
-    }
-    if (m_bevelLightBrush) {
-        const float innerCr = std::max(0.0f, cr - 1.0f);
-        D2D1_ROUNDED_RECT innerRR = D2D1::RoundedRect(
-            D2D1::RectF(1.5f, 1.5f, sz.width - 1.5f, sz.height - 1.5f), innerCr, innerCr);
-        m_d2dContext->DrawRoundedRectangle(innerRR, m_bevelLightBrush.Get(), 1.0f);
+        const float px = (m_scale > 0.0f) ? (1.0f / m_scale) : 1.0f;
+        const float halfPx = 0.5f * px;
+        const D2D1_ANTIALIAS_MODE prevAA = m_d2dContext->GetAntialiasMode();
+        m_d2dContext->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        const D2D1_RECT_F outerRect = D2D1::RectF(halfPx, halfPx, dipW - halfPx, dipH - halfPx);
+        m_d2dContext->DrawRectangle(outerRect, m_bevelDarkBrush.Get(), px);
+        m_d2dContext->SetAntialiasMode(prevAA);
     }
 }
 
@@ -1185,6 +1190,8 @@ void GeekContextMenu::RenderAndUI() {
     config.panelBounds = D2D1::RectF(0, 0, dipW, dipH);
     config.cornerRadius = GetDwmCornerRadiusDIP();
     config.track = QuickView::UI::GeekGlass::RenderTrack::TrackB_DWM;
+    // Context menu outer border is owned exclusively by Win11 DWM (rounded) or RenderBevel (1px Win10/square).
+    config.strokeWeight = 0.0f;
 
     m_glassEngine.DrawGeekGlassPanel(m_d2dContext.Get(), config);
 
@@ -1194,7 +1201,7 @@ void GeekContextMenu::RenderAndUI() {
     RenderCapsule();
     RenderActionRow();
     RenderItems();
-    RenderBevel();
+    RenderBevel(dipW, dipH);
 
     m_d2dContext->EndDraw();
     m_d2dContext->SetTarget(nullptr);

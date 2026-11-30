@@ -195,7 +195,7 @@ private:
     void RenderItem(const GeekMenuItem& item, int index);
     void RenderSeparator(float y);
     void RenderScrollIndicators();
-    void RenderBevel();
+    void RenderBevel(float dipW, float dipH);
     void RenderAndUI();
     void ApplyWindowRegion();
 
