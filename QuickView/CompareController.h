@@ -115,6 +115,7 @@ public:
     void UpdateEdgeHoverStates(HWND hwnd, POINT ptClient);
     bool HitTestEdgeZone(HWND hwnd, POINT ptClient) const;
     int HandleEdgeNavClick(HWND hwnd, POINT ptClient);
+    int ResolveSplitClickNav(HWND hwnd, POINT ptClient, ComparePane& outPane) const;
     bool IsNearCompareDivider(HWND hwnd, POINT ptClient, float threshold = 6.0f) const;
 
 private:

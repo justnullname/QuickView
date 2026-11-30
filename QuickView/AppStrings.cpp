@@ -6927,6 +6927,9 @@ std::wstring GetMouseActionTargetName(::MouseActionTarget action) {
     case MouseActionTarget::Navigate: {
         return PickLang({ L"Navigate (Next/Prev)", L"翻页 (上一张/下一张)", L"翻頁 (上一張/下一張)", L"移動 (前/次)", L"Переход (След./Пред.)", L"Navigieren (Vor/Zurück)", L"Navegar (Siguiente/Anterior)", L"Naviguer (Suivant/Précédent)" });
     }
+    case MouseActionTarget::SplitClickNav: {
+        return PickLang({ L"Split-Half Navigate (Left/Right)", L"左右半屏翻页 (上一张/下一张)", L"左右半屏翻頁 (上一張/下一張)", L"左右半分クリックで移動 (前/次)", L"Навигация по половинам экрана", L"Halbseiten-Klick-Navigation", L"Navegar por mitades (Izq./Der.)", L"Navigation par moitié (Gauche/Droite)" });
+    }
     case MouseActionTarget::LockWindowZoomWheel: {
         return PickLang({ L"Zoom (Lock Window Size)", L"锁定窗口大小缩放", L"鎖定視窗大小縮放", L"ウィンドウ固定ズーム", L"Масштаб с фиксацией окна", L"Zoom bei fester Fenstergröße", L"Zoom manteniendo ventana", L"Zoomer sans redimensionner" });
     }
@@ -7027,6 +7030,123 @@ std::wstring GetOsdWheelMode2DefaultFmt() {
         L"Rueda: Predeterminado (Princ.: %s | Horiz.: %s)",
         L"Molette : Défaut (Princ. : %s | Horiz. : %s)"
     }));
+}
+
+const wchar_t* GetClickNavZoneLabel() noexcept {
+    return PickLang({
+        L"Click Nav Zone",
+        L"点击翻页区域",
+        L"點擊翻頁區域",
+        L"クリック移動エリア",
+        L"Зона клика для навигации",
+        L"Klick-Navigationsbereich",
+        L"Zona de clic para navegar",
+        L"Zone de clic pour naviguer"
+    });
+}
+
+const wchar_t* GetClickNavZoneOptionEdge() noexcept {
+    return PickLang({
+        L"Edge",
+        L"屏幕边缘",
+        L"螢幕邊緣",
+        L"端のみ",
+        L"Края",
+        L"Rand",
+        L"Bordes",
+        L"Bords"
+    });
+}
+
+const wchar_t* GetClickNavZoneOptionSplitHalf() noexcept {
+    return PickLang({
+        L"Split Half",
+        L"左右半屏",
+        L"左右半屏",
+        L"左右半分",
+        L"Половины",
+        L"Hälften",
+        L"Mitades",
+        L"Moitiés"
+    });
+}
+
+const wchar_t* GetClickNavZoneTooltip() noexcept {
+    return PickLang({
+        L"Edge: Click left/right edge zone to navigate;\nSplit Half: Click left half for Prev, right half for Next (drag to move/pan still works).\nTip: Unbind Left Double-Click for 0ms instant rapid clicking.",
+        L"屏幕边缘：点击左右边缘区域翻页；\n左右半屏：以竖向中心线为界，点击左半区上一张、右半区下一张（拖动窗口/平移不受影响）。\n提示：解除左键双击绑定即可解锁 0ms 零延迟极速连点。",
+        L"螢幕邊緣：點擊左右邊緣區域翻頁；\n左右半屏：以縱向中心線為界，點擊左半區上一張、右半區下一張（拖曳視窗/平移不受影響）。\n提示：解除左鍵雙擊綁定即可解鎖 0ms 零延遲極速連點。",
+        L"端のみ：左右端のクリックで移動；\n左右半分：中央線を境に左半分で前、右半分で次へ移動（ドラッグ操作は維持）。\nヒント：左ダブルクリックを解除すると 0ms で連打可能です。",
+        L"Края: клик по левому/правому краю;\nПоловины: левая половина — назад, правая — вперед (перетаскивание сохраняется).\nСовет: отключите двойной клик ЛКМ для мгновенного переключения (0 мс).",
+        L"Rand: Klick am linken/rechten Rand;\nHälften: Linke Hälfte = Zurück, rechte Hälfte = Weiter (Ziehen bleibt aktiv).\nTipp: Doppelklick links entfernen für 0ms-Sofortklick.",
+        L"Bordes: Clic en los bordes izquierdo/derecho;\nMitades: Mitad izquierda = Anterior, derecha = Siguiente (arrastrar sigue funcionando).\nConsejo: Desvincula el doble clic izquierdo para 0 ms.",
+        L"Bords : Clic sur les bords gauche/droit ;\nMoitiés : Moitié gauche = Précédent, droite = Suivant (le glisser reste actif).\nAstuce : Désactivez le double-clic gauche pour 0 ms."
+    });
+}
+
+const wchar_t* GetSplitNavDblClickHintLabel() noexcept {
+    return PickLang({
+        L"0ms Rapid Click (Left Double-Click Active)",
+        L"0ms 极速连点（当前左键双击已绑定）",
+        L"0ms 極速連點（目前左鍵雙擊已綁定）",
+        L"0ms 連打最適化（左ダブルクリック有効）",
+        L"Мгновенный клик 0 мс (активен двойной клик)",
+        L"0ms-Schnellklick (Doppelklick aktiv)",
+        L"Clic rápido 0 ms (Doble clic activo)",
+        L"Clic rapide 0 ms (Double-clic actif)"
+    });
+}
+
+const wchar_t* GetSplitNavUnbindDblClickBtn() noexcept {
+    return PickLang({
+        L"Unbind Left Double-Click",
+        L"一键解除左键双击",
+        L"一鍵解除左鍵雙擊",
+        L"左ダブルクリックを解除",
+        L"Отключить двойной клик",
+        L"Doppelklick aufheben",
+        L"Desvincular doble clic",
+        L"Dissocier double-clic"
+    });
+}
+
+const wchar_t* GetSplitNavDblClickHintTooltip() noexcept {
+    return PickLang({
+        L"Left Double-Click is currently bound, so Split-Half click uses a brief anti-accidental delay.\nClick to unbind unmodified Left Double-Click and unlock 0ms zero-latency rapid clicking.",
+        L"当前无修饰左键双击已绑定其他功能，左右半屏单击自动启用防误触延迟仲裁。\n点击此按钮一键解除左键双击绑定，即可立即解锁 0ms 零延迟极速连点。",
+        L"目前無修飾左鍵雙擊已綁定其他功能，左右半屏單擊自動啟用防誤觸延遲仲裁。\n點擊此按鈕一鍵解除左鍵雙擊綁定，即可立即解鎖 0ms 零延遲極速連點。",
+        L"左ダブルクリックが割り当てられているため、誤操作防止の短い遅延が有効です。\nクリックして解除すると 0ms 即時連打になります。",
+        L"Поскольку назначен двойной клик ЛКМ, используется задержка защиты от случайных кликов.\nНажмите, чтобы отключить двойной клик и включить 0 мс.",
+        L"Da der linke Doppelklick belegt ist, gilt eine kurze Verzögerung.\nKlicken zum Aufheben für 0ms-Sofortwechsel.",
+        L"El doble clic izquierdo está asignado, usando un retraso de arbitraje.\nHaz clic para desvincularlo y activar el cambio instantáneo de 0 ms.",
+        L"Le double-clic gauche est assigné (délai d'arbitrage actif).\nCliquez pour le dissocier et activer le clic instantané 0 ms."
+    });
+}
+
+const wchar_t* GetSplitNavDelayLabel() noexcept {
+    return PickLang({
+        L"Double-Click Arbitration Delay",
+        L"双击防误触延迟",
+        L"雙擊防誤觸延遲",
+        L"ダブルクリック判定遅延",
+        L"Задержка арбитража двойного клика",
+        L"Doppelklick-Verzögerung",
+        L"Retraso de arbitraje de doble clic",
+        L"Délai d'arbitrage double-clic"
+    });
+}
+
+const wchar_t* GetSplitNavDelayTooltip() noexcept {
+    return PickLang({
+        L"Wait window before single-click navigation fires when Left Double-Click is bound (100–500 ms, default 220 ms).\nLower = snappier click response; higher = more forgiving double-click.",
+        L"左键双击已绑定时，单击翻页等待判定是否为双击的窗口时间（100~500 ms，默认 220 ms）。\n越低切图越跟手；越高越不容易把慢速双击误判为单击。",
+        L"左鍵雙擊已綁定時，單擊翻頁等待判定是否為雙擊的視窗時間（100~500 ms，預設 220 ms）。\n越低切圖越跟手；越高越不容易把慢速雙擊誤判為單擊。",
+        L"左ダブルクリック有効時のシングルクリック待機時間（100〜500 ms、既定 220 ms）。\n短いほど応答が速く、長いほどダブルクリックが認識されやすくなります。",
+        L"Окно ожидания двойного клика перед переключением (100–500 мс, по умолч. 220 мс).\nМеньше — быстрее отклик; больше — проще делать двойной клик.",
+        L"Wartezeit vor dem Einzelklick-Wechsel bei aktivem Doppelklick (100–500 ms, Standard 220 ms).",
+        L"Tiempo de espera antes de navegar por clic único con doble clic activo (100–500 ms, defecto 220 ms).",
+        L"Délai d'attente avant la navigation par clic simple avec double-clic actif (100–500 ms, défaut 220 ms)."
+    });
 }
 
 }

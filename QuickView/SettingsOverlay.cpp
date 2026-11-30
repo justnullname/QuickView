@@ -2997,6 +2997,7 @@ void SettingsOverlay::BuildVisualsTab(SettingsTab& tabVisuals) {
         }
         SettingsItem itemGalleryCols;
         itemGalleryCols.label = isZh ? L"画廊详情显示参数" : L"Gallery Detail Columns";
+        itemGalleryCols.isNewOption = true;
         itemGalleryCols.type = OptionType::TagCloud;
         itemGalleryCols.pStrVal = &s_galleryDetailColsStr;
         {
@@ -3458,9 +3459,76 @@ void SettingsOverlay::BuildControlTab(SettingsTab& tabControl) {
         tabControl.items.push_back(std::move(itemPanFast));
 
         AddHeader(tabControl, AppStrings::g.Settings_Header_Edge);
-        AddSimpleToggle(tabControl, AppStrings::g.Settings_Label_EdgeNavClick, &g_config.EdgeNavClick);
+        {
+            SettingsItem itemEdgeNav = { AppStrings::g.Settings_Label_EdgeNavClick, OptionType::Toggle, &g_config.EdgeNavClick };
+            itemEdgeNav.onChange = [](SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
+                SaveConfig();
+                if (overlay) overlay->BuildMenu();
+            };
+            tabControl.items.push_back(std::move(itemEdgeNav));
+
+            SettingsItem itemClickZone = {
+                AppStrings::GetClickNavZoneLabel(),
+                OptionType::Segment,
+                nullptr, nullptr,
+                BindEnum(&g_config.ClickNavZone),
+                nullptr, 0, 0,
+                { AppStrings::GetClickNavZoneOptionEdge(), AppStrings::GetClickNavZoneOptionSplitHalf() }
+            };
+            itemClickZone.isNewOption = true;
+            itemClickZone.onChange = [](SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
+                SaveConfig();
+                if (overlay) overlay->BuildMenu();
+            };
+            tabControl.items.push_back(std::move(itemClickZone));
+
+            if (g_config.EdgeNavClick && g_config.ClickNavZone == 1 &&
+                g_config.GetMouseGestureAction(MouseModMask::None, MouseTrigger::LeftDblClick) != MouseActionTarget::None) {
+                static float s_splitNavDelayMs = 220.0f;
+                s_splitNavDelayMs = static_cast<float>(std::clamp(g_config.SplitNavDblClickDelayMs, 100, 500));
+                SettingsItem itemSplitDelay = {
+                    AppStrings::GetSplitNavDelayLabel(),
+                    OptionType::Slider,
+                    nullptr, &s_splitNavDelayMs, nullptr, nullptr,
+                    100.0f, 500.0f, {}, L"%.0f ms"
+                };
+                itemSplitDelay.step = 10.0f;
+                itemSplitDelay.isNewOption = true;
+                itemSplitDelay.tooltipText = AppStrings::GetSplitNavDelayTooltip();
+                itemSplitDelay.onLiveUpdate = []([[maybe_unused]] SettingsOverlay* overlay, SettingsItem* item) {
+                    if (item && item->pFloatVal) {
+                        g_config.SplitNavDblClickDelayMs = std::clamp(static_cast<int>(std::lround(*item->pFloatVal)), 100, 500);
+                    }
+                };
+                itemSplitDelay.onChange = []([[maybe_unused]] SettingsOverlay* overlay, SettingsItem* item) {
+                    if (item && item->pFloatVal) {
+                        g_config.SplitNavDblClickDelayMs = std::clamp(static_cast<int>(std::lround(*item->pFloatVal)), 100, 500);
+                    }
+                    SaveConfig();
+                };
+                itemSplitDelay.onReset = [](SettingsOverlay* overlay, SettingsItem* item) {
+                    if (item && item->pFloatVal) *item->pFloatVal = 220.0f;
+                    g_config.SplitNavDblClickDelayMs = 220;
+                    SaveConfig();
+                    if (overlay) overlay->RebuildMenu();
+                };
+                tabControl.items.push_back(std::move(itemSplitDelay));
+
+                SettingsItem itemUnbindDbl = { AppStrings::GetSplitNavDblClickHintLabel(), OptionType::ActionButton };
+                itemUnbindDbl.buttonText = AppStrings::GetSplitNavUnbindDblClickBtn();
+                itemUnbindDbl.tooltipText = AppStrings::GetSplitNavDblClickHintTooltip();
+                itemUnbindDbl.onChange = [](SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
+                    g_config.SetMouseGesture(0, 0, MouseTrigger::LeftDblClick, MouseActionTarget::None);
+                    SaveConfig();
+                    if (overlay) overlay->BuildMenu();
+                };
+                tabControl.items.push_back(std::move(itemUnbindDbl));
+            }
+        }
         AddSimpleToggle(tabControl, AppStrings::g.Settings_Label_DisableEdgeNavInCompare, &g_config.DisableEdgeNavInCompare);
-        tabControl.items.push_back({ AppStrings::g.Settings_Label_NavIndicator, OptionType::Segment, nullptr, nullptr, BindEnum(&g_config.NavIndicator), nullptr, 0, 0, {AppStrings::g.Settings_Option_Arrow, AppStrings::g.Settings_Option_Cursor} });
+        if (g_config.ClickNavZone == 0) {
+            tabControl.items.push_back({ AppStrings::g.Settings_Label_NavIndicator, OptionType::Segment, nullptr, nullptr, BindEnum(&g_config.NavIndicator), nullptr, 0, 0, {AppStrings::g.Settings_Option_Arrow, AppStrings::g.Settings_Option_Cursor, AppStrings::g.Settings_Option_None} });
+        }
 
         // Gallery Trigger Mode
         {
@@ -7564,6 +7632,26 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
                 if (!item.label.empty() && tagCloudVisible) {
                     D2D1_RECT_F headerRect = D2D1::RectF(rowContentX, contentY, rowContentX + rowContentW, contentY + headerH);
                     pRT->DrawText(item.label.c_str(), (UINT32)item.label.length(), m_textFormatItem.Get(), headerRect, m_brushTextDim.Get());
+                    if (item.isNewOption) {
+                        float textW = 0.0f;
+                        if (m_dwriteFactory && m_textFormatItem) {
+                            ComPtr<IDWriteTextLayout> layout;
+                            if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                                item.label.c_str(), (UINT32)item.label.length(), m_textFormatItem.Get(), rowContentW, headerH, &layout))) {
+                                DWRITE_TEXT_METRICS tm{};
+                                if (SUCCEEDED(layout->GetMetrics(&tm))) {
+                                    textW = tm.widthIncludingTrailingWhitespace;
+                                }
+                            }
+                        }
+                        if (textW <= 0.0f) textW = static_cast<float>(item.label.length()) * 8.0f * s;
+                        const float badgeW = 24.0f * s;
+                        const float badgeHNew = 11.0f * s;
+                        const float maxBadgeX = rowContentX + rowContentW - badgeW;
+                        const float badgeX = std::min(rowContentX + textW + 6.0f * s, maxBadgeX);
+                        const float badgeY = contentY + (headerH - badgeHNew) * 0.5f;
+                        DrawNewBadge(pRT, badgeX, badgeY, s);
+                    }
                 }
 
                 item.optionRects.clear();
@@ -10904,7 +10992,8 @@ SettingsAction SettingsOverlay::OnLButtonDown(float x, float y) {
                             MouseActionTarget::CropRegionDrag, MouseActionTarget::ContextMenu
                         };
                         static constexpr MouseActionTarget kNav[] = {
-                            MouseActionTarget::Navigate, MouseActionTarget::NavNext, MouseActionTarget::NavPrev,
+                            MouseActionTarget::Navigate, MouseActionTarget::SplitClickNav,
+                            MouseActionTarget::NavNext, MouseActionTarget::NavPrev,
                             MouseActionTarget::NavFirst, MouseActionTarget::NavLast
                         };
                         static constexpr MouseActionTarget kZoom[] = {

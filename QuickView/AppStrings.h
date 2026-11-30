@@ -938,5 +938,14 @@ namespace AppStrings {
     std::wstring GetOsdWheelMode1SwappedFmt();
     std::wstring GetOsdWheelMode2PanText();
     std::wstring GetOsdWheelMode2DefaultFmt();
+    const wchar_t* GetClickNavZoneLabel() noexcept;
+    const wchar_t* GetClickNavZoneOptionEdge() noexcept;
+    const wchar_t* GetClickNavZoneOptionSplitHalf() noexcept;
+    const wchar_t* GetClickNavZoneTooltip() noexcept;
+    const wchar_t* GetSplitNavDblClickHintLabel() noexcept;
+    const wchar_t* GetSplitNavUnbindDblClickBtn() noexcept;
+    const wchar_t* GetSplitNavDblClickHintTooltip() noexcept;
+    const wchar_t* GetSplitNavDelayLabel() noexcept;
+    const wchar_t* GetSplitNavDelayTooltip() noexcept;
 }
 

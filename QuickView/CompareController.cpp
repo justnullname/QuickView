@@ -892,7 +892,7 @@ void CompareController::CenterDialogOnPaneIfNeeded(HWND hwnd, ComparePane pane) 
 }
 
 bool CompareController::HitTestEdgeNav(HWND hwnd, POINT ptClient) const {
-    if (!IsActive()) return false;
+    if (!IsActive() || g_config.ClickNavZone != 0 || g_config.NavIndicator == 2) return false;
     RECT rcv{};
     GetClientRect(hwnd, &rcv);
     const float w = (float)(rcv.right - rcv.left);
@@ -912,7 +912,7 @@ bool CompareController::HitTestEdgeNav(HWND hwnd, POINT ptClient) const {
 void CompareController::UpdateEdgeHoverStates(HWND hwnd, POINT ptClient) {
     if (!IsActive()) return;
     
-    if (m_context.Compare.draggingDivider || GetPaneContext(PaneSlot::Primary).view.IsDragging) {
+    if (g_config.ClickNavZone != 0 || m_context.Compare.draggingDivider || GetPaneContext(PaneSlot::Primary).view.IsDragging) {
         if (GetPaneContext(PaneSlot::Primary).view.EdgeHoverLeft != 0 || GetPaneContext(PaneSlot::Primary).view.EdgeHoverRight != 0) {
             GetPaneContext(PaneSlot::Primary).view.EdgeHoverLeft = 0;
             GetPaneContext(PaneSlot::Primary).view.EdgeHoverRight = 0;
@@ -947,7 +947,7 @@ void CompareController::UpdateEdgeHoverStates(HWND hwnd, POINT ptClient) {
 }
 
 bool CompareController::HitTestEdgeZone(HWND hwnd, POINT ptClient) const {
-    if (!IsActive()) return false;
+    if (!IsActive() || g_config.ClickNavZone != 0) return false;
     RECT rcCheck{};
     GetClientRect(hwnd, &rcCheck);
     const float w = (float)(rcCheck.right - rcCheck.left);
@@ -998,6 +998,25 @@ int CompareController::HandleEdgeNavClick(HWND hwnd, POINT ptClient) {
         return direction;
     }
     return 0;
+}
+
+int CompareController::ResolveSplitClickNav(HWND hwnd, POINT ptClient, ComparePane& outPane) const {
+    if (!IsActive()) return 0;
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const float w = static_cast<float>(rc.right - rc.left);
+    const float h = static_cast<float>(rc.bottom - rc.top);
+    if (w <= 50.0f || h <= 100.0f) return 0;
+
+    const float splitX = GetSplitRatio() * w;
+    const ComparePane pane = HitTest(hwnd, ptClient);
+    const float paneLeft = (pane == ComparePane::Left) ? 0.0f : splitX;
+    const float paneRight = (pane == ComparePane::Left) ? splitX : w;
+    if ((paneRight - paneLeft) <= 50.0f) return 0;
+
+    outPane = pane;
+    const float midX = paneLeft + (paneRight - paneLeft) * 0.5f;
+    return (static_cast<float>(ptClient.x) < midX) ? -1 : 1;
 }
 
 int HitTestNavButtonInPane(POINT pt, const D2D1_RECT_F& paneRect) {

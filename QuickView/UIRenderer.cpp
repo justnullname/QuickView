@@ -5115,8 +5115,8 @@ void UIRenderer::DrawGridTooltip(ID2D1DeviceContext* dc) {
 }
 
 void UIRenderer::DrawNavIndicators(ID2D1DeviceContext* dc) {
-    // Only draw for Arrow mode (0)
-    if (g_config.NavIndicator != 0) return;
+    // Only draw for Edge Arrow mode (ClickNavZone == 0 && NavIndicator == 0)
+    if (g_config.NavIndicator != 0 || g_config.ClickNavZone != 0) return;
     if (g_viewState.CompareActive && g_config.DisableEdgeNavInCompare) return;
     bool isFullGridGallery = g_gallery.IsVisible() && g_gallery.GetMode() == GalleryMode::FullGrid;
     if (g_settingsOverlay.IsVisible() || g_helpOverlay.IsVisible() || isFullGridGallery || g_imagePath.empty()) return;

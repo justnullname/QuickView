@@ -188,6 +188,7 @@ constexpr UINT_PTR TIMER_ID_MARQUEE = 3003;
 constexpr UINT_PTR TIMER_ID_PDF_ROI_DEBOUNCE = 3004;
 constexpr UINT_PTR TIMER_ID_OCR_SCAN = 3005;
 constexpr UINT_PTR TIMER_ID_OCR_AUTO = 3006;
+constexpr UINT_PTR TIMER_ID_LEFT_CLICK_NAV = 3007;
 
 bool g_isBootingWithImage = false;
 bool g_waitingBootFrame = false;
@@ -5994,6 +5995,8 @@ void FlushConfigSnapshotToDiskLocked(
     }
 
     sec.AddBool(L"EdgeNavClick", cfg.EdgeNavClick);
+    sec.AddInt(L"ClickNavZone", cfg.ClickNavZone);
+    sec.AddInt(L"SplitNavDblClickDelayMs", cfg.SplitNavDblClickDelayMs);
     sec.AddInt(L"GalleryTriggerMode", cfg.GalleryTriggerMode);
     sec.AddBool(L"GalleryKeepVisibleOnThumbnailClick", cfg.GalleryKeepVisibleOnThumbnailClick);
     sec.AddBool(L"GalleryExpandOnClickOnly", cfg.GalleryExpandOnClickOnly);
@@ -6381,7 +6384,9 @@ void LoadConfig() {
         { L"View",     L"SlideshowTransitionMode",      &AppConfig::SlideshowTransitionMode,      1,    1,    0,    false },
         { L"View",     L"ExifPanelMode",                &AppConfig::ExifPanelMode,                0,    1,    0,    false },
         { L"View",     L"ToolbarInfoDefault",           &AppConfig::ToolbarInfoDefault,           0,    1,    0,    false },
-        { L"View",     L"NavIndicator",                 &AppConfig::NavIndicator,                 0,    0,    1,    false },
+        { L"View",     L"NavIndicator",                 &AppConfig::NavIndicator,                 0,    0,    2,    true  },
+        { L"Controls", L"ClickNavZone",                 &AppConfig::ClickNavZone,                 0,    0,    1,    true  },
+        { L"Controls", L"SplitNavDblClickDelayMs",      &AppConfig::SplitNavDblClickDelayMs,      220,  100,  500,  true  },
         { L"Controls", L"ZoomModeIn",                   &AppConfig::ZoomModeIn,                   0,    0,    4,    true  },
         { L"Controls", L"ZoomModeOut",                  &AppConfig::ZoomModeOut,                  0,    0,    3,    true  },
         { L"Controls", L"SrDebounceDelayMs",            &AppConfig::SrDebounceDelayMs,            3000, 0,    5000, true  },
@@ -11544,7 +11549,7 @@ static inline bool IsInTopHotspot(POINT pt, float winW, float winH) {
 }
 
 static inline int HitTestEdgeNavZone(HWND hwnd, POINT pt, float winW, float winH) {
-    if (g_imagePath.empty() || !g_config.EdgeNavClick || winW <= 50.0f || winH <= 100.0f) return 0;
+    if (g_imagePath.empty() || !g_config.EdgeNavClick || g_config.ClickNavZone != 0 || winW <= 50.0f || winH <= 100.0f) return 0;
     if (g_gallery.IsVisible() && g_gallery.GetMode() == GalleryMode::FullGrid) return 0;
     if (IsCompareModeActive()) {
         if (g_config.DisableEdgeNavInCompare || !AppContext::GetInstance().CompareCtrl) return 0;
@@ -13367,6 +13372,119 @@ static bool ViewPan_IsActive() noexcept;
 static void ViewPan_Begin(HWND hwnd, POINT anchorPt, POINT cursorPt, QuickView::ViewPanMode mode);
 static void ViewPan_Stop(HWND hwnd, bool requestFinalHqRepaint);
 
+// Zero-allocation POD state for dual-track split/edge click navigation arbitration
+struct PendingClickNavState {
+    bool active = false;
+    int direction = 0;
+    bool fromCompare = false;
+    ComparePane comparePane = ComparePane::Left;
+    ULONGLONG consumedTickMs = 0; // Guards against late WM_LBUTTONDBLCLK after deferred nav fires
+};
+static PendingClickNavState g_pendingClickNav{};
+static bool g_suppressNextClickNav = false; // Prevents accidental nav on first click activating an unfocused window
+static bool g_leftDownOnCanvas = false;     // Press-release ownership: true only when WM_LBUTTONDOWN landed on pure canvas
+
+static void CancelPendingClickNav(HWND hwnd) noexcept {
+    if (g_pendingClickNav.active) {
+        if (hwnd) {
+            KillTimer(hwnd, TIMER_ID_LEFT_CLICK_NAV);
+        }
+        g_pendingClickNav.active = false;
+        g_pendingClickNav.direction = 0;
+        g_pendingClickNav.fromCompare = false;
+    }
+}
+
+static void ExecuteClickNavDirection(HWND hwnd, int direction, bool fromCompare, ComparePane comparePane) {
+    if (direction == 0) return;
+    if (fromCompare && IsCompareModeActive() && AppContext::GetInstance().CompareCtrl) {
+        AppContext::GetInstance().Compare.selectedPane = comparePane;
+        AppContext::GetInstance().Compare.contextPane = comparePane;
+        MarkCompareDirty();
+        RequestRepaint(PaintLayer::Image | PaintLayer::Static);
+    }
+    Navigate(hwnd, direction);
+}
+
+static void FlushPendingClickNav(HWND hwnd) {
+    if (!g_pendingClickNav.active) return;
+    const int dir = g_pendingClickNav.direction;
+    const bool fromCompare = g_pendingClickNav.fromCompare;
+    const ComparePane pane = g_pendingClickNav.comparePane;
+    CancelPendingClickNav(hwnd);
+    ExecuteClickNavDirection(hwnd, dir, fromCompare, pane);
+}
+
+static int ResolveSplitClickNavDirection(HWND hwnd, POINT pt, bool& outFromCompare, ComparePane& outComparePane) {
+    outFromCompare = false;
+    outComparePane = ComparePane::Left;
+
+    if (g_imagePath.empty() || g_cropState.IsActive ||
+        g_settingsOverlay.IsVisible() || g_helpOverlay.IsVisible() ||
+        AppContext::GetInstance().Dialog.IsVisible ||
+        AppContext::GetInstance().Compare.draggingDivider) {
+        return 0;
+    }
+
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const int width = rc.right - rc.left;
+    const int height = rc.bottom - rc.top;
+    if (g_toolbar.IsWindowTooNarrow() || width <= 50 || height <= 100) {
+        return 0;
+    }
+    if (g_gallery.IsVisible() &&
+        (g_gallery.GetMode() == GalleryMode::FullGrid ||
+         g_gallery.HitTestArea(pt.x, pt.y, static_cast<float>(width), static_cast<float>(height)))) {
+        return 0;
+    }
+    if (g_uiRenderer) {
+        auto hit = g_uiRenderer->HitTest(static_cast<float>(pt.x), static_cast<float>(pt.y));
+        if (hit.type != UIHitResult::None) {
+            return 0;
+        }
+    }
+
+    if (IsCompareModeActive()) {
+        if (g_config.DisableEdgeNavInCompare || !AppContext::GetInstance().CompareCtrl) {
+            return 0;
+        }
+        outFromCompare = true;
+        return AppContext::GetInstance().CompareCtrl->ResolveSplitClickNav(hwnd, pt, outComparePane);
+    }
+
+    const float midX = static_cast<float>(width) * 0.5f;
+    return (static_cast<float>(pt.x) < midX) ? -1 : 1;
+}
+
+static void ScheduleOrExecuteClickNav(HWND hwnd, int direction, bool fromCompare, ComparePane comparePane, bool isUnmodifiedLeftClick) {
+    if (direction == 0) return;
+
+    if (!isUnmodifiedLeftClick) {
+        CancelPendingClickNav(hwnd);
+        ExecuteClickNavDirection(hwnd, direction, fromCompare, comparePane);
+        return;
+    }
+
+    // Dual-track arbitration:
+    // Track A (0ms zero-latency): unmodified LeftDblClick is unbound -> navigate immediately
+    // Track B (deferred arbitration): LeftDblClick is bound -> defer up to clamp(GetDoubleClickTime(), 150, 250)ms
+    const MouseActionTarget dblAct = g_config.GetMouseGestureAction(MouseModMask::None, MouseTrigger::LeftDblClick);
+    if (dblAct == MouseActionTarget::None) {
+        CancelPendingClickNav(hwnd);
+        ExecuteClickNavDirection(hwnd, direction, fromCompare, comparePane);
+        return;
+    }
+
+    CancelPendingClickNav(hwnd);
+    g_pendingClickNav.active = true;
+    g_pendingClickNav.direction = direction;
+    g_pendingClickNav.fromCompare = fromCompare;
+    g_pendingClickNav.comparePane = comparePane;
+    const UINT deferMs = std::clamp<UINT>(static_cast<UINT>(g_config.SplitNavDblClickDelayMs), 100u, 500u);
+    SetTimer(hwnd, TIMER_ID_LEFT_CLICK_NAV, deferMs, nullptr);
+}
+
 static bool ExecuteMouseActionTarget(HWND hwnd, MouseActionTarget action, POINT pt) {
     switch (action) {
     case MouseActionTarget::PanImage:
@@ -13407,6 +13525,16 @@ static bool ExecuteMouseActionTarget(HWND hwnd, MouseActionTarget action, POINT 
     case MouseActionTarget::NavLast:
         NavigateEdge(hwnd, true);
         return true;
+    case MouseActionTarget::SplitClickNav: {
+        bool fromCompare = false;
+        ComparePane comparePane = ComparePane::Left;
+        const int dir = ResolveSplitClickNavDirection(hwnd, pt, fromCompare, comparePane);
+        if (dir != 0) {
+            ExecuteClickNavDirection(hwnd, dir, fromCompare, comparePane);
+            return true;
+        }
+        return false;
+    }
     case MouseActionTarget::ViewPan:
         if (ViewPan_IsActive()) {
             ViewPan_Stop(hwnd, true);
@@ -14381,6 +14509,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_VIEWPAN_TICK:
         ViewPan_OnTick(hwnd);
         return 0;
+    case WM_MOUSEACTIVATE:
+        if (LOWORD(lParam) == HTCLIENT &&
+            (HIWORD(lParam) == WM_LBUTTONDOWN || HIWORD(lParam) == WM_LBUTTONDBLCLK) &&
+            GetActiveWindow() != hwnd) {
+            // Suppress click-navigation on the activating click while preserving direct window/pan drag
+            g_suppressNextClickNav = true;
+            CancelPendingClickNav(hwnd);
+        }
+        return MA_ACTIVATE;
     case WM_ACTIVATE:
         SyncWindowDwmFrameAttributes(hwnd, (LOWORD(wParam) != WA_INACTIVE) ? 1 : 0);
         if (LOWORD(wParam) != WA_INACTIVE) {
@@ -14401,6 +14538,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 }
             }
         } else if (LOWORD(wParam) == WA_INACTIVE) {
+            CancelPendingClickNav(hwnd);
+            g_suppressNextClickNav = false;
+            g_leftDownOnCanvas = false;
             ViewPan_Stop(hwnd, true);
 
             // User switched away to another window/application -> invalidate clean desktop restore
@@ -15428,6 +15568,28 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 RequestRepaint(PaintLayer::Static);
             } else {
                 KillTimer(hwnd, TIMER_ID_OCR_SCAN);
+            }
+            return 0;
+        }
+
+        if (wParam == TIMER_ID_LEFT_CLICK_NAV) {
+            KillTimer(hwnd, TIMER_ID_LEFT_CLICK_NAV);
+            if (g_pendingClickNav.active) {
+                const int dir = g_pendingClickNav.direction;
+                const bool fromCompare = g_pendingClickNav.fromCompare;
+                const ComparePane comparePane = g_pendingClickNav.comparePane;
+                g_pendingClickNav.active = false;
+                g_pendingClickNav.direction = 0;
+                g_pendingClickNav.fromCompare = false;
+                // Mark consumption timestamp so a late WM_LBUTTONDBLCLK (>250ms, <=500ms) never triggers LeftDblClick on the next image
+                g_pendingClickNav.consumedTickMs = GetTickCount64();
+
+                const bool blocked = g_settingsOverlay.IsVisible() || g_helpOverlay.IsVisible() ||
+                                     AppContext::GetInstance().Dialog.IsVisible || g_cropState.IsActive ||
+                                     (g_gallery.IsVisible() && g_gallery.GetMode() == GalleryMode::FullGrid);
+                if (!blocked && dir != 0) {
+                    ExecuteClickNavDirection(hwnd, dir, fromCompare, comparePane);
+                }
             }
             return 0;
         }
@@ -16475,7 +16637,7 @@ case WM_DESTROY: {
 
           if (GetPaneContext(PaneSlot::Primary).view.IsDragging) {
               g_currentCursor = LoadCursor(nullptr, IDC_SIZEALL);
-          } else if (!g_imagePath.empty() && g_config.EdgeNavClick && (!g_gallery.IsVisible() || (g_gallery.GetMode() != GalleryMode::FullGrid && !hasGallery)) && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && !AppContext::GetInstance().Dialog.IsVisible) {
+          } else if (!g_imagePath.empty() && g_config.EdgeNavClick && g_config.ClickNavZone == 0 && g_config.NavIndicator != 2 && (!g_gallery.IsVisible() || (g_gallery.GetMode() != GalleryMode::FullGrid && !hasGallery)) && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && !AppContext::GetInstance().Dialog.IsVisible) {
               bool hoverEdge = false;
               if (IsCompareModeActive()) {
                   if (!g_config.DisableEdgeNavInCompare) hoverEdge = AppContext::GetInstance().CompareCtrl->HitTestEdgeNav(hwnd, pt);
@@ -16641,8 +16803,8 @@ case WM_DESTROY: {
               }
           }
           
-            // Edge Navigation Hover Detection
-            if (!g_imagePath.empty() && g_config.EdgeNavClick && (GetTickCount() - g_lastOverlayCloseTime >= 350) && (!g_gallery.IsVisible() || (g_gallery.GetMode() != GalleryMode::FullGrid && !g_gallery.HitTestArea(pt.x, pt.y, (float)winW, (float)winH))) && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && !AppContext::GetInstance().Dialog.IsVisible) {
+            // Edge Navigation Hover Detection (only active in Edge zone mode)
+            if (!g_imagePath.empty() && g_config.EdgeNavClick && g_config.ClickNavZone == 0 && (GetTickCount() - g_lastOverlayCloseTime >= 350) && (!g_gallery.IsVisible() || (g_gallery.GetMode() != GalleryMode::FullGrid && !g_gallery.HitTestArea(pt.x, pt.y, (float)winW, (float)winH))) && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && !AppContext::GetInstance().Dialog.IsVisible) {
                 RECT rcv; GetClientRect(hwnd, &rcv);
                 int w = rcv.right - rcv.left;
                 int h = rcv.bottom - rcv.top;
@@ -17198,6 +17360,10 @@ SKIP_EDGE_NAV:;
         
     case WM_LBUTTONDBLCLK: {
         POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
+        const bool hadPendingNav = g_pendingClickNav.active;
+        CancelPendingClickNav(hwnd);
+        g_leftDownOnCanvas = false;
+
         if (HandleOcrInputMessage(hwnd, WM_LBUTTONDBLCLK, wParam, pt)) {
             return 0;
         }
@@ -17221,8 +17387,27 @@ SKIP_EDGE_NAV:;
             }
         }
         if (IsMouseOverUI(hwnd, pt.x, pt.y)) {
+            // Allow rapid repeated clicks on Edge Nav buttons without CS_DBLCLKS swallowing every second click
+            RECT rcEdge{}; GetClientRect(hwnd, &rcEdge);
+            const float ew = static_cast<float>(rcEdge.right - rcEdge.left);
+            const float eh = static_cast<float>(rcEdge.bottom - rcEdge.top);
+            if (HitTestEdgeNavZone(hwnd, pt, ew, eh) != 0) {
+                goto HANDLE_LBUTTONDOWN_FROM_DBLCLK;
+            }
             return 0; // Completely block double-click on ANY UI layer, overlay, floating bar, control or hotspot
         }
+
+        // Guard against race: if Track B deferred timer already fired and switched images,
+        // a late WM_LBUTTONDBLCLK (between 250ms and GetDoubleClickTime()) must NOT fire LeftDblClick on the new image.
+        const bool isLateDblClickAfterNav =
+            !hadPendingNav &&
+            g_pendingClickNav.consumedTickMs != 0 &&
+            (GetTickCount64() - g_pendingClickNav.consumedTickMs) <= static_cast<ULONGLONG>(GetDoubleClickTime()) + 50ULL;
+        if (isLateDblClickAfterNav) {
+            g_pendingClickNav.consumedTickMs = 0;
+            goto HANDLE_LBUTTONDOWN_FROM_DBLCLK;
+        }
+        g_pendingClickNav.consumedTickMs = 0;
 
         uint8_t currentMods = GetCurrentMouseModifiers(VK_LBUTTON);
         MouseActionTarget dblAct = g_config.GetMouseGestureAction(currentMods, MouseTrigger::LeftDblClick);
@@ -17233,11 +17418,17 @@ SKIP_EDGE_NAV:;
                 CancelPendingButtonDragForHold(hwnd, held);
             }
             ExecuteMouseActionTarget(hwnd, dblAct, pt);
+            return 0;
         }
-        return 0;
+
+        // Track A (0ms rapid-click): when LeftDblClick is unbound, route WM_LBUTTONDBLCLK through
+        // standard button-down initialization so drag thresholds and WM_LBUTTONUP nav work identically without swallowing clicks.
+        goto HANDLE_LBUTTONDOWN_FROM_DBLCLK;
     }
 
     case WM_RBUTTONDOWN: {
+        CancelPendingClickNav(hwnd);
+        g_leftDownOnCanvas = false;
         if (g_settingsOverlay.IsVisible()) {
             return 0;
         }
@@ -17684,7 +17875,16 @@ SKIP_EDGE_NAV:;
         return 0;
     }
 
-    case WM_LBUTTONDOWN: {
+    case WM_LBUTTONDOWN:
+    HANDLE_LBUTTONDOWN_FROM_DBLCLK: {
+        g_leftDownOnCanvas = false;
+        // If a deferred click-nav is pending and a new WM_LBUTTONDOWN arrives (outside system dblclk rect,
+        // e.g. rapid left-half -> right-half clicking), flush the previous pending nav immediately so it is never dropped.
+        if (g_pendingClickNav.active) {
+            FlushPendingClickNav(hwnd);
+        }
+        g_pendingClickNav.consumedTickMs = 0;
+
         POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
 
         if (QuickView::UI::AiActionOverlay::Instance().IsVisible()) {
@@ -17734,13 +17934,18 @@ SKIP_EDGE_NAV:;
         SettingsAction action = g_settingsOverlay.OnLButtonDown((float)pt.x, (float)pt.y);
         
         if (g_helpOverlay.IsVisible()) {
+            const bool wasHelpVisible = true;
             g_helpOverlay.OnLButtonDown((float)pt.x, (float)pt.y);
+            if (wasHelpVisible && !g_helpOverlay.IsVisible()) {
+                g_lastOverlayCloseTime = GetTickCount();
+            }
             RequestRepaint(PaintLayer::Static);
             return 0;
         }
         
         // Check if Settings closed itself (e.g. Back button or Help transition)
         if (wasSettingsVisible && !g_settingsOverlay.IsVisible()) {
+             g_lastOverlayCloseTime = GetTickCount();
              RequestRepaint(PaintLayer::All);
              return 0;
         }
@@ -17992,7 +18197,8 @@ SKIP_EDGE_NAV:;
         int h = rcCheck.bottom - rcCheck.top;
         bool inEdgeZone = HitTestEdgeNavZone(hwnd, pt, (float)w, (float)h) && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && !AppContext::GetInstance().Dialog.IsVisible;
         
-        // Record Drag Start for click detection
+        // Record Drag Start for click detection (all UI/overlay/HUD layers have already been filtered above)
+        g_leftDownOnCanvas = !g_cropState.IsActive;
         GetPaneContext(PaneSlot::Primary).view.DragStartPos = pt;
         GetPaneContext(PaneSlot::Primary).view.DragStartTime = GetTickCount();
         
@@ -18254,6 +18460,8 @@ SKIP_EDGE_NAV:;
     }
     case WM_LBUTTONUP: {
         POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
+        const bool wasDownOnCanvas = std::exchange(g_leftDownOnCanvas, false);
+        const bool suppressClickNav = std::exchange(g_suppressNextClickNav, false);
 
         if (g_customMouseDrag.triggerBtn == VK_LBUTTON) {
             bool wasDragging = g_customMouseDrag.isDragging;
@@ -18781,54 +18989,73 @@ SKIP_EDGE_NAV:;
                     ExecuteMouseActionTarget(hwnd, leftClickAct, pt);
                     return 0;
                 }
-            }
-        }
-
-        // Edge Navigation Click
-        RECT rc; GetClientRect(hwnd, &rc);
-        if (g_config.EdgeNavClick && GetCurrentMouseModifiers(VK_LBUTTON) == 0 && (!g_gallery.IsVisible() || (g_gallery.GetMode() != GalleryMode::FullGrid && !g_gallery.HitTestArea(pt.x, pt.y, (float)(rc.right - rc.left), (float)(rc.bottom - rc.top)))) && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && !AppContext::GetInstance().Dialog.IsVisible && !AppContext::GetInstance().Compare.draggingDivider && !GetPaneContext(PaneSlot::Primary).view.IsDragging) {
-            // [Fix] Block edge nav if clicking on Info UI / HUD
-            if (g_uiRenderer) {
-                auto hit = g_uiRenderer->HitTest((float)pt.x, (float)pt.y);
-                if (hit.type != UIHitResult::None) {
-                    return 0; // Handled by Info UI
-                }
-            }
-            int width = rc.right - rc.left;
-            int height = rc.bottom - rc.top;
-
-            // [Phase 3] Disable edge nav if window is too narrow
-            if (!g_toolbar.IsWindowTooNarrow() && width > 50 && height > 100) {
-                if (IsCompareModeActive()) {
-                    if (!g_config.DisableEdgeNavInCompare) {
-                        int direction = AppContext::GetInstance().CompareCtrl->HandleEdgeNavClick(hwnd, pt);
-                        if (direction != 0) {
-                            Navigate(hwnd, direction);
-                            return 0;
-                        }
-                    }
-                } else {
-                    int direction = HitTestEdgeNavZone(hwnd, pt, (float)width, (float)height);
+            } else if (wasDownOnCanvas && !suppressClickNav) {
+                // Priority 1: Explicit unmodified LeftClick gesture binding takes precedence over EdgeNavClick/SplitHalf
+                const MouseActionTarget leftClickAct = g_config.GetMouseGestureAction(MouseModMask::None, MouseTrigger::LeftClick);
+                if (leftClickAct == MouseActionTarget::SplitClickNav) {
+                    bool fromCompare = false;
+                    ComparePane comparePane = ComparePane::Left;
+                    const int direction = ResolveSplitClickNavDirection(hwnd, pt, fromCompare, comparePane);
                     if (direction != 0) {
                         ReleaseCapture();
-                        Navigate(hwnd, direction);
+                        ScheduleOrExecuteClickNav(hwnd, direction, fromCompare, comparePane, true);
                         return 0;
                     }
+                } else if (leftClickAct != MouseActionTarget::None) {
+                    ExecuteMouseActionTarget(hwnd, leftClickAct, pt);
+                    return 0;
                 }
-            }
-        }
 
-        {
-            const uint8_t currentMods = GetCurrentMouseModifiers(VK_LBUTTON);
-            const MouseActionTarget leftClickAct = g_config.GetMouseGestureAction(currentMods, MouseTrigger::LeftClick);
-            if (leftClickAct != MouseActionTarget::None) {
-                if (currentMods & MouseModMask::HoldAnyMouseButton) {
-                    const uint8_t held = currentMods & MouseModMask::HoldAnyMouseButton;
-                    g_mouseHoldConsumedMask |= held;
-                    CancelPendingButtonDragForHold(hwnd, held);
+                // Priority 2: Click Navigation (Edge zone or Split-Half viewport)
+                if (g_config.EdgeNavClick && !GetPaneContext(PaneSlot::Primary).view.IsDragging) {
+                    if (g_config.ClickNavZone == 1) {
+                        // Split-Half viewport click navigation (dual-track zero-latency / deferred arbitration)
+                        bool fromCompare = false;
+                        ComparePane comparePane = ComparePane::Left;
+                        const int direction = ResolveSplitClickNavDirection(hwnd, pt, fromCompare, comparePane);
+                        if (direction != 0) {
+                            ReleaseCapture();
+                            ScheduleOrExecuteClickNav(hwnd, direction, fromCompare, comparePane, true);
+                            return 0;
+                        }
+                    } else {
+                        // Classic Edge Navigation Click
+                        RECT rc; GetClientRect(hwnd, &rc);
+                        if ((!g_gallery.IsVisible() || (g_gallery.GetMode() != GalleryMode::FullGrid && !g_gallery.HitTestArea(pt.x, pt.y, (float)(rc.right - rc.left), (float)(rc.bottom - rc.top)))) &&
+                            !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() &&
+                            !AppContext::GetInstance().Dialog.IsVisible && !AppContext::GetInstance().Compare.draggingDivider) {
+                            // [Fix] Block edge nav if clicking on Info UI / HUD
+                            if (g_uiRenderer) {
+                                auto hit = g_uiRenderer->HitTest((float)pt.x, (float)pt.y);
+                                if (hit.type != UIHitResult::None) {
+                                    return 0; // Handled by Info UI
+                                }
+                            }
+                            int width = rc.right - rc.left;
+                            int height = rc.bottom - rc.top;
+
+                            // [Phase 3] Disable edge nav if window is too narrow
+                            if (!g_toolbar.IsWindowTooNarrow() && width > 50 && height > 100) {
+                                if (IsCompareModeActive()) {
+                                    if (!g_config.DisableEdgeNavInCompare) {
+                                        int direction = AppContext::GetInstance().CompareCtrl->HandleEdgeNavClick(hwnd, pt);
+                                        if (direction != 0) {
+                                            Navigate(hwnd, direction);
+                                            return 0;
+                                        }
+                                    }
+                                } else {
+                                    int direction = HitTestEdgeNavZone(hwnd, pt, (float)width, (float)height);
+                                    if (direction != 0) {
+                                        ReleaseCapture();
+                                        Navigate(hwnd, direction);
+                                        return 0;
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                ExecuteMouseActionTarget(hwnd, leftClickAct, pt);
-                return 0;
             }
         }
         
@@ -18837,6 +19064,7 @@ SKIP_EDGE_NAV:;
     }
 
     case WM_MOUSEHWHEEL: {
+        CancelPendingClickNav(hwnd);
         if (g_helpOverlay.IsVisible() || g_settingsOverlay.IsVisible() || g_gallery.IsVisible()) {
             return 0; // Ignore thumb wheel on overlays for now, or route them if needed later
         }
@@ -18907,6 +19135,7 @@ SKIP_EDGE_NAV:;
     }
 
     case WM_MOUSEWHEEL: {
+        CancelPendingClickNav(hwnd);
         EnsureBootHydrated(hwnd);
         if (QuickView::PrintPreviewUI::GetInstance().IsVisible()) {
             return 0;
@@ -19143,11 +19372,20 @@ SKIP_EDGE_NAV:;
         }
         return 0;
     }
+    case WM_KILLFOCUS:
+    case WM_CANCELMODE:
+        CancelPendingClickNav(hwnd);
+        g_suppressNextClickNav = false;
+        g_leftDownOnCanvas = false;
+        break;
     case WM_CAPTURECHANGED:
         extern bool g_isDraggingFilmstrip;
         g_isDraggingFilmstrip = false;
         g_customMouseDrag = {};
         if ((HWND)lParam != hwnd) {
+            CancelPendingClickNav(hwnd);
+            g_suppressNextClickNav = false;
+            g_leftDownOnCanvas = false;
             ViewPan_Stop(hwnd, true);
         }
         g_cropState.IsDragging = false;
@@ -21664,6 +21902,7 @@ void NavigateEdge(HWND hwnd, bool toLast) {
 }
 
 void Navigate(HWND hwnd, int direction) {
+    CancelPendingClickNav(hwnd);
     if (g_cropState.IsActive) return; // Natively block any interface-triggered navigation in crop mode
     if (GetPaneContext(PaneSlot::Primary).navigator.Count() <= 0) return;
     QuickView::PendingAction pending = (direction > 0) ? QuickView::PendingAction::NavigateNext : QuickView::PendingAction::NavigatePrev;

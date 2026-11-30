@@ -389,6 +389,7 @@ enum class MouseActionTarget : int {
     ToggleOverlay,       // Toggle Tracing Mode (Overlay Mode)
     SuperResolution,     // AI Super-Resolution
     AiAction,            // AI Actions Palette & Execution
+    SplitClickNav,       // Navigate Prev/Next by left/right half of viewport
     Count
 };
 
@@ -1634,8 +1635,10 @@ struct AppConfig {
         }
     }
     bool EdgeNavClick = false;
+    int ClickNavZone = 0;               // 0=Edge, 1=SplitHalf (left/right half of viewport)
+    int SplitNavDblClickDelayMs = 220;  // 100~500ms deferred arbitration delay when LeftDblClick is bound
     bool DisableEdgeNavInCompare = true;
-    int NavIndicator = 0;               // 0=Arrow
+    int NavIndicator = 0;               // 0=Arrow, 1=Cursor, 2=None
     int GalleryTriggerMode = 1;         // 0=Hover Auto, 1=Hover Hotspot Delay, 2=Click Hotspot
     bool GalleryExpandOnClickOnly = true; // Require click on expand arrow to avoid accidental hover
     bool GalleryKeepVisibleOnThumbnailClick = false;
