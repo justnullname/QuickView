@@ -3102,6 +3102,7 @@ void SettingsOverlay::BuildVisualsTab(SettingsTab& tabVisuals) {
         extern HWND g_mainHwnd;
         SetLockWindowSize(g_mainHwnd, g_config.LockWindowSize);
         if (!g_config.LockWindowSize) {
+            g_config.KeepWindowSizeOnNav = false;
             g_config.RememberLastWindowSizeAndPosition = false;
             if (g_config.GalleryKeepVisibleOnThumbnailClick) {
                 g_config.GalleryKeepVisibleOnThumbnailClick = false;
@@ -3114,7 +3115,12 @@ void SettingsOverlay::BuildVisualsTab(SettingsTab& tabVisuals) {
 
     SettingsItem itemKeepWindowSize = { AppStrings::g.Settings_Label_KeepWindowSizeOnNav, OptionType::Toggle, &g_config.KeepWindowSizeOnNav };
     itemKeepWindowSize.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
-        if (!g_config.KeepWindowSizeOnNav) {
+        if (g_config.KeepWindowSizeOnNav) {
+            g_config.LockWindowSize = true;
+            extern void SetLockWindowSize(HWND hwnd, bool locked);
+            extern HWND g_mainHwnd;
+            SetLockWindowSize(g_mainHwnd, true);
+        } else {
             if (g_config.GalleryKeepVisibleOnThumbnailClick) {
                 g_config.GalleryKeepVisibleOnThumbnailClick = false;
                 if (overlay) overlay->BuildMenu();

@@ -23873,10 +23873,21 @@ bool HandleHotkeyAction(HWND hwnd, HotkeyAction action) {
     if (g_slideshowState.IsActive &&
         action != HotkeyAction::ToggleSlideshow &&
         action != HotkeyAction::ToggleAnimation &&
+        action != HotkeyAction::NavNext &&
+        action != HotkeyAction::NavPrev &&
+        action != HotkeyAction::NavFirst &&
+        action != HotkeyAction::NavLast &&
         action != HotkeyAction::Exit) {
         StopSlideshow(hwnd);
         // Continue processing the action...
     }
+
+    auto resetSlideshowTimerIfPlaying = [hwnd]() {
+        if (g_slideshowState.IsActive && g_slideshowState.IsPlaying) {
+            int interval = (int)(g_config.SlideshowIntervalMs / g_toolbar.GetAnimSpeedMult());
+            SetTimer(hwnd, IDT_SLIDESHOW, (std::max)(100, interval), nullptr);
+        }
+    };
 
     switch (action) {
     case HotkeyAction::NavNext:
@@ -23884,6 +23895,7 @@ bool HandleHotkeyAction(HWND hwnd, HotkeyAction action) {
             HandlePageOrFrameStep(hwnd, true);
         } else if (CheckUnsavedChanges(hwnd, QuickView::PendingAction::NavigateNext)) {
             Navigate(hwnd, 1);
+            resetSlideshowTimerIfPlaying();
         }
         return true;
 
@@ -23892,15 +23904,22 @@ bool HandleHotkeyAction(HWND hwnd, HotkeyAction action) {
             HandlePageOrFrameStep(hwnd, false);
         } else if (CheckUnsavedChanges(hwnd, QuickView::PendingAction::NavigatePrev)) {
             Navigate(hwnd, -1);
+            resetSlideshowTimerIfPlaying();
         }
         return true;
 
     case HotkeyAction::NavFirst:
-        if (CheckUnsavedChanges(hwnd)) NavigateEdge(hwnd, false);
+        if (CheckUnsavedChanges(hwnd)) {
+            NavigateEdge(hwnd, false);
+            resetSlideshowTimerIfPlaying();
+        }
         return true;
 
     case HotkeyAction::NavLast:
-        if (CheckUnsavedChanges(hwnd)) NavigateEdge(hwnd, true);
+        if (CheckUnsavedChanges(hwnd)) {
+            NavigateEdge(hwnd, true);
+            resetSlideshowTimerIfPlaying();
+        }
         return true;
 
     case HotkeyAction::ZoomIn:
