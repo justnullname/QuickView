@@ -498,6 +498,7 @@ void PluginHost::EnsureRegistryScannedLocked() const {
     if (!m_registryScanned) {
         m_registry.Scan(m_customRegistryRoot);
         m_registryScanned = true;
+        RefreshDecoderShortCircuitFlagsLocked();
     }
 }
 
@@ -506,6 +507,7 @@ void PluginHost::RefreshRegistry(const std::wstring& customRoot) {
     m_customRegistryRoot = customRoot;
     m_registry.Scan(m_customRegistryRoot);
     m_registryScanned = true;
+    RefreshDecoderShortCircuitFlagsLocked();
     for (auto& lp : m_loadedPlugins) {
         if (!lp || lp->retired) continue;
         if (const PluginRecord* rec = m_registry.FindById(lp->pluginId)) {
@@ -719,6 +721,15 @@ PluginHost::LoadedPlugin* PluginHost::EnsurePluginLoadedLocked(std::string_view 
     }
 
     lp->header = header;
+    if (header->supported_interfaces & (1u << QVX_IFACE_DECODER)) {
+        const auto* decVt = static_cast<const QVX_Decoder_VTable*>(
+            header->get_interface(QVX_IFACE_DECODER, QVX_DECODER_INTERFACE_VERSION));
+        if (decVt && decVt->struct_size >= sizeof(QVX_Decoder_VTable) &&
+            decVt->open_document && decVt->close_document &&
+            decVt->get_page_info && decVt->decode_page) {
+            lp->decoderVTable = decVt;
+        }
+    }
     if (header->supported_interfaces & (1u << QVX_IFACE_IMAGE_PROCESSOR)) {
         const auto* procVt = static_cast<const QVX_Processor_VTable*>(
             header->get_interface(QVX_IFACE_IMAGE_PROCESSOR, QVX_PROCESSOR_INTERFACE_VERSION));
@@ -772,30 +783,34 @@ bool PluginHost::IsPluginEnabled(std::string_view pluginId) const {
 
 void PluginHost::SetPluginEnabled(const std::string& pluginId, bool enable) {
     if (pluginId.empty()) return;
-    std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    auto& st = GetOrCreateConfigStateLocked(pluginId);
-    st.enabled = enable;
-    if (!enable) {
-        if (LoadedPlugin* lp = FindLoadedLocked(pluginId)) {
-            if (!SystemInfo::IsPackagedApp() && lp->shellExtVTable && lp->shellExtVTable->unregister_shell) {
-                lp->shellExtVTable->unregister_shell();
-            }
-            ReleasePluginContextLocked(*lp);
-        } else if (!SystemInfo::IsPackagedApp()) {
-            EnsureRegistryScannedLocked();
-            if (const PluginRecord* rec = m_registry.FindById(pluginId)) {
-                if (rec->HasInterface(QVX_IFACE_SHELL_EXT)) {
-                    if (LoadedPlugin* loaded = EnsurePluginLoadedLocked(pluginId)) {
-                        if (loaded->shellExtVTable && loaded->shellExtVTable->unregister_shell) {
-                            loaded->shellExtVTable->unregister_shell();
-                        }
+    bool notifyDecoderChanged = false;
+    DecoderConfigChangedCallback cb = nullptr;
+    void* cbUserData = nullptr;
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        auto& st = GetOrCreateConfigStateLocked(pluginId);
+        st.enabled = enable;
+        EnsureRegistryScannedLocked();
+        const PluginRecord* rec = m_registry.FindById(pluginId);
+        if (rec && rec->HasInterface(QVX_IFACE_DECODER)) {
+            notifyDecoderChanged = true;
+            cb = m_decoderConfigChangedCb;
+            cbUserData = m_decoderConfigChangedUserData;
+        }
+        if (!enable) {
+            if (LoadedPlugin* lp = FindLoadedLocked(pluginId)) {
+                if (!SystemInfo::IsPackagedApp() && lp->shellExtVTable && lp->shellExtVTable->unregister_shell) {
+                    lp->shellExtVTable->unregister_shell();
+                }
+                ReleasePluginContextLocked(*lp);
+            } else if (!SystemInfo::IsPackagedApp() && rec && rec->HasInterface(QVX_IFACE_SHELL_EXT)) {
+                if (LoadedPlugin* loaded = EnsurePluginLoadedLocked(pluginId)) {
+                    if (loaded->shellExtVTable && loaded->shellExtVTable->unregister_shell) {
+                        loaded->shellExtVTable->unregister_shell();
                     }
                 }
             }
-        }
-    } else {
-        EnsureRegistryScannedLocked();
-        if (const PluginRecord* rec = m_registry.FindById(pluginId)) {
+        } else if (rec) {
             if (rec->processorKind == QVX_PROC_KIND_UPSCALER) {
                 m_activeUpscalerPluginId = pluginId;
             }
@@ -811,6 +826,11 @@ void PluginHost::SetPluginEnabled(const std::string& pluginId, bool enable) {
                 }
             }
         }
+        RefreshDecoderShortCircuitFlagsLocked();
+    }
+    if (notifyDecoderChanged) {
+        ClearDecoderCache(pluginId);
+        if (cb) cb(pluginId.c_str(), "__enabled__", cbUserData);
     }
 }
 
@@ -1095,6 +1115,9 @@ void PluginHost::SetPluginParamNumber(const std::string& pluginId, const std::st
     if (pluginId.empty() || paramId.empty()) return;
     int32_t (*pfnRegisterShell)(const char*) = nullptr;
     std::string hostExeUtf8;
+    bool notifyDecoderChanged = false;
+    DecoderConfigChangedCallback decCb = nullptr;
+    void* decCbUserData = nullptr;
     {
         std::lock_guard<std::recursive_mutex> lock(m_mutex);
         auto& st = GetOrCreateConfigStateLocked(pluginId);
@@ -1107,6 +1130,13 @@ void PluginHost::SetPluginParamNumber(const std::string& pluginId, const std::st
             }
         }
         if (!updated) st.numParams.emplace_back(paramId, val);
+
+        EnsureRegistryScannedLocked();
+        if (const PluginRecord* rec = m_registry.FindById(pluginId); rec && rec->HasInterface(QVX_IFACE_DECODER)) {
+            notifyDecoderChanged = true;
+            decCb = m_decoderConfigChangedCb;
+            decCbUserData = m_decoderConfigChangedUserData;
+        }
 
         if (LoadedPlugin* lp = FindLoadedLocked(pluginId)) {
             if (lp->header && lp->header->set_param_number) {
@@ -1126,6 +1156,10 @@ void PluginHost::SetPluginParamNumber(const std::string& pluginId, const std::st
     }
     if (pfnRegisterShell) {
         pfnRegisterShell(hostExeUtf8.c_str());
+    }
+    if (notifyDecoderChanged) {
+        ClearDecoderCache(pluginId);
+        if (decCb) decCb(pluginId.c_str(), paramId.c_str(), decCbUserData);
     }
 }
 
@@ -1898,6 +1932,7 @@ void PluginHost::LoadConfig(const wchar_t* iniPath) {
             SyncConfigToHeaderAndContextLocked(*lp);
         }
     }
+    RefreshDecoderShortCircuitFlagsLocked();
 }
 
 void PluginHost::SaveConfig(const wchar_t* iniPath) const {
@@ -2191,6 +2226,7 @@ void PluginHost::Shutdown() {
 
     // Wait for detached manifest/background workers outside m_mutex so callbacks can complete cleanly.
     WaitForAllBgTasks();
+    ClearDecoderCache();
 
     struct PendingDestroyCtx {
         const QVX_Processor_VTable* vtable;
@@ -3301,6 +3337,441 @@ int PluginHost::RunIndexerWorkerProcess(const std::string& pluginId, bool fullRe
     const int32_t hr = vtable->run_worker(writerCtx, &cfg, cancel, nullptr, nullptr);
     vtable->destroy_context(writerCtx);
     return (hr == QVX_OK) ? 0 : 1;
+}
+
+// ============================================================================
+// Generic Decoder Services (QVX_IFACE_DECODER)
+// ============================================================================
+
+namespace {
+
+std::wstring_view ExtractExtView(std::wstring_view path) noexcept {
+    const size_t dot = path.find_last_of(L'.');
+    if (dot == std::wstring_view::npos) return {};
+    const size_t sep = path.find_last_of(L"\\/|");
+    if (sep != std::wstring_view::npos && sep > dot) return {};
+    return path.substr(dot);
+}
+
+bool ExtEqIgnoreCase(std::wstring_view a, std::wstring_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        wchar_t ca = a[i];
+        wchar_t cb = b[i];
+        if (ca >= L'A' && ca <= L'Z') ca = static_cast<wchar_t>(ca + (L'a' - L'A'));
+        if (cb >= L'A' && cb <= L'Z') cb = static_cast<wchar_t>(cb + (L'a' - L'A'));
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+bool QueryFileStamp(const std::wstring& filePath, uint64_t& outSize, uint64_t& outWriteTime) noexcept {
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(filePath.c_str(), GetFileExInfoStandard, &fad)) {
+        outSize = 0;
+        outWriteTime = 0;
+        return false;
+    }
+    outSize = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+    outWriteTime = (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) | fad.ftLastWriteTime.dwLowDateTime;
+    return true;
+}
+
+void CopyFrameToResult(const QVX_DecoderFrame& frame, const std::string& pluginId, uint32_t caps, PluginDecoderResult& out) {
+    out.Reset();
+    out.pixels = frame.pixels;
+    out.width = frame.width;
+    out.height = frame.height;
+    out.stride = frame.stride;
+    out.format = frame.format;
+    out.hasAlpha = frame.has_alpha;
+    out.isPremultiplied = frame.is_premultiplied;
+    out.pageCount = frame.page_count > 0 ? frame.page_count : 1u;
+    out.pageIndex = frame.page_index;
+    out.pageWidthDip = frame.page_width_dip;
+    out.pageHeightDip = frame.page_height_dip;
+    out.colorPrimaries = frame.color_primaries;
+    out.transferFn = frame.transfer_fn;
+    out.nominalBitDepth = frame.nominal_bit_depth > 0 ? frame.nominal_bit_depth : 8u;
+    out.iccData = frame.icc_data;
+    out.iccSize = frame.icc_size;
+    out.formatName = frame.format_name;
+    out.formatDetails = frame.format_details;
+    out.loaderName = frame.loader_name;
+    out.pluginId = pluginId;
+    out.decoderCaps = caps;
+}
+
+} // namespace
+
+void PluginHost::RefreshDecoderShortCircuitFlagsLocked() const {
+    bool any = false;
+    bool ovr = false;
+    for (const auto& rec : m_registry.GetAll()) {
+        if (!rec.HasInterface(QVX_IFACE_DECODER) || rec.decoderExtensions.empty()) continue;
+        const auto* st = FindConfigStateLocked(rec.id);
+        if (!st || !st->enabled) continue;
+        any = true;
+        if (rec.decoderPriority == QVX_DECODER_PRIORITY_OVERRIDE) {
+            ovr = true;
+        }
+    }
+    m_hasAnyDecoders.store(any, std::memory_order_release);
+    m_hasOverrideDecoders.store(ovr, std::memory_order_release);
+}
+
+bool PluginHost::ShouldSkipDecoderByConfigLocked(const PluginRecord& rec, std::wstring_view ext) const {
+    // Zero-LoadLibrary short-circuit for persisted takeover_pdf = false
+    if (ExtEqIgnoreCase(ext, L".pdf")) {
+        if (const auto* st = FindConfigStateLocked(rec.id)) {
+            for (const auto& kv : st->numParams) {
+                if (kv.first == "takeover_pdf") {
+                    return kv.second < 0.5f;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool PluginHost::IsPluginDocumentExtension(std::wstring_view ext) const {
+    if (!m_hasAnyDecoders.load(std::memory_order_acquire) || ext.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    EnsureRegistryScannedLocked();
+    for (const auto& rec : m_registry.GetAll()) {
+        if (!rec.HasInterface(QVX_IFACE_DECODER) || rec.decoderRole != QVX_DECODER_ROLE_DOCUMENT) continue;
+        const auto* st = FindConfigStateLocked(rec.id);
+        if (!st || !st->enabled) continue;
+        if (rec.SupportsDecoderExtension(ext)) return true;
+    }
+    return false;
+}
+
+bool PluginHost::IsPluginImageExtension(std::wstring_view ext) const {
+    if (!m_hasAnyDecoders.load(std::memory_order_acquire) || ext.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    EnsureRegistryScannedLocked();
+    for (const auto& rec : m_registry.GetAll()) {
+        if (!rec.HasInterface(QVX_IFACE_DECODER) || rec.decoderRole != QVX_DECODER_ROLE_IMAGE) continue;
+        const auto* st = FindConfigStateLocked(rec.id);
+        if (!st || !st->enabled) continue;
+        if (rec.SupportsDecoderExtension(ext)) return true;
+    }
+    return false;
+}
+
+std::vector<std::wstring> PluginHost::GetPluginDecoderExtensions(QVX_DecoderRole roleFilter) const {
+    std::vector<std::wstring> result;
+    if (!m_hasAnyDecoders.load(std::memory_order_acquire)) return result;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    EnsureRegistryScannedLocked();
+    for (const auto& rec : m_registry.GetAll()) {
+        if (!rec.HasInterface(QVX_IFACE_DECODER)) continue;
+        if (roleFilter != QVX_DECODER_ROLE_UNKNOWN && rec.decoderRole != roleFilter) continue;
+        const auto* st = FindConfigStateLocked(rec.id);
+        if (!st || !st->enabled) continue;
+        for (const auto& ext : rec.decoderExtensions) {
+            if (std::find(result.begin(), result.end(), ext) == result.end()) {
+                result.push_back(ext);
+            }
+        }
+    }
+    return result;
+}
+
+std::string PluginHost::FindDecoderPluginForPath(
+    std::wstring_view filePath,
+    QVX_DecoderPriority priorityFilter,
+    uint32_t* outCaps
+) const {
+    if (outCaps) *outCaps = 0;
+    if (priorityFilter == QVX_DECODER_PRIORITY_OVERRIDE) {
+        if (!m_hasOverrideDecoders.load(std::memory_order_acquire)) return {};
+    } else {
+        if (!m_hasAnyDecoders.load(std::memory_order_acquire)) return {};
+    }
+    const std::wstring_view ext = ExtractExtView(filePath);
+    if (ext.empty()) return {};
+
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    EnsureRegistryScannedLocked();
+    for (const auto& rec : m_registry.GetAll()) {
+        if (!rec.HasInterface(QVX_IFACE_DECODER)) continue;
+        if (rec.decoderPriority != priorityFilter) continue;
+        const auto* st = FindConfigStateLocked(rec.id);
+        if (!st || !st->enabled) continue;
+        if (!rec.SupportsDecoderExtension(ext)) continue;
+        if (ShouldSkipDecoderByConfigLocked(rec, ext)) continue;
+        if (outCaps) *outCaps = rec.decoderCaps;
+        return rec.id;
+    }
+    return {};
+}
+
+PluginHost::DecoderCacheSlot* PluginHost::AcquireDecoderSlot(
+    const std::string& pluginId,
+    const std::wstring& filePath,
+    const uint8_t* memBuf,
+    size_t memLen,
+    std::unique_lock<std::mutex>& outSlotLock,
+    int32_t& outHr
+) {
+    outHr = QVX_E_FAIL;
+    if (m_shuttingDown.load(std::memory_order_acquire) || pluginId.empty()) {
+        outHr = QVX_E_ABORT;
+        return nullptr;
+    }
+
+    const QVX_Decoder_VTable* vtable = nullptr;
+    uint32_t decoderCaps = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        if (!IsPluginEnabled(pluginId)) {
+            outHr = QVX_E_DECLINED;
+            return nullptr;
+        }
+        EnsureRegistryScannedLocked();
+        if (const PluginRecord* rec = m_registry.FindById(pluginId)) {
+            decoderCaps = rec->decoderCaps;
+        }
+        LoadedPlugin* lp = EnsurePluginLoadedLocked(pluginId);
+        if (!lp || !lp->decoderVTable) {
+            outHr = QVX_E_FAIL;
+            return nullptr;
+        }
+        vtable = lp->decoderVTable;
+    }
+
+    const bool fromMemory = (memBuf != nullptr && memLen > 0);
+    uint64_t fileSize = 0;
+    uint64_t writeTime = 0;
+    if (!fromMemory) {
+        QueryFileStamp(filePath, fileSize, writeTime);
+    }
+
+    DecoderCacheSlot* chosen = nullptr;
+    bool needOpen = true;
+    {
+        std::lock_guard<std::mutex> cacheLock(m_decoderCacheMutex);
+        for (auto& slotPtr : m_decoderCache) {
+            if (!slotPtr) slotPtr = std::make_unique<DecoderCacheSlot>();
+        }
+
+        // Fast hit check (disk-backed only; memory streams are opened fresh to avoid aliasing stale buffers)
+        if (!fromMemory) {
+            for (auto& slotPtr : m_decoderCache) {
+                if (slotPtr->doc && slotPtr->pluginId == pluginId &&
+                    _wcsicmp(slotPtr->filePath.c_str(), filePath.c_str()) == 0 &&
+                    slotPtr->fileSize == fileSize && slotPtr->lastWriteTime == writeTime) {
+                    slotPtr->lastUsedSeq = ++m_decoderCacheSeq;
+                    chosen = slotPtr.get();
+                    needOpen = false;
+                    break;
+                }
+            }
+        }
+
+        if (!chosen) {
+            // Pick an empty slot or evict the least-recently-used slot
+            DecoderCacheSlot* lru = m_decoderCache[0].get();
+            for (auto& slotPtr : m_decoderCache) {
+                if (!slotPtr->doc) {
+                    lru = slotPtr.get();
+                    break;
+                }
+                if (slotPtr->lastUsedSeq < lru->lastUsedSeq) {
+                    lru = slotPtr.get();
+                }
+            }
+            lru->lastUsedSeq = ++m_decoderCacheSeq;
+            chosen = lru;
+            needOpen = true;
+        }
+    }
+
+    outSlotLock = std::unique_lock<std::mutex>(chosen->slotMutex);
+
+    // Re-verify after acquiring per-slot lock (another thread may have evicted/reopened)
+    if (!needOpen) {
+        if (!chosen->doc || chosen->pluginId != pluginId ||
+            _wcsicmp(chosen->filePath.c_str(), filePath.c_str()) != 0 ||
+            chosen->fileSize != fileSize || chosen->lastWriteTime != writeTime) {
+            needOpen = true;
+        }
+    }
+
+    if (needOpen) {
+        if (chosen->doc && chosen->vtable && chosen->vtable->close_document) {
+            chosen->vtable->close_document(chosen->doc);
+        }
+        chosen->doc = nullptr;
+        chosen->vtable = nullptr;
+        chosen->pluginId.clear();
+        chosen->filePath.clear();
+        chosen->fileSize = 0;
+        chosen->lastWriteTime = 0;
+        chosen->decoderCaps = 0;
+
+        const std::string utf8Path = WideToUtf8(filePath);
+        QVX_DecoderDoc newDoc = nullptr;
+        const int32_t hr = vtable->open_document(
+            utf8Path.c_str(),
+            fromMemory ? memBuf : nullptr,
+            fromMemory ? memLen : 0,
+            &newDoc
+        );
+        if (hr != QVX_OK || !newDoc) {
+            outHr = (hr != QVX_OK) ? hr : QVX_E_FAIL;
+            outSlotLock.unlock();
+            return nullptr;
+        }
+
+        chosen->pluginId = pluginId;
+        chosen->filePath = fromMemory ? L"" : filePath;
+        chosen->vtable = vtable;
+        chosen->doc = newDoc;
+        chosen->fileSize = fileSize;
+        chosen->lastWriteTime = writeTime;
+        chosen->decoderCaps = decoderCaps;
+    }
+
+    outHr = QVX_OK;
+    return chosen;
+}
+
+int32_t PluginHost::QueryPluginDocumentPageCount(
+    const std::string& pluginId,
+    const std::wstring& filePath,
+    uint32_t& outPageCount,
+    const uint8_t* memBuf,
+    size_t memLen
+) {
+    outPageCount = 0;
+    std::unique_lock<std::mutex> slotLock;
+    int32_t hr = QVX_E_FAIL;
+    DecoderCacheSlot* slot = AcquireDecoderSlot(pluginId, filePath, memBuf, memLen, slotLock, hr);
+    if (!slot) return hr;
+
+    QVX_DecoderPageInfo info{};
+    info.struct_size = sizeof(QVX_DecoderPageInfo);
+    hr = slot->vtable->get_page_info(slot->doc, 0, &info);
+    if (hr == QVX_OK && info.page_count > 0) {
+        outPageCount = info.page_count;
+    }
+    return hr;
+}
+
+int32_t PluginHost::DecodePluginPage(
+    const std::string& pluginId,
+    const std::wstring& filePath,
+    uint32_t pageIndex,
+    uint32_t targetMaxEdge,
+    bool isThumbnail,
+    bool preferHdrFp16,
+    QVX_CancelPredicate checkCancel,
+    void* cancelUserData,
+    PluginDecoderResult& outResult,
+    const uint8_t* memBuf,
+    size_t memLen
+) {
+    outResult.Reset();
+    std::unique_lock<std::mutex> slotLock;
+    int32_t hr = QVX_E_FAIL;
+    DecoderCacheSlot* slot = AcquireDecoderSlot(pluginId, filePath, memBuf, memLen, slotLock, hr);
+    if (!slot) return hr;
+
+    QVX_DecoderDecodeParams params{};
+    params.struct_size = sizeof(QVX_DecoderDecodeParams);
+    params.target_max_edge = targetMaxEdge;
+    params.is_thumbnail = isThumbnail;
+    params.prefer_hdr_fp16 = preferHdrFp16;
+
+    QVX_CancelToken cancel{};
+    cancel.check_cancel = checkCancel;
+    cancel.user_data = cancelUserData;
+
+    QVX_DecoderFrame frame{};
+    frame.struct_size = sizeof(QVX_DecoderFrame);
+
+    hr = slot->vtable->decode_page(slot->doc, pageIndex, &params, &cancel, &frame);
+    if (hr != QVX_OK || !frame.pixels || frame.width == 0 || frame.height == 0) {
+        if (frame.pixels) _aligned_free(frame.pixels);
+        if (frame.icc_data) _aligned_free(frame.icc_data);
+        return (hr != QVX_OK) ? hr : QVX_E_FAIL;
+    }
+
+    CopyFrameToResult(frame, pluginId, slot->decoderCaps, outResult);
+    return QVX_OK;
+}
+
+int32_t PluginHost::DecodePluginRegion(
+    const std::string& pluginId,
+    const std::wstring& filePath,
+    uint32_t pageIndex,
+    const float normRect[4],
+    uint32_t dstWidth,
+    uint32_t dstHeight,
+    QVX_CancelPredicate checkCancel,
+    void* cancelUserData,
+    PluginDecoderResult& outResult
+) {
+    outResult.Reset();
+    if (!normRect || dstWidth == 0 || dstHeight == 0) return QVX_E_INVALIDARG;
+
+    std::unique_lock<std::mutex> slotLock;
+    int32_t hr = QVX_E_FAIL;
+    DecoderCacheSlot* slot = AcquireDecoderSlot(pluginId, filePath, nullptr, 0, slotLock, hr);
+    if (!slot) return hr;
+    if (!slot->vtable->decode_region) return QVX_E_NOTIMPL;
+
+    QVX_CancelToken cancel{};
+    cancel.check_cancel = checkCancel;
+    cancel.user_data = cancelUserData;
+
+    QVX_DecoderFrame frame{};
+    frame.struct_size = sizeof(QVX_DecoderFrame);
+
+    hr = slot->vtable->decode_region(slot->doc, pageIndex, normRect, dstWidth, dstHeight, &cancel, &frame);
+    if (hr != QVX_OK || !frame.pixels || frame.width == 0 || frame.height == 0) {
+        if (frame.pixels) _aligned_free(frame.pixels);
+        if (frame.icc_data) _aligned_free(frame.icc_data);
+        return (hr != QVX_OK) ? hr : QVX_E_FAIL;
+    }
+
+    CopyFrameToResult(frame, pluginId, slot->decoderCaps, outResult);
+    return QVX_OK;
+}
+
+void PluginHost::ClearDecoderCache(std::string_view pluginId) {
+    std::array<DecoderCacheSlot*, 2> slots{};
+    {
+        std::lock_guard<std::mutex> cacheLock(m_decoderCacheMutex);
+        for (size_t i = 0; i < m_decoderCache.size(); ++i) {
+            slots[i] = m_decoderCache[i].get();
+        }
+    }
+    for (DecoderCacheSlot* slot : slots) {
+        if (!slot) continue;
+        std::lock_guard<std::mutex> slotLock(slot->slotMutex);
+        if (!slot->doc) continue;
+        if (!pluginId.empty() && slot->pluginId != pluginId) continue;
+        if (slot->vtable && slot->vtable->close_document) {
+            slot->vtable->close_document(slot->doc);
+        }
+        slot->doc = nullptr;
+        slot->vtable = nullptr;
+        slot->pluginId.clear();
+        slot->filePath.clear();
+        slot->fileSize = 0;
+        slot->lastWriteTime = 0;
+        slot->decoderCaps = 0;
+    }
+}
+
+void PluginHost::SetDecoderConfigChangedCallback(DecoderConfigChangedCallback cb, void* userData) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_decoderConfigChangedCb = cb;
+    m_decoderConfigChangedUserData = userData;
 }
 
 } // namespace QuickView

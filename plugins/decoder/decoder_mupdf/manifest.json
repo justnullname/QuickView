@@ -1,0 +1,51 @@
+{
+  "schema_version": 3,
+  "abi_version": "3.0.0",
+  "id": "com.quickview.decoder.mupdf",
+  "version": "0.1.3",
+  "author": "QuickView Core Team",
+  "entry": "decoder_mupdf.qvx",
+  "arch": "x64",
+  "sandbox_pref": "in_process",
+  "i18n": {
+    "en-US": {
+      "name": "MuPDF Document & E-Book Decoder",
+      "desc": "High-speed native renderer for EPUB, PDF, XPS, MOBI, and FB2 with reflowable typography, reading themes, and crisp vector ROI zoom."
+    },
+    "zh-CN": {
+      "name": "MuPDF 文档与电子书解码器",
+      "desc": "基于 MuPDF 的高速原生文档与电子书解码插件，支持 EPUB、PDF、XPS、MOBI、FB2，提供流式字号/版心/字体排版、阅读主题与矢量高清放大。"
+    },
+    "zh-TW": {
+      "name": "MuPDF 文件與電子書解碼器",
+      "desc": "基於 MuPDF 的高速原生文件與電子書解碼外掛，支援 EPUB、PDF、XPS、MOBI、FB2，提供流式字級/版心/字型排版、閱讀主題與向量高畫質放大。"
+    },
+    "ja-JP": {
+      "name": "MuPDF ドキュメント＆電子書籍デコーダー",
+      "desc": "EPUB・PDF・XPS・MOBI・FB2 に対応した高速ネイティブデコーダー。リフロー文字サイズ調整・読書テーマ・高精細ベクターズーム対応。"
+    },
+    "ru-RU": {
+      "name": "Декодер документов и книг MuPDF",
+      "desc": "Быстрый нативный декодер EPUB, PDF, XPS, MOBI и FB2 с настройкой шрифта, темами чтения и чётким векторным зумом."
+    },
+    "de-DE": {
+      "name": "MuPDF Dokument- & E-Book-Decoder",
+      "desc": "Schneller nativer Decoder für EPUB, PDF, XPS, MOBI und FB2 mit flexiblem Schriftsatz, Lesethemen und scharfem Vektor-Zoom."
+    },
+    "es-ES": {
+      "name": "Decodificador de Documentos y E-Books MuPDF",
+      "desc": "Decodificador nativo rápido para EPUB, PDF, XPS, MOBI y FB2 con tipografía adaptable, temas de lectura y zoom vectorial nítido."
+    },
+    "fr-FR": {
+      "name": "Décodeur de Documents et E-Books MuPDF",
+      "desc": "Décodeur natif rapide pour EPUB, PDF, XPS, MOBI et FB2 avec mise en page adaptative, thèmes de lecture et zoom vectoriel net."
+    }
+  },
+  "interfaces": ["decoder"],
+  "decoder": {
+    "role": "document",
+    "priority": "override",
+    "caps": ["multipage", "vector_roi"],
+    "extensions": [".epub", ".pdf", ".xps", ".mobi", ".fb2"]
+  }
+}

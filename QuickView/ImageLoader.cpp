@@ -49,6 +49,7 @@ using namespace QuickView;
 #include "MiniTiff.h"
 #include "IcoDecoder.h"
 #include "PdfDecoder.h"
+#include "Plugin/PluginHost.h"
 #include "OffscreenWebView2.h"
 #include "WebViewThumbService.h"
 #include "ImageTypes.h"
@@ -6343,11 +6344,55 @@ HRESULT CImageLoader::LoadThumbnail(LPCWSTR filePath, int targetSize,
     if (checkCancel && checkCancel()) {
       return E_ABORT;
     }
+    const uint32_t thumbLong = static_cast<uint32_t>((std::max)(targetSize, 64));
+
+    // Try override decoder plugin first (e.g. decoder_mupdf for EPUB/PDF/XPS/MOBI/FB2)
+    auto& pluginHost = QuickView::PluginHost::Instance();
+    if (pluginHost.HasOverrideDecoderPlugins()) {
+      uint32_t decCaps = 0;
+      const std::string pluginId = pluginHost.FindDecoderPluginForPath(
+          pdfTarget, QVX_DECODER_PRIORITY_OVERRIDE, &decCaps);
+      if (!pluginId.empty()) {
+        QuickView::PluginDecoderResult decRes;
+        const int32_t hrDec = pluginHost.DecodePluginPage(
+            pluginId, pdfTarget, pageIdx, thumbLong, /*isThumbnail=*/true,
+            /*preferHdrFp16=*/false, nullptr, nullptr, decRes);
+        if (checkCancel && checkCancel()) {
+          return E_ABORT;
+        }
+        if (hrDec == QVX_OK && decRes.pixels && decRes.width > 0 && decRes.height > 0) {
+          pData->width = static_cast<int>(decRes.width);
+          pData->height = static_cast<int>(decRes.height);
+          pData->stride = static_cast<int>(decRes.stride);
+          pData->pixels.assign(decRes.pixels,
+                               decRes.pixels + static_cast<size_t>(decRes.stride) * decRes.height);
+          int logicalW = static_cast<int>(decRes.width);
+          int logicalH = static_cast<int>(decRes.height);
+          if (decRes.pageWidthDip > 0.0f && decRes.pageHeightDip > 0.0f) {
+            const uint32_t baseLong = QuickView::PdfDecoder::GetDefaultBaseLongEdge();
+            const float maxDip = (std::max)(decRes.pageWidthDip, decRes.pageHeightDip);
+            const float scale = static_cast<float>(baseLong) / maxDip;
+            logicalW = (std::max)(logicalW, static_cast<int>(std::lround(decRes.pageWidthDip * scale)));
+            logicalH = (std::max)(logicalH, static_cast<int>(std::lround(decRes.pageHeightDip * scale)));
+          }
+          pData->origWidth = logicalW;
+          pData->origHeight = logicalH;
+          pData->fileSize = (knownFileSize > 0) ? knownFileSize : QuickView::QueryFileSize(pdfTarget);
+          pData->loaderName = decRes.loaderName.empty() ? L"QVX Decoder" : QuickView::Utf8ToWide(decRes.loaderName);
+          pData->isValid = true;
+          pData->isPremultiplied = decRes.isPremultiplied;
+          return S_OK;
+        }
+        if (hrDec != QVX_E_DECLINED && !QuickView::IsDocumentPath(pdfTarget)) {
+          return E_FAIL;
+        }
+      }
+    }
+
     QuickView::PdfDecoder::PdfPageInfo pdfInfo{};
     QuickView::RawImageFrame pdfThumb;
     const HRESULT hrPdf = QuickView::PdfDecoder::RenderPage(
-        pdfTarget, pageIdx,
-        static_cast<uint32_t>((std::max)(targetSize, 64)),
+        pdfTarget, pageIdx, thumbLong,
         pdfThumb, &pdfInfo, /*highPriority=*/false);
     if (checkCancel && checkCancel()) {
       return E_ABORT;
@@ -6378,8 +6423,10 @@ HRESULT CImageLoader::LoadThumbnail(LPCWSTR filePath, int targetSize,
     return FAILED(hrPdf) ? hrPdf : E_FAIL;
   };
 
-  // Multi-page PDF virtual paths cannot exist in Shell thumbcache and do not need PeekHeader.
-  if (isMultiPageVirtual && QuickView::IsDocumentPath(multiHostPath)) {
+  // Multi-page document virtual paths cannot exist in Shell thumbcache and do not need PeekHeader.
+  if (isMultiPageVirtual &&
+      (QuickView::IsDocumentPath(multiHostPath) ||
+       QuickView::PluginHost::Instance().IsPluginDocumentExtension(QuickView::ExtensionOf(multiHostPath)))) {
     return populatePdfThumbData(multiHostPath.c_str(), multiPageIndex, 0);
   }
 
@@ -6439,6 +6486,7 @@ HRESULT CImageLoader::LoadThumbnail(LPCWSTR filePath, int targetSize,
         headerInfo.format.empty() ||
         (headerInfo.format == L"Unknown");
     if (QuickView::IsDocumentPath(thumbTargetPath) ||
+        QuickView::PluginHost::Instance().IsPluginDocumentExtension(QuickView::ExtensionOf(thumbTargetPath)) ||
         (checkPdfMagic && DetectFormatFromContent(thumbTargetPath) == L"PDF")) {
       return populatePdfThumbData(
           thumbTargetPath, isMultiPageVirtual ? multiPageIndex : 0u, fallbackFileSize);
@@ -12238,6 +12286,94 @@ HRESULT CImageLoader::LoadImageUnified(LPCWSTR filePath,
   }
 }
 
+namespace {
+
+bool FillDecodeResultFromPluginDecoder(
+    QuickView::PluginDecoderResult& dec,
+    const QuickView::Codec::DecodeContext& effCtx,
+    QuickView::Codec::DecodeResult& result
+) {
+  if (!dec.pixels || dec.width == 0 || dec.height == 0 || dec.stride == 0) return false;
+  const size_t totalBytes = static_cast<size_t>(dec.stride) * dec.height;
+  uint8_t* dst = nullptr;
+  if (effCtx.allocator) {
+    dst = effCtx.allocator(totalBytes);
+    if (!dst) return false;
+    std::memcpy(dst, dec.pixels, totalBytes);
+  } else {
+    // Zero-copy transfer: HostSvc_AllocBuffer uses 64B-aligned _aligned_malloc
+    dst = dec.DetachPixels();
+  }
+  result.pixels = dst;
+  result.width = static_cast<int>(dec.width);
+  result.height = static_cast<int>(dec.height);
+  result.stride = static_cast<int>(dec.stride);
+  switch (dec.format) {
+    case QVX_PIXFMT_BGRX8888:
+      result.format = QuickView::PixelFormat::BGRX8888;
+      break;
+    case QVX_PIXFMT_RGBA16F:
+      result.format = QuickView::PixelFormat::R16G16B16A16_FLOAT;
+      break;
+    default:
+      result.format = QuickView::PixelFormat::BGRA8888;
+      break;
+  }
+  result.success = true;
+  result.metadata.hasAlpha = dec.hasAlpha;
+  result.metadata.Width = dec.width;
+  result.metadata.Height = dec.height;
+  result.metadata.PageCount = dec.pageCount > 0 ? dec.pageCount : 1u;
+  result.metadata.CurrentPage = dec.pageIndex;
+  result.metadata.SupportsVectorRoi = (dec.decoderCaps & QVX_DECODER_CAP_VECTOR_ROI) != 0;
+  result.metadata.DecoderPluginId = dec.pluginId;
+  if (!dec.formatName.empty()) {
+    result.metadata.Format = QuickView::Utf8ToWide(dec.formatName);
+  }
+  if (!dec.formatDetails.empty()) {
+    result.metadata.FormatDetails = QuickView::Utf8ToWide(dec.formatDetails);
+  }
+  result.metadata.LoaderName = dec.loaderName.empty()
+      ? L"QVX Decoder"
+      : QuickView::Utf8ToWide(dec.loaderName);
+
+  // Map color primaries / transfer characteristics
+  auto& ci = result.metadata.colorInfo;
+  ci.nominalBitDepth = dec.nominalBitDepth > 0 ? dec.nominalBitDepth : 8u;
+  switch (dec.colorPrimaries) {
+    case QVX_PRIMARIES_DISPLAY_P3: ci.primaries = QuickView::ColorPrimaries::DisplayP3; break;
+    case QVX_PRIMARIES_REC2020:    ci.primaries = QuickView::ColorPrimaries::Rec2020; break;
+    case QVX_PRIMARIES_ADOBE_RGB:  ci.primaries = QuickView::ColorPrimaries::AdobeRGB; break;
+    default:                       ci.primaries = QuickView::ColorPrimaries::SRGB; break;
+  }
+  switch (dec.transferFn) {
+    case QVX_TRANSFER_LINEAR:
+      ci.transfer = QuickView::TransferFunction::Linear;
+      ci.dataSpace = QuickView::PixelDataSpace::SceneLinearScRgb;
+      break;
+    case QVX_TRANSFER_PQ:
+      ci.transfer = QuickView::TransferFunction::PQ;
+      ci.dataSpace = QuickView::PixelDataSpace::EncodedHdr;
+      break;
+    case QVX_TRANSFER_HLG:
+      ci.transfer = QuickView::TransferFunction::HLG;
+      ci.dataSpace = QuickView::PixelDataSpace::EncodedHdr;
+      break;
+    default:
+      ci.transfer = QuickView::TransferFunction::SRGB;
+      ci.dataSpace = QuickView::PixelDataSpace::EncodedSdr;
+      break;
+  }
+
+  if (dec.iccData && dec.iccSize > 0) {
+    result.metadata.iccProfileData.assign(dec.iccData, dec.iccData + dec.iccSize);
+    result.metadata.HasEmbeddedColorProfile = true;
+  }
+  return true;
+}
+
+} // namespace
+
 HRESULT CImageLoader::LoadImageUnifiedInternal(LPCWSTR filePath,
                                                const DecodeContext &ctx,
                                                DecodeResult &result) {
@@ -12267,6 +12403,36 @@ HRESULT CImageLoader::LoadImageUnifiedInternal(LPCWSTR filePath,
   // [Fix] Ensure Format is stored in metadata for extension mismatch detection
   // (main.cpp)
   result.metadata.Format = fmt;
+
+  // 2.5 QVX Override Decoder Plugin Dispatch (zero-overhead atomic short-circuit)
+  {
+    auto& pluginHost = QuickView::PluginHost::Instance();
+    if (pluginHost.HasOverrideDecoderPlugins()) {
+      uint32_t decCaps = 0;
+      const std::string pluginId = pluginHost.FindDecoderPluginForPath(
+          actualFilePath, QVX_DECODER_PRIORITY_OVERRIDE, &decCaps);
+      if (!pluginId.empty()) {
+        const uint32_t pageReq = (effCtx.pageIndex == 0xFFFFu) ? 0u : effCtx.pageIndex;
+        uint32_t targetEdge = QuickView::PdfDecoder::GetDefaultBaseLongEdge();
+        if (effCtx.targetWidth > 0 || effCtx.targetHeight > 0) {
+          targetEdge = static_cast<uint32_t>((std::max)(effCtx.targetWidth, effCtx.targetHeight));
+        }
+        QuickView::PluginDecoderResult decRes;
+        const int32_t hrDec = pluginHost.DecodePluginPage(
+            pluginId, actualFilePath, pageReq, targetEdge,
+            /*isThumbnail=*/false,
+            /*preferHdrFp16=*/!PrefersSdrTarget(effCtx),
+            nullptr, nullptr, decRes,
+            hasValidMmf ? effCtx.sourceMmf->data() : nullptr,
+            hasValidMmf ? effCtx.sourceMmf->size() : 0);
+        if (hrDec == QVX_OK && FillDecodeResultFromPluginDecoder(decRes, effCtx, result)) {
+          return S_OK;
+        }
+        if (hrDec == QVX_E_ABORT) return E_ABORT;
+        // On QVX_E_DECLINED or error, silently fall through to built-in pipeline.
+      }
+    }
+  }
 
   // 3. Dispatch
 
@@ -12317,6 +12483,7 @@ HRESULT CImageLoader::LoadImageUnifiedInternal(LPCWSTR filePath,
     result.metadata.Format = L"PDF";
     result.metadata.PageCount = pdfInfo.pageCount > 0 ? pdfInfo.pageCount : 1u;
     result.metadata.CurrentPage = (pageReq < result.metadata.PageCount) ? pageReq : 0u;
+    result.metadata.SupportsVectorRoi = true;
     result.metadata.LoaderName = L"Windows.Data.Pdf";
     result.metadata.Width = static_cast<UINT>(result.width);
     result.metadata.Height = static_cast<UINT>(result.height);
@@ -12604,6 +12771,35 @@ HRESULT CImageLoader::LoadImageUnifiedInternal(LPCWSTR filePath,
         return hr;
       if (SUCCEEDED(hr))
         return S_OK;
+    }
+  }
+
+  // QVX Fallback Decoder Plugin Dispatch (e.g. decoder_heif when WIC HEIC fails)
+  {
+    auto& pluginHost = QuickView::PluginHost::Instance();
+    if (pluginHost.HasAnyDecoderPlugins()) {
+      uint32_t decCaps = 0;
+      const std::string pluginId = pluginHost.FindDecoderPluginForPath(
+          actualFilePath, QVX_DECODER_PRIORITY_FALLBACK, &decCaps);
+      if (!pluginId.empty()) {
+        const uint32_t pageReq = (effCtx.pageIndex == 0xFFFFu) ? 0u : effCtx.pageIndex;
+        uint32_t targetEdge = 0;
+        if (effCtx.targetWidth > 0 || effCtx.targetHeight > 0) {
+          targetEdge = static_cast<uint32_t>((std::max)(effCtx.targetWidth, effCtx.targetHeight));
+        }
+        QuickView::PluginDecoderResult decRes;
+        const int32_t hrDec = pluginHost.DecodePluginPage(
+            pluginId, actualFilePath, pageReq, targetEdge,
+            /*isThumbnail=*/false,
+            /*preferHdrFp16=*/!PrefersSdrTarget(effCtx),
+            nullptr, nullptr, decRes,
+            hasValidMmf ? effCtx.sourceMmf->data() : nullptr,
+            hasValidMmf ? effCtx.sourceMmf->size() : 0);
+        if (hrDec == QVX_OK && FillDecodeResultFromPluginDecoder(decRes, effCtx, result)) {
+          return S_OK;
+        }
+        if (hrDec == QVX_E_ABORT) return E_ABORT;
+      }
     }
   }
 
@@ -17109,6 +17305,8 @@ HRESULT CImageLoader::LoadToFrame(
     outFrame->dpiY = res.metadata.DpiY;
     outFrame->pageCount = res.metadata.PageCount;
     outFrame->currentPage = res.metadata.CurrentPage;
+    outFrame->supportsVectorRoi = res.metadata.SupportsVectorRoi;
+    outFrame->decoderPluginId = res.metadata.DecoderPluginId;
     outFrame->isIcoOverview = res.metadata.IsIcoOverview;
     outFrame->icoFrameSummary = res.metadata.IcoFrameSummary;
 

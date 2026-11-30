@@ -1001,3 +1001,102 @@ TEST_F(PluginHostTests, RealSimilarityIndexerNcnnE2E) {
     host.SetHostThumbDecodeCallback(nullptr, nullptr);
     if (SUCCEEDED(comHr)) CoUninitialize();
 }
+
+TEST_F(PluginHostTests, RealMuPdfDecoderE2E) {
+    auto& host = QuickView::PluginHost::Instance();
+    QuickView::PluginRecord rec;
+    if (!host.FindInstalledPlugin("com.quickview.decoder.mupdf", rec)) {
+        GTEST_SKIP() << "com.quickview.decoder.mupdf not found in plugins directory.";
+    }
+
+    EXPECT_TRUE(rec.HasInterface(QVX_IFACE_DECODER));
+    EXPECT_EQ(rec.decoderRole, QVX_DECODER_ROLE_DOCUMENT);
+    EXPECT_EQ(rec.decoderPriority, QVX_DECODER_PRIORITY_OVERRIDE);
+    EXPECT_NE(rec.decoderCaps & QVX_DECODER_CAP_MULTIPAGE, 0u);
+    EXPECT_NE(rec.decoderCaps & QVX_DECODER_CAP_VECTOR_ROI, 0u);
+    EXPECT_TRUE(rec.SupportsDecoderExtension(L".epub"));
+    EXPECT_TRUE(rec.SupportsDecoderExtension(L".PDF"));
+
+    host.ResetToDefaults();
+    EXPECT_FALSE(host.HasOverrideDecoderPlugins());
+    EXPECT_FALSE(host.IsPluginDocumentExtension(L".epub"));
+
+    host.SetPluginEnabled(rec.id, true);
+    EXPECT_TRUE(host.HasOverrideDecoderPlugins());
+    EXPECT_TRUE(host.IsPluginDocumentExtension(L".epub"));
+    EXPECT_FALSE(host.IsPluginImageExtension(L".epub"));
+    EXPECT_EQ(host.FindDecoderPluginForPath(L"C:\\books\\novel.epub", QVX_DECODER_PRIORITY_OVERRIDE), rec.id);
+    EXPECT_EQ(host.FindDecoderPluginForPath(L"C:\\docs\\manual.pdf", QVX_DECODER_PRIORITY_OVERRIDE), rec.id);
+
+    // Zero-LoadLibrary takeover_pdf = false short-circuit
+    int configChangeCalls = 0;
+    host.SetDecoderConfigChangedCallback(
+        [](const char*, const char*, void* ud) {
+            ++(*static_cast<int*>(ud));
+        }, &configChangeCalls);
+
+    host.SetPluginParamNumber(rec.id, "takeover_pdf", 0.0f);
+    EXPECT_GE(configChangeCalls, 1);
+    EXPECT_TRUE(host.FindDecoderPluginForPath(L"C:\\docs\\manual.pdf", QVX_DECODER_PRIORITY_OVERRIDE).empty());
+    EXPECT_EQ(host.FindDecoderPluginForPath(L"C:\\books\\novel.epub", QVX_DECODER_PRIORITY_OVERRIDE), rec.id);
+
+    // Re-enable PDF takeover and verify memory-stream PDF decode + theme background + vector ROI
+    host.SetPluginParamNumber(rec.id, "takeover_pdf", 1.0f);
+    host.SetPluginParamNumber(rec.id, "theme", 1.0f); // Warm Sepia (#F6EFE2)
+
+    static constexpr const char kMinimalPdf[] =
+        "%PDF-1.4\n"
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+        "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+        "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >> endobj\n"
+        "xref\n0 4\n"
+        "0000000000 65535 f \n"
+        "0000000009 00000 n \n"
+        "0000000058 00000 n \n"
+        "0000000115 00000 n \n"
+        "trailer << /Size 4 /Root 1 0 R >>\n"
+        "startxref\n184\n%%EOF\n";
+
+    uint32_t pageCount = 0;
+    ASSERT_EQ(host.QueryPluginDocumentPageCount(
+        rec.id, L"memory.pdf", pageCount,
+        reinterpret_cast<const uint8_t*>(kMinimalPdf), sizeof(kMinimalPdf) - 1), QVX_OK);
+    EXPECT_EQ(pageCount, 1u);
+
+    QuickView::PluginDecoderResult pageRes;
+    ASSERT_EQ(host.DecodePluginPage(
+        rec.id, L"memory.pdf", 0, 300, false, false, nullptr, nullptr, pageRes,
+        reinterpret_cast<const uint8_t*>(kMinimalPdf), sizeof(kMinimalPdf) - 1), QVX_OK);
+    ASSERT_NE(pageRes.pixels, nullptr);
+    EXPECT_EQ(pageRes.width, 200u);
+    EXPECT_EQ(pageRes.height, 300u);
+    EXPECT_EQ(pageRes.pageCount, 1u);
+    // Verify Warm Sepia opaque background fill (B=226, G=239, R=246, A=255)
+    EXPECT_EQ(pageRes.pixels[0], 226u);
+    EXPECT_EQ(pageRes.pixels[1], 239u);
+    EXPECT_EQ(pageRes.pixels[2], 246u);
+    EXPECT_EQ(pageRes.pixels[3], 255u);
+
+    // Also test disk-backed LRU cache hit + DecodePluginRegion
+    wchar_t tmpDir[MAX_PATH]{};
+    ASSERT_GT(GetTempPathW(MAX_PATH, tmpDir), 0u);
+    const std::wstring tempPdf = QuickView::JoinPath(tmpDir, L"qv_mupdf_test_sample.pdf");
+    {
+        HANDLE h = CreateFileW(tempPdf.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        ASSERT_NE(h, INVALID_HANDLE_VALUE);
+        DWORD bw = 0;
+        ASSERT_TRUE(WriteFile(h, kMinimalPdf, static_cast<DWORD>(sizeof(kMinimalPdf) - 1), &bw, nullptr));
+        CloseHandle(h);
+    }
+
+    QuickView::PluginDecoderResult roiRes;
+    const float normRect[4] = { 0.1f, 0.1f, 0.6f, 0.6f };
+    ASSERT_EQ(host.DecodePluginRegion(rec.id, tempPdf, 0, normRect, 256, 256, nullptr, nullptr, roiRes), QVX_OK);
+    ASSERT_NE(roiRes.pixels, nullptr);
+    EXPECT_EQ(roiRes.width, 256u);
+    EXPECT_EQ(roiRes.height, 256u);
+
+    host.ClearDecoderCache(rec.id);
+    DeleteFileW(tempPdf.c_str());
+    host.SetDecoderConfigChangedCallback(nullptr, nullptr);
+}

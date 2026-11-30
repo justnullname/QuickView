@@ -2096,6 +2096,16 @@ tile_decode_done: ; // [P14] Jump target for fast path (skip legacy TJ decode)
                 } else if (evt.metadata.IcoFrameSummary.empty() && !evt.rawFrame->icoFrameSummary.empty()) {
                     evt.metadata.IcoFrameSummary = evt.rawFrame->icoFrameSummary;
                 }
+                if (evt.rawFrame->supportsVectorRoi && !evt.metadata.SupportsVectorRoi) {
+                    evt.metadata.SupportsVectorRoi = true;
+                } else if (evt.metadata.SupportsVectorRoi && !evt.rawFrame->supportsVectorRoi) {
+                    evt.rawFrame->supportsVectorRoi = true;
+                }
+                if (evt.metadata.DecoderPluginId.empty() && !evt.rawFrame->decoderPluginId.empty()) {
+                    evt.metadata.DecoderPluginId = evt.rawFrame->decoderPluginId;
+                } else if (evt.rawFrame->decoderPluginId.empty() && !evt.metadata.DecoderPluginId.empty()) {
+                    evt.rawFrame->decoderPluginId = evt.metadata.DecoderPluginId;
+                }
             }
             if (evt.metadata.ColorSpace.empty() && !evt.metadata.iccProfileData.empty()) {
                 evt.metadata.ColorSpace = CImageLoader::ParseICCProfileName(evt.metadata.iccProfileData.data(), evt.metadata.iccProfileData.size());

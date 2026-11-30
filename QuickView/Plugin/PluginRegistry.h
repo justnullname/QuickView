@@ -7,6 +7,7 @@
 // ============================================================================
 
 #include "abi/qvx_core.h"
+#include "abi/qvx_decoder.h"
 #include "abi/qvx_processor.h"
 #include "abi/qvx_analyzer.h"
 #include "abi/qvx_indexer.h"
@@ -55,6 +56,12 @@ struct PluginRecord {
     PluginSourceKind sourceKind = PluginSourceKind::LocalAppDir;
     uint32_t interfaceMask = 0; // Bitmask of (1u << QVX_InterfaceID)
 
+    // Decoder metadata declared statically in manifest.json
+    QVX_DecoderRole decoderRole = QVX_DECODER_ROLE_UNKNOWN;
+    QVX_DecoderPriority decoderPriority = QVX_DECODER_PRIORITY_FALLBACK;
+    uint32_t decoderCaps = 0;
+    std::vector<std::wstring> decoderExtensions; // Normalized lowercase with leading dot, e.g. L".epub"
+
     // ImageProcessor metadata declared statically in manifest.json
     QVX_ProcKind processorKind = QVX_PROC_KIND_UNKNOWN;
     uint32_t processorCaps = 0;
@@ -74,6 +81,8 @@ struct PluginRecord {
         return (interfaceMask & (1u << static_cast<uint32_t>(iface))) != 0;
     }
 
+    [[nodiscard]] bool SupportsDecoderExtension(std::wstring_view ext) const noexcept;
+
     [[nodiscard]] std::string ResolveName(std::string_view lang) const;
     [[nodiscard]] std::string ResolveDesc(std::string_view lang) const;
 };
@@ -86,11 +95,15 @@ public:
     [[nodiscard]] const std::vector<PluginRecord>& GetAll() const noexcept { return m_records; }
     [[nodiscard]] const PluginRecord* FindById(std::string_view pluginId) const noexcept;
     [[nodiscard]] std::vector<const PluginRecord*> GetByInterface(QVX_InterfaceID iface) const;
+    [[nodiscard]] bool HasOverrideDecoders() const noexcept { return m_hasOverrideDecoders; }
+    [[nodiscard]] bool HasAnyDecoders() const noexcept { return m_hasAnyDecoders; }
 
     static int CompareVersions(std::string_view a, std::string_view b) noexcept;
 
 private:
     std::vector<PluginRecord> m_records;
+    bool m_hasOverrideDecoders = false;
+    bool m_hasAnyDecoders = false;
 };
 
 } // namespace QuickView

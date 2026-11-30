@@ -37,6 +37,7 @@ extern "C" {
 #define QVX_E_PASSWORD         ((int32_t)0x80070056L) // ERROR_INVALID_PASSWORD
 #define QVX_E_MISSING_ASSET    ((int32_t)0x80070002L) // ERROR_FILE_NOT_FOUND
 #define QVX_E_DEVICE_REMOVED   ((int32_t)0x887A0005L) // DXGI_ERROR_DEVICE_REMOVED
+#define QVX_E_DECLINED         ((int32_t)0x80040201L) // Plugin intentionally declined handling; host silently falls back
 
 // Orthogonal plugin interface capability identifiers
 typedef enum QVX_InterfaceID {

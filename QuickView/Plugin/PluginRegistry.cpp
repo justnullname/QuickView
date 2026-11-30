@@ -48,6 +48,40 @@ uint32_t ParseInterfaceName(std::string_view name) noexcept {
     return 0u;
 }
 
+QVX_DecoderRole ParseDecoderRole(std::string_view role) noexcept {
+    if (role == "image") return QVX_DECODER_ROLE_IMAGE;
+    if (role == "document") return QVX_DECODER_ROLE_DOCUMENT;
+    return QVX_DECODER_ROLE_UNKNOWN;
+}
+
+QVX_DecoderPriority ParseDecoderPriority(std::string_view priority) noexcept {
+    if (priority == "override") return QVX_DECODER_PRIORITY_OVERRIDE;
+    return QVX_DECODER_PRIORITY_FALLBACK;
+}
+
+uint32_t ParseDecoderCap(std::string_view cap) noexcept {
+    if (cap == "multipage") return QVX_DECODER_CAP_MULTIPAGE;
+    if (cap == "vector_roi") return QVX_DECODER_CAP_VECTOR_ROI;
+    if (cap == "tile_region") return QVX_DECODER_CAP_TILE_REGION;
+    if (cap == "hdr_fp16") return QVX_DECODER_CAP_HDR_FP16;
+    if (cap == "hardware_accel") return QVX_DECODER_CAP_HARDWARE_ACCEL;
+    return 0u;
+}
+
+std::wstring NormalizeExtensionAscii(std::string_view raw) {
+    while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t')) raw.remove_prefix(1);
+    while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t')) raw.remove_suffix(1);
+    if (raw.empty()) return {};
+    std::wstring out;
+    out.reserve(raw.size() + 1);
+    if (raw.front() != '.') out.push_back(L'.');
+    for (char c : raw) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+        out.push_back(static_cast<wchar_t>(static_cast<unsigned char>(c)));
+    }
+    return out;
+}
+
 QVX_ProcKind ParseProcessorKind(std::string_view kind) noexcept {
     if (kind == "upscaler") return QVX_PROC_KIND_UPSCALER;
     if (kind == "matting") return QVX_PROC_KIND_MATTING;
@@ -217,6 +251,42 @@ bool TryParseManifestFile(const std::wstring& manifestPath, const std::wstring& 
                     }
                 }
 
+                // Parse decoder metadata
+                yyjson_val* decObj = yyjson_obj_get(root, "decoder");
+                if (yyjson_is_obj(decObj)) {
+                    outRecord.decoderRole = ParseDecoderRole(readStr(decObj, "role"));
+                    outRecord.decoderPriority = ParseDecoderPriority(readStr(decObj, "priority"));
+                    yyjson_val* capsArr = yyjson_obj_get(decObj, "caps");
+                    if (yyjson_is_arr(capsArr)) {
+                        size_t idx = 0, max = 0;
+                        yyjson_val* item = nullptr;
+                        yyjson_arr_foreach(capsArr, idx, max, item) {
+                            if (yyjson_is_str(item)) {
+                                outRecord.decoderCaps |= ParseDecoderCap(yyjson_get_str(item));
+                            }
+                        }
+                    }
+                    yyjson_val* extArr = yyjson_obj_get(decObj, "extensions");
+                    if (yyjson_is_arr(extArr)) {
+                        size_t idx = 0, max = 0;
+                        yyjson_val* item = nullptr;
+                        yyjson_arr_foreach(extArr, idx, max, item) {
+                            if (yyjson_is_str(item)) {
+                                std::wstring norm = NormalizeExtensionAscii(yyjson_get_str(item));
+                                if (norm.size() >= 2 &&
+                                    std::find(outRecord.decoderExtensions.begin(), outRecord.decoderExtensions.end(), norm) ==
+                                        outRecord.decoderExtensions.end()) {
+                                    outRecord.decoderExtensions.push_back(std::move(norm));
+                                }
+                            }
+                        }
+                    }
+                }
+                if (outRecord.HasInterface(QVX_IFACE_DECODER) &&
+                    outRecord.decoderRole == QVX_DECODER_ROLE_UNKNOWN) {
+                    outRecord.decoderRole = QVX_DECODER_ROLE_IMAGE;
+                }
+
                 // Parse image_processor metadata
                 yyjson_val* procObj = yyjson_obj_get(root, "image_processor");
                 if (yyjson_is_obj(procObj)) {
@@ -371,6 +441,24 @@ int SourcePriority(PluginSourceKind kind, bool isPackaged) noexcept {
 }
 
 } // namespace
+
+bool PluginRecord::SupportsDecoderExtension(std::wstring_view ext) const noexcept {
+    if (ext.empty() || decoderExtensions.empty()) return false;
+    for (const auto& candidate : decoderExtensions) {
+        if (candidate.size() != ext.size()) continue;
+        bool match = true;
+        for (size_t i = 0; i < ext.size(); ++i) {
+            wchar_t c = ext[i];
+            if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c + (L'a' - L'A'));
+            if (c != candidate[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return true;
+    }
+    return false;
+}
 
 std::string PluginRecord::ResolveName(std::string_view lang) const {
     if (const PluginLocalizedText* loc = FindBestLocale(i18n, lang); loc && !loc->name.empty()) {
@@ -534,6 +622,18 @@ void PluginRegistry::Scan(const std::wstring& customRoot) {
             (verCmp == 0 && SourcePriority(cand.sourceKind, isPackaged) > SourcePriority(it->sourceKind, isPackaged));
         if (preferCand) {
             *it = std::move(cand);
+        }
+    }
+
+    // Precompute zero-overhead decoder short-circuit flags
+    m_hasAnyDecoders = false;
+    m_hasOverrideDecoders = false;
+    for (const auto& rec : m_records) {
+        if (rec.HasInterface(QVX_IFACE_DECODER) && !rec.decoderExtensions.empty()) {
+            m_hasAnyDecoders = true;
+            if (rec.decoderPriority == QVX_DECODER_PRIORITY_OVERRIDE) {
+                m_hasOverrideDecoders = true;
+            }
         }
     }
 }

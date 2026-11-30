@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "FileNavigator.h"
+#include "Plugin/PluginHost.h"
 #include <shlobj.h>
 #include <exdisp.h>
 #include <shobjidl.h>
@@ -352,7 +353,9 @@ void FileNavigator::Initialize(const std::wstring& currentPath, HWND hwnd, bool 
     if (dirStr.empty()) return;
 
     const bool isArchive = !isDirectory && QuickView::IsArchiveExtension(QuickView::ExtensionOf(targetPathStr));
-    const bool isDocument = !isDirectory && QuickView::IsDocumentExtension(QuickView::ExtensionOf(targetPathStr));
+    const std::wstring_view targetExt = QuickView::ExtensionOf(targetPathStr);
+    const bool isDocument = !isDirectory && (QuickView::IsDocumentExtension(targetExt) ||
+        QuickView::PluginHost::Instance().IsPluginDocumentExtension(targetExt));
 
     // Same folder, scan already running or finished: retarget without
     // tearing down the watcher (opening another file in a 40k folder).
@@ -617,8 +620,10 @@ void FileNavigator::InitializeForBoot(const std::wstring& currentPath, HWND hwnd
     const std::wstring dirStr(QuickView::ParentPathView(targetPathStr));
     if (dirStr.empty()) return;
 
-    if (QuickView::IsArchiveExtension(QuickView::ExtensionOf(targetPathStr)) ||
-        QuickView::IsDocumentExtension(QuickView::ExtensionOf(targetPathStr))) {
+    const std::wstring_view bootExt = QuickView::ExtensionOf(targetPathStr);
+    if (QuickView::IsArchiveExtension(bootExt) ||
+        QuickView::IsDocumentExtension(bootExt) ||
+        QuickView::PluginHost::Instance().IsPluginDocumentExtension(bootExt)) {
         Initialize(currentPath, hwnd, false);
         return;
     }
@@ -1221,9 +1226,11 @@ bool FileNavigator::CollectFolderEntries(const std::wstring& dir, std::vector<So
         const std::wstring_view name(ffd.cFileName);
         const std::wstring_view ext = QuickView::ExtensionOf(name);
         if (m_documentOnlyScan) {
-            if (!QuickView::IsNonImageDocumentExtension(ext)) continue;
+            if (!QuickView::IsNonImageDocumentExtension(ext) &&
+                !QuickView::PluginHost::Instance().IsPluginDocumentExtension(ext)) continue;
         } else {
-            if (!QuickView::IsPlaylistImageExtension(ext)) continue;
+            if (!QuickView::IsPlaylistImageExtension(ext) &&
+                !QuickView::PluginHost::Instance().IsPluginImageExtension(ext)) continue;
         }
 
         SortEntry e;
@@ -1321,7 +1328,9 @@ bool FileNavigator::IsExplorerVisibleImage(const std::wstring& path) const {
     if (path.empty()) return false;
     const DWORD attr = GetFileAttributesW(path.c_str());
     if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return false;
-    if (!QuickView::IsPlaylistImageExtension(QuickView::ExtensionOf(path))) return false;
+    const std::wstring_view expExt = QuickView::ExtensionOf(path);
+    if (!QuickView::IsPlaylistImageExtension(expExt) &&
+        !QuickView::PluginHost::Instance().IsPluginImageExtension(expExt)) return false;
     if (g_config.PairRawJpeg && QuickView::IsRawPath(path)) {
         const std::wstring rendered = UniqueRenderedSibling(path);
         if (!rendered.empty()) {
@@ -1707,7 +1716,9 @@ bool FileNavigator::EnterMultiPageBookMode(const std::wstring& hostPath, uint32_
 
 bool FileNavigator::ExitBookMode(std::wstring& outTargetPath) {
     outTargetPath.clear();
-    const bool isDocumentBook = (m_bookModeActive && QuickView::IsDocumentPath(m_bookHostPath));
+    const bool isDocumentBook = (m_bookModeActive &&
+        (QuickView::IsDocumentPath(m_bookHostPath) ||
+         QuickView::PluginHost::Instance().IsPluginDocumentExtension(QuickView::ExtensionOf(m_bookHostPath))));
     if (m_archive || isDocumentBook) {
         const std::wstring hostDoc = m_archive ? m_archivePath : m_bookHostPath;
         const std::wstring parentDir(QuickView::ParentPathView(hostDoc));

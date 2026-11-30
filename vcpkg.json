@@ -27,6 +27,7 @@
     "libraw",
     "zlib",
     "highway",
+    "libmupdf",
     "gtest"
   ],
   "builtin-baseline": "2f8bf7a5bad48aaef99d80b221fca712f016ab8f"

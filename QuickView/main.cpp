@@ -177,6 +177,12 @@ static void ClearPdfRoiOverlay(HWND hwnd);
 constexpr UINT WM_PDF_ROI_READY = WM_APP + 67;
 constexpr UINT WM_APP_OCR_DONE  = WM_APP + 68;
 constexpr UINT WM_APP_INDEXER_QUERY_DONE = WM_APP + 69;
+constexpr UINT WM_APP_DECODER_CONFIG_CHANGED = WM_APP + 70;
+
+static bool IsAnyDocumentPath(std::wstring_view path) {
+    return QuickView::IsDocumentPath(path) ||
+           QuickView::PluginHost::Instance().IsPluginDocumentExtension(QuickView::ExtensionOf(path));
+}
 #define WM_DEFERRED_BOOT_HYDRATE (WM_APP + 25)
 #define WM_BOOT_FRAME_READY      (WM_APP + 26)
 constexpr UINT WM_DEFERRED_EXPLORER_SYNC = WM_APP + 27;
@@ -1136,7 +1142,7 @@ static bool IsReadOnlyContainerForTransform(const PaneContext& pane) {
            pane.metadata.PageCount > 1 ||
            pane.metadata.IsIcoOverview ||
            pane.metadata.Format == L"PDF" ||
-           QuickView::IsDocumentPath(pane.path) ||
+           IsAnyDocumentPath(pane.path) ||
            (!pane.path.empty() && QuickView::IsArchivePath(pane.path));
 }
 
@@ -3424,6 +3430,7 @@ void ReleaseImageResources() {
     CancelActiveSuperResolution(g_mainHwnd);
     ClearPdfRoiOverlay(g_mainHwnd);
     QuickView::PdfDecoder::ClearDocumentCache();
+    QuickView::PluginHost::Instance().ClearDecoderCache();
     GetPaneContext(PaneSlot::Primary).resource.Reset();
     Sleep(50);
 }
@@ -4082,10 +4089,13 @@ static void SyncMultiPageAndIcoToolbar(HWND hwnd, const std::wstring& path, cons
 
     const std::wstring physical = FileNavigator::GetPhysicalPath(path);
     const bool onArchiveItem = isArchive || (isArchiveParent && (path.find(L'|') != std::wstring::npos ||
-        (nav.Index() >= 0 && nav.Index() < (int)nav.Count() && QuickView::IsNonImageDocumentPath(nav.GetFile(nav.Index())))));
+        (nav.Index() >= 0 && nav.Index() < (int)nav.Count() &&
+         (QuickView::IsNonImageDocumentPath(nav.GetFile(nav.Index())) ||
+          QuickView::PluginHost::Instance().IsPluginDocumentExtension(QuickView::ExtensionOf(nav.GetFile(nav.Index())))))));
     const bool isMultiPageImage = (!isArchive && meta.PageCount > 1);
     const bool isIcoOrCur = (meta.Format == L"ICO" || meta.Format == L"CUR");
-    if (!isPreview && meta.Format == L"PDF" && meta.PageCount >= 1 && !isArchive && !physical.empty()) {
+    const bool isDocumentContainer = (meta.Format == L"PDF") || IsAnyDocumentPath(physical);
+    if (!isPreview && isDocumentContainer && meta.PageCount >= 1 && !isArchive && !physical.empty()) {
         if (!nav.IsBookModeActive() && !nav.IsArchiveParentBrowse() && !nav.IsDocumentOnlyScan() &&
             _wcsicmp(g_pdfAutoEnteredBookHost.c_str(), physical.c_str()) != 0) {
             g_pdfAutoEnteredBookHost = physical;
@@ -4097,7 +4107,7 @@ static void SyncMultiPageAndIcoToolbar(HWND hwnd, const std::wstring& path, cons
                 }
             }
         }
-    } else if (!isPreview && meta.Format != L"PDF") {
+    } else if (!isPreview && !isDocumentContainer) {
         g_pdfAutoEnteredBookHost.clear();
     }
 
@@ -4109,7 +4119,7 @@ static void SyncMultiPageAndIcoToolbar(HWND hwnd, const std::wstring& path, cons
     } else if (onArchiveItem) {
         g_toolbar.SetBookModeState(true, false, 0, 1);
         ApplyBookModeWindowLock(hwnd, false);
-    } else if (meta.Format == L"PDF" && nav.IsBookModeActive()) {
+    } else if (isDocumentContainer && nav.IsBookModeActive()) {
         g_toolbar.SetBookModeState(true, true, meta.CurrentPage, meta.PageCount);
         ApplyBookModeWindowLock(hwnd, true);
     } else if (isMultiPageImage) {
@@ -8945,7 +8955,7 @@ void SyncDCompState([[maybe_unused]] HWND hwnd, float winW, float winH, [[maybe_
 static void SchedulePdfRoiDebounce(HWND hwnd) {
     if (!hwnd || IsCompareModeActive()) return;
     const auto& pane = GetPaneContext(PaneSlot::Primary);
-    if (pane.metadata.Format != L"PDF" || !pane.resource.bitmap) {
+    if ((!pane.metadata.SupportsVectorRoi && pane.metadata.Format != L"PDF") || !pane.resource.bitmap) {
         return;
     }
     ImageDisplayMetrics metrics{};
@@ -8994,7 +9004,8 @@ static void SchedulePdfRoiDebounce(HWND hwnd) {
 static void TriggerDebouncedPdfRoi(HWND hwnd) {
     if (!hwnd || !IsWindow(hwnd) || IsCompareModeActive()) return;
     const auto& pane = GetPaneContext(PaneSlot::Primary);
-    if (pane.metadata.Format != L"PDF" || !pane.resource.bitmap || pane.path.empty()) return;
+    if ((!pane.metadata.SupportsVectorRoi && pane.metadata.Format != L"PDF") ||
+        !pane.resource.bitmap || pane.path.empty()) return;
 
     ImageDisplayMetrics metrics{};
     if (!GetPrimaryImageDisplayMetrics(hwnd, metrics) || !metrics.valid) return;
@@ -9048,15 +9059,36 @@ static void TriggerDebouncedPdfRoi(HWND hwnd) {
     if (physicalPath.empty()) return;
     const uint32_t pageIdx = pane.metadata.CurrentPage;
     const std::wstring pagePath = pane.path;
+    const std::string decoderPluginId = pane.metadata.DecoderPluginId;
     const float rotDeg = vs.TotalRotation;
     const bool flipH = (vs.FlipX < 0.0f);
     const bool flipV = (vs.FlipY < 0.0f);
     const uint64_t gen = g_pdfRoi.generation.fetch_add(1, std::memory_order_acq_rel) + 1;
 
-    std::thread([hwnd, physicalPath, pageIdx, pagePath, normRect, destW, destH, screenL, screenT, screenW, screenH, rotDeg, flipH, flipV, gen]() {
+    std::thread([hwnd, physicalPath, pageIdx, pagePath, decoderPluginId, normRect, destW, destH, screenL, screenT, screenW, screenH, rotDeg, flipH, flipV, gen]() {
         auto frame = std::make_shared<QuickView::RawImageFrame>();
-        HRESULT hr = QuickView::PdfDecoder::RenderPageRoi(
-            physicalPath.c_str(), pageIdx, normRect, destW, destH, *frame);
+        HRESULT hr = E_FAIL;
+        if (!decoderPluginId.empty()) {
+            const float normArr[4] = { normRect.left, normRect.top, normRect.right, normRect.bottom };
+            QuickView::PluginDecoderResult decRes;
+            const int32_t decHr = QuickView::PluginHost::Instance().DecodePluginRegion(
+                decoderPluginId, physicalPath, pageIdx, normArr, destW, destH, nullptr, nullptr, decRes);
+            if (decHr == QVX_OK && decRes.pixels && decRes.width > 0 && decRes.height > 0) {
+                frame->pixels = decRes.DetachPixels();
+                frame->width = static_cast<int>(decRes.width);
+                frame->height = static_cast<int>(decRes.height);
+                frame->stride = static_cast<int>(decRes.stride);
+                frame->format = (decRes.format == QVX_PIXFMT_BGRX8888)
+                    ? QuickView::PixelFormat::BGRX8888
+                    : QuickView::PixelFormat::BGRA8888;
+                frame->quality = QuickView::DecodeQuality::Full;
+                frame->memoryDeleter = QuickView::MemoryDeleter::FromAlignedFree();
+                hr = S_OK;
+            }
+        } else {
+            hr = QuickView::PdfDecoder::RenderPageRoi(
+                physicalPath.c_str(), pageIdx, normRect, destW, destH, *frame);
+        }
         if (FAILED(hr) || !frame->IsValid()) return;
         if (g_pdfRoi.generation.load(std::memory_order_acquire) != gen) return;
         {
@@ -10861,6 +10893,13 @@ static void EnsureThumbMgrInitialized(HWND hwnd) {
     g_thumbMgrInitialized = true;
     g_thumbMgr.Initialize(hwnd, g_imageLoader.get());
     QuickView::PluginHost::Instance().SetInProcThumbLookupCallback(&ThumbnailManager::InProcLookupThunk, &g_thumbMgr);
+    QuickView::PluginHost::Instance().SetDecoderConfigChangedCallback(
+        [](const char*, const char*, void* userData) {
+            HWND targetHwnd = static_cast<HWND>(userData);
+            if (targetHwnd && IsWindow(targetHwnd)) {
+                PostMessageW(targetHwnd, WM_APP_DECODER_CONFIG_CHANGED, 0, 0);
+            }
+        }, hwnd);
     g_gallery.Initialize(&g_thumbMgr, &GetPaneContext(PaneSlot::Primary).navigator);
 }
 
@@ -14840,12 +14879,64 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (frame && frame->IsValid() &&
             gen == g_pdfRoi.generation.load(std::memory_order_acquire) &&
             !IsCompareModeActive() &&
-            GetPaneContext(PaneSlot::Primary).metadata.Format == L"PDF" &&
+            (GetPaneContext(PaneSlot::Primary).metadata.SupportsVectorRoi ||
+             GetPaneContext(PaneSlot::Primary).metadata.Format == L"PDF") &&
             GetPaneContext(PaneSlot::Primary).path == path &&
             GetPaneContext(PaneSlot::Primary).resource.bitmap &&
             g_compEngine && g_compEngine->IsInitialized()) {
             if (SUCCEEDED(g_compEngine->UpdatePdfRoiOverlay(*frame, sx, sy, sw, sh, rotDeg, flipH, flipV))) {
                 g_compEngine->Commit();
+            }
+        }
+        return 0;
+    }
+
+    case WM_APP_DECODER_CONFIG_CHANGED: {
+        // Reflow / decoder parameter changed: invalidate caches, recalculate page count,
+        // and remap current reading progress proportionally for reflowable formats (e.g. EPUB).
+        ClearPdfRoiOverlay(hwnd);
+        if (g_imageEngine) {
+            g_imageEngine->InvalidateAllCache();
+        }
+        g_thumbMgr.ClearCache();
+
+        auto& pane = GetPaneContext(PaneSlot::Primary);
+        if (!pane.path.empty()) {
+            const std::wstring phys = FileNavigator::GetPhysicalPath(pane.path);
+            if (!phys.empty() && (IsAnyDocumentPath(phys) || !pane.metadata.DecoderPluginId.empty())) {
+                auto& nav = pane.navigator;
+                std::wstring reloadTarget = pane.path;
+                if (nav.IsBookModeActive() && !nav.GetArchive()) {
+                    const uint32_t oldCount = pane.metadata.PageCount > 0 ? pane.metadata.PageCount : 1u;
+                    const uint32_t oldPage = pane.metadata.CurrentPage;
+                    uint32_t newCount = 0;
+                    auto& ph = QuickView::PluginHost::Instance();
+                    const std::string decId = ph.FindDecoderPluginForPath(phys, QVX_DECODER_PRIORITY_OVERRIDE);
+                    if (!decId.empty()) {
+                        ph.QueryPluginDocumentPageCount(decId, phys, newCount);
+                    }
+                    if (newCount > 0) {
+                        uint32_t newPage = 0;
+                        if (oldCount > 1 && newCount > 1) {
+                            const double ratio = static_cast<double>(oldPage) / static_cast<double>(oldCount - 1);
+                            newPage = static_cast<uint32_t>(std::clamp<long>(
+                                std::lround(ratio * static_cast<double>(newCount - 1)),
+                                0L, static_cast<long>(newCount - 1)));
+                        }
+                        if (nav.EnterMultiPageBookMode(phys, newCount, newPage, true)) {
+                            pane.path = nav.GetFile(nav.Index());
+                            reloadTarget = pane.path;
+                            if (g_gallery.IsVisible()) {
+                                g_gallery.Initialize(&g_thumbMgr, &nav);
+                                g_gallery.Open((std::max)(nav.Index(), 0), g_gallery.GetMode(), g_gallery.IsPinned());
+                            }
+                            g_toolbar.SetBookModeState(true, true, newPage, newCount);
+                        }
+                    }
+                }
+                pane.currentFrame.reset();
+                LoadImageAsync(hwnd, reloadTarget.c_str(), false);
+                RequestRepaint(PaintLayer::All);
             }
         }
         return 0;
@@ -16400,6 +16491,8 @@ case WM_DESTROY: {
             DismissOcrOverlay(hwnd);
             QuickView::Ocr::OcrManager::Instance().Shutdown();
             QuickView::PluginHost::Instance().SetInProcThumbLookupCallback(nullptr, nullptr);
+            QuickView::PluginHost::Instance().SetDecoderConfigChangedCallback(nullptr, nullptr);
+            QuickView::PluginHost::Instance().ClearDecoderCache();
             g_ratingStore.Shutdown();
             ClearPdfRoiOverlay(hwnd);
             QuickView::PdfDecoder::ReleaseResources();
@@ -23052,7 +23145,7 @@ void ToggleBookMode(HWND hwnd) {
 
     if (nav.IsBookModeActive()) {
         const bool wasArchive = (nav.GetArchive() != nullptr);
-        const bool wasDocument = (!wasArchive && QuickView::IsDocumentPath(nav.GetBookHostPath()));
+        const bool wasDocument = (!wasArchive && IsAnyDocumentPath(nav.GetBookHostPath()));
         const bool wasArchiveOrDoc = wasArchive || wasDocument;
         const bool wasIco = (!wasArchive && (pane.metadata.Format == L"ICO" || pane.metadata.Format == L"CUR"));
         if (IsCompareModeActive()) {
@@ -23098,7 +23191,7 @@ void ToggleBookMode(HWND hwnd) {
     const std::wstring curNavItem = (nav.Index() >= 0 && nav.Index() < static_cast<int>(nav.Count()))
         ? nav.GetFile(nav.Index())
         : std::wstring{};
-    if (!curNavItem.empty() && QuickView::IsDocumentPath(curNavItem)) {
+    if (!curNavItem.empty() && IsAnyDocumentPath(curNavItem)) {
         g_pdfAutoEnteredBookHost.clear();
         const std::wstring physical = FileNavigator::GetPhysicalPath(pane.path);
         if (_wcsicmp(curNavItem.c_str(), physical.c_str()) == 0 && pane.metadata.PageCount >= 1) {

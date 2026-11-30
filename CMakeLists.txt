@@ -755,6 +755,65 @@ add_custom_command(TARGET qv_shell_thumb POST_BUILD
 add_dependencies(QuickView qv_shell_thumb)
 
 # ============================================================================
+# Document & E-Book Decoder Plugin (MuPDF - Optional via vcpkg libmupdf)
+# ============================================================================
+find_package(unofficial-libmupdf CONFIG QUIET)
+if(unofficial-libmupdf_FOUND)
+    set(_qv_mupdf_manifest "${CMAKE_CURRENT_SOURCE_DIR}/plugins/decoder/decoder_mupdf/manifest.json")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_qv_mupdf_manifest}")
+    file(READ "${_qv_mupdf_manifest}" _qv_mupdf_manifest_json)
+    string(JSON _qv_mupdf_version ERROR_VARIABLE _qv_mupdf_ver_err GET "${_qv_mupdf_manifest_json}" "version")
+    if(NOT _qv_mupdf_version OR _qv_mupdf_ver_err)
+        message(FATAL_ERROR "Failed to read single-source version from ${_qv_mupdf_manifest}: ${_qv_mupdf_ver_err}")
+    endif()
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|ARM64")
+        set(_qv_mupdf_arch "arm64")
+    else()
+        set(_qv_mupdf_arch "x64")
+    endif()
+    add_library(decoder_mupdf SHARED
+        plugins/decoder/decoder_mupdf/decoder_mupdf.cpp
+    )
+    set_target_properties(decoder_mupdf PROPERTIES
+        SUFFIX ".qvx"
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/decoder/decoder_mupdf"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/plugins/decoder/decoder_mupdf"
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/plugins/decoder/decoder_mupdf"
+    )
+    target_compile_definitions(decoder_mupdf PRIVATE UNICODE _UNICODE NOMINMAX QVX_BUILDING_PLUGIN QVX_PLUGIN_VERSION_STR="${_qv_mupdf_version}")
+    if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(decoder_mupdf PRIVATE
+            /W4 /WX /utf-8 /Gw /Gy /GR- /EHs-c- /GS
+            /clang:-fno-exceptions /clang:-fno-ident
+        )
+        target_link_options(decoder_mupdf PRIVATE
+            /DYNAMICBASE /NXCOMPAT
+            $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/OPT:REF;/OPT:ICF>
+        )
+    endif()
+    target_include_directories(decoder_mupdf PRIVATE QuickView)
+    target_link_libraries(decoder_mupdf PRIVATE unofficial::libmupdf::libmupdf)
+    add_custom_command(TARGET decoder_mupdf POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/plugins/decoder/decoder_mupdf/README.md"
+            "${CMAKE_BINARY_DIR}/plugins/decoder/decoder_mupdf/README.md"
+        COMMAND ${CMAKE_COMMAND}
+            -DIN=${CMAKE_CURRENT_SOURCE_DIR}/plugins/decoder/decoder_mupdf/manifest.json
+            -DOUT=${CMAKE_BINARY_DIR}/plugins/decoder/decoder_mupdf/manifest.json
+            -DARCH=${_qv_mupdf_arch}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/StagePluginManifest.cmake"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/plugins/plugins_manifest.json"
+            "${CMAKE_BINARY_DIR}/plugins/plugins_manifest.json"
+        COMMENT "Deploying isolated decoder_mupdf plugin README & manifest..."
+    )
+    add_dependencies(QuickView decoder_mupdf)
+else()
+    message(STATUS "[QuickView] unofficial-libmupdf not found; skipping decoder_mupdf plugin.")
+endif()
+
+# ============================================================================
 # Mock OCR Analyzer Plugin (for QuickViewTests E2E Verification)
 # ============================================================================
 add_library(qv_mock_ocr_test SHARED tests/mock_ocr_plugin/mock_ocr_plugin.cpp)
@@ -884,6 +943,9 @@ if(TARGET qv_mock_indexer_test)
 endif()
 if(TARGET indexer_similarity_ncnn)
     add_dependencies(QuickViewTests indexer_similarity_ncnn)
+endif()
+if(TARGET decoder_mupdf)
+    add_dependencies(QuickViewTests decoder_mupdf)
 endif()
 target_precompile_headers(QuickViewTests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:pch.h>)
 target_link_libraries(QuickViewTests PRIVATE 

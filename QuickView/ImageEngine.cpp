@@ -354,6 +354,8 @@ bool ImageEngine::TryServeFromCache(
     e.metadata.FormatDetails = cachedFrame->formatDetails;
     e.metadata.PageCount = cachedFrame->pageCount;
     e.metadata.CurrentPage = cachedFrame->currentPage;
+    e.metadata.SupportsVectorRoi = cachedFrame->supportsVectorRoi;
+    e.metadata.DecoderPluginId = cachedFrame->decoderPluginId;
     e.metadata.IsIcoOverview = cachedFrame->isIcoOverview;
     e.metadata.IcoFrameSummary = cachedFrame->icoFrameSummary;
     e.metadata.colorInfo = cachedFrame->colorInfo;
@@ -1381,6 +1383,8 @@ void ImageEngine::FastLane::QueueWorker() {
                 e.metadata.FileSize = info.fileSize;
                 e.metadata.PageCount = rawFrame.pageCount;
                 e.metadata.CurrentPage = rawFrame.currentPage;
+                e.metadata.SupportsVectorRoi = rawFrame.supportsVectorRoi;
+                e.metadata.DecoderPluginId = rawFrame.decoderPluginId;
                 e.metadata.IsIcoOverview = rawFrame.isIcoOverview;
                 e.metadata.IcoFrameSummary = rawFrame.icoFrameSummary;
                 e.metadata.colorInfo = rawFrame.colorInfo;

@@ -142,6 +142,18 @@ void Toolbar::SetBookModeState(bool available, bool active, uint32_t currentPage
       btn.isToggled = m_bookModeActive;
     }
   }
+  // Immediately sync progress bar hit-test rect on first multi-page load without waiting for next UpdateLayout
+  if (m_bgRect.rect.right > m_bgRect.rect.left) {
+    if (m_animMode || HasPageScrubber()) {
+      m_animProgressRect = D2D1::RectF(
+          m_bgRect.rect.left + 20.0f * m_uiScale,
+          m_bgRect.rect.top - 28.0f * m_uiScale,
+          m_bgRect.rect.right - 20.0f * m_uiScale,
+          m_bgRect.rect.top + 2.0f * m_uiScale);
+    } else {
+      m_animProgressRect = D2D1::RectF(0, 0, 0, 0);
+    }
+  }
 }
 
 void Toolbar::SetUIScale(float scale) {
@@ -714,8 +726,10 @@ void Toolbar::Render(ID2D1RenderTarget *pRT) {
         
         D2D1_RECT_F fillRect = D2D1::RectF(barLeft, barY - halfH, barLeft + fillW, barY + halfH);
         pRT->FillRoundedRectangle(D2D1::RoundedRect(fillRect, cornerRadius, cornerRadius), m_brushWork.Get());
-        
-        // Playhead dot
+      }
+
+      // Playhead dot (always visible including page 1 / progress == 0 so users see it is scrubbable)
+      {
         float dotRadius = m_animProgressHover ? 4.0f * m_uiScale : 3.0f * m_uiScale;
         D2D1_ELLIPSE dot = D2D1::Ellipse(D2D1::Point2F(barLeft + fillW, barY), dotRadius, dotRadius);
         D2D1_COLOR_F dotColor = barAccentActive

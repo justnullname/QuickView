@@ -13,12 +13,14 @@
 #include "PluginRegistry.h"
 #include "OcrTypes.h"
 #include "abi/qvx_core.h"
+#include "abi/qvx_decoder.h"
 #include "abi/qvx_processor.h"
 #include "abi/qvx_analyzer.h"
 #include "abi/qvx_indexer.h"
 #include "abi/qvx_shell_ext.h"
 #include <windows.h>
 #include <d3d11.h>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -130,6 +132,85 @@ struct IndexerHitItem {
     uint32_t groupId = 0;
     uint32_t flags = 0;
 };
+
+// RAII owner for host-allocated buffers returned by QVX_IFACE_DECODER.
+// Pixels and ICC buffers are allocated via HostSvc_AllocBuffer (_aligned_malloc)
+// and may be detached zero-copy into RawImageFrame / DecodeResult.
+struct PluginDecoderResult {
+    uint8_t* pixels = nullptr;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t stride = 0;
+    QVX_PixelFormat format = QVX_PIXFMT_BGRA8888;
+    bool hasAlpha = false;
+    bool isPremultiplied = true;
+    uint32_t pageCount = 1;
+    uint32_t pageIndex = 0;
+    float pageWidthDip = 0.0f;
+    float pageHeightDip = 0.0f;
+    QVX_ColorPrimaries colorPrimaries = QVX_PRIMARIES_SRGB;
+    QVX_TransferFn transferFn = QVX_TRANSFER_SRGB;
+    uint32_t nominalBitDepth = 8;
+    uint8_t* iccData = nullptr;
+    uint32_t iccSize = 0;
+    std::string formatName;
+    std::string formatDetails;
+    std::string loaderName;
+    std::string pluginId;
+    uint32_t decoderCaps = 0;
+
+    PluginDecoderResult() = default;
+    ~PluginDecoderResult() { Reset(); }
+    PluginDecoderResult(const PluginDecoderResult&) = delete;
+    PluginDecoderResult& operator=(const PluginDecoderResult&) = delete;
+    PluginDecoderResult(PluginDecoderResult&& other) noexcept { *this = std::move(other); }
+    PluginDecoderResult& operator=(PluginDecoderResult&& other) noexcept {
+        if (this != &other) {
+            Reset();
+            pixels = std::exchange(other.pixels, nullptr);
+            width = other.width;
+            height = other.height;
+            stride = other.stride;
+            format = other.format;
+            hasAlpha = other.hasAlpha;
+            isPremultiplied = other.isPremultiplied;
+            pageCount = other.pageCount;
+            pageIndex = other.pageIndex;
+            pageWidthDip = other.pageWidthDip;
+            pageHeightDip = other.pageHeightDip;
+            colorPrimaries = other.colorPrimaries;
+            transferFn = other.transferFn;
+            nominalBitDepth = other.nominalBitDepth;
+            iccData = std::exchange(other.iccData, nullptr);
+            iccSize = std::exchange(other.iccSize, 0);
+            formatName = std::move(other.formatName);
+            formatDetails = std::move(other.formatDetails);
+            loaderName = std::move(other.loaderName);
+            pluginId = std::move(other.pluginId);
+            decoderCaps = other.decoderCaps;
+        }
+        return *this;
+    }
+
+    uint8_t* DetachPixels() noexcept { return std::exchange(pixels, nullptr); }
+
+    void Reset() noexcept {
+        if (pixels) {
+            _aligned_free(pixels);
+            pixels = nullptr;
+        }
+        if (iccData) {
+            _aligned_free(iccData);
+            iccData = nullptr;
+        }
+        iccSize = 0;
+        width = 0;
+        height = 0;
+        stride = 0;
+    }
+};
+
+using DecoderConfigChangedCallback = void (*)(const char* pluginId, const char* paramId, void* userData);
 
 using HostThumbDecodeFn = int32_t (*)(
     void* userData,
@@ -270,6 +351,51 @@ public:
     bool LaunchIndexerWorker(const std::string& pluginId, bool fullRescan);
     int RunIndexerWorkerProcess(const std::string& pluginId, bool fullRescan, bool skipCloudPlaceholders = true);
 
+    // --- Generic Decoder Services (QVX_IFACE_DECODER) ---
+    bool HasAnyDecoderPlugins() const noexcept { return m_hasAnyDecoders.load(std::memory_order_acquire); }
+    bool HasOverrideDecoderPlugins() const noexcept { return m_hasOverrideDecoders.load(std::memory_order_acquire); }
+    bool IsPluginDocumentExtension(std::wstring_view ext) const;
+    bool IsPluginImageExtension(std::wstring_view ext) const;
+    std::vector<std::wstring> GetPluginDecoderExtensions(QVX_DecoderRole roleFilter = QVX_DECODER_ROLE_UNKNOWN) const;
+    std::string FindDecoderPluginForPath(
+        std::wstring_view filePath,
+        QVX_DecoderPriority priorityFilter,
+        uint32_t* outCaps = nullptr
+    ) const;
+    int32_t QueryPluginDocumentPageCount(
+        const std::string& pluginId,
+        const std::wstring& filePath,
+        uint32_t& outPageCount,
+        const uint8_t* memBuf = nullptr,
+        size_t memLen = 0
+    );
+    int32_t DecodePluginPage(
+        const std::string& pluginId,
+        const std::wstring& filePath,
+        uint32_t pageIndex,
+        uint32_t targetMaxEdge,
+        bool isThumbnail,
+        bool preferHdrFp16,
+        QVX_CancelPredicate checkCancel,
+        void* cancelUserData,
+        PluginDecoderResult& outResult,
+        const uint8_t* memBuf = nullptr,
+        size_t memLen = 0
+    );
+    int32_t DecodePluginRegion(
+        const std::string& pluginId,
+        const std::wstring& filePath,
+        uint32_t pageIndex,
+        const float normRect[4],
+        uint32_t dstWidth,
+        uint32_t dstHeight,
+        QVX_CancelPredicate checkCancel,
+        void* cancelUserData,
+        PluginDecoderResult& outResult
+    );
+    void ClearDecoderCache(std::string_view pluginId = {});
+    void SetDecoderConfigChangedCallback(DecoderConfigChangedCallback cb, void* userData = nullptr);
+
     // --- Generic Shell Extension Services (QVX_IFACE_SHELL_EXT) ---
     void SetInProcThumbLookupCallback(QVX_InProcThumbLookupFn fn, void* userData);
     QVX_ShellRegState GetShellExtRegistrationState(const std::string& pluginId);
@@ -376,6 +502,7 @@ private:
         std::unique_ptr<HostServiceContext> serviceCtx;
         QVX_HostServices services{};
         const QVX_PluginHeader* header = nullptr;
+        const QVX_Decoder_VTable* decoderVTable = nullptr;
         const QVX_Processor_VTable* procVTable = nullptr;
         const QVX_Analyzer_VTable* analyzerVTable = nullptr;
         const QVX_Indexer_VTable* indexerVTable = nullptr;
@@ -470,6 +597,39 @@ private:
     std::mutex m_thumbDecodeMutex;
     HostThumbDecodeFn m_hostThumbDecode = nullptr;
     void* m_hostThumbDecodeUserData = nullptr;
+
+    // Zero-overhead decoder short-circuit flags (updated on registry scan / enable toggle)
+    mutable std::atomic<bool> m_hasAnyDecoders{false};
+    mutable std::atomic<bool> m_hasOverrideDecoders{false};
+
+    // 2-slot locked LRU document cache for non-thread-safe decoders (e.g. MuPDF fz_document)
+    struct DecoderCacheSlot {
+        std::mutex slotMutex;
+        std::string pluginId;
+        std::wstring filePath;
+        const QVX_Decoder_VTable* vtable = nullptr;
+        QVX_DecoderDoc doc = nullptr;
+        uint64_t lastUsedSeq = 0;
+        uint64_t fileSize = 0;
+        uint64_t lastWriteTime = 0;
+        uint32_t decoderCaps = 0;
+    };
+    mutable std::mutex m_decoderCacheMutex;
+    std::array<std::unique_ptr<DecoderCacheSlot>, 2> m_decoderCache;
+    uint64_t m_decoderCacheSeq = 0;
+    DecoderConfigChangedCallback m_decoderConfigChangedCb = nullptr;
+    void* m_decoderConfigChangedUserData = nullptr;
+
+    void RefreshDecoderShortCircuitFlagsLocked() const;
+    bool ShouldSkipDecoderByConfigLocked(const PluginRecord& rec, std::wstring_view ext) const;
+    DecoderCacheSlot* AcquireDecoderSlot(
+        const std::string& pluginId,
+        const std::wstring& filePath,
+        const uint8_t* memBuf,
+        size_t memLen,
+        std::unique_lock<std::mutex>& outSlotLock,
+        int32_t& outHr
+    );
 };
 
 using PluginManager = PluginHost;

@@ -388,6 +388,8 @@ struct RawImageFrame {
     // Multi-page & ICO overview metadata (cached/IPC source of truth)
     uint32_t pageCount = 1;
     uint32_t currentPage = 0;
+    bool supportsVectorRoi = false;
+    std::string decoderPluginId;
     bool isIcoOverview = false;
     std::wstring icoFrameSummary;
 
@@ -502,6 +504,8 @@ struct RawImageFrame {
         dpiY = 96.0;
         pageCount = 1;
         currentPage = 0;
+        supportsVectorRoi = false;
+        decoderPluginId.clear();
         isIcoOverview = false;
         icoFrameSummary.clear();
         memoryDeleter.DestroyCtx();
@@ -594,6 +598,8 @@ struct RawImageFrame {
         copy->dpiY = dpiY;
         copy->pageCount = pageCount;
         copy->currentPage = currentPage;
+        copy->supportsVectorRoi = supportsVectorRoi;
+        copy->decoderPluginId = decoderPluginId;
         copy->isIcoOverview = isIcoOverview;
         copy->icoFrameSummary = icoFrameSummary;
         copy->blendOp = blendOp;
@@ -642,6 +648,8 @@ private:
         dpiY = other.dpiY;
         pageCount = other.pageCount;
         currentPage = other.currentPage;
+        supportsVectorRoi = other.supportsVectorRoi;
+        decoderPluginId = std::move(other.decoderPluginId);
         isIcoOverview = other.isIcoOverview;
         icoFrameSummary = std::move(other.icoFrameSummary);
         memoryDeleter = std::move(other.memoryDeleter);
@@ -671,6 +679,8 @@ private:
         other.dpiY = 96.0;
         other.pageCount = 1;
         other.currentPage = 0;
+        other.supportsVectorRoi = false;
+        other.decoderPluginId.clear();
         other.isIcoOverview = false;
         other.icoFrameSummary.clear();
         // other.formatDetails / sourceFormat are moved

@@ -75,6 +75,8 @@ public:
 
     uint32_t PageCount = 1;
     uint32_t CurrentPage = 0;
+    bool SupportsVectorRoi = false; // True for built-in PDF or QVX_DECODER_CAP_VECTOR_ROI plugins
+    std::string DecoderPluginId;    // Non-empty when decoded by a QVX_IFACE_DECODER plugin
     bool IsIcoOverview = false;
     std::wstring IcoFrameSummary; // e.g. L"256x256 32bpp PNG" or L"6 sizes (256..16)"
 
