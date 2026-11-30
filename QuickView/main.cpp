@@ -989,9 +989,67 @@ static size_t CountWebContentFilesInNavigator();
 void SetLockWindowSize(HWND hwnd, bool locked);
 
 
+static float s_navPreservedIntrinsicScale = 0.0f;
+static float s_lastAutoAppliedZoom = 1.0f;
+static bool s_hasNavigatedAfterStartup = false;
+
+bool ShouldApplyFixedViewportZoom(HWND hwnd) {
+    if (!hwnd) return false;
+    if (g_isFullScreen || IsZoomed(hwnd) || IsStartupMaximizePending(hwnd)) {
+        return true;
+    }
+    if (g_slideshowState.IsActive) {
+        return true;
+    }
+    if (g_runtime.LockWindowSize &&
+        (g_config.KeepWindowSizeOnNav || GetPaneContext(PaneSlot::Primary).navigator.IsBookModeActive())) {
+        return true;
+    }
+    if (g_config.RememberLastWindowSizeAndPosition && g_windowSizeRestoredFromConfig && !s_hasNavigatedAfterStartup) {
+        return true;
+    }
+    return false;
+}
+
+static float CaptureCurrentIntrinsicScale(HWND hwnd) {
+    const auto& primaryPane = GetPaneContext(PaneSlot::Primary);
+    if (!hwnd || !primaryPane.resource) return 0.0f;
+
+    VisualState vs = GetVisualState();
+    float imgW = 0.0f;
+    float imgH = 0.0f;
+    if (!primaryPane.resource.isSvg && !primaryPane.resource.isWebView &&
+        primaryPane.metadata.Width > 0 && primaryPane.metadata.Height > 0) {
+        imgW = (float)(vs.IsRotated90 ? primaryPane.metadata.Height : primaryPane.metadata.Width);
+        imgH = (float)(vs.IsRotated90 ? primaryPane.metadata.Width : primaryPane.metadata.Height);
+    } else {
+        D2D1_SIZE_F sz = primaryPane.resource.GetSize();
+        imgW = vs.IsRotated90 ? sz.height : sz.width;
+        imgH = vs.IsRotated90 ? sz.width : sz.height;
+    }
+    if (imgW <= 0.0f || imgH <= 0.0f) return 0.0f;
+
+    RECT rc = GetEffectiveClientRect(hwnd);
+    float winW = (float)rc.right;
+    float galleryH = (g_gallery.IsPinned() && g_gallery.IsVisible()) ? g_gallery.GetVisualHeight((float)rc.bottom) : 0.0f;
+    float winH = (float)rc.bottom - galleryH;
+    if (winH < 1.0f) winH = (float)rc.bottom;
+    if (winW <= 0.0f || winH <= 0.0f) return 0.0f;
+
+    float actualBaseFit = ComputeBaseFitScaleForVisual(vs, winW, winH);
+    if (g_slideshowState.IsActive && g_config.SlideshowImmersiveMode == 1) {
+        actualBaseFit *= 0.85f;
+    }
+    if (actualBaseFit <= 0.0001f) return 0.0f;
+
+    const float visualW = (vs.VisualSize.width > 0.0f) ? vs.VisualSize.width : imgW;
+    const float displayedW = visualW * actualBaseFit * primaryPane.view.Zoom;
+    return displayedW / imgW;
+}
+
 void ApplyFullScreenZoomMode(HWND hwnd) {
-    if (!GetPaneContext(PaneSlot::Primary).resource ||
-        (!g_isFullScreen && !IsZoomed(hwnd) && !IsStartupMaximizePending(hwnd))) {
+    auto& primaryPane = GetPaneContext(PaneSlot::Primary);
+    if (!primaryPane.resource || !ShouldApplyFixedViewportZoom(hwnd)) {
         return;
     }
 
@@ -1000,11 +1058,12 @@ void ApplyFullScreenZoomMode(HWND hwnd) {
     float imgH = 0.0f;
     VisualState vs = GetVisualState();
 
-    if (GetPaneContext(PaneSlot::Primary).metadata.Width > 0 && GetPaneContext(PaneSlot::Primary).metadata.Height > 0) {
-        imgW = (float)(vs.IsRotated90 ? GetPaneContext(PaneSlot::Primary).metadata.Height : GetPaneContext(PaneSlot::Primary).metadata.Width);
-        imgH = (float)(vs.IsRotated90 ? GetPaneContext(PaneSlot::Primary).metadata.Width : GetPaneContext(PaneSlot::Primary).metadata.Height);
-    } else if (GetPaneContext(PaneSlot::Primary).resource) {
-        D2D1_SIZE_F sz = GetPaneContext(PaneSlot::Primary).resource.GetSize();
+    if (!primaryPane.resource.isSvg && !primaryPane.resource.isWebView &&
+        primaryPane.metadata.Width > 0 && primaryPane.metadata.Height > 0) {
+        imgW = (float)(vs.IsRotated90 ? primaryPane.metadata.Height : primaryPane.metadata.Width);
+        imgH = (float)(vs.IsRotated90 ? primaryPane.metadata.Width : primaryPane.metadata.Height);
+    } else if (primaryPane.resource) {
+        D2D1_SIZE_F sz = primaryPane.resource.GetSize();
         imgW = vs.IsRotated90 ? sz.height : sz.width;
         imgH = vs.IsRotated90 ? sz.width : sz.height;
     }
@@ -1018,28 +1077,49 @@ void ApplyFullScreenZoomMode(HWND hwnd) {
     if (winH < 1.0f) winH = (float)rc.bottom;
     if (winW <= 0.0f || winH <= 0.0f) return;
 
-    // 3. Compute base fit scale from true intrinsic size (incorporating < 200px small image protection)
-    VisualState vsIntrinsic = vs;
-    vsIntrinsic.VisualSize = D2D1::SizeF(imgW, imgH);
-    float baseFit = ComputeBaseFitScaleForVisual(vsIntrinsic, winW, winH);
-    if (baseFit <= 0.0001f) baseFit = 1.0f;
+    // 3. Compute actual rendering baseFit scale from current visual state
+    float actualBaseFit = ComputeBaseFitScaleForVisual(vs, winW, winH);
+    if (g_slideshowState.IsActive && g_config.SlideshowImmersiveMode == 1) {
+        actualBaseFit *= 0.85f;
+    }
+    if (actualBaseFit <= 0.0001f) actualBaseFit = 1.0f;
 
-    // 4. Determine target scale factor based on FullScreenZoomMode configuration
+    // 4. Determine target intrinsic scale factor based on FullScreenZoomMode configuration:
+    //    0 = Fit, 1 = Auto (100% / Fit), 2 = Fill, 3 = Actual 100%, 4 = Keep Zoom
     float targetScale = 1.0f;
-    if (g_config.FullScreenZoomMode == 0) { // 0 = Fit Screen
-        targetScale = std::min(winW / imgW, winH / imgH);
-    } else { // 1 = Auto (100% / Fit)
-        if (imgW <= winW && imgH <= winH) {
-            targetScale = 1.0f; // Image fits inside screen -> Render at true 100% (1:1)
-        } else {
-            targetScale = std::min(winW / imgW, winH / imgH); // Image exceeds screen -> Fit Screen
-        }
+    switch (g_config.FullScreenZoomMode) {
+        case 0: // Fit Viewport
+            targetScale = (std::min)(winW / imgW, winH / imgH);
+            break;
+        case 2: // Fill Viewport (crop margins)
+            targetScale = (std::max)(winW / imgW, winH / imgH);
+            break;
+        case 3: // Actual Size (100%)
+            targetScale = 1.0f;
+            break;
+        case 4: // Keep Zoom Level
+            if (s_navPreservedIntrinsicScale > 0.001f) {
+                targetScale = std::clamp(s_navPreservedIntrinsicScale, 0.05f, 50.0f);
+                break;
+            }
+            [[fallthrough]];
+        case 1: // Auto (100% if fits, otherwise Fit)
+        default:
+            if (imgW <= winW && imgH <= winH) {
+                targetScale = 1.0f;
+            } else {
+                targetScale = (std::min)(winW / imgW, winH / imgH);
+            }
+            break;
     }
 
-    // 5. Calculate final Zoom value (baseFit * Zoom = targetScale) & reset pan offsets
-    GetPaneContext(PaneSlot::Primary).view.Zoom = targetScale / baseFit;
-    GetPaneContext(PaneSlot::Primary).view.PanX = 0;
-    GetPaneContext(PaneSlot::Primary).view.PanY = 0;
+    // 5. Calculate final Zoom value so (visualW * actualBaseFit * Zoom == imgW * targetScale)
+    const float visualW = (vs.VisualSize.width > 0.0f) ? vs.VisualSize.width : imgW;
+    const float targetZoom = (imgW * targetScale) / (visualW * actualBaseFit);
+    primaryPane.view.Zoom = std::clamp(targetZoom, 0.01f, 500.0f);
+    primaryPane.view.PanX = 0.0f;
+    primaryPane.view.PanY = 0.0f;
+    s_lastAutoAppliedZoom = primaryPane.view.Zoom;
 }
 static bool g_isAutoLocked = false;
 static bool g_bookModeWindowLockActive = false;
@@ -6372,7 +6452,7 @@ void LoadConfig() {
         { L"View",     L"CanvasColor",                  &AppConfig::CanvasColor,                  2,    1,    0,    false },
         { L"View",     L"CanvasEffectStyle",            &AppConfig::CanvasEffectStyle,            0,    1,    0,    false },
         { L"View",     L"OpenFullScreenMode",           &AppConfig::OpenFullScreenMode,           0,    1,    0,    false },
-        { L"View",     L"FullScreenZoomMode",           &AppConfig::FullScreenZoomMode,           1,    0,    1,    true  },
+        { L"View",     L"FullScreenZoomMode",           &AppConfig::FullScreenZoomMode,           1,    0,    4,    true  },
         { L"View",     L"ShowBorderIndicator",          &AppConfig::ShowBorderIndicator,          1,    1,    0,    false },
         { L"View",     L"ShowNavigator",                &AppConfig::ShowNavigator,                0,    1,    0,    false },
         { L"View",     L"NavigatorAlignX",              &AppConfig::NavigatorAlignX,              1,    1,    0,    false },
@@ -10171,7 +10251,7 @@ static bool TryPresentBootPreloadedFrame(HWND hwnd, const std::wstring& initialI
     ApplyAutoFullscreenPolicy(hwnd, bootId, primaryPane.metadata);
     AdjustWindowToImage(hwnd);
 
-    if (g_isFullScreen || IsZoomed(hwnd) || IsStartupMaximizePending(hwnd)) {
+    if (ShouldApplyFixedViewportZoom(hwnd)) {
         ApplyFullScreenZoomMode(hwnd);
     }
     g_deferProgrammaticZoomResizeSync = false;
@@ -16134,8 +16214,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                if (!isMaximized && s_wasMaximized) {
                     RequestRepaint(PaintLayer::All);
                 } else if (isMaximized && !s_wasMaximized) {
-                     // Apply Fullscreen Zoom Mode when entering Maximized/Fullscreen
-                     ApplyFullScreenZoomMode(hwnd);
+                     // Apply Viewport Zoom Mode when entering Maximized/Fullscreen.
+                     // Keep Zoom mode (4) intentionally preserves current zoom without resetting.
+                     if (g_config.FullScreenZoomMode != 4) {
+                         ApplyFullScreenZoomMode(hwnd);
+                     }
                      // If the new mode resolves to 100% on a larger viewport, the existing
                      // backing surface may now be undersized and look soft until the next
                      // interaction-triggered quality upgrade. Promote it immediately.
@@ -20582,6 +20665,7 @@ void ProcessEngineEvents(HWND hwnd) {
                     primaryPane.editState.OriginalFilePath = primaryPane.path;
                     SyncBookSessionViewRotation(primaryPane, primaryPane.path);
                     primaryPane.view.Reset();
+                    s_lastAutoAppliedZoom = 1.0f;
                     g_needsInitialPresentationReset = false;
                 }
 
@@ -20656,7 +20740,7 @@ void ProcessEngineEvents(HWND hwnd) {
                         const auto& curPrimary = GetPaneContext(PaneSlot::Primary);
                         const bool userInteractedDuringLoad =
                             !isFirstPresentationReset &&
-                            (fabsf(curPrimary.view.Zoom - 1.0f) > 0.001f ||
+                            (fabsf(curPrimary.view.Zoom - s_lastAutoAppliedZoom) > 0.001f ||
                              fabsf(curPrimary.view.PanX) > 0.5f ||
                              fabsf(curPrimary.view.PanY) > 0.5f ||
                              curPrimary.editState.IsDirty);
@@ -20666,8 +20750,8 @@ void ProcessEngineEvents(HWND hwnd) {
                             g_deferProgrammaticZoomResizeSync = true;
                             AdjustWindowToImage(hwnd);
 
-                            // [Feature] Apply Fullscreen Zoom Mode if active (usually resets to 1.0 or Fit)
-                            if (g_isFullScreen || IsZoomed(hwnd) || IsStartupMaximizePending(hwnd)) {
+                            // [Feature] Apply Fixed Viewport Zoom Mode if window size did not adapt
+                            if (ShouldApplyFixedViewportZoom(hwnd)) {
                                 ApplyFullScreenZoomMode(hwnd);
                             }
                             g_deferProgrammaticZoomResizeSync = false;
@@ -21485,6 +21569,21 @@ static void EnqueuePhase2NavigationTask(
 void StartNavigation(HWND hwnd, std::wstring path, [[maybe_unused]] bool showOSD, QuickView::BrowseDirection dir) {
 
     if (!g_imageEngine || path.empty()) return;
+    // Capture current intrinsic scale before transitioning to a different image (for Keep Zoom mode).
+    // Skip capture if the previous navigation never presented yet (rapid key-repeat skipping).
+    const bool isSwitchingToDifferentImage =
+        !GetPaneContext(PaneSlot::Primary).path.empty() &&
+        GetPaneContext(PaneSlot::Primary).path != path;
+    if (isSwitchingToDifferentImage) {
+        s_hasNavigatedAfterStartup = true;
+        if (!g_preserveViewStateOnNextLoad && !g_needsInitialPresentationReset &&
+            GetPaneContext(PaneSlot::Primary).resource) {
+            const float captured = CaptureCurrentIntrinsicScale(hwnd);
+            if (captured > 0.001f) {
+                s_navPreservedIntrinsicScale = captured;
+            }
+        }
+    }
     ClearPdfRoiOverlay(hwnd);
     ViewPan_Stop(hwnd, false);
     g_waitingBootFrame = false;

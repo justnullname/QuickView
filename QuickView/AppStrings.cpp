@@ -7149,5 +7149,70 @@ const wchar_t* GetSplitNavDelayTooltip() noexcept {
     });
 }
 
+const wchar_t* GetViewportZoomModeLabel() noexcept {
+    return PickLang({
+        L"Viewport Zoom Mode (Fullscreen / Locked)",
+        L"视口缩放模式 (全屏/锁窗)",
+        L"視口縮放模式 (全螢幕/鎖窗)",
+        L"表示領域ズームモード (全画面/固定)",
+        L"Режим масштаба (полный экран / фикс. окно)",
+        L"Ansichtsbereich-Zoommodus (Vollbild / Fixiert)",
+        L"Modo de zoom del visor (Pantalla completa / Fijo)",
+        L"Mode de zoom (Plein écran / Fenêtre verrouillée)"
+    });
+}
+
+const wchar_t* GetViewportZoomModeTooltip() noexcept {
+    return PickLang({
+        L"Zoom behavior when loading images in Fullscreen, Maximized, Slideshow, or Locked Window (Keep Size) mode:\n• Fit: Fit entire image inside the viewport\n• Auto: 100% if image fits, otherwise fit to viewport\n• Fill: Fill viewport and crop excess margins\n• Actual Size (100%): Always display at 1:1 pixel scale\n• Keep Zoom Level: Preserve current zoom ratio across navigation",
+        L"在全屏、最大化、幻灯片或锁定窗口（导航保持尺寸）下切换图片时的默认缩放策略：\n• 适应屏幕：等比缩放以完整显示整张图片\n• 自动：小图保持 100%，大图适应视口\n• 填满视口：按短边撑满视口（适合去除画面留白）\n• 原始尺寸 (100%)：始终按 1:1 真实像素显示\n• 保持当前缩放：切图时延续上一张图片的缩放倍率",
+        L"在全螢幕、最大化、幻燈片或鎖定視窗（導航保持尺寸）下切換圖片時的預設縮放策略：\n• 適應螢幕：等比縮放以完整顯示整張圖片\n• 自動：小圖保持 100%，大圖適應視口\n• 填滿視口：按短邊撐滿視口（適合去除畫面留白）\n• 原始尺寸 (100%)：始終按 1:1 真實像素顯示\n• 保持目前縮放：切圖時延續上一張圖片的縮放倍率",
+        L"全画面・最大化・スライドショー・ウィンドウ固定時の画像切替ズーム動作：\n• 画面に合わせる：画像全体を表示領域に収める\n• 自動：収まる場合は 100%、大きい場合は合わせる\n• 領域を埋める：余白をトリミングして全領域に表示\n• 原寸 (100%)：常に 1:1 ピクセル等倍で表示\n• ズーム維持：前の画像のズーム倍率を維持する",
+        L"Поведение масштаба в полноэкранном, развёрнутом, слайд-шоу и зафиксированном окне:\n• Вписывать: вписать изображение целиком\n• Авто: 100% если помещается, иначе вписать\n• Заполнять: заполнить область с обрезкой полей\n• Исходный (100%): всегда 1:1\n• Сохранять масштаб: переносить текущий масштаб на следующее фото",
+        L"Zoomverhalten bei Bildwechsel im Vollbild-, Maximiert-, Diashow- oder fixierten Fenstermodus:\n• Anpassen: Gesamtes Bild einpassen\n• Auto: 100 %, wenn passend, sonst einpassen\n• Ausfüllen: Ansichtsbereich füllen (Ränder beschneiden)\n• Originalgröße (100 %): Immer 1:1-Pixelmaßstab\n• Zoom beibehalten: Aktuellen Zoomfaktor übernehmen",
+        L"Comportamiento de zoom en Pantalla completa, Maximizado, Presentación o Ventana fija:\n• Ajustar: Ajustar imagen completa\n• Auto: 100% si cabe, si no ajustar\n• Rellenar: Llenar el visor recortando bordes\n• Tamaño real (100%): Siempre a escala 1:1\n• Mantener zoom: Conservar el nivel de zoom al navegar",
+        L"Comportement du zoom en Plein écran, Maximisé, Diaporama ou Fenêtre verrouillée :\n• Ajuster : Adapter toute l'image\n• Auto : 100 % si l'image tient, sinon ajuster\n• Remplir : Remplir la zone (rogner les marges)\n• Taille réelle (100 %) : Toujours à l'échelle 1:1\n• Garder le zoom : Conserver le niveau de zoom lors de la navigation"
+    });
+}
+
+const wchar_t* GetViewportZoomOptionFill() noexcept {
+    return PickLang({
+        L"Fill Viewport",
+        L"填满视口",
+        L"填滿視口",
+        L"領域を埋める",
+        L"Заполнять",
+        L"Ausfüllen",
+        L"Rellenar",
+        L"Remplir"
+    });
+}
+
+const wchar_t* GetViewportZoomOptionActual100() noexcept {
+    return PickLang({
+        L"Actual Size (100%)",
+        L"原始尺寸 (100%)",
+        L"原始尺寸 (100%)",
+        L"原寸 (100%)",
+        L"Исходный (100%)",
+        L"Originalgröße (100 %)",
+        L"Tamaño real (100%)",
+        L"Taille réelle (100 %)"
+    });
+}
+
+const wchar_t* GetViewportZoomOptionKeepZoom() noexcept {
+    return PickLang({
+        L"Keep Zoom Level",
+        L"保持当前缩放",
+        L"保持目前縮放",
+        L"ズーム維持",
+        L"Сохранять масштаб",
+        L"Zoom beibehalten",
+        L"Mantener zoom",
+        L"Garder le zoom"
+    });
+}
+
 }
 

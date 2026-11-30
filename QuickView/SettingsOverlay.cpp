@@ -3065,16 +3065,31 @@ void SettingsOverlay::BuildVisualsTab(SettingsTab& tabVisuals) {
     // Open FullScreen Mode & FullScreen Zoom Mode (Moved to Window Category Bottom)
     tabVisuals.items.push_back({ AppStrings::g.Settings_Label_OpenFullScreenMode, OptionType::Segment, nullptr, nullptr, &g_config.OpenFullScreenMode, nullptr, 0, 0, {AppStrings::g.Settings_Option_Off, AppStrings::g.Settings_Option_LargeOnly, AppStrings::g.Settings_Option_All} });
     
-    SettingsItem itemFsZoom = { AppStrings::g.Settings_Label_FullScreenZoomMode, OptionType::Segment, nullptr, nullptr, &g_config.FullScreenZoomMode, nullptr, 0, 0, {AppStrings::g.Settings_Option_FitScreen, AppStrings::g.Settings_Option_Auto} };
-    itemFsZoom.tooltipText = AppStrings::g.Settings_Tooltip_ZoomAuto;
+    SettingsItem itemFsZoom = { AppStrings::GetViewportZoomModeLabel(), OptionType::ComboBox, nullptr, nullptr, &g_config.FullScreenZoomMode };
+    {
+        const std::wstring_view opts[] = {
+            AppStrings::g.Settings_Option_FitScreen,
+            AppStrings::g.Settings_Option_Auto,
+            AppStrings::GetViewportZoomOptionFill(),
+            AppStrings::GetViewportZoomOptionActual100(),
+            AppStrings::GetViewportZoomOptionKeepZoom()
+        };
+        AssignOptions(itemFsZoom, opts);
+    }
+    itemFsZoom.tooltipText = AppStrings::GetViewportZoomModeTooltip();
     itemFsZoom.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
         SaveConfig();
-        HWND hwnd = GetActiveWindow();
-        if (hwnd && (IsZoomed(hwnd) || g_isFullScreen)) {
-            // Forward declaration to let main.cpp handle this cleanly
-            extern void ApplyFullScreenZoomMode(HWND hwnd);
-            ApplyFullScreenZoomMode(hwnd);
-            InvalidateRect(hwnd, nullptr, FALSE);
+        extern HWND g_mainHwnd;
+        extern bool ShouldApplyFixedViewportZoom(HWND hwnd);
+        extern void ApplyFullScreenZoomMode(HWND hwnd);
+        extern void SyncDCompState(HWND hwnd, float winW, float winH, bool animate);
+        if (g_mainHwnd && g_config.FullScreenZoomMode != 4 && ShouldApplyFixedViewportZoom(g_mainHwnd)) {
+            ApplyFullScreenZoomMode(g_mainHwnd);
+            RECT rc{};
+            if (GetClientRect(g_mainHwnd, &rc)) {
+                SyncDCompState(g_mainHwnd, (float)rc.right, (float)rc.bottom, false);
+            }
+            InvalidateRect(g_mainHwnd, nullptr, FALSE);
         }
     };
     tabVisuals.items.push_back(std::move(itemFsZoom));

@@ -947,5 +947,10 @@ namespace AppStrings {
     const wchar_t* GetSplitNavDblClickHintTooltip() noexcept;
     const wchar_t* GetSplitNavDelayLabel() noexcept;
     const wchar_t* GetSplitNavDelayTooltip() noexcept;
+    const wchar_t* GetViewportZoomModeLabel() noexcept;
+    const wchar_t* GetViewportZoomModeTooltip() noexcept;
+    const wchar_t* GetViewportZoomOptionFill() noexcept;
+    const wchar_t* GetViewportZoomOptionActual100() noexcept;
+    const wchar_t* GetViewportZoomOptionKeepZoom() noexcept;
 }
 
