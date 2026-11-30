@@ -3572,7 +3572,8 @@ void SettingsOverlay::BuildKeysTab(SettingsTab& tabKeys) {
     };
     static constexpr HotkeyAction kZoomActions[] = {
         HotkeyAction::ZoomIn, HotkeyAction::ZoomInFine, HotkeyAction::ZoomOut, HotkeyAction::ZoomOutFine,
-        HotkeyAction::Zoom100, HotkeyAction::ZoomFit, HotkeyAction::ZoomFitWindow, HotkeyAction::ZoomFill, HotkeyAction::Loupe,
+        HotkeyAction::Zoom100, HotkeyAction::ZoomFit, HotkeyAction::ZoomFitWindow, HotkeyAction::ZoomFill,
+        HotkeyAction::SmartZoom, HotkeyAction::Loupe,
         HotkeyAction::ToggleWheelSwapMode, HotkeyAction::ToggleWheelPanMode
     };
     static constexpr HotkeyAction kTransformActions[] = {
@@ -9861,6 +9862,17 @@ SettingsAction SettingsOverlay::OnMouseMove(float x, float y) {
             int relIdx = (int)((y - dropRect.top) / itemH);
             int idx = m_gestureDropdownScrollOffset + relIdx;
             if (idx >= 0 && idx < count) {
+                const bool isHdr = (idx < (int)m_activeGestureDropdown.optionValues.size() &&
+                                    m_activeGestureDropdown.optionValues[idx] < 0);
+                if (isHdr) {
+                    g_currentCursor = ::LoadCursor(NULL, IDC_ARROW);
+                    ::SetCursor(g_currentCursor);
+                    if (m_gestureDropdownHoverIdx != -1) {
+                        m_gestureDropdownHoverIdx = -1;
+                        return SettingsAction::RepaintStatic;
+                    }
+                    return SettingsAction::None;
+                }
                 if (m_gestureDropdownHoverIdx != idx) {
                     m_gestureDropdownHoverIdx = idx;
                 }
@@ -10276,6 +10288,10 @@ SettingsAction SettingsOverlay::OnLButtonDown(float x, float y) {
             int relIdx = (int)((y - dropRect.top) / itemH);
             int idx = m_gestureDropdownScrollOffset + relIdx;
             if (idx >= 0 && idx < count && m_activeGestureDropdown.gestureIndex < (int)g_config.MouseGestures.size()) {
+                if (idx < (int)m_activeGestureDropdown.optionValues.size() &&
+                    m_activeGestureDropdown.optionValues[idx] < 0) {
+                    return SettingsAction::None; // Ignore clicks on group header rows
+                }
                 int rowIdx = m_activeGestureDropdown.gestureIndex;
                 if (m_editingGestureIdx != rowIdx) {
                     if (m_editingGestureHasConflict) {
@@ -10839,18 +10855,114 @@ SettingsAction SettingsOverlay::OnLButtonDown(float x, float y) {
                     } else if (col == 3) {
                         int selOptionIdx = 0;
                         const MouseTrigger curTrig = static_cast<MouseTrigger>(r.trigger);
-                        for (int a = 0; a < (int)MouseActionTarget::Count; ++a) {
-                            const MouseActionTarget act = static_cast<MouseActionTarget>(a);
-                            if (a != r.action && !IsMouseTriggerActionCompatible(curTrig, act)) {
-                                continue;
+                        const bool isChinese = (g_config.Language == 2 || g_config.Language == 3);
+
+                        // Always place None at the top
+                        if (r.action == static_cast<int>(MouseActionTarget::None)) {
+                            selOptionIdx = 0;
+                        }
+                        m_activeGestureDropdown.options.push_back(AppStrings::GetMouseActionTargetName(MouseActionTarget::None));
+                        m_activeGestureDropdown.optionValues.push_back(static_cast<int>(MouseActionTarget::None));
+
+                        struct GestureActionGroup {
+                            const wchar_t* titleZh;
+                            const wchar_t* titleEn;
+                            const MouseActionTarget* actions;
+                            size_t count;
+                        };
+                        static constexpr MouseActionTarget kMouseOnly[] = {
+                            MouseActionTarget::WindowDrag, MouseActionTarget::PanImage,
+                            MouseActionTarget::PanVertical, MouseActionTarget::PanHorizontal,
+                            MouseActionTarget::ViewPan, MouseActionTarget::Zoom,
+                            MouseActionTarget::LockWindowZoomWheel, MouseActionTarget::AdjustZoomSpeedWheel,
+                            MouseActionTarget::CropRegionDrag, MouseActionTarget::ContextMenu
+                        };
+                        static constexpr MouseActionTarget kNav[] = {
+                            MouseActionTarget::Navigate, MouseActionTarget::NavNext, MouseActionTarget::NavPrev,
+                            MouseActionTarget::NavFirst, MouseActionTarget::NavLast
+                        };
+                        static constexpr MouseActionTarget kZoom[] = {
+                            MouseActionTarget::SmartZoom, MouseActionTarget::ZoomIn, MouseActionTarget::ZoomInFine,
+                            MouseActionTarget::ZoomOut, MouseActionTarget::ZoomOutFine, MouseActionTarget::Zoom100,
+                            MouseActionTarget::ZoomFit, MouseActionTarget::ZoomFitWindow, MouseActionTarget::ZoomFill,
+                            MouseActionTarget::Loupe, MouseActionTarget::ToggleWheelSwapMode, MouseActionTarget::ToggleWheelPanMode
+                        };
+                        static constexpr MouseActionTarget kTransform[] = {
+                            MouseActionTarget::RotateCW, MouseActionTarget::RotateCCW,
+                            MouseActionTarget::FlipH, MouseActionTarget::FlipV
+                        };
+                        static constexpr MouseActionTarget kAnim[] = {
+                            MouseActionTarget::ToggleAnimation, MouseActionTarget::NextFrameOrPage,
+                            MouseActionTarget::PrevFrameOrPage, MouseActionTarget::ToggleBookMode
+                        };
+                        static constexpr MouseActionTarget kView[] = {
+                            MouseActionTarget::ToggleFullscreen, MouseActionTarget::ToggleGallery,
+                            MouseActionTarget::ToggleFilmstrip, MouseActionTarget::ToggleInfoPanel,
+                            MouseActionTarget::ToggleExifPanel, MouseActionTarget::ToggleMinimap,
+                            MouseActionTarget::ToggleSpan, MouseActionTarget::ToggleSlideshow,
+                            MouseActionTarget::RenderRaw, MouseActionTarget::AlwaysOnTop
+                        };
+                        static constexpr MouseActionTarget kFile[] = {
+                            MouseActionTarget::OpenFile, MouseActionTarget::EditFile, MouseActionTarget::Undo,
+                            MouseActionTarget::RenameFile, MouseActionTarget::DeleteFile,
+                            MouseActionTarget::CopyPixels, MouseActionTarget::CopyFileItem, MouseActionTarget::CopyFilePath,
+                            MouseActionTarget::ShowInExplorer, MouseActionTarget::ToggleCompare, MouseActionTarget::ComparePair,
+                            MouseActionTarget::EnterCropMode, MouseActionTarget::SaveAs
+                        };
+                        static constexpr MouseActionTarget kTracing[] = {
+                            MouseActionTarget::ToggleOverlay
+                        };
+                        static constexpr MouseActionTarget kPlugin[] = {
+                            MouseActionTarget::SuperResolution, MouseActionTarget::AiAction,
+                            MouseActionTarget::OcrText, MouseActionTarget::IndexerRelated
+                        };
+                        static constexpr MouseActionTarget kGeneral[] = {
+                            MouseActionTarget::ToggleSettings, MouseActionTarget::ExitApp
+                        };
+                        static constexpr GestureActionGroup kGroups[] = {
+                            { L"鼠标交互",   L"Mouse",              kMouseOnly, std::size(kMouseOnly) },
+                            { L"浏览导航",   L"Navigation",         kNav,       std::size(kNav) },
+                            { L"缩放控制",   L"Zoom",               kZoom,      std::size(kZoom) },
+                            { L"旋转与翻转", L"Transform",          kTransform, std::size(kTransform) },
+                            { L"动图与多页", L"Animation & Pages",  kAnim,      std::size(kAnim) },
+                            { L"视图与窗口", L"View & Window",      kView,      std::size(kView) },
+                            { L"文件与编辑", L"File & Edit",        kFile,      std::size(kFile) },
+                            { L"描图模式",   L"Tracing Overlay",    kTracing,   std::size(kTracing) },
+                            { L"AI 与插件",  L"AI & Plugins",       kPlugin,    std::size(kPlugin) },
+                            { L"通用",       L"General",            kGeneral,   std::size(kGeneral) },
+                        };
+
+                        for (const auto& grp : kGroups) {
+                            bool headerAdded = false;
+                            for (size_t i = 0; i < grp.count; ++i) {
+                                const MouseActionTarget act = grp.actions[i];
+                                const int a = static_cast<int>(act);
+                                if (a != r.action && !IsMouseTriggerActionCompatible(curTrig, act)) {
+                                    continue;
+                                }
+                                if (!headerAdded) {
+                                    m_activeGestureDropdown.options.push_back(isChinese ? grp.titleZh : grp.titleEn);
+                                    m_activeGestureDropdown.optionValues.push_back(-1); // Group header sentinel
+                                    headerAdded = true;
+                                }
+                                if (a == r.action) {
+                                    selOptionIdx = (int)m_activeGestureDropdown.options.size();
+                                }
+                                m_activeGestureDropdown.options.push_back(AppStrings::GetMouseActionTargetName(act));
+                                m_activeGestureDropdown.optionValues.push_back(a);
                             }
-                            if (a == r.action) {
-                                selOptionIdx = (int)m_activeGestureDropdown.options.size();
-                            }
-                            m_activeGestureDropdown.options.push_back(AppStrings::GetMouseActionTargetName(act));
-                            m_activeGestureDropdown.optionValues.push_back(a);
                         }
                         m_activeGestureDropdown.selectedIdx = selOptionIdx;
+                    }
+
+                    // Scroll selected option into view when opening long dropdowns (e.g. grouped actions)
+                    const int totalOpts = static_cast<int>(m_activeGestureDropdown.options.size());
+                    const D2D1_RECT_F dropRect = GetGestureDropdownRect();
+                    const float itemH = ITEM_HEIGHT * m_uiScale;
+                    const int visibleItems = (std::max)(1, static_cast<int>(std::round((dropRect.bottom - dropRect.top) / itemH)));
+                    if (m_activeGestureDropdown.selectedIdx >= visibleItems && totalOpts > visibleItems) {
+                        const int maxOffset = totalOpts - visibleItems;
+                        m_gestureDropdownScrollOffset = std::clamp(m_activeGestureDropdown.selectedIdx - visibleItems / 2, 0, maxOffset);
                     }
                 };
 
@@ -11145,7 +11257,8 @@ D2D1_RECT_F SettingsOverlay::ComputeDropdownPopupRect(const D2D1_RECT_F& anchorR
 void SettingsOverlay::DrawDropdownPopup(
     ID2D1DeviceContext* pRT, const D2D1_RECT_F& dropRect, int count,
     int selectedIdx, int hoverIdx, int scrollOffset,
-    std::wstring_view (*getLabel)(int, void*), void* userData) {
+    std::wstring_view (*getLabel)(int, void*), void* userData,
+    bool (*isHeader)(int, void*)) {
     if (!pRT || !getLabel || count <= 0 || dropRect.right <= dropRect.left) return;
     const auto palette = GetSettingsThemePalette();
 
@@ -11180,6 +11293,11 @@ void SettingsOverlay::DrawDropdownPopup(
         origWrap = m_textFormatItem->GetWordWrapping();
         m_textFormatItem->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     }
+    DWRITE_WORD_WRAPPING origBoldWrap = DWRITE_WORD_WRAPPING_WRAP;
+    if (m_textFormatItemBold) {
+        origBoldWrap = m_textFormatItemBold->GetWordWrapping();
+        m_textFormatItemBold->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    }
 
     for (int i = 0; i < visibleItems; i++) {
         const int idx = startIdx + i;
@@ -11189,6 +11307,23 @@ void SettingsOverlay::DrawDropdownPopup(
         const float padRightEdge = (count > visibleItems) ? (10.0f * s) : (3.0f * s);
         const D2D1_RECT_F itemRect = D2D1::RectF(controlX + 3.0f * s, y + 2.0f * s, controlX + controlW - padRightEdge, y + itemH - 2.0f * s);
         const float itemRadius = 4.0f * s;
+
+        if (isHeader && isHeader(idx, userData)) {
+            if (idx > 0 && m_brushBorder) {
+                const float lineY = y + 1.0f * s;
+                pRT->DrawLine(D2D1::Point2F(controlX + 8.0f * s, lineY),
+                              D2D1::Point2F(controlX + controlW - padRightEdge - 4.0f * s, lineY),
+                              m_brushBorder.Get(), 0.75f * s);
+            }
+            const D2D1_RECT_F hdrRect = D2D1::RectF(itemRect.left + 8.0f * s, y + 2.0f * s, itemRect.right - 6.0f * s, y + itemH);
+            IDWriteTextFormat* hdrFmt = m_textFormatItemBold ? m_textFormatItemBold.Get() : m_textFormatItem.Get();
+            ID2D1SolidColorBrush* hdrBrush = m_brushTextDim ? m_brushTextDim.Get() : m_brushText.Get();
+            if (hdrFmt && hdrBrush) {
+                const std::wstring_view lbl = getLabel(idx, userData);
+                pRT->DrawText(lbl.data(), static_cast<UINT32>(lbl.size()), hdrFmt, hdrRect, hdrBrush);
+            }
+            continue;
+        }
 
         const bool isHover = (idx == hoverIdx);
         if (isHover && m_brushAccent) {
@@ -11209,6 +11344,9 @@ void SettingsOverlay::DrawDropdownPopup(
 
     if (m_textFormatItem) {
         m_textFormatItem->SetWordWrapping(origWrap);
+    }
+    if (m_textFormatItemBold) {
+        m_textFormatItemBold->SetWordWrapping(origBoldWrap);
     }
 
     if (count > visibleItems && maxOffset > 0 && m_brushAccent) {
@@ -11444,8 +11582,12 @@ void SettingsOverlay::DrawGestureDropdown(ID2D1DeviceContext* pRT) {
         const auto* dd = static_cast<const ActiveGestureDropdown*>(ud);
         return (idx >= 0 && idx < static_cast<int>(dd->options.size())) ? dd->options[idx] : std::wstring_view{};
     };
+    auto isHeader = [](int idx, void* ud) -> bool {
+        const auto* dd = static_cast<const ActiveGestureDropdown*>(ud);
+        return (idx >= 0 && idx < static_cast<int>(dd->optionValues.size()) && dd->optionValues[idx] < 0);
+    };
     DrawDropdownPopup(pRT, dropRect, static_cast<int>(m_activeGestureDropdown.options.size()),
                       m_activeGestureDropdown.selectedIdx, m_gestureDropdownHoverIdx, m_gestureDropdownScrollOffset,
-                      getLabel, &m_activeGestureDropdown);
+                      getLabel, &m_activeGestureDropdown, isHeader);
 }
 

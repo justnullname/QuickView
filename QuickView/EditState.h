@@ -370,6 +370,25 @@ enum class MouseActionTarget : int {
     ToggleBookMode,      // Toggle multi-page/comic book mode
     OcrText,             // Recognize Text (OCR)
     IndexerRelated,      // Find Similar / Related Images
+    // Appended strictly before Count to preserve integer serialization in INI configs
+    ZoomInFine,          // Zoom In (Fine)
+    ZoomOutFine,         // Zoom Out (Fine)
+    ToggleAnimation,     // Play/Pause Animation
+    AlwaysOnTop,         // Toggle Always on Top
+    RenderRaw,           // Toggle RAW decode / switch to paired RAW
+    ToggleMinimap,       // Toggle Minimap visibility
+    ToggleSpan,          // Toggle Span Displays
+    ToggleSlideshow,     // Toggle Slideshow Mode
+    ToggleSettings,      // Toggle Settings Overlay
+    DeleteFile,          // Delete File Dialog
+    RenameFile,          // Rename File Dialog
+    CopyFileItem,        // Copy File to Clipboard
+    SaveAs,              // Save As / Export Image
+    Undo,                // Undo last operation
+    ComparePair,         // Compare rendered vs RAW side by side
+    ToggleOverlay,       // Toggle Tracing Mode (Overlay Mode)
+    SuperResolution,     // AI Super-Resolution
+    AiAction,            // AI Actions Palette & Execution
     Count
 };
 
@@ -639,6 +658,7 @@ enum class HotkeyAction : uint8_t {
     ZoomFit,           // Zoom Fit / Restore
     ZoomFitWindow,     // Zoom Fit Window (Without Resizing Window)
     ZoomFill,          // Zoom Fill (Without Resizing Window)
+    SmartZoom,         // Smart Zoom (Fit / 100%)
     Loupe,             // Hold to show the magnifier (loupe)
     RotateCW,          // Rotate 90 CW
     RotateCCW,         // Rotate 90 CCW
@@ -719,6 +739,7 @@ inline std::wstring_view HotkeyActionToString(HotkeyAction action) noexcept {
         case HotkeyAction::ZoomFit: return L"ZoomFit";
         case HotkeyAction::ZoomFitWindow: return L"ZoomFitWindow";
         case HotkeyAction::ZoomFill: return L"ZoomFill";
+        case HotkeyAction::SmartZoom: return L"SmartZoom";
         case HotkeyAction::RotateCW: return L"RotateCW";
         case HotkeyAction::RotateCCW: return L"RotateCCW";
         case HotkeyAction::FlipH: return L"FlipH";
@@ -797,6 +818,7 @@ inline HotkeyAction StringToHotkeyAction(std::wstring_view sv) noexcept {
     if (sv == L"ZoomFit") return HotkeyAction::ZoomFit;
     if (sv == L"ZoomFitWindow") return HotkeyAction::ZoomFitWindow;
     if (sv == L"ZoomFill") return HotkeyAction::ZoomFill;
+    if (sv == L"SmartZoom") return HotkeyAction::SmartZoom;
     if (sv == L"RotateCW") return HotkeyAction::RotateCW;
     if (sv == L"RotateCCW") return HotkeyAction::RotateCCW;
     if (sv == L"FlipH") return HotkeyAction::FlipH;
@@ -859,6 +881,67 @@ inline HotkeyAction StringToHotkeyAction(std::wstring_view sv) noexcept {
     if (sv == L"ToggleWheelSwapMode") return HotkeyAction::ToggleWheelSwapMode;
     if (sv == L"ToggleWheelPanMode") return HotkeyAction::ToggleWheelPanMode;
     return HotkeyAction::None;
+}
+
+// Single source of truth mapping shared mouse gesture targets to their corresponding HotkeyAction.
+// Returns HotkeyAction::None for mouse-exclusive actions (drag/wheel/context-menu/direct-exit).
+constexpr HotkeyAction MouseActionToHotkeyAction(MouseActionTarget act) noexcept {
+    switch (act) {
+        case MouseActionTarget::SmartZoom:           return HotkeyAction::SmartZoom;
+        case MouseActionTarget::NavNext:             return HotkeyAction::NavNext;
+        case MouseActionTarget::NavPrev:             return HotkeyAction::NavPrev;
+        case MouseActionTarget::NavFirst:            return HotkeyAction::NavFirst;
+        case MouseActionTarget::NavLast:             return HotkeyAction::NavLast;
+        case MouseActionTarget::ZoomIn:              return HotkeyAction::ZoomIn;
+        case MouseActionTarget::ZoomInFine:          return HotkeyAction::ZoomInFine;
+        case MouseActionTarget::ZoomOut:             return HotkeyAction::ZoomOut;
+        case MouseActionTarget::ZoomOutFine:         return HotkeyAction::ZoomOutFine;
+        case MouseActionTarget::Zoom100:             return HotkeyAction::Zoom100;
+        case MouseActionTarget::ZoomFit:             return HotkeyAction::ZoomFit;
+        case MouseActionTarget::ZoomFitWindow:       return HotkeyAction::ZoomFitWindow;
+        case MouseActionTarget::ZoomFill:            return HotkeyAction::ZoomFill;
+        case MouseActionTarget::Loupe:               return HotkeyAction::Loupe;
+        case MouseActionTarget::RotateCW:            return HotkeyAction::RotateCW;
+        case MouseActionTarget::RotateCCW:           return HotkeyAction::RotateCCW;
+        case MouseActionTarget::FlipH:               return HotkeyAction::FlipH;
+        case MouseActionTarget::FlipV:               return HotkeyAction::FlipV;
+        case MouseActionTarget::ToggleAnimation:     return HotkeyAction::ToggleAnimation;
+        case MouseActionTarget::NextFrameOrPage:     return HotkeyAction::AnimNextFrame;
+        case MouseActionTarget::PrevFrameOrPage:     return HotkeyAction::AnimPrevFrame;
+        case MouseActionTarget::ToggleBookMode:      return HotkeyAction::ToggleBookMode;
+        case MouseActionTarget::ToggleFullscreen:    return HotkeyAction::ToggleFullscreen;
+        case MouseActionTarget::ToggleGallery:       return HotkeyAction::ToggleGallery;
+        case MouseActionTarget::ToggleFilmstrip:     return HotkeyAction::ToggleFilmstrip;
+        case MouseActionTarget::ToggleInfoPanel:     return HotkeyAction::ToggleInfoPanel;
+        case MouseActionTarget::ToggleExifPanel:     return HotkeyAction::ToggleExifPanel;
+        case MouseActionTarget::ToggleMinimap:       return HotkeyAction::ToggleMinimap;
+        case MouseActionTarget::ToggleSpan:          return HotkeyAction::ToggleSpan;
+        case MouseActionTarget::ToggleSlideshow:     return HotkeyAction::ToggleSlideshow;
+        case MouseActionTarget::ToggleSettings:      return HotkeyAction::ToggleSettings;
+        case MouseActionTarget::RenderRaw:           return HotkeyAction::RenderRaw;
+        case MouseActionTarget::ToggleCompare:       return HotkeyAction::ToggleCompare;
+        case MouseActionTarget::ComparePair:         return HotkeyAction::ComparePair;
+        case MouseActionTarget::AlwaysOnTop:         return HotkeyAction::AlwaysOnTop;
+        case MouseActionTarget::OpenFile:            return HotkeyAction::OpenFile;
+        case MouseActionTarget::EditFile:            return HotkeyAction::EditFile;
+        case MouseActionTarget::RenameFile:          return HotkeyAction::RenameFile;
+        case MouseActionTarget::DeleteFile:          return HotkeyAction::DeleteFile;
+        case MouseActionTarget::CopyPixels:          return HotkeyAction::CopyPixels;
+        case MouseActionTarget::CopyFileItem:        return HotkeyAction::CopyFileItem;
+        case MouseActionTarget::CopyFilePath:        return HotkeyAction::CopyPath;
+        case MouseActionTarget::ShowInExplorer:      return HotkeyAction::ShowInExplorer;
+        case MouseActionTarget::EnterCropMode:       return HotkeyAction::EnterCropMode;
+        case MouseActionTarget::SaveAs:              return HotkeyAction::SaveAs;
+        case MouseActionTarget::Undo:                return HotkeyAction::Undo;
+        case MouseActionTarget::ToggleOverlay:       return HotkeyAction::ToggleOverlay;
+        case MouseActionTarget::SuperResolution:     return HotkeyAction::SuperResolution;
+        case MouseActionTarget::AiAction:            return HotkeyAction::AiAction;
+        case MouseActionTarget::OcrText:             return HotkeyAction::OcrText;
+        case MouseActionTarget::IndexerRelated:      return HotkeyAction::IndexerRelated;
+        case MouseActionTarget::ToggleWheelSwapMode: return HotkeyAction::ToggleWheelSwapMode;
+        case MouseActionTarget::ToggleWheelPanMode:  return HotkeyAction::ToggleWheelPanMode;
+        default:                                     return HotkeyAction::None;
+    }
 }
 
 struct KeyCombo {
@@ -1168,6 +1251,7 @@ inline std::vector<HotkeyRule> GetDefaultHotkeyRules() {
         { HotkeyAction::ZoomFit,                  { 'F', 0 } },
         { HotkeyAction::ZoomFitWindow,            { 0, 0 } },
         { HotkeyAction::ZoomFill,                 { 0, 0 } },
+        { HotkeyAction::SmartZoom,                { 0, 0 } },
         { HotkeyAction::Loupe,                    { 'L', 0 } },
 
         // Transform (Strictly match b2d9198: R, Shift+R, H, V)

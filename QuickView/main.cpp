@@ -415,6 +415,7 @@ std::array<HotkeyBinding, static_cast<size_t>(HotkeyAction::Count)> g_hotkeys = 
     HotkeyBinding{ HotkeyAction::ZoomFit, KeyCombo{ 'F', 0 }, KeyCombo{ 'F', 0 } },
     HotkeyBinding{ HotkeyAction::ZoomFitWindow, KeyCombo{ 0, 0 }, KeyCombo{ 0, 0 } },
     HotkeyBinding{ HotkeyAction::ZoomFill, KeyCombo{ 0, 0 }, KeyCombo{ 0, 0 } },
+    HotkeyBinding{ HotkeyAction::SmartZoom, KeyCombo{ 0, 0 }, KeyCombo{ 0, 0 } },
     HotkeyBinding{ HotkeyAction::Loupe, KeyCombo{ 'L', 0 }, KeyCombo{ 'L', 0 } }, // Hold to magnify
     HotkeyBinding{ HotkeyAction::RotateCW, KeyCombo{ 'R', 0 }, KeyCombo{ 'R', 0 } },
     HotkeyBinding{ HotkeyAction::RotateCCW, KeyCombo{ 'R', 2 }, KeyCombo{ 'R', 2 } }, // Shift + R
@@ -13184,9 +13185,10 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
         return 0;
 }
 
-static void ExecuteSmartZoom(HWND hwnd, POINT pt) {
+static void ExecuteSmartZoom(HWND hwnd, const POINT* pt = nullptr) {
     if (IsCompareModeActive()) {
-        ComparePane pane = AppContext::GetInstance().CompareCtrl->HitTest(hwnd, pt);
+        ComparePane pane = pt ? AppContext::GetInstance().CompareCtrl->HitTest(hwnd, *pt)
+                              : AppContext::GetInstance().Compare.selectedPane;
         const float fit = ComputeComparePaneFitScale(hwnd, pane);
         const float zoom100 = 1.0f / fit;
         const float curZoom = (pane == ComparePane::Left) ? GetPaneContext(PaneSlot::Left).view.Zoom : GetRightCompareView().Zoom;
@@ -13394,7 +13396,7 @@ static bool ExecuteMouseActionTarget(HWND hwnd, MouseActionTarget action, POINT 
         return true;
     }
     case MouseActionTarget::SmartZoom:
-        ExecuteSmartZoom(hwnd, pt);
+        ExecuteSmartZoom(hwnd, &pt);
         return true;
     case MouseActionTarget::Navigate:
     case MouseActionTarget::NavNext:
@@ -13409,96 +13411,6 @@ static bool ExecuteMouseActionTarget(HWND hwnd, MouseActionTarget action, POINT 
     case MouseActionTarget::NavLast:
         NavigateEdge(hwnd, true);
         return true;
-    case MouseActionTarget::ZoomIn:
-        HandleHotkeyAction(hwnd, HotkeyAction::ZoomIn);
-        return true;
-    case MouseActionTarget::ZoomOut:
-        HandleHotkeyAction(hwnd, HotkeyAction::ZoomOut);
-        return true;
-    case MouseActionTarget::Zoom100:
-        HandleHotkeyAction(hwnd, HotkeyAction::Zoom100);
-        return true;
-    case MouseActionTarget::ZoomFit:
-        HandleHotkeyAction(hwnd, HotkeyAction::ZoomFit);
-        return true;
-    case MouseActionTarget::ZoomFitWindow:
-        HandleHotkeyAction(hwnd, HotkeyAction::ZoomFitWindow);
-        return true;
-    case MouseActionTarget::ZoomFill:
-        HandleHotkeyAction(hwnd, HotkeyAction::ZoomFill);
-        return true;
-    case MouseActionTarget::RotateCW:
-        HandleHotkeyAction(hwnd, HotkeyAction::RotateCW);
-        return true;
-    case MouseActionTarget::RotateCCW:
-        HandleHotkeyAction(hwnd, HotkeyAction::RotateCCW);
-        return true;
-    case MouseActionTarget::FlipH:
-        HandleHotkeyAction(hwnd, HotkeyAction::FlipH);
-        return true;
-    case MouseActionTarget::FlipV:
-        HandleHotkeyAction(hwnd, HotkeyAction::FlipV);
-        return true;
-    case MouseActionTarget::ToggleFullscreen:
-        HandleHotkeyAction(hwnd, HotkeyAction::ToggleFullscreen);
-        return true;
-    case MouseActionTarget::ToggleGallery:
-        HandleHotkeyAction(hwnd, HotkeyAction::ToggleGallery);
-        return true;
-    case MouseActionTarget::ToggleFilmstrip:
-        HandleHotkeyAction(hwnd, HotkeyAction::ToggleFilmstrip);
-        return true;
-    case MouseActionTarget::ToggleInfoPanel:
-        HandleHotkeyAction(hwnd, HotkeyAction::ToggleInfoPanel);
-        return true;
-    case MouseActionTarget::ToggleExifPanel:
-        HandleHotkeyAction(hwnd, HotkeyAction::ToggleExifPanel);
-        return true;
-    case MouseActionTarget::ToggleCompare:
-        HandleHotkeyAction(hwnd, HotkeyAction::ToggleCompare);
-        return true;
-    case MouseActionTarget::OpenFile:
-        HandleHotkeyAction(hwnd, HotkeyAction::OpenFile);
-        return true;
-    case MouseActionTarget::EditFile:
-        HandleHotkeyAction(hwnd, HotkeyAction::EditFile);
-        return true;
-    case MouseActionTarget::CopyPixels:
-        HandleHotkeyAction(hwnd, HotkeyAction::CopyPixels);
-        return true;
-    case MouseActionTarget::CopyFilePath:
-        HandleHotkeyAction(hwnd, HotkeyAction::CopyPath);
-        return true;
-    case MouseActionTarget::ShowInExplorer:
-        HandleHotkeyAction(hwnd, HotkeyAction::ShowInExplorer);
-        return true;
-    case MouseActionTarget::EnterCropMode:
-        HandleHotkeyAction(hwnd, HotkeyAction::EnterCropMode);
-        return true;
-    case MouseActionTarget::Loupe:
-        HandleHotkeyAction(hwnd, HotkeyAction::Loupe);
-        return true;
-    case MouseActionTarget::ToggleWheelSwapMode:
-        ExecuteToggleWheelSwapMode(hwnd);
-        return true;
-    case MouseActionTarget::ToggleWheelPanMode:
-        ExecuteToggleWheelPanMode(hwnd);
-        return true;
-    case MouseActionTarget::NextFrameOrPage:
-        HandlePageOrFrameStep(hwnd, true);
-        return true;
-    case MouseActionTarget::PrevFrameOrPage:
-        HandlePageOrFrameStep(hwnd, false);
-        return true;
-    case MouseActionTarget::ToggleBookMode:
-        ToggleBookMode(hwnd);
-        return true;
-    case MouseActionTarget::OcrText:
-        HandleHotkeyAction(hwnd, HotkeyAction::OcrText);
-        return true;
-    case MouseActionTarget::IndexerRelated:
-        HandleHotkeyAction(hwnd, HotkeyAction::IndexerRelated);
-        return true;
     case MouseActionTarget::ViewPan:
         if (ViewPan_IsActive()) {
             ViewPan_Stop(hwnd, true);
@@ -13507,6 +13419,9 @@ static bool ExecuteMouseActionTarget(HWND hwnd, MouseActionTarget action, POINT 
         }
         return true;
     default:
+        if (const HotkeyAction hk = MouseActionToHotkeyAction(action); hk != HotkeyAction::None) {
+            return HandleHotkeyAction(hwnd, hk);
+        }
         return false;
     }
 }
@@ -23796,6 +23711,10 @@ bool HandleHotkeyAction(HWND hwnd, HotkeyAction action) {
         } else if (GetPaneContext(PaneSlot::Primary).resource) {
             PerformZoomFill(hwnd);
         }
+        return true;
+
+    case HotkeyAction::SmartZoom:
+        ExecuteSmartZoom(hwnd, nullptr);
         return true;
 
     case HotkeyAction::RotateCW:

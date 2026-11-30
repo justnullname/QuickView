@@ -6589,6 +6589,11 @@ std::wstring GetHotkeyActionName(HotkeyAction action) {
     case HotkeyAction::ZoomFill:
         raw = AppStrings::g.Context_FillWindow;
         break;
+    case HotkeyAction::SmartZoom: {
+        needsCleaning = false;
+        raw = PickLang({ L"Smart Zoom (Fit / 100%)", L"智能缩放 (自适应 / 100%)", L"智能縮放 (符合視窗 / 100%)", L"スマートズーム (100% / フィット)", L"Умный зум (По размеру / 100%)", L"Intelligenter Zoom (Einpassen / 100%)", L"Zoom inteligente (Ajustar / 100%)", L"Zoom intelligent (Ajuster / 100%)" });
+        break;
+    }
     case HotkeyAction::RotateCW:
         raw = AppStrings::g.Context_RotateCW;
         break;
@@ -6894,6 +6899,9 @@ std::wstring GetMouseTriggerName(::MouseTrigger trigger) {
 }
 
 std::wstring GetMouseActionTargetName(::MouseActionTarget action) {
+    if (const HotkeyAction hk = MouseActionToHotkeyAction(action); hk != HotkeyAction::None) {
+        return GetHotkeyActionName(hk);
+    }
     switch (action) {
     case MouseActionTarget::None: {
         return PickLang({ L"None", L"无动作", L"無動作", L"何もしない", L"Без действия", L"Keine Aktion", L"Ninguna acción", L"Aucune action" });
@@ -6916,9 +6924,6 @@ std::wstring GetMouseActionTargetName(::MouseActionTarget action) {
     case MouseActionTarget::ExitApp: {
         return PickLang({ L"Exit QuickView", L"退出软件", L"結束程式", L"終了", L"Выход", L"Beenden", L"Salir", L"Quitter" });
     }
-    case MouseActionTarget::SmartZoom: {
-        return PickLang({ L"Smart Zoom (Fit / 100%)", L"智能缩放 (自适应 / 100%)", L"智能縮放 (符合視窗 / 100%)", L"スマートズーム (100% / フィット)", L"Умный зум (По размеру / 100%)", L"Intelligenter Zoom (Einpassen / 100%)", L"Zoom inteligente (Ajustar / 100%)", L"Zoom intelligent (Ajuster / 100%)" });
-    }
     case MouseActionTarget::Navigate: {
         return PickLang({ L"Navigate (Next/Prev)", L"翻页 (上一张/下一张)", L"翻頁 (上一張/下一張)", L"移動 (前/次)", L"Переход (След./Пред.)", L"Navigieren (Vor/Zurück)", L"Navegar (Siguiente/Anterior)", L"Naviguer (Suivant/Précédent)" });
     }
@@ -6931,40 +6936,6 @@ std::wstring GetMouseActionTargetName(::MouseActionTarget action) {
     case MouseActionTarget::CropRegionDrag: {
         return PickLang({ L"Draw Crop Box", L"框选裁切", L"框選裁切", L"範囲選択クロップ", L"Выделение области кадрирования", L"Zuschneidebereich aufziehen", L"Dibujar área de recorte", L"Tracer zone de recadrage" });
     }
-    case MouseActionTarget::NavNext:          return GetHotkeyActionName(HotkeyAction::NavNext);
-    case MouseActionTarget::NavPrev:          return GetHotkeyActionName(HotkeyAction::NavPrev);
-    case MouseActionTarget::NavFirst:         return GetHotkeyActionName(HotkeyAction::NavFirst);
-    case MouseActionTarget::NavLast:          return GetHotkeyActionName(HotkeyAction::NavLast);
-    case MouseActionTarget::ZoomIn:           return GetHotkeyActionName(HotkeyAction::ZoomIn);
-    case MouseActionTarget::ZoomOut:          return GetHotkeyActionName(HotkeyAction::ZoomOut);
-    case MouseActionTarget::Zoom100:          return GetHotkeyActionName(HotkeyAction::Zoom100);
-    case MouseActionTarget::ZoomFit:          return GetHotkeyActionName(HotkeyAction::ZoomFit);
-    case MouseActionTarget::ZoomFitWindow:    return GetHotkeyActionName(HotkeyAction::ZoomFitWindow);
-    case MouseActionTarget::ZoomFill:         return GetHotkeyActionName(HotkeyAction::ZoomFill);
-    case MouseActionTarget::RotateCW:         return GetHotkeyActionName(HotkeyAction::RotateCW);
-    case MouseActionTarget::RotateCCW:        return GetHotkeyActionName(HotkeyAction::RotateCCW);
-    case MouseActionTarget::FlipH:            return GetHotkeyActionName(HotkeyAction::FlipH);
-    case MouseActionTarget::FlipV:            return GetHotkeyActionName(HotkeyAction::FlipV);
-    case MouseActionTarget::ToggleFullscreen: return GetHotkeyActionName(HotkeyAction::ToggleFullscreen);
-    case MouseActionTarget::ToggleGallery:    return GetHotkeyActionName(HotkeyAction::ToggleGallery);
-    case MouseActionTarget::ToggleFilmstrip:  return GetHotkeyActionName(HotkeyAction::ToggleFilmstrip);
-    case MouseActionTarget::ToggleInfoPanel:  return GetHotkeyActionName(HotkeyAction::ToggleInfoPanel);
-    case MouseActionTarget::ToggleExifPanel:  return GetHotkeyActionName(HotkeyAction::ToggleExifPanel);
-    case MouseActionTarget::ToggleCompare:    return GetHotkeyActionName(HotkeyAction::ToggleCompare);
-    case MouseActionTarget::OpenFile:         return GetHotkeyActionName(HotkeyAction::OpenFile);
-    case MouseActionTarget::EditFile:         return GetHotkeyActionName(HotkeyAction::EditFile);
-    case MouseActionTarget::CopyPixels:       return GetHotkeyActionName(HotkeyAction::CopyPixels);
-    case MouseActionTarget::CopyFilePath:     return GetHotkeyActionName(HotkeyAction::CopyPath);
-    case MouseActionTarget::ShowInExplorer:   return GetHotkeyActionName(HotkeyAction::ShowInExplorer);
-    case MouseActionTarget::EnterCropMode:    return GetHotkeyActionName(HotkeyAction::EnterCropMode);
-    case MouseActionTarget::Loupe:            return GetHotkeyActionName(HotkeyAction::Loupe);
-    case MouseActionTarget::ToggleWheelSwapMode: return GetHotkeyActionName(HotkeyAction::ToggleWheelSwapMode);
-    case MouseActionTarget::ToggleWheelPanMode:  return GetHotkeyActionName(HotkeyAction::ToggleWheelPanMode);
-    case MouseActionTarget::NextFrameOrPage:     return GetHotkeyActionName(HotkeyAction::AnimNextFrame);
-    case MouseActionTarget::PrevFrameOrPage:     return GetHotkeyActionName(HotkeyAction::AnimPrevFrame);
-    case MouseActionTarget::ToggleBookMode:      return GetHotkeyActionName(HotkeyAction::ToggleBookMode);
-    case MouseActionTarget::OcrText:             return GetHotkeyActionName(HotkeyAction::OcrText);
-    case MouseActionTarget::IndexerRelated:      return GetHotkeyActionName(HotkeyAction::IndexerRelated);
     case MouseActionTarget::PanVertical: {
         return PickLang({
             L"Pan Image Vertically",

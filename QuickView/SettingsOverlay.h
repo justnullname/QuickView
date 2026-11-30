@@ -422,7 +422,8 @@ private:
     D2D1_RECT_F ComputeDropdownPopupRect(const D2D1_RECT_F& anchorRect, float dropW, int count) const;
     void DrawDropdownPopup(ID2D1DeviceContext* pRT, const D2D1_RECT_F& dropRect, int count,
                            int selectedIdx, int hoverIdx, int scrollOffset,
-                           std::wstring_view (*getLabel)(int, void*), void* userData);
+                           std::wstring_view (*getLabel)(int, void*), void* userData,
+                           bool (*isHeader)(int, void*) = nullptr);
     D2D1_RECT_F GetGestureDropdownRect() const;
     void DrawGestureDropdown(ID2D1DeviceContext* pRT);
 
