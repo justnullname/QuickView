@@ -182,7 +182,6 @@ constexpr UINT WM_APP_INDEXER_QUERY_DONE = WM_APP + 69;
 constexpr UINT WM_DEFERRED_EXPLORER_SYNC = WM_APP + 27;
 // WebContentHost::kCommitMessage (WM_APP+55) — document ready, need DComp Commit
 constexpr UINT_PTR TIMER_ID_STARTUP_SHOW = 992;
-constexpr UINT_PTR TIMER_ID_RESTORE_DWM_TRANSITIONS = 993;
 constexpr UINT_PTR TIMER_ID_SR_DEBOUNCE = 3001;
 constexpr UINT_PTR TIMER_ID_UPDATE_CHECK = 3002;
 constexpr UINT_PTR TIMER_ID_MARQUEE = 3003;
@@ -193,7 +192,6 @@ constexpr UINT_PTR TIMER_ID_OCR_AUTO = 3006;
 bool g_isBootingWithImage = false;
 bool g_waitingBootFrame = false;
 static bool g_needsInitialPresentationReset = true;
-static bool g_startupDwmTransitionSuppressed = true;
 
 static const wchar_t* g_szClassName = L"QuickViewClass";
 static const wchar_t* g_szWindowTitle = L"QuickView";
@@ -5526,8 +5524,8 @@ void SyncWindowDwmTransitions(HWND hwnd) {
     };
     static DwmTransitionCache s_dwmTransitionCache;
 
-    // Suppress DWM open/show transitions on initial boot and whenever UI animations are disabled.
-    const bool disableTransitions = g_startupDwmTransitionSuppressed || !g_config.GlassUIAnimations;
+    // Suppress DWM open/show and minimize/maximize transitions whenever UI animations are disabled.
+    const bool disableTransitions = !g_config.GlassUIAnimations;
     const bool cacheHit = s_dwmTransitionCache.valid && s_dwmTransitionCache.hwnd == hwnd;
     if (!cacheHit || s_dwmTransitionCache.disabled != disableTransitions) {
         BOOL disable = disableTransitions ? TRUE : FALSE;
@@ -9898,8 +9896,6 @@ static void ShowInitialWindow(HWND hwnd) {
     ShowWindow(hwnd, showMode);
     UpdateWindow(hwnd);
     ForceForegroundWindow(hwnd);
-    // Re-enable runtime DWM transitions after DWM finishes initial window presentation.
-    SetTimer(hwnd, TIMER_ID_RESTORE_DWM_TRANSITIONS, 50, nullptr);
 }
 
 static InitialWindowMetrics CalculateInitialWindowMetrics(int imgWidth, int imgHeight, float initScale, const RECT& workArea) {
@@ -15087,15 +15083,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         auto* pathStr = reinterpret_cast<std::wstring*>(lParam);
         if (pathStr && !pathStr->empty()) {
             g_isExitingWithPrintJobs = false; // Revive process from keep-alive exit state
-            const bool wasHidden = !IsWindowVisible(hwnd);
-            if (wasHidden) {
-                g_startupDwmTransitionSuppressed = true;
+            if (!IsWindowVisible(hwnd)) {
                 SyncWindowDwmTransitions(hwnd);
             }
             ShowWindow(hwnd, SW_SHOW);        // Restore window visibility
-            if (wasHidden) {
-                SetTimer(hwnd, TIMER_ID_RESTORE_DWM_TRANSITIONS, 50, nullptr);
-            }
             OpenPathOrDirectory(hwnd, *pathStr);
             if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
             ForceForegroundWindow(hwnd);
@@ -15419,14 +15410,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             }
             return 0;
         }
-
-        if (wParam == TIMER_ID_RESTORE_DWM_TRANSITIONS) {
-            KillTimer(hwnd, TIMER_ID_RESTORE_DWM_TRANSITIONS);
-            g_startupDwmTransitionSuppressed = false;
-            SyncWindowDwmTransitions(hwnd);
-            return 0;
-        }
-
 
         if (wParam == TIMER_ID_SR_DEBOUNCE) {
             KillTimer(hwnd, TIMER_ID_SR_DEBOUNCE);
