@@ -4778,7 +4778,7 @@ float UIRenderer::EstimateFrameLuminance(const QuickView::RawImageFrame& frame, 
     float fitScale = std::min(viewportW / visualSize.width, viewportH / visualSize.height);
     if (ShouldGuardSmallImageUpscale(visualSize.width, visualSize.height, pane.isVector, m_uiScale) && !g_runtime.LockWindowSize && fitScale > 1.0f) {
         fitScale = 1.0f;
-    } else if (g_runtime.LockWindowSize && !g_config.UpscaleSmallImagesWhenLocked && fitScale > 1.0f) {
+    } else if (g_runtime.LockWindowSize && !g_config.AllowUpscaleSmallImagesWhenLocked() && fitScale > 1.0f) {
         fitScale = 1.0f;
     }
 

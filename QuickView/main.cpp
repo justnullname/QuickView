@@ -3206,7 +3206,7 @@ bool RenderImageToDComp(HWND hwnd, ImageResource& res, [[maybe_unused]] bool isF
         
         float scale = std::min((float)winW / std::max(1.0f, vs.VisualSize.width),
                                (float)winH / std::max(1.0f, vs.VisualSize.height));
-        if (g_runtime.LockWindowSize && !g_config.UpscaleSmallImagesWhenLocked && scale > 1.0f) {
+        if (g_runtime.LockWindowSize && !g_config.AllowUpscaleSmallImagesWhenLocked() && scale > 1.0f) {
             scale = 1.0f;
         }
         g_lastFitScale = scale;
@@ -3255,7 +3255,7 @@ bool RenderImageToDComp(HWND hwnd, ImageResource& res, [[maybe_unused]] bool isF
         float scale = std::min((float)surfW / scaleCalcW, (float)surfH / scaleCalcH);
         
         // [Fix] Enforce small image scaling rules for g_lastFitScale to match UIRenderer projection
-        if (g_runtime.LockWindowSize && !g_config.UpscaleSmallImagesWhenLocked && scale > 1.0f) {
+        if (g_runtime.LockWindowSize && !g_config.AllowUpscaleSmallImagesWhenLocked() && scale > 1.0f) {
             scale = 1.0f;
         }
 
@@ -4527,7 +4527,7 @@ float ComputeBaseFitScaleForVisual(const VisualState& vs, float winW, float winH
     float baseFit = std::min(winW / vs.VisualSize.width, winH / vs.VisualSize.height);
     const bool isVector = (GetPaneContext(PaneSlot::Primary).resource.isSvg || GetPaneContext(PaneSlot::Primary).resource.isWebView);
     if (g_runtime.LockWindowSize) {
-        if (!g_config.UpscaleSmallImagesWhenLocked && baseFit > 1.0f) {
+        if (!g_config.AllowUpscaleSmallImagesWhenLocked() && baseFit > 1.0f) {
             baseFit = 1.0f;
         }
     } else if (IsSmallImageForUpscaleGuard(vs.VisualSize.width, vs.VisualSize.height, isVector) && baseFit > 1.0f) {
@@ -4895,7 +4895,7 @@ static float ComputeFitScaleForCurrentVisual(HWND hwnd, D2D1_SIZE_F visualSize) 
     float fitScale = (scaleW < scaleH) ? scaleW : scaleH;
 
     if (g_runtime.LockWindowSize) {
-        if (!g_config.UpscaleSmallImagesWhenLocked && fitScale > 1.0f) {
+        if (!g_config.AllowUpscaleSmallImagesWhenLocked() && fitScale > 1.0f) {
             fitScale = 1.0f;
         }
     } else {
@@ -6023,7 +6023,6 @@ void FlushConfigSnapshotToDiskLocked(
     sec.AddFloat(L"WindowMaxSizePercent", cfg.WindowMaxSizePercent);
     sec.AddBool(L"KeepWindowSizeOnNav", cfg.KeepWindowSizeOnNav);
     sec.AddBool(L"RememberLastWindowSizeAndPosition", cfg.RememberLastWindowSizeAndPosition);
-    sec.AddBool(L"UpscaleSmallImagesWhenLocked", cfg.UpscaleSmallImagesWhenLocked);
     sec.AddInt(L"SlideshowIntervalMs", cfg.SlideshowIntervalMs);
     sec.AddInt(L"SlideshowImmersiveMode", cfg.SlideshowImmersiveMode);
     sec.AddInt(L"SlideshowTransitionMode", cfg.SlideshowTransitionMode);
@@ -6410,7 +6409,6 @@ void LoadConfig() {
         { L"View",     L"LockBottomToolbar",                  &AppConfig::LockBottomToolbar,                  false },
         { L"View",     L"KeepWindowSizeOnNav",                &AppConfig::KeepWindowSizeOnNav,                false },
         { L"View",     L"RememberLastWindowSizeAndPosition",  &AppConfig::RememberLastWindowSizeAndPosition,  false },
-        { L"View",     L"UpscaleSmallImagesWhenLocked",       &AppConfig::UpscaleSmallImagesWhenLocked,       false },
         { L"View",     L"EnableCrossMonitor",                 &AppConfig::EnableCrossMonitor,                 false },
         { L"View",     L"RoundedCorners",                     &AppConfig::RoundedCorners,                     true },
         { L"Controls", L"InvertWheel",                        &AppConfig::InvertWheel,                        false },
@@ -7242,7 +7240,7 @@ int GetCurrentZoomPercent() {
     // Calculate BaseFit (same as WM_MOUSEWHEEL and SyncDCompState)
     float fitScale = std::min(winW / effSize.width, winH / effSize.height);
     if (g_runtime.LockWindowSize) {
-        if (!g_config.UpscaleSmallImagesWhenLocked && fitScale > 1.0f) {
+        if (!g_config.AllowUpscaleSmallImagesWhenLocked() && fitScale > 1.0f) {
             fitScale = 1.0f;
         }
     } else {

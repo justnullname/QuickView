@@ -3068,7 +3068,7 @@ void SettingsOverlay::BuildVisualsTab(SettingsTab& tabVisuals) {
     SettingsItem itemFsZoom = { AppStrings::GetViewportZoomModeLabel(), OptionType::ComboBox, nullptr, nullptr, &g_config.FullScreenZoomMode };
     {
         const std::wstring_view opts[] = {
-            AppStrings::g.Settings_Option_FitScreen,
+            AppStrings::GetViewportZoomOptionFit(),
             AppStrings::g.Settings_Option_Auto,
             AppStrings::GetViewportZoomOptionFill(),
             AppStrings::GetViewportZoomOptionActual100(),
@@ -3076,6 +3076,7 @@ void SettingsOverlay::BuildVisualsTab(SettingsTab& tabVisuals) {
         };
         AssignOptions(itemFsZoom, opts);
     }
+    itemFsZoom.isNewOption = true;
     itemFsZoom.tooltipText = AppStrings::GetViewportZoomModeTooltip();
     itemFsZoom.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
         SaveConfig();
@@ -3140,7 +3141,6 @@ void SettingsOverlay::BuildVisualsTab(SettingsTab& tabVisuals) {
         SaveConfig();
     };
     tabVisuals.items.push_back(std::move(itemRememberWindow));
-    AddSimpleToggle(tabVisuals, AppStrings::g.Settings_Label_UpscaleSmallImagesWhenLocked, &g_config.UpscaleSmallImagesWhenLocked);
     AddHeader(tabVisuals, AppStrings::g.Settings_Header_Panel);
     // [Fix] Lock Toolbar: Update runtime state immediately
     SettingsItem itemToolbar = { AppStrings::g.Settings_Label_LockToolbar, OptionType::Toggle, &g_config.LockBottomToolbar };

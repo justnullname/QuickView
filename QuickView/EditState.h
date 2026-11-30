@@ -1422,7 +1422,11 @@ struct AppConfig {
     // --- Window Lock Behaviors ---
     bool KeepWindowSizeOnNav = false;
     bool RememberLastWindowSizeAndPosition = false;
-    bool UpscaleSmallImagesWhenLocked = false;
+
+    // Derived from FullScreenZoomMode (Fit=0 or Fill=2 allow upscaling small images in locked windows)
+    [[nodiscard]] constexpr bool AllowUpscaleSmallImagesWhenLocked() const noexcept {
+        return FullScreenZoomMode == 0 || FullScreenZoomMode == 2;
+    }
 
     int ShowBorderIndicator = 1; // 0=Off, 1=Accent (Follow Theme Accent), 2=Custom Color
     float BorderIndicatorCustomR = 0.20f;
