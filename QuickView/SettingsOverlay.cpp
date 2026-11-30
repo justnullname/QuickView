@@ -2608,6 +2608,9 @@ void SettingsOverlay::BuildThemeTab(SettingsTab& tabTheme) {
     
     // --- Core Material Parameters ---
     AddHeader(tabTheme, AppStrings::g.Settings_Header_CoreMaterial);
+    if (!IsWindows11() && g_config.MenuBackdropStyle != 0) {
+        g_config.MenuBackdropStyle = 0; // Win10 only supports Acrylic fallback
+    }
     SettingsItem itemContextMenuBackdrop = { AppStrings::g.Settings_Label_ContextMenuBackdrop, OptionType::Segment, nullptr, nullptr, BindEnum(&g_config.MenuBackdropStyle), nullptr, 0, 0, {L"Acrylic", L"Mica", L"Mica Alt"} };
     itemContextMenuBackdrop.tooltipText = AppStrings::g.Settings_Tooltip_BackdropEffectsTip;
     itemContextMenuBackdrop.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
@@ -2626,6 +2629,9 @@ void SettingsOverlay::BuildThemeTab(SettingsTab& tabTheme) {
         SaveConfig();
         overlay->m_pendingRebuild = true;
     };
+    if (!IsWindows11()) {
+        itemContextMenuBackdrop.isDisabled = true;
+    }
     tabTheme.items.push_back(std::move(itemContextMenuBackdrop));
     
     bool glassDisabled = !g_config.EnableGeekGlass;
@@ -2751,7 +2757,7 @@ void SettingsOverlay::BuildThemeTab(SettingsTab& tabTheme) {
     SettingsItem itemMenus = { AppStrings::g.Settings_Label_MenusDensity, OptionType::Slider, nullptr, &g_config.GlassMenusOpacity };
     itemMenus.minVal = 0.0f; itemMenus.maxVal = 100.0f; itemMenus.displayFormat = L"%.0f %%";
     itemMenus.tooltipText = AppStrings::g.Settings_Tooltip_MenusDensity;
-    if (g_config.MenuBackdropStyle != 0) { // 1=Mica, 2=Mica Alt
+    if (IsWindows11() && g_config.MenuBackdropStyle != 0) { // 1=Mica, 2=Mica Alt (Win11 only)
         g_config.GlassMenusOpacity = 0.0f;
         itemMenus.isDisabled = true;
         itemMenus.pFloatVal = &fZero;
@@ -2815,6 +2821,9 @@ void SettingsOverlay::BuildVisualsTab(SettingsTab& tabVisuals) {
         itemCanvasEffectStyle.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
             ApplyWindowTheme(overlay->m_hwnd);
         };
+        if (!IsWindows11()) {
+            itemCanvasEffectStyle.isDisabled = true;
+        }
         tabVisuals.items.push_back(std::move(itemCanvasEffectStyle));
         // ShowGrid toggle for overlaying grid on backdrop effects
         AddSimpleToggle(tabVisuals, AppStrings::g.Settings_Label_ShowGrid, &g_config.CanvasShowGrid);

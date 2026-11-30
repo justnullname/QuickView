@@ -297,13 +297,15 @@ void GeekContextMenu::DismissAll(UINT cmdId) {
 void GeekContextMenu::ApplyWindowChrome() {
     if (!m_hwnd) return;
 
+    const bool isWin11 = SystemInfo::IsWindows11OrGreater();
     const bool shadowsEnabled =
         (QuickView::UI::GeekGlass::GetGlobalThemeConfig().shadowOpacity > 0.005f);
     const bool wantsBackdrop = g_config.EnableGeekGlass;
 
-    // System backdrop and DWM drop-shadow both require the frame to be extended.
-    // Never set DWMNCRP_DISABLED while a backdrop is requested — that kills Mica/Acrylic.
-    if (shadowsEnabled || wantsBackdrop) {
+    // On Windows 11, DWM system backdrop and drop-shadow both require extending the frame.
+    // On Windows 10, extending the frame with {-1,-1,-1,-1} conflicts with SWCA Acrylic on
+    // WS_EX_NOREDIRECTIONBITMAP popups, so keep default margins when Acrylic is active.
+    if (isWin11 && (shadowsEnabled || wantsBackdrop)) {
         MARGINS margins = { -1, -1, -1, -1 };
         DwmExtendFrameIntoClientArea(m_hwnd, &margins);
     }
@@ -448,12 +450,12 @@ bool GeekContextMenu::ApplyBackdrop() {
     BOOL darkMode = m_isLight ? FALSE : TRUE;
     DwmSetWindowAttribute(m_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkMode, sizeof(darkMode));
 
-    // Frame extension is required so the backdrop fills the entire client area.
-    MARGINS margins = { -1, -1, -1, -1 };
-    DwmExtendFrameIntoClientArea(m_hwnd, &margins);
-
     const bool isWin11 = SystemInfo::IsWindows11OrGreater();
     if (isWin11 && g_config.EnableGeekGlass) {
+        // Frame extension is required so Win11 system backdrop fills the entire client area.
+        MARGINS margins = { -1, -1, -1, -1 };
+        DwmExtendFrameIntoClientArea(m_hwnd, &margins);
+
         int backdrop = ResolveSystemBackdropType();
         HRESULT hr = DwmSetWindowAttribute(m_hwnd, DWMWA_SYSTEMBACKDROP_TYPE,
                                            &backdrop, sizeof(backdrop));
@@ -464,15 +466,22 @@ bool GeekContextMenu::ApplyBackdrop() {
     }
 
     // Win10 / fallback: undocumented acrylic via SetWindowCompositionAttribute.
-    // Works on non-layered WS_EX_NOREDIRECTIONBITMAP popups when content has alpha.
+    // Do NOT extend frame into client area on Win10; set nFlags=2 (use gradient color)
+    // with a valid non-zero alpha so DWM composes true Acrylic blur behind DComp.
+    auto fn = GetSWCA();
     if (g_config.EnableGeekGlass) {
-        auto fn = GetSWCA();
         if (fn) {
+            const float menuOpacity = std::clamp(g_config.GlassMenusOpacity / 100.0f, 0.0f, 1.0f);
+            const uint32_t alpha = std::clamp(
+                static_cast<uint32_t>(std::lround(40.0f + menuOpacity * 165.0f)),
+                0x28u, 0xD0u);
+            // ABGR format: 0xAA_BB_GG_RR
+            const DWORD tintBgr = m_isLight ? 0x00F2F2F2u : 0x00221C1Cu;
+
             ACCENT_POLICY accent = {};
             accent.nAccentState = ACCENT_ENABLE_ACRYLICBLURBEHIND;
-            // GradientColor is ABGR: low alpha keeps blur dominant, tint subtle.
-            accent.nColor = m_isLight ? 0x0AF0F0F0 : 0x0A101018;
-            accent.nFlags = 0;
+            accent.nFlags = 2; // Enable gradient color blending for Win10 Acrylic
+            accent.nColor = (alpha << 24) | tintBgr;
             WINCOMPATTRDATA data = {};
             data.nAttribute = 19; // WCA_ACCENT_POLICY
             data.pvData = &accent;
@@ -481,11 +490,20 @@ bool GeekContextMenu::ApplyBackdrop() {
 
             // Last resort: classic blur-behind.
             accent.nAccentState = ACCENT_ENABLE_BLURBEHIND;
+            accent.nFlags = 0;
             if (fn(m_hwnd, &data)) return true;
         }
     } else if (isWin11) {
         int none = DWMSBT_NONE;
         DwmSetWindowAttribute(m_hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &none, sizeof(none));
+    } else if (fn) {
+        ACCENT_POLICY accent = {};
+        accent.nAccentState = ACCENT_DISABLED;
+        WINCOMPATTRDATA data = {};
+        data.nAttribute = 19;
+        data.pvData = &accent;
+        data.cbData = sizeof(accent);
+        fn(m_hwnd, &data);
     }
 
     return false;
@@ -1185,8 +1203,10 @@ void GeekContextMenu::RenderAndUI() {
 
     auto config = QuickView::UI::GeekGlass::GetGlobalThemeConfig();
     // Density slider → master opacity of the tint film over the system backdrop.
-    // When using Mica or Mica Alt (MenuBackdropStyle != 0), tint film opacity is forced to 0.
-    config.opacity = (g_config.MenuBackdropStyle != 0) ? 0.0f : std::clamp(g_config.GlassMenusOpacity / 100.0f, 0.0f, 1.0f);
+    // On Win11 with Mica or Mica Alt (MenuBackdropStyle != 0), tint film opacity is forced to 0.
+    // On Win10, only Acrylic is supported so the density slider always applies.
+    const bool isWin11Mica = SystemInfo::IsWindows11OrGreater() && (g_config.MenuBackdropStyle != 0);
+    config.opacity = isWin11Mica ? 0.0f : std::clamp(g_config.GlassMenusOpacity / 100.0f, 0.0f, 1.0f);
     config.panelBounds = D2D1::RectF(0, 0, dipW, dipH);
     config.cornerRadius = GetDwmCornerRadiusDIP();
     config.track = QuickView::UI::GeekGlass::RenderTrack::TrackB_DWM;

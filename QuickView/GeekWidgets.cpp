@@ -223,7 +223,11 @@ void DrawSegmentGroup(
     CalculateSegmentWidths(dwriteFactory, textFormat, options, totalW, s, std::span<float>(itemWidths, maxItems));
 
     ComPtr<ID2D1SolidColorBrush> brush;
-    if (FAILED(dc->CreateSolidColorBrush(palette.controlBg, &brush))) return;
+    D2D1_COLOR_F containerBg = palette.controlBg;
+    if (isDisabled) {
+        containerBg.a *= 0.55f;
+    }
+    if (FAILED(dc->CreateSolidColorBrush(containerBg, &brush))) return;
 
     // 1. Background Container
     dc->FillRoundedRectangle(D2D1::RoundedRect(rect, radius, radius), brush.Get());
@@ -237,12 +241,17 @@ void DrawSegmentGroup(
         }
         D2D1_RECT_F selRect = D2D1::RectF(selX, rect.top, selX + itemWidths[selectedIdx], rect.bottom);
 
-        if (!isDisabled && customColorRGB != nullptr) {
+        if (isDisabled) {
+            // Desaturated muted highlight so the active/locked option remains clearly distinguishable.
+            D2D1_COLOR_F disabledSelFill = palette.text;
+            disabledSelFill.a = 0.14f;
+            brush->SetColor(disabledSelFill);
+        } else if (customColorRGB != nullptr) {
             const D2D1_COLOR_F customFill = D2D1::ColorF(customColorRGB[0], customColorRGB[1], customColorRGB[2], 1.0f);
             brush->SetColor(customFill);
             selectedTextClr = QuickView::UI::Theme::ComputeOnAccentText(customFill);
         } else {
-            brush->SetColor(isDisabled ? palette.controlBg : palette.accent);
+            brush->SetColor(palette.accent);
         }
 
         dc->PushAxisAlignedClip(selRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -251,7 +260,11 @@ void DrawSegmentGroup(
     }
 
     // 3. Outer Border
-    brush->SetColor(palette.border);
+    D2D1_COLOR_F borderClr = palette.border;
+    if (isDisabled) {
+        borderClr.a *= 0.55f;
+    }
+    brush->SetColor(borderClr);
     dc->DrawRoundedRectangle(D2D1::RoundedRect(rect, radius, radius), brush.Get(), 1.0f * s);
 
     // 4. Flat vertical dividers (Full top-to-bottom)
@@ -277,7 +290,13 @@ void DrawSegmentGroup(
         for (size_t i = 0; i < count; i++) {
             D2D1_RECT_F tRect = D2D1::RectF(curX, rect.top, curX + itemWidths[i], rect.bottom);
             bool isSel = (static_cast<int>(i) == selectedIdx);
-            brush->SetColor(isDisabled ? palette.textDim : (isSel ? selectedTextClr : palette.text));
+            if (isDisabled) {
+                D2D1_COLOR_F textClr = palette.textDim;
+                textClr.a *= isSel ? 0.95f : 0.55f;
+                brush->SetColor(textClr);
+            } else {
+                brush->SetColor(isSel ? selectedTextClr : palette.text);
+            }
             dc->PushAxisAlignedClip(tRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             dc->DrawText(options[i].data(), static_cast<UINT32>(options[i].length()), textFormat, tRect, brush.Get());
             dc->PopAxisAlignedClip();
