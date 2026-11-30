@@ -644,7 +644,7 @@ void Toolbar::Render(ID2D1RenderTarget *pRT) {
         if (g_config.EnableGeekGlass) {
             config.opacity = g_config.GlassPanelsOpacity / 100.0f;
         } 
-        config.strokeWeight = g_config.GetVectorStrokeWeight();
+        config.strokeWeight = g_config.GetVectorStrokeWeight() * m_uiScale;
         config.shadowOpacity = g_config.GlassShadowOpacity;
         config.pBackgroundCommandList = m_bgCmdList;
         config.backgroundTransform = m_bgTransform;
@@ -670,6 +670,19 @@ void Toolbar::Render(ID2D1RenderTarget *pRT) {
     } else {
         m_brushBg->SetOpacity(g_config.GlassPanelsOpacity / 100.0f);
         pRT->FillRoundedRectangle(m_bgRect, m_brushBg.Get());
+        if (g_config.GlassShowBorders) {
+            const float strokeW = g_config.GetVectorStrokeWeight() * m_uiScale;
+            if (strokeW > 0.0f) {
+                const bool isLight = IsLightThemeActive();
+                const D2D1_COLOR_F borderColor = isLight
+                    ? D2D1::ColorF(0.12f, 0.16f, 0.24f, 0.24f)
+                    : D2D1::ColorF(0.78f, 0.84f, 0.96f, 0.22f);
+                ComPtr<ID2D1SolidColorBrush> borderBrush;
+                if (SUCCEEDED(pRT->CreateSolidColorBrush(borderColor, &borderBrush)) && borderBrush) {
+                    pRT->DrawRoundedRectangle(m_bgRect, borderBrush.Get(), strokeW);
+                }
+            }
+        }
     }
     
     // [v10.5] Animation / Multi-page Progress Bar - dynamic placement and thickness

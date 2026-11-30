@@ -242,9 +242,10 @@ void DrawSegmentGroup(
         D2D1_RECT_F selRect = D2D1::RectF(selX, rect.top, selX + itemWidths[selectedIdx], rect.bottom);
 
         if (isDisabled) {
-            // Desaturated muted highlight so the active/locked option remains clearly distinguishable.
-            D2D1_COLOR_F disabledSelFill = palette.text;
-            disabledSelFill.a = 0.14f;
+            // Muted theme accent highlight so the active/locked option retains accent recognition
+            // while remaining visibly disabled compared to interactive segments.
+            D2D1_COLOR_F disabledSelFill = palette.accent;
+            disabledSelFill.a = 0.45f;
             brush->SetColor(disabledSelFill);
         } else if (customColorRGB != nullptr) {
             const D2D1_COLOR_F customFill = D2D1::ColorF(customColorRGB[0], customColorRGB[1], customColorRGB[2], 1.0f);
@@ -291,8 +292,8 @@ void DrawSegmentGroup(
             D2D1_RECT_F tRect = D2D1::RectF(curX, rect.top, curX + itemWidths[i], rect.bottom);
             bool isSel = (static_cast<int>(i) == selectedIdx);
             if (isDisabled) {
-                D2D1_COLOR_F textClr = palette.textDim;
-                textClr.a *= isSel ? 0.95f : 0.55f;
+                D2D1_COLOR_F textClr = isSel ? selectedTextClr : palette.textDim;
+                textClr.a *= isSel ? 0.88f : 0.50f;
                 brush->SetColor(textClr);
             } else {
                 brush->SetColor(isSel ? selectedTextClr : palette.text);

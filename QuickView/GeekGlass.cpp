@@ -67,7 +67,9 @@ void GeekGlassEngine::CreateOrUpdateBrushes(ID2D1RenderTarget* pRT, const GeekGl
     float width = config.panelBounds.right - config.panelBounds.left;
     float height = config.panelBounds.bottom - config.panelBounds.top;
     
-    bool themeChanged = (config.theme != m_currentTheme) || (config.tintProfile != m_currentTintProfile);
+    bool themeChanged = (config.theme != m_currentTheme) ||
+                        (config.tintProfile != m_currentTintProfile) ||
+                        (config.enableGeekGlass != m_currentEnableGeekGlass);
     bool materialChanged =
         (std::abs(config.tintAlpha - m_currentTintAlpha) > 0.001f) ||
         (std::abs(config.specularOpacity - m_currentSpecularOpacity) >
@@ -84,7 +86,7 @@ void GeekGlassEngine::CreateOrUpdateBrushes(ID2D1RenderTarget* pRT, const GeekGl
         themeChanged = true;
     }
 
-    bool needsRebuild = !m_diagonalBrush || !m_bevelBrush || !m_baseTintBrush ||
+    bool needsRebuild = !m_diagonalBrush || !m_borderBrush || !m_bevelBrush || !m_baseTintBrush ||
                         themeChanged || materialChanged || sizeChanged ||
                         (std::abs(config.cornerRadius - m_currentCornerRadius) > 0.001f);
 
@@ -98,6 +100,10 @@ void GeekGlassEngine::CreateOrUpdateBrushes(ID2D1RenderTarget* pRT, const GeekGl
           D2D1::Point2F(config.panelBounds.left, config.panelBounds.top));
       m_borderBrush->SetEndPoint(
           D2D1::Point2F(config.panelBounds.right, config.panelBounds.bottom));
+      m_bevelBrush->SetStartPoint(
+          D2D1::Point2F(config.panelBounds.left, config.panelBounds.top));
+      m_bevelBrush->SetEndPoint(
+          D2D1::Point2F(config.panelBounds.right, config.panelBounds.bottom));
 
       m_currentBounds = config.panelBounds;
       return; 
@@ -105,6 +111,7 @@ void GeekGlassEngine::CreateOrUpdateBrushes(ID2D1RenderTarget* pRT, const GeekGl
 
     m_currentTheme = config.theme;
     m_currentTintProfile = config.tintProfile;
+    m_currentEnableGeekGlass = config.enableGeekGlass;
     m_currentCustomTintColor = config.customTintColor;
     m_currentTintAlpha = config.tintAlpha;
     m_currentSpecularOpacity = config.specularOpacity;
@@ -172,17 +179,15 @@ void GeekGlassEngine::CreateOrUpdateBrushes(ID2D1RenderTarget* pRT, const GeekGl
     if (m_bevelBrush) m_bevelBrush->SetOpacity(bevelOpacity);
     if (m_diagonalBrush) m_diagonalBrush->SetOpacity(specularAlpha);
 
-    // 4. [Geek Scheme] Gradient Border Brush (135-degree logic)
+    // 4. [Geek Scheme] Gradient Border Brush (135-degree logic in glass mode; uniform crisp border in solid mode)
     D2D1_GRADIENT_STOP borderStops[3];
-    // [UX Fix] Inject subtle cool tint instead of harsh pure white/black
-    float glowR = isLight ? 0.20f : 0.65f;
-    float glowG = isLight ? 0.25f : 0.70f;
-    float glowB = isLight ? 0.35f : 0.85f;
+    float glowR = isLight ? 0.12f : 0.78f;
+    float glowG = isLight ? 0.16f : 0.84f;
+    float glowB = isLight ? 0.24f : 0.96f;
 
-    // [UX Fix] Soften the starting gradient borders to reduce harsh lines, especially for white borders on dark themes.
-    float startAlpha = isLight ? 0.12f : 0.08f;
-    float midAlpha   = isLight ? 0.06f : 0.04f;
-    float endAlpha   = isLight ? 0.02f : 0.01f;
+    float startAlpha = config.enableGeekGlass ? (isLight ? 0.34f : 0.32f) : (isLight ? 0.32f : 0.28f);
+    float midAlpha   = config.enableGeekGlass ? (isLight ? 0.24f : 0.22f) : (isLight ? 0.32f : 0.28f);
+    float endAlpha   = config.enableGeekGlass ? (isLight ? 0.16f : 0.14f) : (isLight ? 0.32f : 0.28f);
 
     borderStops[0] = {0.00f, D2D1::ColorF(glowR, glowG, glowB, startAlpha)}; // Top-Left: Light-catcher
     borderStops[1] = {0.50f, D2D1::ColorF(glowR, glowG, glowB, midAlpha)};   // Middle: Transition
@@ -278,11 +283,12 @@ void GeekGlassEngine::DrawGeekGlassPanel(ID2D1RenderTarget* pRT, const GeekGlass
     CreateOrUpdateBrushes(pRT, config);
 
     // [Requirement] Traditional Mode Fallback: Zero-Complexity Solid Film
-    // Bypass all expensive GPU effects (Blur, Crop, Scale) when disabled.
+    // Bypass all expensive GPU effects (Blur, Crop, Scale) when disabled, but still respect UI borders.
     if (!config.enableGeekGlass) {
         if (m_baseTintBrush) {
             pRT->FillRoundedRectangle(roundedRect, m_baseTintBrush.Get());
         }
+        DrawGeekGlassToppings(pRT, config);
         return; 
     }
 
@@ -431,7 +437,8 @@ void GeekGlassEngine::DrawGeekGlassPanel(ID2D1RenderTarget* pRT, const GeekGlass
 }
 
 void GeekGlassEngine::DrawGeekGlassToppings(ID2D1RenderTarget* pRT, const GeekGlassConfig& config) {
-    if (!pRT || !config.enableGeekGlass || config.opacity <= 0.005f) return;
+    if (!pRT || config.opacity <= 0.005f) return;
+    if (!config.enableGeekGlass && (!g_config.GlassShowBorders || config.strokeWeight <= 0.0f)) return;
     CreateOrUpdateBrushes(pRT, config);
 
     D2D1_ROUNDED_RECT roundedRect = D2D1::RoundedRect(config.panelBounds, config.cornerRadius, config.cornerRadius);
@@ -440,28 +447,24 @@ void GeekGlassEngine::DrawGeekGlassToppings(ID2D1RenderTarget* pRT, const GeekGl
     D2D1_PRIMITIVE_BLEND oldBlend = D2D1_PRIMITIVE_BLEND_SOURCE_OVER;
     if (pContext) oldBlend = pContext->GetPrimitiveBlend();
 
-    // State-folding: Group all Additive primitives together
-    if (pContext && m_diagonalBrush) {
-        pContext->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
-    }
-
-    // 1. Specular (Primary Surface Gradient)
-    if (m_diagonalBrush) {
+    // 1. Specular (Primary Surface Gradient, glass mode only)
+    if (config.enableGeekGlass && m_diagonalBrush) {
+        if (pContext) {
+            pContext->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+        }
         pRT->FillRoundedRectangle(roundedRect, m_diagonalBrush.Get());
+        if (pContext) {
+            pContext->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
     }
 
-    // State-folding: Transition to SOURCE_OVER for smooth anti-aliased borders
-    if (pContext) {
-        pContext->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-    }
-
-    // 2. [Geek Upgrade] Gradient Border (Standard Alpha Blend)
+    // 2. [Geek Upgrade] Gradient Border (Standard Alpha Blend, respects Show UI Borders in all modes)
     if (g_config.GlassShowBorders && m_borderBrush && config.strokeWeight > 0.0f) {
         pRT->DrawRoundedRectangle(roundedRect, m_borderBrush.Get(), config.strokeWeight);
     }
 
-    // 3. [Structural Depth] Inner Bevel (Micro-refraction)
-    if (g_config.GlassShowBorders && m_bevelBrush && config.strokeWeight > 0.0f) {
+    // 3. [Structural Depth] Inner Bevel (Micro-refraction, glass mode only)
+    if (config.enableGeekGlass && g_config.GlassShowBorders && m_bevelBrush && config.strokeWeight > 0.0f) {
         
         // Draw slightly inside the main border
         D2D1_ROUNDED_RECT innerRect = roundedRect;

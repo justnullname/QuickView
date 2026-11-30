@@ -1591,6 +1591,19 @@ void UIRenderer::DrawOSD(ID2D1DeviceContext* dc, HWND hwnd) {
 
             if (!glassDrawn) {
                 dc->FillRoundedRectangle(D2D1::RoundedRect(r, pillRadius, pillRadius), bgBrush.Get());
+                if (g_config.GlassShowBorders) {
+                    const float strokeW = g_config.GetVectorStrokeWeight() * s;
+                    if (strokeW > 0.0f) {
+                        const bool isLight = IsLightThemeActive();
+                        const D2D1_COLOR_F borderColor = isLight
+                            ? D2D1::ColorF(0.12f, 0.16f, 0.24f, 0.24f)
+                            : D2D1::ColorF(0.78f, 0.84f, 0.96f, 0.22f);
+                        ComPtr<ID2D1SolidColorBrush> borderBrush;
+                        if (SUCCEEDED(dc->CreateSolidColorBrush(borderColor, &borderBrush)) && borderBrush) {
+                            dc->DrawRoundedRectangle(D2D1::RoundedRect(r, pillRadius, pillRadius), borderBrush.Get(), strokeW);
+                        }
+                    }
+                }
             }
             dc->DrawTextLayout(D2D1::Point2F(r.left + padH, r.top + padV), layout.Get(), textBrush.Get());
         };
@@ -1697,6 +1710,19 @@ void UIRenderer::DrawOSD(ID2D1DeviceContext* dc, HWND hwnd) {
 
     if (!glassDrawnMain) {
         dc->FillRoundedRectangle(D2D1::RoundedRect(bgRect, pillRadius, pillRadius), bgBrush.Get());
+        if (g_config.GlassShowBorders) {
+            const float strokeW = g_config.GetVectorStrokeWeight() * s;
+            if (strokeW > 0.0f) {
+                const bool isLight = IsLightThemeActive();
+                const D2D1_COLOR_F borderColor = isLight
+                    ? D2D1::ColorF(0.12f, 0.16f, 0.24f, 0.24f)
+                    : D2D1::ColorF(0.78f, 0.84f, 0.96f, 0.22f);
+                ComPtr<ID2D1SolidColorBrush> borderBrush;
+                if (SUCCEEDED(dc->CreateSolidColorBrush(borderColor, &borderBrush)) && borderBrush) {
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(bgRect, pillRadius, pillRadius), borderBrush.Get(), strokeW);
+                }
+            }
+        }
     }
     
     if (textLayout && textBrush) {
@@ -2168,7 +2194,7 @@ void UIRenderer::DrawWindowControls(ID2D1DeviceContext* dc, HWND hwnd) {
         if (g_config.EnableGeekGlass) {
             config.opacity = g_config.GlassPanelsOpacity / 100.0f;
         }
-        config.strokeWeight = g_config.GetVectorStrokeWeight();
+        config.strokeWeight = g_config.GetVectorStrokeWeight() * s;
         config.shadowOpacity = g_config.GlassShadowOpacity;
         config.pBackgroundCommandList = m_bgCommandList.Get();
         config.backgroundTransform = m_compEngine ? m_compEngine->GetScreenTransform() : D2D1::Matrix3x2F::Identity();
@@ -2192,6 +2218,19 @@ void UIRenderer::DrawWindowControls(ID2D1DeviceContext* dc, HWND hwnd) {
         D2D1_COLOR_F fallbackBg = isLight ? D2D1::ColorF(0.95f, 0.95f, 0.97f, masterOpacity) : D2D1::ColorF(0.08f, 0.08f, 0.10f, masterOpacity);
         dc->CreateSolidColorBrush(fallbackBg, &bgBrush);
         dc->FillRoundedRectangle(D2D1::RoundedRect(capsuleRect, cornerRadius, cornerRadius), bgBrush.Get());
+
+        if (g_config.GlassShowBorders) {
+            const float strokeW = g_config.GetVectorStrokeWeight() * s;
+            if (strokeW > 0.0f) {
+                ComPtr<ID2D1SolidColorBrush> borderBrush;
+                const D2D1_COLOR_F borderColor = isLight
+                    ? D2D1::ColorF(0.12f, 0.16f, 0.24f, 0.24f)
+                    : D2D1::ColorF(0.78f, 0.84f, 0.96f, 0.22f);
+                if (SUCCEEDED(dc->CreateSolidColorBrush(borderColor, &borderBrush)) && borderBrush) {
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(capsuleRect, cornerRadius, cornerRadius), borderBrush.Get(), strokeW);
+                }
+            }
+        }
     }
     
     // [NEW] Cache hit rects for HitTestWindowControls
@@ -4620,7 +4659,7 @@ void UIRenderer::DrawCompactInfo(ID2D1DeviceContext* dc) {
     glassConfig.specularOpacity = g_config.GlassSpecularOpacity;
     glassConfig.blurStandardDeviation = g_config.GlassBlurSigma * s;
     glassConfig.opacity = g_config.GlassPanelsOpacity / 100.0f;
-    glassConfig.strokeWeight = 0.0f; // [Compact refinement] Remove borders
+    glassConfig.strokeWeight = g_config.GetVectorStrokeWeight() * s;
     glassConfig.shadowOpacity = g_config.GlassShadowOpacity;
     glassConfig.pBackgroundCommandList = m_bgCommandList.Get();
     
@@ -4952,7 +4991,7 @@ void UIRenderer::DrawInfoPanel(ID2D1DeviceContext* dc) {
     if (g_config.EnableGeekGlass) {
         glassConfig.opacity = g_config.GlassPanelsOpacity / 100.0f;
     }
-    glassConfig.strokeWeight = g_config.GetVectorStrokeWeight();
+    glassConfig.strokeWeight = g_config.GetVectorStrokeWeight() * s;
     glassConfig.shadowOpacity = g_config.GlassShadowOpacity;
     glassConfig.pBackgroundCommandList = m_bgCommandList.Get();
     
@@ -5136,7 +5175,7 @@ void UIRenderer::DrawNavIndicators(ID2D1DeviceContext* dc) {
             if (g_config.EnableGeekGlass) {
                 config.opacity = masterOpacity;
             }
-            config.strokeWeight = g_config.GetVectorStrokeWeight();
+            config.strokeWeight = g_config.GetVectorStrokeWeight() * s;
             config.shadowOpacity = g_config.GlassShadowOpacity;
             config.pBackgroundCommandList = m_bgCommandList.Get();
             config.backgroundTransform = m_compEngine ? m_compEngine->GetScreenTransform() : D2D1::Matrix3x2F::Identity();
@@ -5626,7 +5665,7 @@ void UIRenderer::DrawCompareInfoHUD(ID2D1DeviceContext* dc) {
             glassConfig.specularOpacity = g_config.GlassSpecularOpacity;
             glassConfig.blurStandardDeviation = g_config.GlassBlurSigma * s;
             glassConfig.opacity = g_config.GlassPanelsOpacity / 100.0f;
-            glassConfig.strokeWeight = 0.0f; // [Compact refinement] Remove borders
+            glassConfig.strokeWeight = g_config.GetVectorStrokeWeight() * s;
             glassConfig.shadowOpacity = g_config.GlassShadowOpacity;
             glassConfig.pBackgroundCommandList = m_bgCommandList.Get();
             if (m_compEngine) {

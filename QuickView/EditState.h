@@ -1376,7 +1376,7 @@ struct AppConfig {
     float GlassPanelsOpacity = 45.0f;      // Toolbar & Panels Level (0-100 %)
     float GlassModalsOpacity = 55.0f;      // Modals & Settings Level (0-100 %)
     float GlassMenusOpacity = 15.0f;       // Context Menus Level (0-100 %)
-    int GlassVectorStrokeWeightIndex = 0;  // 0: Standard (1.5px), 1: Fine (1.0px)
+    int GlassVectorStrokeWeightIndex = 1;  // 0: Standard (1.5px), 1: Fine (1.0px)
 
     // --- Backup for Glass Toggling ---
     float GlassBlurSigmaBackup = 3.0f;

@@ -2697,8 +2697,7 @@ void SettingsOverlay::BuildThemeTab(SettingsTab& tabTheme) {
             g_config.GlassShowBorders = true;
             g_config.GlassVectorStrokeWeightIndex = 0;
         }
-        SaveConfig();
-        if (overlay->m_hwnd) InvalidateRect(overlay->m_hwnd, NULL, FALSE);
+        overlay->OnGlassMaterialChanged(true);
     };
     tabTheme.items.push_back(std::move(itemStroke));
 
@@ -5946,15 +5945,20 @@ void SettingsOverlay::BuildAdvancedTab(SettingsTab& tabAdvanced) {
          extern void SaveConfig();
          SaveConfig();
          
-         // 3. Sync Runtime & Refresh UI
+         // 3. Sync Runtime, Theme Palette, Language & DWM Window State
          g_runtime.SyncFrom(g_config);
-         overlay->m_pendingRebuild = true; 
-         overlay->m_needsLayoutRebuild = true;
-         if (overlay->m_hwnd) InvalidateRect(overlay->m_hwnd, NULL, FALSE);
-         
-         // 4. Force UI refresh
+         AppStrings::SetLanguage((AppStrings::Language)g_config.Language);
+         if (AppStrings::g.CurrentLocale) {
+             QuickView::PluginHost::Instance().SetLanguage(QuickView::WideToUtf8(AppStrings::g.CurrentLocale));
+         }
+         QuickView::UI::Theme::RefreshThemePalette(g_config);
+         if (overlay->m_hwnd) {
+             ApplyWindowTheme(overlay->m_hwnd);
+         }
          overlay->m_pendingRebuild = true;
+         overlay->m_needsLayoutRebuild = true;
          overlay->m_pendingResetFeedback = true;
+         if (overlay->m_hwnd) InvalidateRect(overlay->m_hwnd, NULL, FALSE);
          
          // 5. Visual Feedback - Deferred to overlay->Render()
     };
@@ -6745,10 +6749,7 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
             }
         }
 
-        // 4. Draw Border
-        if (m_brushBorder) {
-            pRT->DrawRoundedRectangle(hudRounded, m_brushBorder.Get(), 1.0f);
-        }
+        // 4. Outer Border is rendered via GeekGlassToppings below so Show UI Borders applies uniformly.
 
         // --- All subsequent drawing is RELATIVE to hudX, hudY ---
         
@@ -6799,12 +6800,13 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
         pRT->FillRectangle(contentRect, brushFiller.Get());
 
         // [Glass Souls Restoration]
-        // Draw the highlights and bevel again on top of the fillers 
-        // to keep it looking like glass instead of a flat mask.
+        // Draw glass highlights/bevel inside the clipped interior; outer border is drawn after PopLayer()
+        // so it is never half-clipped or covered by sidebar tints.
         if (g_config.EnableGeekGlass) {
             auto config = QuickView::UI::GeekGlass::GetGlobalThemeConfig();
             config.panelBounds = hudRect;
             config.cornerRadius = radius;
+            config.strokeWeight = 0.0f; // Outer border is drawn post-PopLayer below
             m_geekGlass.DrawGeekGlassToppings(pRT, config);
         }
 
@@ -8803,6 +8805,21 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
 
     if (layerPushed) {
         pRT->PopLayer();
+    }
+    if (m_visible && g_config.GlassShowBorders) {
+        const float strokeW = g_config.GetVectorStrokeWeight() * s;
+        if (strokeW > 0.0f) {
+            const float radius = 8.0f * s;
+            const D2D1_RECT_F hudRect = D2D1::RectF(hudX, hudY, hudX + hudW, hudY + hudH);
+            const bool isLight = IsLightThemeActive();
+            const D2D1_COLOR_F borderClr = isLight
+                ? D2D1::ColorF(0.12f, 0.16f, 0.24f, g_config.EnableGeekGlass ? 0.28f : 0.34f)
+                : D2D1::ColorF(0.78f, 0.84f, 0.96f, g_config.EnableGeekGlass ? 0.26f : 0.30f);
+            ComPtr<ID2D1SolidColorBrush> hudBorderBrush;
+            if (SUCCEEDED(pRT->CreateSolidColorBrush(borderClr, &hudBorderBrush)) && hudBorderBrush) {
+                pRT->DrawRoundedRectangle(D2D1::RoundedRect(hudRect, radius, radius), hudBorderBrush.Get(), strokeW);
+            }
+        }
     }
     RenderTooltip(pRT);
     if (didRebuild) {

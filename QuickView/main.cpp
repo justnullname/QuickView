@@ -6363,7 +6363,7 @@ void LoadConfig() {
         { L"General",  L"UpdateChannel",                &AppConfig::UpdateChannel,                0,    0,    1,    false },
         { L"General",  L"SortOrder",                    &AppConfig::SortOrder,                    0,    0,    5,    false },
         { L"Theme",    L"WindowBorderAccentMode",       &AppConfig::WindowBorderAccentMode,       0,    0,    2,    true  },
-        { L"GeekGlass",L"GlassVectorStrokeWeightIndex", &AppConfig::GlassVectorStrokeWeightIndex, 0,    1,    0,    false },
+        { L"GeekGlass",L"GlassVectorStrokeWeightIndex", &AppConfig::GlassVectorStrokeWeightIndex, 1,    1,    0,    false },
         { L"GeekGlass",L"GlassTintProfile",             &AppConfig::GlassTintProfile,             0,    1,    0,    false },
         { L"View",     L"MenuBackdropStyle",            &AppConfig::MenuBackdropStyle,            0,    1,    0,    false },
         { L"View",     L"CanvasColor",                  &AppConfig::CanvasColor,                  2,    1,    0,    false },

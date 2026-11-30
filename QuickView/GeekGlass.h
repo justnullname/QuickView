@@ -97,6 +97,7 @@ namespace QuickView::UI::GeekGlass {
         // Validation states
         ThemeMode m_currentTheme = ThemeMode::Dark;
         int m_currentTintProfile = 0;
+        bool m_currentEnableGeekGlass = true;
         D2D1_COLOR_F m_currentCustomTintColor = {};
         float m_currentTintAlpha = 0.65f;
         float m_currentSpecularOpacity = 0.15f;
