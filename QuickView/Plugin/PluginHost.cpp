@@ -2270,7 +2270,10 @@ void PluginHost::Shutdown() {
                 lp->indexerReaderCtx = nullptr;
                 lp->indexerContextPresetId.clear();
             }
-            if (!lp->shutdownCalled && lp->hModule) {
+            // Linearized via m_mutex: any in-flight decoder lease or open_document holds activeDecoderDocs > 0.
+            // Skip qvx_shutdown for busy plugins and let OS process teardown reclaim cleanly.
+            const bool isBusyDecoder = lp->activeDecoderDocs.load(std::memory_order_acquire) > 0;
+            if (!isBusyDecoder && !lp->shutdownCalled && lp->hModule) {
                 lp->shutdownCalled = true;
                 auto pfnShutdown = reinterpret_cast<QVX_ShutdownFn>(GetProcAddress(lp->hModule, "qvx_shutdown"));
                 if (pfnShutdown) pendingShutdowns.push_back(pfnShutdown);
@@ -3353,18 +3356,6 @@ std::wstring_view ExtractExtView(std::wstring_view path) noexcept {
     return path.substr(dot);
 }
 
-bool ExtEqIgnoreCase(std::wstring_view a, std::wstring_view b) noexcept {
-    if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size(); ++i) {
-        wchar_t ca = a[i];
-        wchar_t cb = b[i];
-        if (ca >= L'A' && ca <= L'Z') ca = static_cast<wchar_t>(ca + (L'a' - L'A'));
-        if (cb >= L'A' && cb <= L'Z') cb = static_cast<wchar_t>(cb + (L'a' - L'A'));
-        if (ca != cb) return false;
-    }
-    return true;
-}
-
 bool QueryFileStamp(const std::wstring& filePath, uint64_t& outSize, uint64_t& outWriteTime) noexcept {
     WIN32_FILE_ATTRIBUTE_DATA fad{};
     if (!GetFileAttributesExW(filePath.c_str(), GetFileExInfoStandard, &fad)) {
@@ -3395,6 +3386,15 @@ void CopyFrameToResult(const QVX_DecoderFrame& frame, const std::string& pluginI
     out.nominalBitDepth = frame.nominal_bit_depth > 0 ? frame.nominal_bit_depth : 8u;
     out.iccData = frame.icc_data;
     out.iccSize = frame.icc_size;
+    if (frame.struct_size >= sizeof(QVX_DecoderFrame)) {
+        out.sourceWidth = frame.source_width;
+        out.sourceHeight = frame.source_height;
+        out.gainmapPixels = frame.gainmap_pixels;
+        out.gainmapWidth = frame.gainmap_width;
+        out.gainmapHeight = frame.gainmap_height;
+        out.gainmapStride = frame.gainmap_stride;
+        out.gainmapHeadroom = frame.gainmap_headroom;
+    }
     out.formatName = frame.format_name;
     out.formatDetails = frame.format_details;
     out.loaderName = frame.loader_name;
@@ -3421,14 +3421,28 @@ void PluginHost::RefreshDecoderShortCircuitFlagsLocked() const {
 }
 
 bool PluginHost::ShouldSkipDecoderByConfigLocked(const PluginRecord& rec, std::wstring_view ext) const {
-    // Zero-LoadLibrary short-circuit for persisted takeover_pdf = false
-    if (ExtEqIgnoreCase(ext, L".pdf")) {
-        if (const auto* st = FindConfigStateLocked(rec.id)) {
-            for (const auto& kv : st->numParams) {
-                if (kv.first == "takeover_pdf") {
-                    return kv.second < 0.5f;
-                }
-            }
+    // Generic zero-allocation, zero-LoadLibrary short-circuit for persisted takeover_<ext> / takeover_builtin switches
+    const auto* st = FindConfigStateLocked(rec.id);
+    if (!st || st->numParams.empty()) return false;
+
+    char extKeyBuf[48] = "takeover_";
+    size_t keyLen = 9;
+    if (!ext.empty()) {
+        size_t start = (ext.front() == L'.') ? 1 : 0;
+        for (size_t i = start; i < ext.size() && keyLen + 1 < sizeof(extKeyBuf); ++i) {
+            wchar_t c = ext[i];
+            if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c + (L'a' - L'A'));
+            if (c < 128) extKeyBuf[keyLen++] = static_cast<char>(c);
+        }
+    }
+    const std::string_view extKey(extKeyBuf, keyLen);
+
+    for (const auto& kv : st->numParams) {
+        if (kv.first == "takeover_builtin" && kv.second < 0.5f) {
+            return true;
+        }
+        if (keyLen > 9 && kv.first == extKey && kv.second < 0.5f) {
+            return true;
         }
     }
     return false;
@@ -3497,146 +3511,217 @@ std::string PluginHost::FindDecoderPluginForPath(
     EnsureRegistryScannedLocked();
     for (const auto& rec : m_registry.GetAll()) {
         if (!rec.HasInterface(QVX_IFACE_DECODER)) continue;
-        if (rec.decoderPriority != priorityFilter) continue;
         const auto* st = FindConfigStateLocked(rec.id);
         if (!st || !st->enabled) continue;
         if (!rec.SupportsDecoderExtension(ext)) continue;
-        if (ShouldSkipDecoderByConfigLocked(rec, ext)) continue;
+
+        if (priorityFilter == QVX_DECODER_PRIORITY_OVERRIDE) {
+            if (rec.decoderPriority != QVX_DECODER_PRIORITY_OVERRIDE) continue;
+            if (ShouldSkipDecoderByConfigLocked(rec, ext)) continue;
+        } else {
+            // FALLBACK dispatch matches native FALLBACK plugins AND OVERRIDE plugins
+            // that were intentionally deferred via takeover_builtin/takeover_<ext> = false,
+            // so built-in/WIC failure still falls back cleanly to the installed plugin.
+            const bool isDeferredOverride =
+                (rec.decoderPriority == QVX_DECODER_PRIORITY_OVERRIDE) &&
+                ShouldSkipDecoderByConfigLocked(rec, ext);
+            if (rec.decoderPriority != QVX_DECODER_PRIORITY_FALLBACK && !isDeferredOverride) {
+                continue;
+            }
+        }
         if (outCaps) *outCaps = rec.decoderCaps;
         return rec.id;
     }
     return {};
 }
 
-PluginHost::DecoderCacheSlot* PluginHost::AcquireDecoderSlot(
+uint32_t PluginHost::GetDecoderCapsForPath(std::wstring_view filePath, bool includeFallback) const {
+    uint32_t caps = 0;
+    if (!FindDecoderPluginForPath(filePath, QVX_DECODER_PRIORITY_OVERRIDE, &caps).empty()) {
+        return caps;
+    }
+    if (includeFallback && !FindDecoderPluginForPath(filePath, QVX_DECODER_PRIORITY_FALLBACK, &caps).empty()) {
+        return caps;
+    }
+    return 0;
+}
+
+void PluginHost::CachedDecoderDoc::Release() noexcept {
+    if (refCount.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        if (doc && vtable && vtable->close_document) {
+            vtable->close_document(doc);
+        }
+        if (pluginActiveDocs) {
+            pluginActiveDocs->fetch_sub(1, std::memory_order_acq_rel);
+        }
+        delete this;
+    }
+}
+
+PluginHost::DecoderDocLease PluginHost::AcquireDecoderDoc(
     const std::string& pluginId,
     const std::wstring& filePath,
     const uint8_t* memBuf,
     size_t memLen,
-    std::unique_lock<std::mutex>& outSlotLock,
     int32_t& outHr
 ) {
     outHr = QVX_E_FAIL;
     if (m_shuttingDown.load(std::memory_order_acquire) || pluginId.empty()) {
         outHr = QVX_E_ABORT;
-        return nullptr;
+        return {};
     }
 
     const QVX_Decoder_VTable* vtable = nullptr;
     uint32_t decoderCaps = 0;
+    bool isThreadSafe = false;
+    std::atomic<int32_t>* activeDocsCounter = nullptr;
     {
         std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        if (m_shuttingDown.load(std::memory_order_acquire)) {
+            outHr = QVX_E_ABORT;
+            return {};
+        }
         if (!IsPluginEnabled(pluginId)) {
             outHr = QVX_E_DECLINED;
-            return nullptr;
+            return {};
         }
         EnsureRegistryScannedLocked();
         if (const PluginRecord* rec = m_registry.FindById(pluginId)) {
             decoderCaps = rec->decoderCaps;
         }
         LoadedPlugin* lp = EnsurePluginLoadedLocked(pluginId);
-        if (!lp || !lp->decoderVTable) {
+        if (!lp || !lp->decoderVTable || lp->shutdownCalled) {
             outHr = QVX_E_FAIL;
-            return nullptr;
+            return {};
         }
         vtable = lp->decoderVTable;
+        isThreadSafe = lp->header && ((lp->header->flags & QVX_FLAG_THREAD_SAFE) != 0);
+        activeDocsCounter = &lp->activeDecoderDocs;
+        // Reserve active count inside m_mutex so Shutdown() cannot race with open_document().
+        activeDocsCounter->fetch_add(1, std::memory_order_acq_rel);
     }
+
+    struct ActiveReservationGuard {
+        std::atomic<int32_t>* counter = nullptr;
+        ~ActiveReservationGuard() {
+            if (counter) counter->fetch_sub(1, std::memory_order_acq_rel);
+        }
+        std::atomic<int32_t>* ReleaseOwnership() noexcept { return std::exchange(counter, nullptr); }
+    } reservation{activeDocsCounter};
 
     const bool fromMemory = (memBuf != nullptr && memLen > 0);
     uint64_t fileSize = 0;
     uint64_t writeTime = 0;
+
+    // Disk-backed fast cache hit (memory streams bypass LRU cache completely to avoid key aliasing & cache pollution)
     if (!fromMemory) {
         QueryFileStamp(filePath, fileSize, writeTime);
-    }
-
-    DecoderCacheSlot* chosen = nullptr;
-    bool needOpen = true;
-    {
         std::lock_guard<std::mutex> cacheLock(m_decoderCacheMutex);
-        for (auto& slotPtr : m_decoderCache) {
-            if (!slotPtr) slotPtr = std::make_unique<DecoderCacheSlot>();
-        }
-
-        // Fast hit check (disk-backed only; memory streams are opened fresh to avoid aliasing stale buffers)
-        if (!fromMemory) {
-            for (auto& slotPtr : m_decoderCache) {
-                if (slotPtr->doc && slotPtr->pluginId == pluginId &&
-                    _wcsicmp(slotPtr->filePath.c_str(), filePath.c_str()) == 0 &&
-                    slotPtr->fileSize == fileSize && slotPtr->lastWriteTime == writeTime) {
-                    slotPtr->lastUsedSeq = ++m_decoderCacheSeq;
-                    chosen = slotPtr.get();
-                    needOpen = false;
-                    break;
-                }
+        for (auto& slot : m_decoderCache) {
+            CachedDecoderDoc* entry = slot.doc.Get();
+            if (entry && entry->pluginId == pluginId &&
+                _wcsicmp(entry->filePath.c_str(), filePath.c_str()) == 0 &&
+                entry->fileSize == fileSize && entry->lastWriteTime == writeTime) {
+                entry->AddRef();
+                slot.lastUsedSeq = ++m_decoderCacheSeq;
+                outHr = QVX_OK;
+                // Existing cached doc already holds its own activeDocsCounter ref; reservation releases on return.
+                return DecoderDocLease(entry);
             }
-        }
-
-        if (!chosen) {
-            // Pick an empty slot or evict the least-recently-used slot
-            DecoderCacheSlot* lru = m_decoderCache[0].get();
-            for (auto& slotPtr : m_decoderCache) {
-                if (!slotPtr->doc) {
-                    lru = slotPtr.get();
-                    break;
-                }
-                if (slotPtr->lastUsedSeq < lru->lastUsedSeq) {
-                    lru = slotPtr.get();
-                }
-            }
-            lru->lastUsedSeq = ++m_decoderCacheSeq;
-            chosen = lru;
-            needOpen = true;
         }
     }
 
-    outSlotLock = std::unique_lock<std::mutex>(chosen->slotMutex);
-
-    // Re-verify after acquiring per-slot lock (another thread may have evicted/reopened)
-    if (!needOpen) {
-        if (!chosen->doc || chosen->pluginId != pluginId ||
-            _wcsicmp(chosen->filePath.c_str(), filePath.c_str()) != 0 ||
-            chosen->fileSize != fileSize || chosen->lastWriteTime != writeTime) {
-            needOpen = true;
-        }
+    // Open document outside m_decoderCacheMutex so cache lookups & ClearDecoderCache never stall.
+    const std::string utf8Path = WideToUtf8(filePath);
+    QVX_DecoderDoc newDoc = nullptr;
+    const int32_t openHr = vtable->open_document(
+        utf8Path.c_str(),
+        fromMemory ? memBuf : nullptr,
+        fromMemory ? memLen : 0,
+        &newDoc
+    );
+    if (openHr != QVX_OK || !newDoc) {
+        outHr = (openHr != QVX_OK) ? openHr : QVX_E_FAIL;
+        return {};
     }
 
-    if (needOpen) {
-        if (chosen->doc && chosen->vtable && chosen->vtable->close_document) {
-            chosen->vtable->close_document(chosen->doc);
-        }
-        chosen->doc = nullptr;
-        chosen->vtable = nullptr;
-        chosen->pluginId.clear();
-        chosen->filePath.clear();
-        chosen->fileSize = 0;
-        chosen->lastWriteTime = 0;
-        chosen->decoderCaps = 0;
+    auto* entry = new (std::nothrow) CachedDecoderDoc();
+    if (!entry) {
+        if (vtable->close_document) vtable->close_document(newDoc);
+        outHr = QVX_E_OUTOFMEMORY;
+        return {};
+    }
+    entry->pluginId = pluginId;
+    entry->filePath = fromMemory ? std::wstring() : filePath;
+    entry->fileSize = fileSize;
+    entry->lastWriteTime = writeTime;
+    entry->decoderCaps = decoderCaps;
+    entry->isThreadSafe = isThreadSafe;
+    entry->vtable = vtable;
+    entry->doc = newDoc;
+    entry->pluginActiveDocs = reservation.ReleaseOwnership();
 
-        const std::string utf8Path = WideToUtf8(filePath);
-        QVX_DecoderDoc newDoc = nullptr;
-        const int32_t hr = vtable->open_document(
-            utf8Path.c_str(),
-            fromMemory ? memBuf : nullptr,
-            fromMemory ? memLen : 0,
-            &newDoc
-        );
-        if (hr != QVX_OK || !newDoc) {
-            outHr = (hr != QVX_OK) ? hr : QVX_E_FAIL;
-            outSlotLock.unlock();
-            return nullptr;
-        }
+    DecoderDocLease lease(entry); // refCount == 1
 
-        chosen->pluginId = pluginId;
-        chosen->filePath = fromMemory ? L"" : filePath;
-        chosen->vtable = vtable;
-        chosen->doc = newDoc;
-        chosen->fileSize = fileSize;
-        chosen->lastWriteTime = writeTime;
-        chosen->decoderCaps = decoderCaps;
+    if (!fromMemory && !m_shuttingDown.load(std::memory_order_acquire)) {
+        DecoderDocLease evicted;
+        {
+            std::lock_guard<std::mutex> cacheLock(m_decoderCacheMutex);
+            if (!m_shuttingDown.load(std::memory_order_acquire)) {
+                size_t targetIdx = 0;
+                for (size_t i = 0; i < m_decoderCache.size(); ++i) {
+                    if (!m_decoderCache[i].doc) {
+                        targetIdx = i;
+                        break;
+                    }
+                    if (m_decoderCache[i].lastUsedSeq < m_decoderCache[targetIdx].lastUsedSeq) {
+                        targetIdx = i;
+                    }
+                }
+                evicted = std::move(m_decoderCache[targetIdx].doc);
+                entry->AddRef(); // Cache holds one ref, caller's lease holds another
+                m_decoderCache[targetIdx].doc.Reset(entry);
+                m_decoderCache[targetIdx].lastUsedSeq = ++m_decoderCacheSeq;
+            }
+        }
+        // Destroy evicted outside m_decoderCacheMutex
     }
 
     outHr = QVX_OK;
-    return chosen;
+    return lease;
+}
+
+int32_t PluginHost::QueryPluginPageInfo(
+    const std::string& pluginId,
+    const std::wstring& filePath,
+    uint32_t pageIndex,
+    PluginDecoderPageInfo& outInfo,
+    const uint8_t* memBuf,
+    size_t memLen
+) {
+    outInfo = {};
+    int32_t hr = QVX_E_FAIL;
+    DecoderDocLease lease = AcquireDecoderDoc(pluginId, filePath, memBuf, memLen, hr);
+    if (!lease) return hr;
+
+    std::unique_lock<std::mutex> docLock(lease->docMutex, std::defer_lock);
+    if (!lease->isThreadSafe) docLock.lock();
+
+    QVX_DecoderPageInfo info{};
+    info.struct_size = sizeof(QVX_DecoderPageInfo);
+    hr = lease->vtable->get_page_info(lease->doc, pageIndex, &info);
+    if (hr == QVX_OK) {
+        outInfo.pageCount = info.page_count > 0 ? info.page_count : 1u;
+        outInfo.pageIndex = info.page_index;
+        outInfo.pageWidthDip = info.page_width_dip;
+        outInfo.pageHeightDip = info.page_height_dip;
+        outInfo.nativeWidth = info.native_width_px;
+        outInfo.nativeHeight = info.native_height_px;
+        outInfo.formatName = info.format_name;
+        outInfo.formatDetails = info.format_details;
+        outInfo.decoderCaps = lease->decoderCaps;
+    }
+    return hr;
 }
 
 int32_t PluginHost::QueryPluginDocumentPageCount(
@@ -3647,16 +3732,10 @@ int32_t PluginHost::QueryPluginDocumentPageCount(
     size_t memLen
 ) {
     outPageCount = 0;
-    std::unique_lock<std::mutex> slotLock;
-    int32_t hr = QVX_E_FAIL;
-    DecoderCacheSlot* slot = AcquireDecoderSlot(pluginId, filePath, memBuf, memLen, slotLock, hr);
-    if (!slot) return hr;
-
-    QVX_DecoderPageInfo info{};
-    info.struct_size = sizeof(QVX_DecoderPageInfo);
-    hr = slot->vtable->get_page_info(slot->doc, 0, &info);
-    if (hr == QVX_OK && info.page_count > 0) {
-        outPageCount = info.page_count;
+    PluginDecoderPageInfo info;
+    const int32_t hr = QueryPluginPageInfo(pluginId, filePath, 0, info, memBuf, memLen);
+    if (hr == QVX_OK && info.pageCount > 0) {
+        outPageCount = info.pageCount;
     }
     return hr;
 }
@@ -3675,10 +3754,9 @@ int32_t PluginHost::DecodePluginPage(
     size_t memLen
 ) {
     outResult.Reset();
-    std::unique_lock<std::mutex> slotLock;
     int32_t hr = QVX_E_FAIL;
-    DecoderCacheSlot* slot = AcquireDecoderSlot(pluginId, filePath, memBuf, memLen, slotLock, hr);
-    if (!slot) return hr;
+    DecoderDocLease lease = AcquireDecoderDoc(pluginId, filePath, memBuf, memLen, hr);
+    if (!lease) return hr;
 
     QVX_DecoderDecodeParams params{};
     params.struct_size = sizeof(QVX_DecoderDecodeParams);
@@ -3693,14 +3771,22 @@ int32_t PluginHost::DecodePluginPage(
     QVX_DecoderFrame frame{};
     frame.struct_size = sizeof(QVX_DecoderFrame);
 
-    hr = slot->vtable->decode_page(slot->doc, pageIndex, &params, &cancel, &frame);
+    {
+        std::unique_lock<std::mutex> docLock(lease->docMutex, std::defer_lock);
+        if (!lease->isThreadSafe) docLock.lock();
+        hr = lease->vtable->decode_page(lease->doc, pageIndex, &params, &cancel, &frame);
+    }
+
     if (hr != QVX_OK || !frame.pixels || frame.width == 0 || frame.height == 0) {
         if (frame.pixels) _aligned_free(frame.pixels);
         if (frame.icc_data) _aligned_free(frame.icc_data);
+        if (frame.struct_size >= sizeof(QVX_DecoderFrame) && frame.gainmap_pixels) {
+            _aligned_free(frame.gainmap_pixels);
+        }
         return (hr != QVX_OK) ? hr : QVX_E_FAIL;
     }
 
-    CopyFrameToResult(frame, pluginId, slot->decoderCaps, outResult);
+    CopyFrameToResult(frame, pluginId, lease->decoderCaps, outResult);
     return QVX_OK;
 }
 
@@ -3718,11 +3804,10 @@ int32_t PluginHost::DecodePluginRegion(
     outResult.Reset();
     if (!normRect || dstWidth == 0 || dstHeight == 0) return QVX_E_INVALIDARG;
 
-    std::unique_lock<std::mutex> slotLock;
     int32_t hr = QVX_E_FAIL;
-    DecoderCacheSlot* slot = AcquireDecoderSlot(pluginId, filePath, nullptr, 0, slotLock, hr);
-    if (!slot) return hr;
-    if (!slot->vtable->decode_region) return QVX_E_NOTIMPL;
+    DecoderDocLease lease = AcquireDecoderDoc(pluginId, filePath, nullptr, 0, hr);
+    if (!lease) return hr;
+    if (!lease->vtable->decode_region) return QVX_E_NOTIMPL;
 
     QVX_CancelToken cancel{};
     cancel.check_cancel = checkCancel;
@@ -3731,41 +3816,41 @@ int32_t PluginHost::DecodePluginRegion(
     QVX_DecoderFrame frame{};
     frame.struct_size = sizeof(QVX_DecoderFrame);
 
-    hr = slot->vtable->decode_region(slot->doc, pageIndex, normRect, dstWidth, dstHeight, &cancel, &frame);
+    {
+        std::unique_lock<std::mutex> docLock(lease->docMutex, std::defer_lock);
+        if (!lease->isThreadSafe) docLock.lock();
+        hr = lease->vtable->decode_region(lease->doc, pageIndex, normRect, dstWidth, dstHeight, &cancel, &frame);
+    }
+
     if (hr != QVX_OK || !frame.pixels || frame.width == 0 || frame.height == 0) {
         if (frame.pixels) _aligned_free(frame.pixels);
         if (frame.icc_data) _aligned_free(frame.icc_data);
+        if (frame.struct_size >= sizeof(QVX_DecoderFrame) && frame.gainmap_pixels) {
+            _aligned_free(frame.gainmap_pixels);
+        }
         return (hr != QVX_OK) ? hr : QVX_E_FAIL;
     }
 
-    CopyFrameToResult(frame, pluginId, slot->decoderCaps, outResult);
+    CopyFrameToResult(frame, pluginId, lease->decoderCaps, outResult);
     return QVX_OK;
 }
 
 void PluginHost::ClearDecoderCache(std::string_view pluginId) {
-    std::array<DecoderCacheSlot*, 2> slots{};
+    // O(1) lock-free-for-readers eviction: detach matching entries under m_decoderCacheMutex
+    // and release outside the lock. In-flight background decodes hold their own lease and
+    // will close_document() cleanly when finished — never stalling the UI thread or evicting unrelated plugins.
+    std::array<DecoderDocLease, 2> evicted;
     {
         std::lock_guard<std::mutex> cacheLock(m_decoderCacheMutex);
         for (size_t i = 0; i < m_decoderCache.size(); ++i) {
-            slots[i] = m_decoderCache[i].get();
+            CachedDecoderDoc* entry = m_decoderCache[i].doc.Get();
+            if (!entry) continue;
+            if (!pluginId.empty() && entry->pluginId != pluginId) continue;
+            evicted[i] = std::move(m_decoderCache[i].doc);
+            m_decoderCache[i].lastUsedSeq = 0;
         }
     }
-    for (DecoderCacheSlot* slot : slots) {
-        if (!slot) continue;
-        std::lock_guard<std::mutex> slotLock(slot->slotMutex);
-        if (!slot->doc) continue;
-        if (!pluginId.empty() && slot->pluginId != pluginId) continue;
-        if (slot->vtable && slot->vtable->close_document) {
-            slot->vtable->close_document(slot->doc);
-        }
-        slot->doc = nullptr;
-        slot->vtable = nullptr;
-        slot->pluginId.clear();
-        slot->filePath.clear();
-        slot->fileSize = 0;
-        slot->lastWriteTime = 0;
-        slot->decoderCaps = 0;
-    }
+    // evicted leases release outside m_decoderCacheMutex
 }
 
 void PluginHost::SetDecoderConfigChangedCallback(DecoderConfigChangedCallback cb, void* userData) {

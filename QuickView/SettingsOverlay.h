@@ -175,6 +175,7 @@ public:
     
     void SetItemStatus(const std::wstring& label, const std::wstring& status, D2D1::ColorF color); 
     void OpenTab(int index); 
+    void OpenPluginsTab() { OpenTab(m_pluginsTabIdx >= 0 ? m_pluginsTabIdx : 6); }
     
     void ShowUpdateToast(const std::wstring& version, const std::wstring& changelog);
     bool IsUpdateToastVisible() const { return m_showUpdateToast; } 

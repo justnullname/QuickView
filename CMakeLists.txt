@@ -814,6 +814,73 @@ else()
 endif()
 
 # ============================================================================
+# FFmpeg Media & HEIF Decoder Plugin (Optional via vcpkg libheif + ffmpeg)
+# ============================================================================
+find_package(libheif CONFIG QUIET)
+find_package(FFMPEG QUIET)
+if(libheif_FOUND AND FFMPEG_FOUND)
+    set(_qv_heif_manifest "${CMAKE_CURRENT_SOURCE_DIR}/plugins/decoder/media_ffmpeg/manifest.json")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_qv_heif_manifest}")
+    file(READ "${_qv_heif_manifest}" _qv_heif_manifest_json)
+    string(JSON _qv_heif_version ERROR_VARIABLE _qv_heif_ver_err GET "${_qv_heif_manifest_json}" "version")
+    if(NOT _qv_heif_version OR _qv_heif_ver_err)
+        message(FATAL_ERROR "Failed to read single-source version from ${_qv_heif_manifest}: ${_qv_heif_ver_err}")
+    endif()
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|ARM64")
+        set(_qv_heif_arch "arm64")
+    else()
+        set(_qv_heif_arch "x64")
+    endif()
+    add_library(media_ffmpeg SHARED
+        plugins/decoder/media_ffmpeg/media_ffmpeg.cpp
+    )
+    set_target_properties(media_ffmpeg PROPERTIES
+        SUFFIX ".qvx"
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/decoder/media_ffmpeg"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/plugins/decoder/media_ffmpeg"
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/plugins/decoder/media_ffmpeg"
+    )
+    target_compile_definitions(media_ffmpeg PRIVATE UNICODE _UNICODE NOMINMAX LIBHEIF_STATIC_BUILD QVX_BUILDING_PLUGIN QVX_PLUGIN_VERSION_STR="${_qv_heif_version}")
+    if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(media_ffmpeg PRIVATE
+            /W4 /WX /utf-8 /Gw /Gy /GR- /EHs-c- /GS
+            /clang:-fno-exceptions /clang:-fno-ident
+        )
+        target_link_options(media_ffmpeg PRIVATE
+            /DYNAMICBASE /NXCOMPAT
+            $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/OPT:REF;/OPT:ICF>
+        )
+    endif()
+    target_include_directories(media_ffmpeg PRIVATE QuickView ${FFMPEG_INCLUDE_DIRS})
+    target_link_directories(media_ffmpeg PRIVATE ${FFMPEG_LIBRARY_DIRS})
+    target_link_libraries(media_ffmpeg PRIVATE
+        heif
+        ${FFMPEG_LIBRARIES}
+        bcrypt.lib
+        ole32.lib
+        user32.lib
+    )
+    add_custom_command(TARGET media_ffmpeg POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/plugins/decoder/media_ffmpeg/README.md"
+            "${CMAKE_BINARY_DIR}/plugins/decoder/media_ffmpeg/README.md"
+        COMMAND ${CMAKE_COMMAND}
+            -DIN=${CMAKE_CURRENT_SOURCE_DIR}/plugins/decoder/media_ffmpeg/manifest.json
+            -DOUT=${CMAKE_BINARY_DIR}/plugins/decoder/media_ffmpeg/manifest.json
+            -DARCH=${_qv_heif_arch}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/StagePluginManifest.cmake"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/plugins/plugins_manifest.json"
+            "${CMAKE_BINARY_DIR}/plugins/plugins_manifest.json"
+        COMMENT "Deploying isolated media_ffmpeg plugin README & manifest..."
+    )
+    add_dependencies(QuickView media_ffmpeg)
+else()
+    message(STATUS "[QuickView] libheif or FFMPEG not found; skipping media_ffmpeg plugin.")
+endif()
+
+# ============================================================================
 # Mock OCR Analyzer Plugin (for QuickViewTests E2E Verification)
 # ============================================================================
 add_library(qv_mock_ocr_test SHARED tests/mock_ocr_plugin/mock_ocr_plugin.cpp)
@@ -946,6 +1013,9 @@ if(TARGET indexer_similarity_ncnn)
 endif()
 if(TARGET decoder_mupdf)
     add_dependencies(QuickViewTests decoder_mupdf)
+endif()
+if(TARGET media_ffmpeg)
+    add_dependencies(QuickViewTests media_ffmpeg)
 endif()
 target_precompile_headers(QuickViewTests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:pch.h>)
 target_link_libraries(QuickViewTests PRIVATE 

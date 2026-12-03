@@ -1100,3 +1100,257 @@ TEST_F(PluginHostTests, RealMuPdfDecoderE2E) {
     DeleteFileW(tempPdf.c_str());
     host.SetDecoderConfigChangedCallback(nullptr, nullptr);
 }
+
+TEST_F(PluginHostTests, RealMediaFfmpegHeifBenchmarkAndE2E) {
+    auto& host = QuickView::PluginHost::Instance();
+    QuickView::PluginRecord rec;
+    if (!host.FindInstalledPlugin("com.quickview.decoder.media_ffmpeg", rec)) {
+        GTEST_SKIP() << "com.quickview.decoder.media_ffmpeg not found in plugins directory.";
+    }
+
+    EXPECT_TRUE(rec.HasInterface(QVX_IFACE_DECODER));
+    EXPECT_EQ(rec.decoderRole, QVX_DECODER_ROLE_IMAGE);
+    EXPECT_NE(rec.decoderCaps & QVX_DECODER_CAP_TILE_REGION, 0u);
+    EXPECT_TRUE(rec.SupportsDecoderExtension(L".heic"));
+    EXPECT_TRUE(rec.SupportsDecoderExtension(L".heif"));
+    EXPECT_TRUE(rec.SupportsDecoderExtension(L".hif"));
+
+    host.ResetToDefaults();
+    host.SetPluginEnabled(rec.id, true);
+    EXPECT_TRUE(host.IsPluginImageExtension(L".heic"));
+    EXPECT_FALSE(host.IsPluginDocumentExtension(L".heic"));
+
+    // Verify takeover_builtin = false zero-LoadLibrary short-circuit AND fallback continuity
+    host.SetPluginParamNumber(rec.id, "takeover_builtin", 0.0f);
+    EXPECT_TRUE(host.FindDecoderPluginForPath(L"C:\\photos\\a.heic", QVX_DECODER_PRIORITY_OVERRIDE).empty());
+    EXPECT_EQ(host.FindDecoderPluginForPath(L"C:\\photos\\a.heic", QVX_DECODER_PRIORITY_FALLBACK), rec.id);
+    host.SetPluginParamNumber(rec.id, "takeover_builtin", 1.0f);
+    EXPECT_EQ(host.FindDecoderPluginForPath(L"C:\\photos\\a.heic", QVX_DECODER_PRIORITY_OVERRIDE), rec.id);
+
+    // Locate optional local HEIF test corpus without hardcoding a developer-specific drive letter
+    std::wstring testImgRoot;
+    if (wchar_t envBuf[MAX_PATH]{}; GetEnvironmentVariableW(L"QUICKVIEW_TEST_IMG_DIR", envBuf, MAX_PATH) > 0) {
+        testImgRoot = envBuf;
+    } else {
+        const wchar_t* candidates[] = {
+            L"Local-Files\\test_img",
+            L"..\\Local-Files\\test_img",
+            L"..\\..\\..\\Local-Files\\test_img"
+        };
+        for (const wchar_t* cand : candidates) {
+            if (GetFileAttributesW(cand) != INVALID_FILE_ATTRIBUTES) {
+                testImgRoot = cand;
+                break;
+            }
+        }
+    }
+    if (testImgRoot.empty()) {
+        GTEST_SKIP() << "Local-Files\\test_img corpus not present; skipping real HEIF benchmark samples.";
+    }
+
+    const std::vector<std::wstring> relSamples = {
+        L"exif\\heic\\IMG_5195.HEIC",
+        L"exif\\heic\\samplefilehub.heif",
+        L"Hdr\\chef-with-trumpet.heic",
+        L"Hdr\\DJI_1_0616_D.heic",
+        L"Hdr\\eos_r8.hif",
+        L"Hdr\\reference.HEIC",
+        L"格式测试\\hato.profile2.8bpc.yuv422.monochrome.heic",
+        L"格式测试\\sample1.heif",
+        L"tile\\space.heic"
+    };
+    std::vector<std::wstring> samples;
+    samples.reserve(relSamples.size());
+    for (const auto& rel : relSamples) {
+        samples.push_back(testImgRoot + L"\\" + rel);
+    }
+
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    ComPtr<IWICImagingFactory> wicFactory;
+    const bool hasWic = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wicFactory)));
+
+    auto measureWicMs = [&](const std::wstring& path, UINT& outW, UINT& outH) -> double {
+        outW = 0; outH = 0;
+        if (!hasWic || !wicFactory) return -1.0;
+        const auto t0 = std::chrono::steady_clock::now();
+        ComPtr<IWICBitmapDecoder> dec;
+        if (FAILED(wicFactory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec))) return -1.0;
+        ComPtr<IWICBitmapFrameDecode> frame;
+        if (FAILED(dec->GetFrame(0, &frame))) return -1.0;
+        if (FAILED(frame->GetSize(&outW, &outH)) || outW == 0 || outH == 0) return -1.0;
+        // Guard against OOM in WIC on gigapixel images
+        if (static_cast<uint64_t>(outW) * outH > 150000000ULL) return -2.0;
+        ComPtr<IWICFormatConverter> conv;
+        if (FAILED(wicFactory->CreateFormatConverter(&conv))) return -1.0;
+        if (FAILED(conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) return -1.0;
+        std::vector<uint8_t> buf(static_cast<size_t>(outW) * outH * 4u);
+        if (FAILED(conv->CopyPixels(nullptr, outW * 4u, static_cast<UINT>(buf.size()), buf.data()))) return -1.0;
+        const auto t1 = std::chrono::steady_clock::now();
+        return std::chrono::duration<double, std::milli>(t1 - t0).count();
+    };
+
+    std::printf("\n=== HEIF/HEIC/HIF Controlled Benchmark (True HDR FP16 + GainMap: WIC vs FFmpeg SIMD vs D3D11VA) ===\n");
+    std::printf("%-44s | %-11s | %-14s | %9s | %9s | %9s\n", "File", "Dims", "HDR Mode", "WIC (ms)", "SIMD (ms)", "D3D11(ms)");
+    std::printf("---------------------------------------------+-------------+----------------+-----------+-----------+----------\n");
+
+    int testedCount = 0;
+    for (const auto& path : samples) {
+        if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        ++testedCount;
+
+        const size_t slash = path.find_last_of(L"\\/");
+        const std::string shortName = QuickView::WideToUtf8(slash == std::wstring::npos ? path : path.substr(slash + 1));
+
+        // 1. Control group: WIC
+        UINT wicW = 0, wicH = 0;
+        const double wicMs = measureWicMs(path, wicW, wicH);
+
+        // 2. Plugin CPU SIMD (preferHdrFp16=true for fair true-HDR + GainMap benchmark;
+        //    cap huge single-frame sample via explicit host targetMaxEdge=3840 simulating Titan Base Layer)
+        const bool isSpaceHuge = (shortName == "space.heic");
+        const uint32_t reqEdge = isSpaceHuge ? 3840u : 0u;
+        host.SetPluginParamNumber(rec.id, "hw_accel", 1.0f);
+        host.ClearDecoderCache(rec.id);
+        QuickView::PluginDecoderResult simdRes;
+        const auto s0 = std::chrono::steady_clock::now();
+        const int32_t simdHr = host.DecodePluginPage(rec.id, path, 0, reqEdge, false, /*preferHdrFp16=*/true, nullptr, nullptr, simdRes);
+        const auto s1 = std::chrono::steady_clock::now();
+        const double simdMs = (simdHr == QVX_OK) ? std::chrono::duration<double, std::milli>(s1 - s0).count() : -1.0;
+
+        EXPECT_EQ(simdHr, QVX_OK) << "FFmpeg SIMD failed on: " << shortName;
+        EXPECT_NE(simdRes.pixels, nullptr) << "Null pixels on: " << shortName;
+        EXPECT_GT(simdRes.width, 0u);
+        EXPECT_GT(simdRes.height, 0u);
+        if (isSpaceHuge) {
+            EXPECT_EQ(simdRes.width, 3840u);
+            EXPECT_GT(simdRes.sourceWidth, 14000u);
+            EXPECT_GT(simdRes.sourceHeight, 8000u);
+        }
+
+        // 3. Plugin D3D11VA (preferHdrFp16=true)
+        host.SetPluginParamNumber(rec.id, "hw_accel", 2.0f);
+        host.ClearDecoderCache(rec.id);
+        QuickView::PluginDecoderResult hwRes;
+        const auto h0 = std::chrono::steady_clock::now();
+        const int32_t hwHr = host.DecodePluginPage(rec.id, path, 0, reqEdge, false, /*preferHdrFp16=*/true, nullptr, nullptr, hwRes);
+        const auto h1 = std::chrono::steady_clock::now();
+        const double hwMs = (hwHr == QVX_OK) ? std::chrono::duration<double, std::milli>(h1 - h0).count() : -1.0;
+        EXPECT_EQ(hwHr, QVX_OK) << "FFmpeg D3D11VA failed on: " << shortName;
+
+        const char* hdrTag = "SDR";
+        if (simdRes.format == QVX_PIXFMT_RGBA16U) hdrTag = "10b->RGBA16U";
+        else if (simdRes.format == QVX_PIXFMT_RGBA16F) hdrTag = "10b->RGBA16F";
+        else if (simdRes.gainmapPixels != nullptr) hdrTag = "SDR+GainMap";
+
+        char dimsBuf[32]{};
+        std::snprintf(dimsBuf, sizeof(dimsBuf), "%ux%u", simdRes.width, simdRes.height);
+        char wicStr[16]{};
+        if (wicMs >= 0.0) std::snprintf(wicStr, sizeof(wicStr), "%.1f", wicMs);
+        else if (wicMs == -2.0) std::snprintf(wicStr, sizeof(wicStr), "OOM/SKIP");
+        else std::snprintf(wicStr, sizeof(wicStr), "FAIL");
+
+        std::printf("%-44s | %-11s | %-14s | %9s | %9.1f | %9.1f\n",
+                    shortName.c_str(), dimsBuf, hdrTag, wicStr, simdMs, hwMs);
+    }
+    EXPECT_GT(testedCount, 0);
+
+    // Verify pure decoder contract on single-frame huge HEIC (space.heic):
+    // DecodeRegion returns QVX_E_NOTIMPL so host Titan MasterBackingStore owns slicing uniformly.
+    const std::wstring spacePath = testImgRoot + L"\\tile\\space.heic";
+    if (GetFileAttributesW(spacePath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        host.SetPluginParamNumber(rec.id, "hw_accel", 1.0f);
+        host.ClearDecoderCache(rec.id);
+        const float roi[4] = { 0.45f, 0.45f, 0.53f, 0.53f };
+        QuickView::PluginDecoderResult roiRes;
+        const int32_t rHr = host.DecodePluginRegion(rec.id, spacePath, 0, roi, 1024, 1024, nullptr, nullptr, roiRes);
+        EXPECT_EQ(rHr, QVX_E_NOTIMPL);
+    }
+
+    // Verify QueryPluginPageInfo + GetDecoderCapsForPath + Thumbnail fast path + Concurrent Lease/Eviction stress
+    const std::wstring smallSample = testImgRoot + L"\\exif\\heic\\IMG_5195.HEIC";
+    if (GetFileAttributesW(smallSample.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        host.SetPluginParamNumber(rec.id, "hw_accel", 0.0f);
+        EXPECT_NE(host.GetDecoderCapsForPath(smallSample) & QVX_DECODER_CAP_TILE_REGION, 0u);
+
+        QuickView::PluginDecoderPageInfo pinfo;
+        EXPECT_EQ(host.QueryPluginPageInfo(rec.id, smallSample, 0, pinfo), QVX_OK);
+        EXPECT_GT(pinfo.nativeWidth, 0u);
+        EXPECT_GT(pinfo.nativeHeight, 0u);
+
+        // Verify isThumbnail=true fast path
+        QuickView::PluginDecoderResult thumbRes;
+        EXPECT_EQ(host.DecodePluginPage(rec.id, smallSample, 0, 256, /*isThumbnail=*/true, false, nullptr, nullptr, thumbRes), QVX_OK);
+        EXPECT_NE(thumbRes.pixels, nullptr);
+        EXPECT_LE((std::max)(thumbRes.width, thumbRes.height), 256u);
+        EXPECT_EQ(thumbRes.sourceWidth, pinfo.nativeWidth);
+        EXPECT_EQ(thumbRes.sourceHeight, pinfo.nativeHeight);
+
+        // Verify memory-buffer decode (Archive VFS path) bypasses disk LRU cleanly
+        std::vector<uint8_t> rawBytes;
+        {
+            HANDLE hf = CreateFileW(smallSample.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hf != INVALID_HANDLE_VALUE) {
+                LARGE_INTEGER sz{};
+                if (GetFileSizeEx(hf, &sz) && sz.QuadPart > 0) {
+                    rawBytes.resize(static_cast<size_t>(sz.QuadPart));
+                    DWORD rd = 0;
+                    ReadFile(hf, rawBytes.data(), static_cast<DWORD>(rawBytes.size()), &rd, nullptr);
+                }
+                CloseHandle(hf);
+            }
+        }
+        if (!rawBytes.empty()) {
+            QuickView::PluginDecoderResult memRes;
+            EXPECT_EQ(host.DecodePluginPage(rec.id, L"virtual_archive_entry.heic", 0, 512, true, false,
+                                            nullptr, nullptr, memRes, rawBytes.data(), rawBytes.size()), QVX_OK);
+            EXPECT_NE(memRes.pixels, nullptr);
+            EXPECT_NE(memRes.decoderCaps & QVX_DECODER_CAP_TILE_REGION, 0u);
+        }
+
+        // Concurrent stress: 4 worker threads decode + query while UI thread repeatedly clears cache.
+        // Verifies zero data races and that decoderCaps is NEVER clobbered to 0 on eviction.
+        std::atomic<bool> stopStress{false};
+        std::atomic<int> failures{0};
+        std::vector<std::thread> workers;
+        for (int t = 0; t < 4; ++t) {
+            workers.emplace_back([&, t]() {
+                for (int i = 0; i < 12; ++i) {
+                    QuickView::PluginDecoderResult r;
+                    const bool useMem = ((t + i) % 3 == 0) && !rawBytes.empty();
+                    const int32_t rc = host.DecodePluginPage(
+                        rec.id,
+                        useMem ? L"mem_stress.heic" : smallSample,
+                        0, 256, /*isThumbnail=*/true, false, nullptr, nullptr, r,
+                        useMem ? rawBytes.data() : nullptr,
+                        useMem ? rawBytes.size() : 0);
+                    if (rc != QVX_OK || !r.pixels || (r.decoderCaps & QVX_DECODER_CAP_TILE_REGION) == 0u) {
+                        failures.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+            });
+        }
+        std::thread evictor([&]() {
+            while (!stopStress.load(std::memory_order_acquire)) {
+                host.ClearDecoderCache(rec.id);
+                Sleep(2);
+            }
+        });
+        for (auto& w : workers) w.join();
+        stopStress.store(true, std::memory_order_release);
+        evictor.join();
+        EXPECT_EQ(failures.load(), 0);
+    }
+
+    // Verify truncated / corrupted HEIC fails safely without throwing or crashing
+    {
+        const uint8_t garbage[64] = { 0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c', 0xFF, 0xFE };
+        QuickView::PluginDecoderResult badRes;
+        const int32_t badHr = host.DecodePluginPage(
+            rec.id, L"corrupt.heic", 0, 256, false, false, nullptr, nullptr, badRes, garbage, sizeof(garbage));
+        EXPECT_NE(badHr, QVX_OK);
+        EXPECT_EQ(badRes.pixels, nullptr);
+    }
+
+    host.ClearDecoderCache(rec.id);
+    if (SUCCEEDED(comHr)) CoUninitialize();
+}

@@ -9,6 +9,7 @@ static constexpr const char* CURRENT_MODULE = "ImageEngine";
 #include "OffscreenWebView2.h"
 #include "AsyncJob.h"
 #include "SupportedExtensions.h"
+#include "Plugin/PluginHost.h"
 
 #include <algorithm>
 #include <array>
@@ -441,9 +442,11 @@ void ImageEngine::DispatchImageLoad(const std::wstring& path, ImageID imageId, u
     }
 
     // [Titan] Trigger Conditions
-    // 1. Format support: JPEG, WebP, PNG, JXL, TIFF, AVIF
+    // 1. Format support: built-in Titan formats OR any enabled QVX image decoder plugin
     const uint32_t maxStandardAxis = m_maxStandardSurfaceSize.load(std::memory_order_relaxed);
-    bool isSupportedFormat = QuickView::IsTitanSupportedFormat(fmtUpper);
+    auto& pluginHost = QuickView::PluginHost::Instance();
+    const bool isPluginImage = pluginHost.IsPluginImageExtension(QuickView::ExtensionOf(path));
+    bool isSupportedFormat = QuickView::IsTitanSupportedFormat(fmtUpper) || isPluginImage;
 
     // 2. Size triggers: > 50MP, > maxStandardAxis, or (> 8192 && > 16.77MP surface budget)
     bool dimTrigger = (info.width > 0 && info.height > 0) &&
@@ -478,7 +481,9 @@ void ImageEngine::DispatchImageLoad(const std::wstring& path, ImageID imageId, u
              // [Scientific 2.0] Enable Titan Mode - pool handles dynamic concurrency via Scout phase.
              // SetTitanMode(true) resets scout state, sets initial concurrency to 2, 
              // and after measuring 2 tiles, adjusts to optimal thread count based on MP/s.
-             m_heavyPool->SetTitanMode(true, info.width, info.height, fmtUpper, imageId);
+             const bool hasPluginTileRegion =
+                 (pluginHost.GetDecoderCapsForPath(path) & QVX_DECODER_CAP_TILE_REGION) != 0;
+             m_heavyPool->SetTitanMode(true, info.width, info.height, fmtUpper, imageId, hasPluginTileRegion);
              m_heavyPool->SetUseThreadLocalHandle(true);
              m_enablePadding = true;
 
@@ -852,8 +857,8 @@ std::vector<EngineEvent> ImageEngine::PollState() {
              // [v10.5 Fix] Only trigger for formats that actually depend on the HEVC/AV1 extensions
              std::wstring formatUpper = e.metadata.Format;
              std::transform(formatUpper.begin(), formatUpper.end(), formatUpper.begin(), ::towupper);
-             bool isHevcDependent = (formatUpper == L"HEIC" || formatUpper == L"HEIF" || formatUpper == L"AVIF");
-             
+             bool isHevcDependent = (formatUpper == L"HEIC" || formatUpper == L"HEIF" || formatUpper == L"HIF" || formatUpper == L"AVIF");
+
              if (isHevcDependent && CImageLoader::ImageMetadata::IsWicCodecMissing(e.hr)) {
                   QV_LOG("Engine_CodecMissing",
                       TraceLoggingUInt32((uint32_t)e.hr, "HR"));
@@ -1667,7 +1672,9 @@ void ImageEngine::ScheduleJob(int index, QuickView::Priority pri) {
     std::wstring fmtUpper = info.format;
     std::transform(fmtUpper.begin(), fmtUpper.end(), fmtUpper.begin(), ::toupper);
     const uint32_t maxStandardAxis = m_maxStandardSurfaceSize.load(std::memory_order_relaxed);
-    const bool isTitanFormat = QuickView::IsTitanSupportedFormat(fmtUpper);
+    const bool isTitanFormat =
+        QuickView::IsTitanSupportedFormat(fmtUpper) ||
+        QuickView::PluginHost::Instance().IsPluginImageExtension(QuickView::ExtensionOf(path));
     const bool isTitanCandidate =
         isTitanFormat &&
         (((info.width > 0 && info.height > 0) &&

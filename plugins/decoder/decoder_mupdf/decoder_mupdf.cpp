@@ -442,8 +442,9 @@ bool CopyPixmapToFrame(
         dstRow += dstStride;
     }
 
-    std::memset(outFrame, 0, sizeof(*outFrame));
-    outFrame->struct_size = sizeof(QVX_DecoderFrame);
+    const size_t clearBytes = std::min<size_t>(outFrame->struct_size, sizeof(*outFrame));
+    std::memset(outFrame, 0, clearBytes);
+    outFrame->struct_size = static_cast<uint32_t>(clearBytes);
     outFrame->pixels = dst;
     outFrame->width = w;
     outFrame->height = h;
@@ -655,7 +656,7 @@ int32_t Dec_DecodePage(
     const QVX_CancelToken* cancel,
     QVX_DecoderFrame* out_frame
 ) {
-    if (!doc || !out_frame || out_frame->struct_size < sizeof(QVX_DecoderFrame)) {
+    if (!doc || !out_frame || out_frame->struct_size < QVX_DECODER_FRAME_V3_0_SIZE) {
         return QVX_E_INVALIDARG;
     }
     if (cancel && cancel->check_cancel && cancel->check_cancel(cancel->user_data)) {
@@ -745,7 +746,7 @@ int32_t Dec_DecodeRegion(
     QVX_DecoderFrame* out_frame
 ) {
     if (!doc || !norm_rect || dst_width == 0 || dst_height == 0 ||
-        !out_frame || out_frame->struct_size < sizeof(QVX_DecoderFrame)) {
+        !out_frame || out_frame->struct_size < QVX_DECODER_FRAME_V3_0_SIZE) {
         return QVX_E_INVALIDARG;
     }
     if (cancel && cancel->check_cancel && cancel->check_cancel(cancel->user_data)) {

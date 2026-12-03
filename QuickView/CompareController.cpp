@@ -802,7 +802,8 @@ void CompareController::ExitMode(HWND hwnd) {
             : QuickView::kDefaultStandardAxisLimit;
         const bool isTitanPrimary =
             primaryPane.metadata.Width > 0 && primaryPane.metadata.Height > 0 &&
-            QuickView::IsTitanSupportedFormat(fmtUpper) &&
+            (QuickView::IsTitanSupportedFormat(fmtUpper) ||
+             (!primaryPane.metadata.DecoderPluginId.empty() && !primaryPane.metadata.SupportsVectorRoi)) &&
             QuickView::ShouldTriggerTitanByDimensions(
                 primaryPane.metadata.Width, primaryPane.metadata.Height, maxStandardAxis);
         if ((isTitanPrimary && !primaryPane.path.empty() &&

@@ -375,7 +375,8 @@ public:
                                 ImageMetadata *pMetadata = nullptr,
                                 float targetHdrHeadroomStops = -1.0f,
                                 std::shared_ptr<QuickView::MappedFile> sourceMmf = nullptr,
-                                bool preserveFloat = true);
+                                bool preserveFloat = true,
+                                LPCWSTR virtualPathHint = nullptr);
 
   // ============================================================================
   // [Titan Engine] Region Decoding API
@@ -616,6 +617,9 @@ struct DecodeContext {
   bool allowFakeBase = true;
   bool isTitanMode = false;
   bool preserveFloat = false;
+  // Explicit zero-copy opt-in: caller guarantees pixel buffers detached from 64B-aligned
+  // _aligned_malloc (e.g. QVX HostSvc_AllocBuffer) will be freed via _aligned_free.
+  bool allowAlignedHeapDetach = false;
 
   std::shared_ptr<QuickView::MappedFile> sourceMmf;
   mutable QuickView::AuxLayerCallback onAuxLayerReady;

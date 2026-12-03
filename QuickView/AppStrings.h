@@ -263,6 +263,7 @@ namespace AppStrings {
         const wchar_t* OSD_HEICCodecMissing = nullptr;
         const wchar_t* Dialog_HEICTitle = nullptr;
         const wchar_t* Dialog_HEICContent = nullptr;
+        const wchar_t* Dialog_HEICGetPlugin = nullptr;
         const wchar_t* Dialog_HEICGetExtension = nullptr;
         const wchar_t* Dialog_Cancel = nullptr;
 

@@ -1,0 +1,51 @@
+{
+  "schema_version": 3,
+  "abi_version": "3.0.0",
+  "id": "com.quickview.decoder.media_ffmpeg",
+  "version": "0.1.2",
+  "author": "QuickView Core Team",
+  "entry": "media_ffmpeg.qvx",
+  "arch": "x64",
+  "sandbox_pref": "in_process",
+  "i18n": {
+    "en-US": {
+      "name": "FFmpeg Media & HEIF Decoder",
+      "desc": "High-speed HEIC/HEIF/HIF decoder powered by libheif & FFmpeg (D3D11VA GPU + AVX2 SIMD) with on-demand huge-image tile decoding, 10-bit HDR, and zero Microsoft Store HEVC extension dependency."
+    },
+    "zh-CN": {
+      "name": "FFmpeg 媒体与 HEIF 解码器",
+      "desc": "基于 libheif 与裁剪版 FFmpeg（D3D11VA 硬解 + AVX2 多线程软解）的高速 HEIC/HEIF/HIF 解码插件，免微软付费 HEVC 扩展，支持超大瓦片巨图按需解码与 10-bit HDR。"
+    },
+    "zh-TW": {
+      "name": "FFmpeg 媒體與 HEIF 解碼器",
+      "desc": "基於 libheif 與精簡版 FFmpeg（D3D11VA 硬解 + AVX2 多執行緒軟解）的高速 HEIC/HEIF/HIF 解碼外掛，免微軟付費 HEVC 擴充套件，支援超大圖磚巨圖按需解碼與 10-bit HDR。"
+    },
+    "ja-JP": {
+      "name": "FFmpeg メディア＆HEIF デコーダー",
+      "desc": "libheif + FFmpeg（D3D11VA ハードウェア＋AVX2 SIMD）による高速 HEIC/HEIF/HIF デコーダー。有料 HEVC 拡張不要で巨大タイル画像と 10-bit HDR に対応。"
+    },
+    "ru-RU": {
+      "name": "Декодер медиа и HEIF (FFmpeg)",
+      "desc": "Быстрый декодер HEIC/HEIF/HIF на базе libheif и FFmpeg (D3D11VA + AVX2) без платного расширения HEVC, с поддержкой огромных тайловых изображений и 10-bit HDR."
+    },
+    "de-DE": {
+      "name": "FFmpeg Medien- & HEIF-Decoder",
+      "desc": "Schneller HEIC/HEIF/HIF-Decoder auf Basis von libheif & FFmpeg (D3D11VA + AVX2) ohne kostenpflichtige HEVC-Erweiterung, mit Kachel-Dekodierung für Riesenbilder und 10-Bit-HDR."
+    },
+    "es-ES": {
+      "name": "Decodificador Multimedia y HEIF (FFmpeg)",
+      "desc": "Decodificador rápido HEIC/HEIF/HIF con libheif y FFmpeg (D3D11VA + AVX2) sin extensión HEVC de pago, con decodificación por mosaicos para imágenes gigantes y HDR de 10 bits."
+    },
+    "fr-FR": {
+      "name": "Décodeur Multimédia et HEIF (FFmpeg)",
+      "desc": "Décodeur HEIC/HEIF/HIF ultra-rapide basé sur libheif et FFmpeg (D3D11VA + AVX2) sans extension HEVC payante, avec décodage par tuiles pour images géantes et HDR 10 bits."
+    }
+  },
+  "interfaces": ["decoder"],
+  "decoder": {
+    "role": "image",
+    "priority": "override",
+    "caps": ["tile_region", "hdr_fp16", "hardware_accel"],
+    "extensions": [".heic", ".heif", ".hif"]
+  }
+}

@@ -149,12 +149,13 @@ void HeavyLanePool::UpdateIOLimit(int newLimit) {
         TraceLoggingBool(newLimit > 2, "IsSSD"));
 }
 
-void HeavyLanePool::SetTitanMode(bool enabled, int srcW, int srcH, const std::wstring& format, ImageID activeId) {
+void HeavyLanePool::SetTitanMode(bool enabled, int srcW, int srcH, const std::wstring& format, ImageID activeId, bool hasPluginTileRegion) {
     m_isTitanMode.store(enabled, std::memory_order_relaxed);
     m_activeTitanImageId.store(activeId, std::memory_order_relaxed);
     m_titanSrcW = srcW;
     m_titanSrcH = srcH;
     m_titanFormat.store(QuickView::ParseTitanFormat(format), std::memory_order_relaxed);
+    m_titanHasPluginTileRegion.store(enabled && hasPluginTileRegion, std::memory_order_release);
     if (enabled) {
         // Titan image switch must always clear per-image decode state.
         // Baseline cache hit is concurrency-only optimization and must not
@@ -1725,18 +1726,19 @@ void HeavyLanePool::PerformDecode(int workerId, const JobInfo& job, std::stop_to
                     const bool isJpeg = (titanFmt == QuickView::TitanFormat::JPEG);
                     const bool isWebp = (titanFmt == QuickView::TitanFormat::WEBP);
                     const bool isJxl = (titanFmt == QuickView::TitanFormat::JXL);
+                    const bool hasPluginTileRegion = m_titanHasPluginTileRegion.load(std::memory_order_acquire);
                     const bool isProgressiveJpeg = isJpeg && m_isProgressiveJPEG.load(std::memory_order_acquire);
                     const bool hasNativeRegionDecoder =
                         (isJpeg && !isProgressiveJpeg) ||
                         isWebp ||
                         (isJxl && m_isProgressiveJXL);
                     const bool canFallbackToROI =
-                        isJpeg || isWebp || (isJxl && m_isProgressiveJXL);
+                        isJpeg || isWebp || (isJxl && m_isProgressiveJXL) || hasPluginTileRegion;
 
                     bool isSingleDecodeMandatory = false;
                     if (isJxl && !m_isProgressiveJXL) {
                         isSingleDecodeMandatory = true;
-                    } else if (!isJpeg && !isWebp && !isJxl) {
+                    } else if (!isJpeg && !isWebp && !isJxl && !hasPluginTileRegion) {
                         isSingleDecodeMandatory = true;
                     }
 
@@ -2424,8 +2426,16 @@ void HeavyLanePool::EnsureMasterWarmup(const std::wstring& path, ImageID imageId
             return;
         }
 
+        // Generic capability check: formats without built-in DirectToMMF memory decode
+        // (e.g. plugin-decoded raster containers) skip empty-MMF DirectToMMF probe and go
+        // straight to LoadToFrame heap decode + MMF MasterBackingStore persist.
+        HRESULT hr = E_FAIL;
+        if (!QuickView::SupportsTitanMemoryDecode(m_titanFormat.load(std::memory_order_acquire))) {
+            goto fallback_heap;
+        }
+
         // [Direct-to-MMF] Step 2: Pre-create empty MMF file
-        HRESULT hr = BuildMasterBackingStoreEmpty(imgW, imgH, imgStride, imageId);
+        hr = BuildMasterBackingStoreEmpty(imgW, imgH, imgStride, imageId);
         if (FAILED(hr)) {
             QV_LOG("MMF_Warmup",
                 TraceLoggingString("BuildEmpty Failed", "Action"),
@@ -3841,10 +3851,13 @@ HRESULT HeavyLanePool::FullDecodeAndCacheLOD(Worker& worker, const JobInfo& job,
 
                 if (expectsMasterCache) {
                     const size_t frameBytes = (size_t)fullFrame.stride * (size_t)fullFrame.height;
+                    const auto backingFmt = m_titanFormat.load(std::memory_order_acquire);
                     bool shouldBuildBacking =
-                        (m_titanFormat.load() == QuickView::TitanFormat::PNG || m_titanFormat.load() == QuickView::TitanFormat::TIFF ||
-                          m_titanFormat.load() == QuickView::TitanFormat::AVIF ||
-                          m_titanFormat.load() == QuickView::TitanFormat::JXL) &&
+                        (backingFmt == QuickView::TitanFormat::PNG ||
+                         backingFmt == QuickView::TitanFormat::TIFF ||
+                         backingFmt == QuickView::TitanFormat::AVIF ||
+                         backingFmt == QuickView::TitanFormat::JXL ||
+                         backingFmt == QuickView::TitanFormat::Other) &&
                         ((size_t)fullFrame.width >= 8000 || (size_t)fullFrame.height >= 8000) &&
                         (fullFrame.format == QuickView::PixelFormat::BGRA8888 ||
                          fullFrame.format == QuickView::PixelFormat::BGRX8888) &&

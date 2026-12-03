@@ -116,6 +116,24 @@ jobs:
               Write-Warning "[CI-Package] Warning: ocr_ppocr_ncnn.qvx not found at $ocrDir!"
           }
 
+          $mupdfDir = "${{ github.workspace }}/out/build/${{ matrix.preset }}/plugins/decoder/decoder_mupdf"
+          if (Test-Path "$mupdfDir/decoder_mupdf.qvx") {
+              $mupdfZip = "Release/dist/decoder_mupdf_${archUpper}.zip"
+              Write-Host "[CI-Package] Packaging plugin $mupdfDir -> $mupdfZip"
+              Compress-Archive -Path "$mupdfDir/*" -DestinationPath $mupdfZip -Force
+          } else {
+              Write-Warning "[CI-Package] Warning: decoder_mupdf.qvx not found at $mupdfDir!"
+          }
+
+          $ffmpegDir = "${{ github.workspace }}/out/build/${{ matrix.preset }}/plugins/decoder/media_ffmpeg"
+          if (Test-Path "$ffmpegDir/media_ffmpeg.qvx") {
+              $ffmpegZip = "Release/dist/media_ffmpeg_${archUpper}.zip"
+              Write-Host "[CI-Package] Packaging plugin $ffmpegDir -> $ffmpegZip"
+              Compress-Archive -Path "$ffmpegDir/*" -DestinationPath $ffmpegZip -Force
+          } else {
+              Write-Warning "[CI-Package] Warning: media_ffmpeg.qvx not found at $ffmpegDir!"
+          }
+
           Write-Host "[CI-Package] Staging contents in Release/dist:"
           Get-ChildItem "Release/dist" | Format-Table Name, Length
 

@@ -319,7 +319,8 @@ namespace QuickView {
         return (fmt == TitanFormat::PNG ||
                 fmt == TitanFormat::TIFF ||
                 fmt == TitanFormat::AVIF ||
-                fmt == TitanFormat::JXL);
+                fmt == TitanFormat::JXL ||
+                fmt == TitanFormat::Other);
     }
 
     // Aspect-preserving Base Layer target size for Titan mode.

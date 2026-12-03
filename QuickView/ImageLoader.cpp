@@ -1575,13 +1575,137 @@ HRESULT CImageLoader::LoadToFrameFromMemory(const uint8_t *data, size_t size,
                                             ImageMetadata *pMetadata,
                                             float targetHdrHeadroomStops,
                                             std::shared_ptr<QuickView::MappedFile> sourceMmf,
-                                            bool preserveFloat) {
+                                            bool preserveFloat,
+                                            LPCWSTR virtualPathHint) {
   if (!data || !size || !outFrame)
     return E_INVALIDARG;
 
   // 1. Detect Format
   std::wstring fmt = DetectFormatFromContent(data, size);
   if (fmt != L"JPEG" && !IsUnifiedBufferCodec(fmt)) {
+    // Generic QVX Decoder Plugin memory-stream bridge (e.g. HEIC/PSD/new formats inside ZIP/CBZ/7z).
+    // PluginHost bypasses disk LRU cache for memory buffers to avoid aliasing.
+    if (virtualPathHint && virtualPathHint[0] != L'\0') {
+      auto& pluginHost = QuickView::PluginHost::Instance();
+      if (pluginHost.HasAnyDecoderPlugins()) {
+        uint32_t decCaps = 0;
+        std::string pluginId = pluginHost.FindDecoderPluginForPath(
+            virtualPathHint, QVX_DECODER_PRIORITY_OVERRIDE, &decCaps);
+        if (pluginId.empty()) {
+          pluginId = pluginHost.FindDecoderPluginForPath(
+              virtualPathHint, QVX_DECODER_PRIORITY_FALLBACK, &decCaps);
+        }
+        if (!pluginId.empty()) {
+          uint32_t targetEdge = ((decCaps & QVX_DECODER_CAP_VECTOR_ROI) != 0)
+              ? QuickView::PdfDecoder::GetDefaultBaseLongEdge()
+              : 0u;
+          if (targetWidth > 0 || targetHeight > 0) {
+            targetEdge = static_cast<uint32_t>((std::max)(targetWidth, targetHeight));
+          }
+          QuickView::PluginDecoderResult decRes;
+          const int32_t hrDec = pluginHost.DecodePluginPage(
+              pluginId, virtualPathHint, 0, targetEdge,
+              /*isThumbnail=*/false,
+              /*preferHdrFp16=*/preserveFloat && (targetHdrHeadroomStops != 0.0f),
+              nullptr, nullptr, decRes, data, size);
+          if (hrDec == QVX_OK && decRes.pixels && decRes.width > 0 && decRes.height > 0 && decRes.stride > 0) {
+            const size_t totalBytes = static_cast<size_t>(decRes.stride) * decRes.height;
+            if (arena) {
+              uint8_t* dst = static_cast<uint8_t*>(arena->Allocate(totalBytes, 64));
+              if (!dst) return E_OUTOFMEMORY;
+              std::memcpy(dst, decRes.pixels, totalBytes);
+              outFrame->pixels = dst;
+              if (arena->Owns(dst)) {
+                outFrame->memoryDeleter.Clear();
+              } else {
+                outFrame->memoryDeleter = QuickView::MemoryDeleter::FromAlignedFree();
+              }
+            } else {
+              outFrame->pixels = decRes.DetachPixels();
+              outFrame->memoryDeleter = QuickView::MemoryDeleter::FromAlignedFree();
+            }
+            outFrame->width = static_cast<int>(decRes.width);
+            outFrame->height = static_cast<int>(decRes.height);
+            outFrame->stride = static_cast<int>(decRes.stride);
+            switch (decRes.format) {
+              case QVX_PIXFMT_BGRX8888: outFrame->format = PixelFormat::BGRX8888; break;
+              case QVX_PIXFMT_RGBA16U:  outFrame->format = PixelFormat::R16G16B16A16_UNORM; break;
+              case QVX_PIXFMT_RGBA16F:  outFrame->format = PixelFormat::R16G16B16A16_FLOAT; break;
+              case QVX_PIXFMT_RGBA32F:  outFrame->format = PixelFormat::R32G32B32A32_FLOAT; break;
+              default:                  outFrame->format = PixelFormat::BGRA8888; break;
+            }
+            const bool isVectorRoi = (decRes.decoderCaps & QVX_DECODER_CAP_VECTOR_ROI) != 0;
+            const uint32_t nativeW = (decRes.sourceWidth > 0) ? decRes.sourceWidth : decRes.width;
+            const uint32_t nativeH = (decRes.sourceHeight > 0) ? decRes.sourceHeight : decRes.height;
+            outFrame->srcWidth = static_cast<int>(nativeW);
+            outFrame->srcHeight = static_cast<int>(nativeH);
+            outFrame->pageCount = decRes.pageCount > 0 ? decRes.pageCount : 1u;
+            outFrame->currentPage = decRes.pageIndex;
+            outFrame->supportsVectorRoi = isVectorRoi;
+            outFrame->decoderPluginId = decRes.pluginId;
+            if (decRes.iccData && decRes.iccSize > 0) {
+              outFrame->iccProfile.assign(decRes.iccData, decRes.iccData + decRes.iccSize);
+              outFrame->colorInfo.hasEmbeddedIcc = true;
+            }
+            switch (decRes.colorPrimaries) {
+              case QVX_PRIMARIES_DISPLAY_P3: outFrame->colorInfo.primaries = QuickView::ColorPrimaries::DisplayP3; break;
+              case QVX_PRIMARIES_REC2020:    outFrame->colorInfo.primaries = QuickView::ColorPrimaries::Rec2020; break;
+              case QVX_PRIMARIES_ADOBE_RGB:  outFrame->colorInfo.primaries = QuickView::ColorPrimaries::AdobeRGB; break;
+              default:                       outFrame->colorInfo.primaries = QuickView::ColorPrimaries::SRGB; break;
+            }
+            if (decRes.transferFn == QVX_TRANSFER_PQ || decRes.transferFn == QVX_TRANSFER_HLG) {
+              outFrame->colorInfo.transfer = (decRes.transferFn == QVX_TRANSFER_PQ)
+                  ? QuickView::TransferFunction::PQ : QuickView::TransferFunction::HLG;
+              outFrame->colorInfo.dataSpace = QuickView::PixelDataSpace::EncodedHdr;
+              outFrame->hdrMetadata.isValid = true;
+              outFrame->hdrMetadata.isHdr = true;
+              outFrame->hdrMetadata.transfer = outFrame->colorInfo.transfer;
+              outFrame->hdrMetadata.primaries = outFrame->colorInfo.primaries;
+            } else if (outFrame->format == PixelFormat::R16G16B16A16_FLOAT && decRes.transferFn == QVX_TRANSFER_LINEAR) {
+              outFrame->colorInfo.transfer = QuickView::TransferFunction::Linear;
+              outFrame->colorInfo.dataSpace = QuickView::PixelDataSpace::SceneLinearScRgb;
+              outFrame->hdrMetadata.isValid = true;
+              outFrame->hdrMetadata.isHdr = true;
+              outFrame->hdrMetadata.isSceneLinear = true;
+              outFrame->hdrMetadata.transfer = QuickView::TransferFunction::Linear;
+              outFrame->hdrMetadata.primaries = outFrame->colorInfo.primaries;
+            } else {
+              outFrame->colorInfo.transfer = QuickView::TransferFunction::SRGB;
+              outFrame->colorInfo.dataSpace = QuickView::PixelDataSpace::EncodedSdr;
+            }
+            outFrame->colorInfo.nominalBitDepth = (outFrame->format == PixelFormat::R16G16B16A16_UNORM || outFrame->format == PixelFormat::R16G16B16A16_FLOAT)
+                ? 16u : (decRes.nominalBitDepth > 0 ? decRes.nominalBitDepth : 8u);
+            if (!decRes.formatDetails.empty()) {
+              outFrame->formatDetails = QuickView::Utf8ToWide(decRes.formatDetails);
+            }
+            const std::wstring wLoader = decRes.loaderName.empty()
+                ? L"QVX Decoder (Memory)" : QuickView::Utf8ToWide(decRes.loaderName);
+            if (pLoaderName) *pLoaderName = wLoader;
+            if (pMetadata) {
+              pMetadata->Width = nativeW;
+              pMetadata->Height = nativeH;
+              pMetadata->FileSize = size;
+              pMetadata->hasAlpha = decRes.hasAlpha;
+              pMetadata->PageCount = outFrame->pageCount;
+              pMetadata->CurrentPage = outFrame->currentPage;
+              pMetadata->SupportsVectorRoi = isVectorRoi;
+              pMetadata->DecoderPluginId = decRes.pluginId;
+              pMetadata->LoaderName = wLoader;
+              if (!decRes.formatName.empty()) pMetadata->Format = QuickView::Utf8ToWide(decRes.formatName);
+              if (!decRes.formatDetails.empty()) pMetadata->FormatDetails = outFrame->formatDetails;
+              pMetadata->colorInfo = outFrame->colorInfo;
+              pMetadata->hdrMetadata = outFrame->hdrMetadata;
+              if (!outFrame->iccProfile.empty()) {
+                pMetadata->iccProfileData.assign(outFrame->iccProfile.begin(), outFrame->iccProfile.end());
+                pMetadata->HasEmbeddedColorProfile = true;
+              }
+            }
+            return S_OK;
+          }
+          if (hrDec == QVX_E_ABORT) return E_ABORT;
+        }
+      }
+    }
     // Keep this entrypoint limited to codecs with a real in-memory/native
     // decoder path. Path-bound formats (RAW/HEIC/TIFF/SVG/etc.) must fall back
     // to the file loader so they preserve the exact historical behavior and
@@ -3614,6 +3738,151 @@ HRESULT CImageLoader::LoadRegionToFrame(
       *pLoaderName = L"JXL Region Callback";
     return LoadJxlRegionToFrame(filePath, srcRect, scale, outFrame, tileManager,
                                 arena, checkCancel, targetWidth, targetHeight);
+  }
+
+  // --- Generic QVX Tile-Region Plugin Decode ---
+  // Works for any installed decoder advertising QVX_DECODER_CAP_TILE_REGION (HEIF grid, JP2, PSD, etc.).
+  // Single-frame images return QVX_E_NOTIMPL so Titan falls back cleanly to MasterBackingStore.
+  {
+    auto& pluginHost = QuickView::PluginHost::Instance();
+    if (pluginHost.HasAnyDecoderPlugins()) {
+      uint32_t decCaps = 0;
+      std::string pluginId = pluginHost.FindDecoderPluginForPath(
+          filePath, QVX_DECODER_PRIORITY_OVERRIDE, &decCaps);
+      if (pluginId.empty()) {
+        pluginId = pluginHost.FindDecoderPluginForPath(
+            filePath, QVX_DECODER_PRIORITY_FALLBACK, &decCaps);
+      }
+      if (!pluginId.empty() && (decCaps & QVX_DECODER_CAP_TILE_REGION) != 0) {
+        UINT origW = 0, origH = 0;
+        if (SUCCEEDED(GetImageSize(filePath, &origW, &origH)) && origW > 0 && origH > 0) {
+          RegionScalePlan plan{};
+          if (BuildRegionScalePlan(srcRect, static_cast<int>(origW), static_cast<int>(origH),
+                                   scale, targetWidth, targetHeight, &plan)) {
+            const float normRect[4] = {
+                static_cast<float>(plan.cropX) / static_cast<float>(origW),
+                static_cast<float>(plan.cropY) / static_cast<float>(origH),
+                static_cast<float>(plan.cropX + plan.cropW) / static_cast<float>(origW),
+                static_cast<float>(plan.cropY + plan.cropH) / static_cast<float>(origH)
+            };
+            auto qvxCancelFn = [](void* ud) -> bool {
+              const auto* pred = static_cast<const CancelPredicate*>(ud);
+              return pred && (*pred)();
+            };
+            QuickView::PluginDecoderResult decRes;
+            const int32_t decHr = pluginHost.DecodePluginRegion(
+                pluginId, filePath, 0, normRect,
+                static_cast<uint32_t>(plan.contentW), static_cast<uint32_t>(plan.contentH),
+                checkCancel ? static_cast<QVX_CancelPredicate>(qvxCancelFn) : nullptr,
+                checkCancel ? const_cast<CancelPredicate*>(&checkCancel) : nullptr,
+                decRes);
+            if (decHr == QVX_OK && decRes.pixels && decRes.width > 0 && decRes.height > 0 && decRes.stride > 0) {
+              PixelFormat outFmt = PixelFormat::BGRA8888;
+              uint32_t bpp = 4u;
+              switch (decRes.format) {
+                case QVX_PIXFMT_BGRX8888: outFmt = PixelFormat::BGRX8888; bpp = 4u; break;
+                case QVX_PIXFMT_RGBA16U:  outFmt = PixelFormat::R16G16B16A16_UNORM; bpp = 8u; break;
+                case QVX_PIXFMT_RGBA16F:  outFmt = PixelFormat::R16G16B16A16_FLOAT; bpp = 8u; break;
+                case QVX_PIXFMT_RGBA32F:  outFmt = PixelFormat::R32G32B32A32_FLOAT; bpp = 16u; break;
+                default:                  outFmt = PixelFormat::BGRA8888; bpp = 4u; break;
+              }
+              outFrame->width = plan.frameW;
+              outFrame->height = plan.frameH;
+              outFrame->format = outFmt;
+              outFrame->stride = CalculateAlignedStride(plan.frameW, static_cast<int>(bpp));
+              const size_t totalSize = outFrame->GetBufferSize();
+
+              const bool canZeroCopy =
+                  (!tileManager || totalSize > TILE_SLAB_SIZE) &&
+                  plan.contentW == plan.frameW && plan.contentH == plan.frameH &&
+                  static_cast<int>(decRes.width) == plan.frameW &&
+                  static_cast<int>(decRes.height) == plan.frameH &&
+                  decRes.stride >= static_cast<uint32_t>(plan.frameW) * bpp;
+
+              if (canZeroCopy) {
+                outFrame->stride = static_cast<int>(decRes.stride);
+                outFrame->pixels = decRes.DetachPixels();
+                outFrame->memoryDeleter = QuickView::MemoryDeleter::FromAlignedFree();
+              } else {
+                if (tileManager && totalSize <= TILE_SLAB_SIZE) {
+                  outFrame->pixels = static_cast<uint8_t*>(tileManager->Allocate());
+                  if (outFrame->pixels) {
+                    outFrame->memoryDeleter.ctx = tileManager;
+                    outFrame->memoryDeleter.pfn = [](uint8_t* p, void* ctx) {
+                      static_cast<QuickView::TileMemoryManager*>(ctx)->Free(p);
+                    };
+                  }
+                }
+                if (!outFrame->pixels) {
+                  outFrame->pixels = static_cast<uint8_t*>(_aligned_malloc(totalSize, 64));
+                  outFrame->memoryDeleter = QuickView::MemoryDeleter::FromAlignedFree();
+                }
+                if (!outFrame->pixels) return E_OUTOFMEMORY;
+                if (plan.contentW < plan.frameW || plan.contentH < plan.frameH) {
+                  std::memset(outFrame->pixels, 0, totalSize);
+                }
+                const int copyW = (std::min)(static_cast<int>(decRes.width), plan.contentW);
+                const int copyH = (std::min)(static_cast<int>(decRes.height), plan.contentH);
+                const size_t rowBytes = static_cast<size_t>(copyW) * bpp;
+                for (int y = 0; y < copyH; ++y) {
+                  std::memcpy(
+                      outFrame->pixels + static_cast<size_t>(y) * outFrame->stride,
+                      decRes.pixels + static_cast<size_t>(y) * decRes.stride,
+                      rowBytes);
+                }
+              }
+
+              // Propagate full color/HDR metadata consistently with full-frame decode
+              auto& ci = outFrame->colorInfo;
+              auto& hm = outFrame->hdrMetadata;
+              switch (decRes.colorPrimaries) {
+                case QVX_PRIMARIES_DISPLAY_P3: ci.primaries = QuickView::ColorPrimaries::DisplayP3; break;
+                case QVX_PRIMARIES_REC2020:    ci.primaries = QuickView::ColorPrimaries::Rec2020; break;
+                case QVX_PRIMARIES_ADOBE_RGB:  ci.primaries = QuickView::ColorPrimaries::AdobeRGB; break;
+                default:                       ci.primaries = QuickView::ColorPrimaries::SRGB; break;
+              }
+              if (outFmt == PixelFormat::R16G16B16A16_FLOAT && decRes.transferFn == QVX_TRANSFER_LINEAR) {
+                ci.transfer = QuickView::TransferFunction::Linear;
+                ci.dataSpace = QuickView::PixelDataSpace::SceneLinearScRgb;
+                ci.nominalBitDepth = 16;
+                hm.isValid = true;
+                hm.isHdr = true;
+                hm.isSceneLinear = true;
+                hm.transfer = QuickView::TransferFunction::Linear;
+                hm.primaries = ci.primaries;
+              } else if (decRes.transferFn == QVX_TRANSFER_PQ || decRes.transferFn == QVX_TRANSFER_HLG) {
+                ci.transfer = (decRes.transferFn == QVX_TRANSFER_PQ)
+                    ? QuickView::TransferFunction::PQ : QuickView::TransferFunction::HLG;
+                ci.dataSpace = QuickView::PixelDataSpace::EncodedHdr;
+                ci.nominalBitDepth = (outFmt == PixelFormat::R16G16B16A16_UNORM)
+                    ? 16u : (decRes.nominalBitDepth > 0 ? decRes.nominalBitDepth : 8u);
+                hm.isValid = true;
+                hm.isHdr = true;
+                hm.isSceneLinear = false;
+                hm.transfer = ci.transfer;
+                hm.primaries = ci.primaries;
+              } else {
+                ci.transfer = QuickView::TransferFunction::SRGB;
+                ci.dataSpace = QuickView::PixelDataSpace::EncodedSdr;
+                ci.nominalBitDepth = (outFmt == PixelFormat::R16G16B16A16_UNORM)
+                    ? 16u : (decRes.nominalBitDepth > 0 ? decRes.nominalBitDepth : 8u);
+              }
+              if (decRes.iccData && decRes.iccSize > 0) {
+                outFrame->iccProfile.assign(decRes.iccData, decRes.iccData + decRes.iccSize);
+                ci.hasEmbeddedIcc = true;
+              }
+              if (pLoaderName) {
+                *pLoaderName = decRes.loaderName.empty()
+                    ? L"QVX Tile Region"
+                    : QuickView::Utf8ToWide(decRes.loaderName);
+              }
+              return S_OK;
+            }
+            if (decHr == QVX_E_ABORT) return E_ABORT;
+          }
+        }
+      }
+    }
   }
 
   return E_NOTIMPL;
@@ -6146,6 +6415,7 @@ HRESULT CImageLoader::LoadThumbnailFromMappedBuffer(
   ctx.targetWidth = targetSize;
   ctx.targetHeight = targetSize;
   ctx.checkCancel = checkCancel;
+  ctx.allowAlignedHeapDetach = true;
   ctx.allocator.ctx = nullptr;
   ctx.allocator.pfn = [](void *, size_t s) -> uint8_t * {
     return static_cast<uint8_t *>(_aligned_malloc(s, 64));
@@ -6318,6 +6588,54 @@ HRESULT CImageLoader::LoadThumbnailFromMappedBuffer(
     }
   }
 
+  // Generic QVX FALLBACK Decoder Plugin thumbnail fallback (works for deferred OVERRIDE & native FALLBACK plugins)
+  if (allowSlow && QuickView::PluginHost::Instance().HasAnyDecoderPlugins()) {
+    auto& pluginHost = QuickView::PluginHost::Instance();
+    const wchar_t* hintPath = (filePathOrNull && filePathOrNull[0] != L'\0')
+        ? filePathOrNull
+        : (!pathLower.empty() ? pathLower.c_str() : nullptr);
+    if (hintPath) {
+      uint32_t decCaps = 0;
+      const std::string pluginId = pluginHost.FindDecoderPluginForPath(
+          hintPath, QVX_DECODER_PRIORITY_FALLBACK, &decCaps);
+      if (!pluginId.empty()) {
+        const uint32_t thumbLong = static_cast<uint32_t>((std::max)(targetSize, 64));
+        auto qvxCancelFn = [](void* ud) -> bool {
+          const auto* pred = static_cast<const CancelPredicate*>(ud);
+          return pred && (*pred)();
+        };
+        const bool passMem = (!filePathOrNull || filePathOrNull[0] == L'\0') && mappedData && mappedSize > 0;
+        QuickView::PluginDecoderResult decRes;
+        const int32_t hrDec = pluginHost.DecodePluginPage(
+            pluginId, hintPath, 0, thumbLong, /*isThumbnail=*/true,
+            /*preferHdrFp16=*/false,
+            checkCancel ? static_cast<QVX_CancelPredicate>(qvxCancelFn) : nullptr,
+            checkCancel ? const_cast<CancelPredicate*>(&checkCancel) : nullptr,
+            decRes,
+            passMem ? mappedData : nullptr,
+            passMem ? mappedSize : 0);
+        if (hrDec == QVX_E_ABORT) return E_ABORT;
+        if (hrDec == QVX_OK && decRes.pixels && decRes.width > 0 && decRes.height > 0 &&
+            (decRes.format == QVX_PIXFMT_BGRA8888 || decRes.format == QVX_PIXFMT_BGRX8888)) {
+          pData->width = static_cast<int>(decRes.width);
+          pData->height = static_cast<int>(decRes.height);
+          pData->stride = static_cast<int>(decRes.stride);
+          pData->pixels.assign(decRes.pixels,
+                               decRes.pixels + static_cast<size_t>(decRes.stride) * decRes.height);
+          pData->origWidth = static_cast<int>(decRes.sourceWidth > 0 ? decRes.sourceWidth : decRes.width);
+          pData->origHeight = static_cast<int>(decRes.sourceHeight > 0 ? decRes.sourceHeight : decRes.height);
+          pData->fileSize = fallbackFileSize;
+          pData->loaderName = decRes.loaderName.empty() ? L"QVX Decoder" : QuickView::Utf8ToWide(decRes.loaderName);
+          pData->isValid = true;
+          pData->isPremultiplied = decRes.isPremultiplied;
+          PopulateThumbOriginalInfo(headerInfo, fallbackFileSize, pData);
+          DownscaleThumbDataIfNeeded(pData, targetSize);
+          return S_OK;
+        }
+      }
+    }
+  }
+
   return E_FAIL;
 }
 
@@ -6340,53 +6658,75 @@ HRESULT CImageLoader::LoadThumbnail(LPCWSTR filePath, int targetSize,
   uint32_t multiPageIndex = 0;
   const bool isMultiPageVirtual = isVirtualPath && ResolveMultiPageVirtualPath(filePath, multiHostPath, multiPageIndex);
 
+  auto tryPluginThumbData = [&](const wchar_t* targetPath, uint32_t pageIdx, uint64_t knownFileSize,
+                                QVX_DecoderPriority prio, const uint8_t* memBuf, size_t memLen,
+                                bool* outPluginMatched = nullptr) -> HRESULT {
+    if (outPluginMatched) *outPluginMatched = false;
+    if (checkCancel && checkCancel()) return E_ABORT;
+    auto& pluginHost = QuickView::PluginHost::Instance();
+    if (prio == QVX_DECODER_PRIORITY_OVERRIDE && !pluginHost.HasOverrideDecoderPlugins()) return E_NOTIMPL;
+    if (!pluginHost.HasAnyDecoderPlugins()) return E_NOTIMPL;
+
+    uint32_t decCaps = 0;
+    const std::string pluginId = pluginHost.FindDecoderPluginForPath(targetPath, prio, &decCaps);
+    if (pluginId.empty()) return E_NOTIMPL;
+    if (outPluginMatched) *outPluginMatched = true;
+
+    const uint32_t thumbLong = static_cast<uint32_t>((std::max)(targetSize, 64));
+    auto qvxCancelFn = [](void* ud) -> bool {
+      const auto* pred = static_cast<const CancelPredicate*>(ud);
+      return pred && (*pred)();
+    };
+    QuickView::PluginDecoderResult decRes;
+    const int32_t hrDec = pluginHost.DecodePluginPage(
+        pluginId, targetPath, pageIdx, thumbLong, /*isThumbnail=*/true,
+        /*preferHdrFp16=*/false,
+        checkCancel ? static_cast<QVX_CancelPredicate>(qvxCancelFn) : nullptr,
+        checkCancel ? const_cast<CancelPredicate*>(&checkCancel) : nullptr,
+        decRes, memBuf, memLen);
+    if (hrDec == QVX_E_ABORT || (checkCancel && checkCancel())) return E_ABORT;
+    if (hrDec == QVX_E_DECLINED) return E_NOTIMPL;
+    if (hrDec == QVX_OK && decRes.pixels && decRes.width > 0 && decRes.height > 0 &&
+        (decRes.format == QVX_PIXFMT_BGRA8888 || decRes.format == QVX_PIXFMT_BGRX8888)) {
+      pData->width = static_cast<int>(decRes.width);
+      pData->height = static_cast<int>(decRes.height);
+      pData->stride = static_cast<int>(decRes.stride);
+      pData->pixels.assign(decRes.pixels,
+                           decRes.pixels + static_cast<size_t>(decRes.stride) * decRes.height);
+      const bool isVectorRoi = (decRes.decoderCaps & QVX_DECODER_CAP_VECTOR_ROI) != 0;
+      int logicalW = static_cast<int>(decRes.sourceWidth > 0 ? decRes.sourceWidth : decRes.width);
+      int logicalH = static_cast<int>(decRes.sourceHeight > 0 ? decRes.sourceHeight : decRes.height);
+      if (isVectorRoi && decRes.pageWidthDip > 0.0f && decRes.pageHeightDip > 0.0f) {
+        const uint32_t baseLong = QuickView::PdfDecoder::GetDefaultBaseLongEdge();
+        const float maxDip = (std::max)(decRes.pageWidthDip, decRes.pageHeightDip);
+        const float scale = static_cast<float>(baseLong) / maxDip;
+        logicalW = (std::max)(logicalW, static_cast<int>(std::lround(decRes.pageWidthDip * scale)));
+        logicalH = (std::max)(logicalH, static_cast<int>(std::lround(decRes.pageHeightDip * scale)));
+      }
+      pData->origWidth = logicalW;
+      pData->origHeight = logicalH;
+      pData->fileSize = (knownFileSize > 0) ? knownFileSize : (memBuf ? memLen : QuickView::QueryFileSize(targetPath));
+      pData->loaderName = decRes.loaderName.empty() ? L"QVX Decoder" : QuickView::Utf8ToWide(decRes.loaderName);
+      pData->isValid = true;
+      pData->isPremultiplied = decRes.isPremultiplied;
+      DownscaleThumbDataIfNeeded(pData, targetSize);
+      return S_OK;
+    }
+    return E_FAIL;
+  };
+
   auto populatePdfThumbData = [&](const wchar_t* pdfTarget, uint32_t pageIdx, uint64_t knownFileSize) -> HRESULT {
     if (checkCancel && checkCancel()) {
       return E_ABORT;
     }
     const uint32_t thumbLong = static_cast<uint32_t>((std::max)(targetSize, 64));
 
-    // Try override decoder plugin first (e.g. decoder_mupdf for EPUB/PDF/XPS/MOBI/FB2)
-    auto& pluginHost = QuickView::PluginHost::Instance();
-    if (pluginHost.HasOverrideDecoderPlugins()) {
-      uint32_t decCaps = 0;
-      const std::string pluginId = pluginHost.FindDecoderPluginForPath(
-          pdfTarget, QVX_DECODER_PRIORITY_OVERRIDE, &decCaps);
-      if (!pluginId.empty()) {
-        QuickView::PluginDecoderResult decRes;
-        const int32_t hrDec = pluginHost.DecodePluginPage(
-            pluginId, pdfTarget, pageIdx, thumbLong, /*isThumbnail=*/true,
-            /*preferHdrFp16=*/false, nullptr, nullptr, decRes);
-        if (checkCancel && checkCancel()) {
-          return E_ABORT;
-        }
-        if (hrDec == QVX_OK && decRes.pixels && decRes.width > 0 && decRes.height > 0) {
-          pData->width = static_cast<int>(decRes.width);
-          pData->height = static_cast<int>(decRes.height);
-          pData->stride = static_cast<int>(decRes.stride);
-          pData->pixels.assign(decRes.pixels,
-                               decRes.pixels + static_cast<size_t>(decRes.stride) * decRes.height);
-          int logicalW = static_cast<int>(decRes.width);
-          int logicalH = static_cast<int>(decRes.height);
-          if (decRes.pageWidthDip > 0.0f && decRes.pageHeightDip > 0.0f) {
-            const uint32_t baseLong = QuickView::PdfDecoder::GetDefaultBaseLongEdge();
-            const float maxDip = (std::max)(decRes.pageWidthDip, decRes.pageHeightDip);
-            const float scale = static_cast<float>(baseLong) / maxDip;
-            logicalW = (std::max)(logicalW, static_cast<int>(std::lround(decRes.pageWidthDip * scale)));
-            logicalH = (std::max)(logicalH, static_cast<int>(std::lround(decRes.pageHeightDip * scale)));
-          }
-          pData->origWidth = logicalW;
-          pData->origHeight = logicalH;
-          pData->fileSize = (knownFileSize > 0) ? knownFileSize : QuickView::QueryFileSize(pdfTarget);
-          pData->loaderName = decRes.loaderName.empty() ? L"QVX Decoder" : QuickView::Utf8ToWide(decRes.loaderName);
-          pData->isValid = true;
-          pData->isPremultiplied = decRes.isPremultiplied;
-          return S_OK;
-        }
-        if (hrDec != QVX_E_DECLINED && !QuickView::IsDocumentPath(pdfTarget)) {
-          return E_FAIL;
-        }
-      }
+    bool matchedPlugin = false;
+    const HRESULT hrPlug = tryPluginThumbData(
+        pdfTarget, pageIdx, knownFileSize, QVX_DECODER_PRIORITY_OVERRIDE, nullptr, 0, &matchedPlugin);
+    if (hrPlug == S_OK || hrPlug == E_ABORT) return hrPlug;
+    if (matchedPlugin && hrPlug == E_FAIL && !QuickView::IsDocumentPath(pdfTarget)) {
+      return E_FAIL;
     }
 
     QuickView::PdfDecoder::PdfPageInfo pdfInfo{};
@@ -6490,6 +6830,19 @@ HRESULT CImageLoader::LoadThumbnail(LPCWSTR filePath, int targetSize,
         (checkPdfMagic && DetectFormatFromContent(thumbTargetPath) == L"PDF")) {
       return populatePdfThumbData(
           thumbTargetPath, isMultiPageVirtual ? multiPageIndex : 0u, fallbackFileSize);
+    }
+    // Generic OVERRIDE image decoder plugin thumbnail fast path (activates isThumbnail=true
+    // embedded thumbnails & memory-bounded tile downsampling before 256MiB full-frame budget caps).
+    if (allowSlow && QuickView::PluginHost::Instance().HasOverrideDecoderPlugins()) {
+      const HRESULT hrImgPlug = tryPluginThumbData(
+          thumbTargetPath, isMultiPageVirtual ? multiPageIndex : 0u,
+          fallbackFileSize, QVX_DECODER_PRIORITY_OVERRIDE, nullptr, 0);
+      if (hrImgPlug == S_OK || hrImgPlug == E_ABORT) {
+        if (hrImgPlug == S_OK) {
+          PopulateThumbOriginalInfo(headerInfo, fallbackFileSize, pData);
+        }
+        return hrImgPlug;
+      }
     }
   }
 
@@ -12288,7 +12641,14 @@ HRESULT CImageLoader::LoadImageUnified(LPCWSTR filePath,
 
 namespace {
 
+bool IsNativeHdrContainerFormat(std::wstring_view fmt) noexcept {
+  return fmt == L"HEIC" || fmt == L"HEIF" || fmt == L"HIF" ||
+         fmt == L"AVIF" || fmt == L"JPEG" || fmt == L"JPG" ||
+         fmt == L"JXL"  || fmt == L"PNG";
+}
+
 bool FillDecodeResultFromPluginDecoder(
+    LPCWSTR actualFilePath,
     QuickView::PluginDecoderResult& dec,
     const QuickView::Codec::DecodeContext& effCtx,
     QuickView::Codec::DecodeResult& result
@@ -12296,13 +12656,14 @@ bool FillDecodeResultFromPluginDecoder(
   if (!dec.pixels || dec.width == 0 || dec.height == 0 || dec.stride == 0) return false;
   const size_t totalBytes = static_cast<size_t>(dec.stride) * dec.height;
   uint8_t* dst = nullptr;
-  if (effCtx.allocator) {
+  // Explicit zero-copy opt-in: detach host-allocated 64B-aligned pixels only when caller
+  // explicitly accepts _aligned_free ownership (or supplies no custom allocator).
+  if (effCtx.allowAlignedHeapDetach || !effCtx.allocator) {
+    dst = dec.DetachPixels();
+  } else {
     dst = effCtx.allocator(totalBytes);
     if (!dst) return false;
     std::memcpy(dst, dec.pixels, totalBytes);
-  } else {
-    // Zero-copy transfer: HostSvc_AllocBuffer uses 64B-aligned _aligned_malloc
-    dst = dec.DetachPixels();
   }
   result.pixels = dst;
   result.width = static_cast<int>(dec.width);
@@ -12312,8 +12673,14 @@ bool FillDecodeResultFromPluginDecoder(
     case QVX_PIXFMT_BGRX8888:
       result.format = QuickView::PixelFormat::BGRX8888;
       break;
+    case QVX_PIXFMT_RGBA16U:
+      result.format = QuickView::PixelFormat::R16G16B16A16_UNORM;
+      break;
     case QVX_PIXFMT_RGBA16F:
       result.format = QuickView::PixelFormat::R16G16B16A16_FLOAT;
+      break;
+    case QVX_PIXFMT_RGBA32F:
+      result.format = QuickView::PixelFormat::R32G32B32A32_FLOAT;
       break;
     default:
       result.format = QuickView::PixelFormat::BGRA8888;
@@ -12321,11 +12688,21 @@ bool FillDecodeResultFromPluginDecoder(
   }
   result.success = true;
   result.metadata.hasAlpha = dec.hasAlpha;
-  result.metadata.Width = dec.width;
-  result.metadata.Height = dec.height;
+
+  const bool isVectorRoi = (dec.decoderCaps & QVX_DECODER_CAP_VECTOR_ROI) != 0;
+  // Preserve native raster source dimensions from explicit v3.1 source_width/source_height fields
+  // without overloading logical page_width_dip.
+  if (!isVectorRoi && dec.sourceWidth > 0 && dec.sourceHeight > 0) {
+    result.metadata.Width = dec.sourceWidth;
+    result.metadata.Height = dec.sourceHeight;
+  } else {
+    result.metadata.Width = dec.width;
+    result.metadata.Height = dec.height;
+  }
   result.metadata.PageCount = dec.pageCount > 0 ? dec.pageCount : 1u;
   result.metadata.CurrentPage = dec.pageIndex;
-  result.metadata.SupportsVectorRoi = (dec.decoderCaps & QVX_DECODER_CAP_VECTOR_ROI) != 0;
+  // SupportsVectorRoi is strictly for vector documents (PDF/EPUB); raster huge images use Titan TileManager.
+  result.metadata.SupportsVectorRoi = isVectorRoi;
   result.metadata.DecoderPluginId = dec.pluginId;
   if (!dec.formatName.empty()) {
     result.metadata.Format = QuickView::Utf8ToWide(dec.formatName);
@@ -12337,37 +12714,120 @@ bool FillDecodeResultFromPluginDecoder(
       ? L"QVX Decoder"
       : QuickView::Utf8ToWide(dec.loaderName);
 
-  // Map color primaries / transfer characteristics
-  auto& ci = result.metadata.colorInfo;
-  ci.nominalBitDepth = dec.nominalBitDepth > 0 ? dec.nominalBitDepth : 8u;
-  switch (dec.colorPrimaries) {
-    case QVX_PRIMARIES_DISPLAY_P3: ci.primaries = QuickView::ColorPrimaries::DisplayP3; break;
-    case QVX_PRIMARIES_REC2020:    ci.primaries = QuickView::ColorPrimaries::Rec2020; break;
-    case QVX_PRIMARIES_ADOBE_RGB:  ci.primaries = QuickView::ColorPrimaries::AdobeRGB; break;
-    default:                       ci.primaries = QuickView::ColorPrimaries::SRGB; break;
+  const bool hasGainMapPixels =
+      (dec.gainmapPixels && dec.gainmapWidth > 0 && dec.gainmapHeight > 0 &&
+       dec.gainmapStride >= dec.gainmapWidth);
+
+  // On-demand native container HDR/GainMap metadata probe (reuses host's proven parser
+  // only when needed, avoiding redundant full-file mmap for unrelated raster plugins).
+  const bool needNativeHdrProbe =
+      !isVectorRoi &&
+      ((hasGainMapPixels && dec.gainmapHeadroom <= 0.0f) ||
+       (IsNativeHdrContainerFormat(result.metadata.Format) &&
+        (dec.colorPrimaries == QVX_PRIMARIES_UNKNOWN ||
+         dec.transferFn == QVX_TRANSFER_UNKNOWN ||
+         dec.transferFn == QVX_TRANSFER_PQ ||
+         dec.transferFn == QVX_TRANSFER_HLG)));
+  if (needNativeHdrProbe) {
+    if (effCtx.sourceMmf && effCtx.sourceMmf->IsValid()) {
+      ProbeHdrMetadataNative(effCtx.sourceMmf->data(), effCtx.sourceMmf->size(),
+                             &result.metadata.hdrMetadata, &result.metadata);
+    } else if (actualFilePath && actualFilePath[0] != L'\0') {
+      QuickView::MappedFile mapping(actualFilePath);
+      if (mapping.IsValid()) {
+        ProbeHdrMetadataNative(mapping.data(), mapping.size(),
+                               &result.metadata.hdrMetadata, &result.metadata);
+      }
+    }
   }
-  switch (dec.transferFn) {
-    case QVX_TRANSFER_LINEAR:
-      ci.transfer = QuickView::TransferFunction::Linear;
-      ci.dataSpace = QuickView::PixelDataSpace::SceneLinearScRgb;
-      break;
-    case QVX_TRANSFER_PQ:
-      ci.transfer = QuickView::TransferFunction::PQ;
-      ci.dataSpace = QuickView::PixelDataSpace::EncodedHdr;
-      break;
-    case QVX_TRANSFER_HLG:
-      ci.transfer = QuickView::TransferFunction::HLG;
-      ci.dataSpace = QuickView::PixelDataSpace::EncodedHdr;
-      break;
-    default:
-      ci.transfer = QuickView::TransferFunction::SRGB;
-      ci.dataSpace = QuickView::PixelDataSpace::EncodedSdr;
-      break;
+
+  // Map color primaries / transfer characteristics (matching WIC_HEIC::Load 4-case HDR routing)
+  auto& ci = result.metadata.colorInfo;
+  auto& hm = result.metadata.hdrMetadata;
+  if (dec.colorPrimaries != QVX_PRIMARIES_UNKNOWN) {
+    switch (dec.colorPrimaries) {
+      case QVX_PRIMARIES_DISPLAY_P3: ci.primaries = QuickView::ColorPrimaries::DisplayP3; break;
+      case QVX_PRIMARIES_REC2020:    ci.primaries = QuickView::ColorPrimaries::Rec2020; break;
+      case QVX_PRIMARIES_ADOBE_RGB:  ci.primaries = QuickView::ColorPrimaries::AdobeRGB; break;
+      default:                       ci.primaries = QuickView::ColorPrimaries::SRGB; break;
+    }
+  } else if (ci.primaries == QuickView::ColorPrimaries::Unknown) {
+    ci.primaries = (hm.primaries != QuickView::ColorPrimaries::Unknown)
+        ? hm.primaries : QuickView::ColorPrimaries::SRGB;
+  }
+
+  if (result.format == QuickView::PixelFormat::R16G16B16A16_FLOAT &&
+      dec.transferFn == QVX_TRANSFER_LINEAR) {
+    ci.transfer = QuickView::TransferFunction::Linear;
+    ci.dataSpace = QuickView::PixelDataSpace::SceneLinearScRgb;
+    ci.nominalBitDepth = 16;
+    hm.isValid = true;
+    hm.isHdr = true;
+    hm.isSceneLinear = true;
+    hm.transfer = QuickView::TransferFunction::Linear;
+    hm.primaries = ci.primaries;
+  } else if (!hasGainMapPixels &&
+             (dec.transferFn == QVX_TRANSFER_PQ || dec.transferFn == QVX_TRANSFER_HLG)) {
+    const auto hdrTransfer = (dec.transferFn == QVX_TRANSFER_PQ)
+        ? QuickView::TransferFunction::PQ : QuickView::TransferFunction::HLG;
+    ci.transfer = hdrTransfer;
+    ci.dataSpace = QuickView::PixelDataSpace::EncodedHdr;
+    ci.nominalBitDepth = (result.format == QuickView::PixelFormat::R16G16B16A16_UNORM)
+        ? 16u : (dec.nominalBitDepth > 0 ? dec.nominalBitDepth : 8u);
+    hm.isValid = true;
+    hm.isHdr = true;
+    hm.isSceneLinear = false;
+    hm.transfer = hdrTransfer;
+    hm.primaries = ci.primaries;
+  } else {
+    ci.transfer = QuickView::TransferFunction::SRGB;
+    ci.dataSpace = QuickView::PixelDataSpace::EncodedSdr;
+    ci.nominalBitDepth = (result.format == QuickView::PixelFormat::R16G16B16A16_UNORM)
+        ? 16u : (dec.nominalBitDepth > 0 ? dec.nominalBitDepth : 8u);
+    hm.isHdr = false;
+    hm.isSceneLinear = false;
+    hm.transfer = QuickView::TransferFunction::SRGB;
+    hm.primaries = ci.primaries;
   }
 
   if (dec.iccData && dec.iccSize > 0) {
     result.metadata.iccProfileData.assign(dec.iccData, dec.iccData + dec.iccSize);
     result.metadata.HasEmbeddedColorProfile = true;
+    ci.hasEmbeddedIcc = true;
+  }
+
+  // Zero-copy bridge for optional HDR Gain Map auxiliary layer (e.g. Apple/ISO HDR HEIC)
+  if (hasGainMapPixels) {
+    hm.isValid = true;
+    hm.hasGainMap = true;
+    if (hm.gainMapAlternateHeadroom <= 0.0f) {
+      hm.gainMapAlternateHeadroom = (dec.gainmapHeadroom > 0.0f) ? dec.gainmapHeadroom : 1.5f;
+    }
+    if (!PrefersSdrTarget(effCtx)) {
+      auto aux = std::make_unique<QuickView::AuxLayer>();
+      aux->pixels = dec.DetachGainmapPixels();
+      aux->width = static_cast<int>(dec.gainmapWidth);
+      aux->height = static_cast<int>(dec.gainmapHeight);
+      aux->stride = static_cast<int>(dec.gainmapStride);
+      aux->bytesPerPixel = 1;
+      aux->deleter = QuickView::MemoryDeleter::FromAlignedFree();
+
+      QuickView::GpuShaderPayload payload{};
+      const float headroom = hm.gainMapAlternateHeadroom;
+      payload.gainMapMin[0] = payload.gainMapMin[1] = payload.gainMapMin[2] = 0.0f;
+      payload.gainMapMax[0] = payload.gainMapMax[1] = payload.gainMapMax[2] = headroom;
+      payload.gamma[0] = payload.gamma[1] = payload.gamma[2] = 1.0f;
+      payload.offsetSdr[0] = payload.offsetSdr[1] = payload.offsetSdr[2] = 0.0f;
+      payload.offsetHdr[0] = payload.offsetHdr[1] = payload.offsetHdr[2] = 0.0f;
+      payload.hdrCapacityMin = 0.0f;
+      payload.hdrCapacityMax = headroom;
+      payload.sdrWidth = dec.width;
+      payload.sdrHeight = dec.height;
+
+      result.blendOp = QuickView::GpuBlendOp::UltraHdrGainMap;
+      result.auxLayer = std::move(aux);
+      result.shaderPayload = payload;
+    }
   }
   return true;
 }
@@ -12404,35 +12864,54 @@ HRESULT CImageLoader::LoadImageUnifiedInternal(LPCWSTR filePath,
   // (main.cpp)
   result.metadata.Format = fmt;
 
+  // Single generic QVX Decoder Plugin dispatcher shared by OVERRIDE and FALLBACK phases.
+  auto tryDecodeWithPlugin = [&](QVX_DecoderPriority prio) -> HRESULT {
+    auto& pluginHost = QuickView::PluginHost::Instance();
+    if (prio == QVX_DECODER_PRIORITY_OVERRIDE) {
+      if (!pluginHost.HasOverrideDecoderPlugins()) return E_NOTIMPL;
+    } else {
+      if (!pluginHost.HasAnyDecoderPlugins()) return E_NOTIMPL;
+    }
+    uint32_t decCaps = 0;
+    const std::string pluginId = pluginHost.FindDecoderPluginForPath(actualFilePath, prio, &decCaps);
+    if (pluginId.empty()) return E_NOTIMPL;
+
+    const uint32_t pageReq = (effCtx.pageIndex == 0xFFFFu) ? 0u : effCtx.pageIndex;
+    uint32_t targetEdge = ((decCaps & QVX_DECODER_CAP_VECTOR_ROI) != 0)
+        ? QuickView::PdfDecoder::GetDefaultBaseLongEdge()
+        : 0u;
+    if (effCtx.targetWidth > 0 || effCtx.targetHeight > 0) {
+      targetEdge = static_cast<uint32_t>((std::max)(effCtx.targetWidth, effCtx.targetHeight));
+    }
+    const bool passMemBuf = hasValidMmf && (!actualFilePath || actualFilePath[0] == L'\0');
+    auto qvxCancelFn = [](void* ud) -> bool {
+      const auto* pred = static_cast<const QuickView::SimplePredicate*>(ud);
+      return pred && (*pred)();
+    };
+    QuickView::PluginDecoderResult decRes;
+    const int32_t hrDec = pluginHost.DecodePluginPage(
+        pluginId, actualFilePath, pageReq, targetEdge,
+        /*isThumbnail=*/effCtx.forcePreview,
+        /*preferHdrFp16=*/!PrefersSdrTarget(effCtx),
+        effCtx.checkCancel ? static_cast<QVX_CancelPredicate>(qvxCancelFn) : nullptr,
+        effCtx.checkCancel ? const_cast<QuickView::SimplePredicate*>(&effCtx.checkCancel) : nullptr,
+        decRes,
+        passMemBuf ? effCtx.sourceMmf->data() : nullptr,
+        passMemBuf ? effCtx.sourceMmf->size() : 0);
+    if (hrDec == QVX_OK && FillDecodeResultFromPluginDecoder(actualFilePath, decRes, effCtx, result)) {
+      return S_OK;
+    }
+    if (hrDec == QVX_E_ABORT) return E_ABORT;
+    return E_NOTIMPL;
+  };
+
   // 2.5 QVX Override Decoder Plugin Dispatch (zero-overhead atomic short-circuit)
   {
-    auto& pluginHost = QuickView::PluginHost::Instance();
-    if (pluginHost.HasOverrideDecoderPlugins()) {
-      uint32_t decCaps = 0;
-      const std::string pluginId = pluginHost.FindDecoderPluginForPath(
-          actualFilePath, QVX_DECODER_PRIORITY_OVERRIDE, &decCaps);
-      if (!pluginId.empty()) {
-        const uint32_t pageReq = (effCtx.pageIndex == 0xFFFFu) ? 0u : effCtx.pageIndex;
-        uint32_t targetEdge = QuickView::PdfDecoder::GetDefaultBaseLongEdge();
-        if (effCtx.targetWidth > 0 || effCtx.targetHeight > 0) {
-          targetEdge = static_cast<uint32_t>((std::max)(effCtx.targetWidth, effCtx.targetHeight));
-        }
-        QuickView::PluginDecoderResult decRes;
-        const int32_t hrDec = pluginHost.DecodePluginPage(
-            pluginId, actualFilePath, pageReq, targetEdge,
-            /*isThumbnail=*/false,
-            /*preferHdrFp16=*/!PrefersSdrTarget(effCtx),
-            nullptr, nullptr, decRes,
-            hasValidMmf ? effCtx.sourceMmf->data() : nullptr,
-            hasValidMmf ? effCtx.sourceMmf->size() : 0);
-        if (hrDec == QVX_OK && FillDecodeResultFromPluginDecoder(decRes, effCtx, result)) {
-          return S_OK;
-        }
-        if (hrDec == QVX_E_ABORT) return E_ABORT;
-        // On QVX_E_DECLINED or error, silently fall through to built-in pipeline.
-      }
-    }
+    const HRESULT hrPlug = tryDecodeWithPlugin(QVX_DECODER_PRIORITY_OVERRIDE);
+    if (hrPlug == S_OK || hrPlug == E_ABORT) return hrPlug;
   }
+
+  HRESULT deferredCodecErrorHr = E_NOTIMPL;
 
   // 3. Dispatch
 
@@ -12703,18 +13182,16 @@ HRESULT CImageLoader::LoadImageUnifiedInternal(LPCWSTR filePath,
       const HRESULT hrErr = hr;
       const bool hevcMissing = ImageMetadata::IsWicCodecMissing(hrErr);
 
-      // Fallback to AVIF if WIC failed (Extension missing)
+      // Fallback to AVIF if WIC failed
       hr = AVIF::Load(mappedData, mappedSize, ctx, result);
       if (SUCCEEDED(hr)) {
         result.metadata.LoaderName = L"libavif/HEIF (Unified Fallback)";
         return S_OK;
       }
 
-      // Both failed: propagate the original HEVC-missing hint for user prompt
-      // if recognized
-      if (hevcMissing)
-        return hrErr;
-      return hr; // Returns libavif error if WIC error was generic
+      // Defer error so the unified QVX FALLBACK dispatcher below gets a chance to decode
+      // before surfacing the missing-HEVC prompt.
+      deferredCodecErrorHr = hevcMissing ? hrErr : hr;
     } else {
       if (fmt == L"TIFF") {
         HRESULT hr = QuickView::MiniTiff::Load(mappedData, mappedSize, effCtx, result, effCtx.pageIndex);
@@ -12774,37 +13251,14 @@ HRESULT CImageLoader::LoadImageUnifiedInternal(LPCWSTR filePath,
     }
   }
 
-  // QVX Fallback Decoder Plugin Dispatch (e.g. decoder_heif when WIC HEIC fails)
+  // Unified QVX Fallback Decoder Plugin Dispatch (handles both FALLBACK plugins and deferred OVERRIDE plugins)
   {
-    auto& pluginHost = QuickView::PluginHost::Instance();
-    if (pluginHost.HasAnyDecoderPlugins()) {
-      uint32_t decCaps = 0;
-      const std::string pluginId = pluginHost.FindDecoderPluginForPath(
-          actualFilePath, QVX_DECODER_PRIORITY_FALLBACK, &decCaps);
-      if (!pluginId.empty()) {
-        const uint32_t pageReq = (effCtx.pageIndex == 0xFFFFu) ? 0u : effCtx.pageIndex;
-        uint32_t targetEdge = 0;
-        if (effCtx.targetWidth > 0 || effCtx.targetHeight > 0) {
-          targetEdge = static_cast<uint32_t>((std::max)(effCtx.targetWidth, effCtx.targetHeight));
-        }
-        QuickView::PluginDecoderResult decRes;
-        const int32_t hrDec = pluginHost.DecodePluginPage(
-            pluginId, actualFilePath, pageReq, targetEdge,
-            /*isThumbnail=*/false,
-            /*preferHdrFp16=*/!PrefersSdrTarget(effCtx),
-            nullptr, nullptr, decRes,
-            hasValidMmf ? effCtx.sourceMmf->data() : nullptr,
-            hasValidMmf ? effCtx.sourceMmf->size() : 0);
-        if (hrDec == QVX_OK && FillDecodeResultFromPluginDecoder(decRes, effCtx, result)) {
-          return S_OK;
-        }
-        if (hrDec == QVX_E_ABORT) return E_ABORT;
-      }
-    }
+    const HRESULT hrPlug = tryDecodeWithPlugin(QVX_DECODER_PRIORITY_FALLBACK);
+    if (hrPlug == S_OK || hrPlug == E_ABORT) return hrPlug;
   }
 
-  // Fallback or Unknown
-  return E_NOTIMPL;
+  // Fallback or Unknown (propagate deferred built-in codec hint if present)
+  return deferredCodecErrorHr;
 }
 
 // PMR-Backed Loading (Zero-Copy for Heavy Lane) //
@@ -13739,19 +14193,49 @@ HRESULT CImageLoader::GetImageSize(LPCWSTR filePath, UINT *width,
   }
 
   // Fallback: WIC (legacy)
-  ComPtr<IWICBitmapDecoder> decoder;
-  HRESULT hr = m_wicFactory->CreateDecoderFromFilename(
-      filePath, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
-      &decoder);
-  if (FAILED(hr))
-    return hr;
+  HRESULT hr = E_FAIL;
+  if (m_wicFactory) {
+    ComPtr<IWICBitmapDecoder> decoder;
+    hr = m_wicFactory->CreateDecoderFromFilename(
+        filePath, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
+        &decoder);
+    if (SUCCEEDED(hr)) {
+      ComPtr<IWICBitmapFrameDecode> frame;
+      hr = decoder->GetFrame(0, &frame);
+      if (SUCCEEDED(hr)) {
+        hr = frame->GetSize(width, height);
+        if (SUCCEEDED(hr) && *width > 0 && *height > 0) {
+          return S_OK;
+        }
+      }
+    }
+  }
 
-  ComPtr<IWICBitmapFrameDecode> frame;
-  hr = decoder->GetFrame(0, &frame);
-  if (FAILED(hr))
-    return hr;
-
-  return frame->GetSize(width, height);
+  // Generic QVX Decoder Plugin fallback for single-image / Region dimension queries
+  // (warms the 2-slot LRU doc cache for the upcoming decode_page / decode_region call).
+  auto& pluginHost = QuickView::PluginHost::Instance();
+  if (pluginHost.HasAnyDecoderPlugins()) {
+    std::string pluginId = pluginHost.FindDecoderPluginForPath(filePath, QVX_DECODER_PRIORITY_OVERRIDE);
+    if (pluginId.empty()) {
+      pluginId = pluginHost.FindDecoderPluginForPath(filePath, QVX_DECODER_PRIORITY_FALLBACK);
+    }
+    if (!pluginId.empty()) {
+      QuickView::PluginDecoderPageInfo pageInfo;
+      if (pluginHost.QueryPluginPageInfo(pluginId, filePath, 0, pageInfo) == QVX_OK) {
+        if (pageInfo.nativeWidth > 0 && pageInfo.nativeHeight > 0) {
+          *width = pageInfo.nativeWidth;
+          *height = pageInfo.nativeHeight;
+          return S_OK;
+        }
+        if (pageInfo.pageWidthDip > 0.0f && pageInfo.pageHeightDip > 0.0f) {
+          *width = static_cast<UINT>(std::lround(pageInfo.pageWidthDip));
+          *height = static_cast<UINT>(std::lround(pageInfo.pageHeightDip));
+          return S_OK;
+        }
+      }
+    }
+  }
+  return FAILED(hr) ? hr : E_FAIL;
 }
 
 // ----------------------------------------------------------------------------
@@ -17130,9 +17614,11 @@ HRESULT CImageLoader::LoadToFrame(
         size_t written = archive->ExtractEntry(entryIndex, rawData, rawSize);
         if (rawData && written > 0) {
           QV_LOG("LoadToFrame_Extracted", TraceLoggingUInt64(written, "Size"));
+          const std::wstring entryName = archive->GetEntryName(entryIndex);
           HRESULT hr = LoadToFrameFromMemory(
               rawData, written, outFrame, arena, targetWidth, targetHeight,
-              pLoaderName, pMetadata, targetHdrHeadroomStops, nullptr, preserveFloat);
+              pLoaderName, pMetadata, targetHdrHeadroomStops, nullptr, preserveFloat,
+              entryName.empty() ? nullptr : entryName.c_str());
           // rawData lifecycle is managed by LoadToFrameFromMemory or the Arena.
           // No manual delete here!
           if (!arena)
@@ -17171,6 +17657,7 @@ HRESULT CImageLoader::LoadToFrame(
   };
 
   // [v4.2] Unified Codec Dispatch
+  ctx.allowAlignedHeapDetach = (arena == nullptr);
   ctx.allocator.ctx = arena;
   ctx.allocator.pfn = [](void *c, size_t s) -> uint8_t * {
     auto *a = static_cast<QuantumArena *>(c);
@@ -17242,7 +17729,7 @@ HRESULT CImageLoader::LoadToFrame(
     }
 
     // [Fix] Software Downscale if Unified Codec ignored target dimensions
-    if (res.format == PixelFormat::BGRA8888 &&
+    if ((res.format == PixelFormat::BGRA8888 || res.format == PixelFormat::BGRX8888) &&
         targetWidth > 0 && targetHeight > 0 &&
         ((int)res.width > targetWidth || (int)res.height > targetHeight)) {
 

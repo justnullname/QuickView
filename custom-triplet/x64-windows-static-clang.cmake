@@ -39,9 +39,12 @@ set(VCPKG_C_FLAGS_RELEASE "/O2 /Oi /Ob2 ${COMPILER_LTO_FLAGS} /DNDEBUG -DHWY_BAS
 set(VCPKG_CXX_FLAGS_RELEASE "/O2 /Oi /Ob2 ${COMPILER_LTO_FLAGS} /DNDEBUG -DHWY_BASELINE_TARGETS=0x800 -DHWY_DISABLED_TARGETS=0x7080")
 
 # LibRaw requires C++ exceptions (/EHsc), but uses neither dynamic_cast nor typeid (/GR- is safe).
-string(APPEND VCPKG_C_FLAGS_RELEASE " /GR-")
-string(APPEND VCPKG_CXX_FLAGS_RELEASE " /GR-")
-if(NOT PORT STREQUAL "libraw")
+# libheif uses std::dynamic_pointer_cast (/GR) and exceptions (/EHsc) internally.
+if(NOT PORT STREQUAL "libheif")
+    string(APPEND VCPKG_C_FLAGS_RELEASE " /GR-")
+    string(APPEND VCPKG_CXX_FLAGS_RELEASE " /GR-")
+endif()
+if(NOT PORT STREQUAL "libraw" AND NOT PORT STREQUAL "libheif")
     string(APPEND VCPKG_C_FLAGS_RELEASE " /EHs-c-")
     string(APPEND VCPKG_CXX_FLAGS_RELEASE " /EHs-c-")
 endif()

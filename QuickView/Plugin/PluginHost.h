@@ -133,6 +133,18 @@ struct IndexerHitItem {
     uint32_t flags = 0;
 };
 
+struct PluginDecoderPageInfo {
+    uint32_t pageCount = 1;
+    uint32_t pageIndex = 0;
+    float pageWidthDip = 0.0f;
+    float pageHeightDip = 0.0f;
+    uint32_t nativeWidth = 0;
+    uint32_t nativeHeight = 0;
+    std::string formatName;
+    std::string formatDetails;
+    uint32_t decoderCaps = 0;
+};
+
 // RAII owner for host-allocated buffers returned by QVX_IFACE_DECODER.
 // Pixels and ICC buffers are allocated via HostSvc_AllocBuffer (_aligned_malloc)
 // and may be detached zero-copy into RawImageFrame / DecodeResult.
@@ -141,6 +153,8 @@ struct PluginDecoderResult {
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t stride = 0;
+    uint32_t sourceWidth = 0;
+    uint32_t sourceHeight = 0;
     QVX_PixelFormat format = QVX_PIXFMT_BGRA8888;
     bool hasAlpha = false;
     bool isPremultiplied = true;
@@ -153,6 +167,11 @@ struct PluginDecoderResult {
     uint32_t nominalBitDepth = 8;
     uint8_t* iccData = nullptr;
     uint32_t iccSize = 0;
+    uint8_t* gainmapPixels = nullptr;
+    uint32_t gainmapWidth = 0;
+    uint32_t gainmapHeight = 0;
+    uint32_t gainmapStride = 0;
+    float gainmapHeadroom = 0.0f;
     std::string formatName;
     std::string formatDetails;
     std::string loaderName;
@@ -171,6 +190,8 @@ struct PluginDecoderResult {
             width = other.width;
             height = other.height;
             stride = other.stride;
+            sourceWidth = other.sourceWidth;
+            sourceHeight = other.sourceHeight;
             format = other.format;
             hasAlpha = other.hasAlpha;
             isPremultiplied = other.isPremultiplied;
@@ -183,6 +204,11 @@ struct PluginDecoderResult {
             nominalBitDepth = other.nominalBitDepth;
             iccData = std::exchange(other.iccData, nullptr);
             iccSize = std::exchange(other.iccSize, 0);
+            gainmapPixels = std::exchange(other.gainmapPixels, nullptr);
+            gainmapWidth = std::exchange(other.gainmapWidth, 0);
+            gainmapHeight = std::exchange(other.gainmapHeight, 0);
+            gainmapStride = std::exchange(other.gainmapStride, 0);
+            gainmapHeadroom = std::exchange(other.gainmapHeadroom, 0.0f);
             formatName = std::move(other.formatName);
             formatDetails = std::move(other.formatDetails);
             loaderName = std::move(other.loaderName);
@@ -193,6 +219,7 @@ struct PluginDecoderResult {
     }
 
     uint8_t* DetachPixels() noexcept { return std::exchange(pixels, nullptr); }
+    uint8_t* DetachGainmapPixels() noexcept { return std::exchange(gainmapPixels, nullptr); }
 
     void Reset() noexcept {
         if (pixels) {
@@ -203,10 +230,20 @@ struct PluginDecoderResult {
             _aligned_free(iccData);
             iccData = nullptr;
         }
+        if (gainmapPixels) {
+            _aligned_free(gainmapPixels);
+            gainmapPixels = nullptr;
+        }
         iccSize = 0;
+        gainmapWidth = 0;
+        gainmapHeight = 0;
+        gainmapStride = 0;
+        gainmapHeadroom = 0.0f;
         width = 0;
         height = 0;
         stride = 0;
+        sourceWidth = 0;
+        sourceHeight = 0;
     }
 };
 
@@ -362,6 +399,17 @@ public:
         QVX_DecoderPriority priorityFilter,
         uint32_t* outCaps = nullptr
     ) const;
+    // Zero-LoadLibrary capability query for any enabled decoder matching filePath
+    // (checks OVERRIDE first, then FALLBACK when includeFallback is true).
+    uint32_t GetDecoderCapsForPath(std::wstring_view filePath, bool includeFallback = true) const;
+    int32_t QueryPluginPageInfo(
+        const std::string& pluginId,
+        const std::wstring& filePath,
+        uint32_t pageIndex,
+        PluginDecoderPageInfo& outInfo,
+        const uint8_t* memBuf = nullptr,
+        size_t memLen = 0
+    );
     int32_t QueryPluginDocumentPageCount(
         const std::string& pluginId,
         const std::wstring& filePath,
@@ -515,6 +563,7 @@ private:
         std::string indexerContextPresetId;
         std::atomic<uint64_t> analyzerLastUsedTickMs{0};
         std::atomic<uint32_t> analyzerInFlight{0};
+        std::atomic<int32_t> activeDecoderDocs{0};
         ID3D11Device* cachedDevice = nullptr;
         bool retired = false;
         bool shutdownCalled = false;
@@ -602,32 +651,70 @@ private:
     mutable std::atomic<bool> m_hasAnyDecoders{false};
     mutable std::atomic<bool> m_hasOverrideDecoders{false};
 
-    // 2-slot locked LRU document cache for non-thread-safe decoders (e.g. MuPDF fz_document)
-    struct DecoderCacheSlot {
-        std::mutex slotMutex;
+    // Immutable intrusive-refcounted decoder document entry.
+    // Metadata fields are strictly immutable after construction -> zero data races across threads.
+    // ClearDecoderCache detaches slots in O(1) without blocking the UI thread; in-flight leases
+    // release and close_document() cleanly when their decode completes.
+    struct CachedDecoderDoc {
+        std::atomic<uint32_t> refCount{1};
+        std::mutex docMutex; // Acquired only when !isThreadSafe
         std::string pluginId;
         std::wstring filePath;
-        const QVX_Decoder_VTable* vtable = nullptr;
-        QVX_DecoderDoc doc = nullptr;
-        uint64_t lastUsedSeq = 0;
         uint64_t fileSize = 0;
         uint64_t lastWriteTime = 0;
         uint32_t decoderCaps = 0;
+        bool isThreadSafe = false;
+        const QVX_Decoder_VTable* vtable = nullptr;
+        QVX_DecoderDoc doc = nullptr;
+        std::atomic<int32_t>* pluginActiveDocs = nullptr;
+
+        void AddRef() noexcept { refCount.fetch_add(1, std::memory_order_relaxed); }
+        void Release() noexcept;
+    };
+
+    class DecoderDocLease {
+    public:
+        DecoderDocLease() = default;
+        explicit DecoderDocLease(CachedDecoderDoc* p) noexcept : m_ptr(p) {}
+        ~DecoderDocLease() { Reset(); }
+        DecoderDocLease(const DecoderDocLease&) = delete;
+        DecoderDocLease& operator=(const DecoderDocLease&) = delete;
+        DecoderDocLease(DecoderDocLease&& o) noexcept : m_ptr(std::exchange(o.m_ptr, nullptr)) {}
+        DecoderDocLease& operator=(DecoderDocLease&& o) noexcept {
+            if (this != &o) {
+                Reset();
+                m_ptr = std::exchange(o.m_ptr, nullptr);
+            }
+            return *this;
+        }
+        void Reset(CachedDecoderDoc* p = nullptr) noexcept {
+            if (m_ptr) m_ptr->Release();
+            m_ptr = p;
+        }
+        CachedDecoderDoc* Get() const noexcept { return m_ptr; }
+        CachedDecoderDoc* operator->() const noexcept { return m_ptr; }
+        explicit operator bool() const noexcept { return m_ptr != nullptr; }
+    private:
+        CachedDecoderDoc* m_ptr = nullptr;
+    };
+
+    struct DecoderCacheEntry {
+        DecoderDocLease doc;
+        uint64_t lastUsedSeq = 0;
     };
     mutable std::mutex m_decoderCacheMutex;
-    std::array<std::unique_ptr<DecoderCacheSlot>, 2> m_decoderCache;
+    std::array<DecoderCacheEntry, 2> m_decoderCache;
     uint64_t m_decoderCacheSeq = 0;
     DecoderConfigChangedCallback m_decoderConfigChangedCb = nullptr;
     void* m_decoderConfigChangedUserData = nullptr;
 
     void RefreshDecoderShortCircuitFlagsLocked() const;
     bool ShouldSkipDecoderByConfigLocked(const PluginRecord& rec, std::wstring_view ext) const;
-    DecoderCacheSlot* AcquireDecoderSlot(
+    DecoderDocLease AcquireDecoderDoc(
         const std::string& pluginId,
         const std::wstring& filePath,
         const uint8_t* memBuf,
         size_t memLen,
-        std::unique_lock<std::mutex>& outSlotLock,
         int32_t& outHr
     );
 };

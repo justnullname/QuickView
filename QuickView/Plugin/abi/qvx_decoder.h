@@ -20,11 +20,11 @@
 //      handle (and maintains a locked 2-slot LRU doc cache).
 //    - Plugins SHOULD still keep probe() stateless and safe to call concurrently.
 // 3. Memory Ownership Contract:
-//    - Both QVX_DecoderFrame::pixels and QVX_DecoderFrame::icc_data MUST be
+//    - QVX_DecoderFrame::pixels, icc_data, and gainmap_pixels MUST be
 //      allocated via QVX_HostServices::alloc_buffer(host_ctx, size, 64).
 //    - Ownership transfers to the Host upon returning QVX_OK; the Host releases
-//      both buffers via QVX_HostServices::free_buffer. Plugins MUST NOT return
-//      internal heap pointers or static buffers for pixels or icc_data.
+//      all buffers via QVX_HostServices::free_buffer. Plugins MUST NOT return
+//      internal heap pointers or static buffers for pixels, icc_data, or gainmap_pixels.
 // 4. Canvas & Coordinate Contract:
 //    - Document/vector decoders MUST clear/fill opaque page backgrounds according
 //      to their active theme before rasterizing transparent pages.
@@ -37,8 +37,9 @@
 // ============================================================================
 
 #include "qvx_core.h"
+#include <stddef.h>
 
-#define QVX_DECODER_INTERFACE_VERSION 0x00030000u // 3.0.0
+#define QVX_DECODER_INTERFACE_VERSION 0x00030000u // 3.0.0 (incremental tail fields guarded by struct_size)
 
 #ifdef __cplusplus
 extern "C" {
@@ -139,7 +140,26 @@ typedef struct QVX_DecoderFrame {
     char               format_name[32];   // e.g. "EPUB", "PDF"
     char               format_details[96];// e.g. "EPUB 184 pages (600x848 pt)"
     char               loader_name[48];   // e.g. "MuPDF 1.28"
+
+    // --- Incremental v3.1 tail fields (write ONLY when out_frame->struct_size >= sizeof(QVX_DecoderFrame)) ---
+    // Native source raster dimensions (0 = equals decoded width/height).
+    // Stops raster decoders from overloading page_width_dip / page_height_dip.
+    uint32_t           source_width;
+    uint32_t           source_height;
+
+    // Optional HDR Gain Map auxiliary layer (8-bit grayscale, 1 byte/px, allocated via host->alloc_buffer)
+    uint8_t*           gainmap_pixels;    // NULL if no gain map
+    uint32_t           gainmap_width;
+    uint32_t           gainmap_height;
+    uint32_t           gainmap_stride;
+    float              gainmap_headroom;  // Alternate HDR headroom in stops (<= 0 lets host probe or default 1.5f)
+    uint32_t           gainmap_reserved;
 } QVX_DecoderFrame;
+
+// Minimum struct_size required for v3.0 baseline compatibility.
+// Plugins MUST accept out_frame->struct_size >= QVX_DECODER_FRAME_V3_0_SIZE and
+// only write tail fields starting at source_width when struct_size >= sizeof(QVX_DecoderFrame).
+#define QVX_DECODER_FRAME_V3_0_SIZE offsetof(QVX_DecoderFrame, source_width)
 
 // Decoder Interface VTable (returned by get_interface(QVX_IFACE_DECODER, QVX_DECODER_INTERFACE_VERSION))
 typedef struct QVX_Decoder_VTable {

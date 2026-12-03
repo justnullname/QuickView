@@ -2915,7 +2915,8 @@ static bool IsActiveTitanBitmapView(const CImageLoader::ImageMetadata& meta) {
     if (meta.Width > 0 && meta.Height > 0 && !meta.Format.empty()) {
         std::wstring fmtUpper = meta.Format;
         std::transform(fmtUpper.begin(), fmtUpper.end(), fmtUpper.begin(), ::towupper);
-        if (QuickView::IsTitanSupportedFormat(fmtUpper) &&
+        if ((QuickView::IsTitanSupportedFormat(fmtUpper) ||
+             (!meta.DecoderPluginId.empty() && !meta.SupportsVectorRoi)) &&
             QuickView::ShouldTriggerTitanByDimensions(meta.Width, meta.Height, GetMaxBitmapSurfaceSize())) {
             return true;
         }
@@ -9436,6 +9437,18 @@ static int RunDecodeWorker(int argc, LPWSTR* argv) {
     }
     header->hr = static_cast<int32_t>(E_FAIL);
 
+    struct ScopedPluginHostInit {
+        ScopedPluginHostInit() {
+            auto& ph = QuickView::PluginHost::Instance();
+            ph.RefreshRegistry();
+            const std::wstring iniPath = GetConfigPath();
+            if (!iniPath.empty()) {
+                ph.LoadConfig(iniPath.c_str());
+            }
+        }
+        ~ScopedPluginHostInit() { QuickView::PluginHost::Instance().Shutdown(); }
+    } pluginHostInit;
+
     HRESULT hr = E_FAIL;
     do {
         // Minimal loader instance with WIC factory (no D2D/DComp needed)
@@ -9604,6 +9617,20 @@ static int RunThumbWorkerEntry(int argc, LPWSTR* argv) {
             }
         }
     } gdiplusScope;
+
+    // Initialize PluginHost registry & config (zero LoadLibrary at startup) so --thumb-worker
+    // supports all installed QVX decoder plugins identically to the main process.
+    struct ScopedThumbWorkerPluginHostInit {
+        ScopedThumbWorkerPluginHostInit() {
+            auto& ph = QuickView::PluginHost::Instance();
+            ph.RefreshRegistry();
+            const std::wstring iniPath = GetConfigPath();
+            if (!iniPath.empty()) {
+                ph.LoadConfig(iniPath.c_str());
+            }
+        }
+        ~ScopedThumbWorkerPluginHostInit() { QuickView::PluginHost::Instance().Shutdown(); }
+    } thumbWorkerPluginHostInit;
 
     // Dedicated WebView2 profile folder + lazy STA worker (30s idle auto-teardown)
     QuickView::WebViewThumbService::Instance().SetUserDataSubfolder(L"WebView2_ThumbWorker");
@@ -10204,7 +10231,8 @@ static bool TryPresentBootPreloadedFrame(HWND hwnd, const std::wstring& initialI
             : (preloadedFrame->srcHeight > 0 ? static_cast<UINT>(preloadedFrame->srcHeight) : static_cast<UINT>(preloadedFrame->height));
         std::wstring fmtUpper = !preloadedMeta.Format.empty() ? preloadedMeta.Format : preloadedFrame->sourceFormat;
         std::transform(fmtUpper.begin(), fmtUpper.end(), fmtUpper.begin(), ::towupper);
-        if (QuickView::IsTitanSupportedFormat(fmtUpper) &&
+        if ((QuickView::IsTitanSupportedFormat(fmtUpper) ||
+             (!preloadedMeta.DecoderPluginId.empty() && !preloadedMeta.SupportsVectorRoi)) &&
             QuickView::ShouldTriggerTitanByDimensions(srcW, srcH, GetMaxBitmapSurfaceSize())) {
             return false;
         }
@@ -14942,6 +14970,32 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
 
+    // [HEIC] HEVC Video Extensions missing — offer QuickView official plugin or Microsoft Store
+    case WM_APP + 99: {
+        if (g_settingsOverlay.IsVisible()) return 0;
+        std::vector<DialogButton> buttons = {
+            { DialogResult::Custom1, AppStrings::g.Dialog_HEICGetPlugin ? AppStrings::g.Dialog_HEICGetPlugin : L"QuickView Plugins (Free)", true },
+            { DialogResult::Custom2, AppStrings::g.Dialog_HEICGetExtension ? AppStrings::g.Dialog_HEICGetExtension : L"Microsoft Store", false },
+            { DialogResult::Cancel,  AppStrings::g.Dialog_Cancel ? AppStrings::g.Dialog_Cancel : L"Cancel", false }
+        };
+        const DialogResult dlgResult = AppContext::GetInstance().DialogCtrl->ShowDialog(
+            hwnd,
+            AppStrings::g.Dialog_HEICTitle ? AppStrings::g.Dialog_HEICTitle : L"HEVC Decoder Required",
+            AppStrings::g.Dialog_HEICContent ? AppStrings::g.Dialog_HEICContent
+                : L"Your system is missing the HEVC Video Extension.\nInstall the free QuickView official plugin in Settings -> Plugins, or get the Microsoft Store extension.",
+            D2D1::ColorF(D2D1::ColorF::Orange), buttons);
+
+        if (dlgResult == DialogResult::Custom1) {
+            g_settingsOverlay.OpenPluginsTab();
+            RequestRepaint(PaintLayer::All);
+        } else if (dlgResult == DialogResult::Custom2) {
+            ShellExecuteW(nullptr, L"open",
+                L"ms-windows-store://pdp/?ProductId=9nmzlz57r3t7",
+                nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        return 0;
+    }
+
     // [Async Anim Seek]
     case WM_APP + 22: { // WM_ANIM_SEEK_READY
         extern float g_pendingAsyncSeekTarget;
@@ -15358,31 +15412,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 QuickView::ProcessRouter::SetMasterWindowClosed(GetCurrentThreadId());
             }
             DestroyWindow(hwnd);
-        }
-        return 0;
-    }
-
-    // [HEIC] HEVC Video Extensions missing — prompt user to install
-    case WM_APP + 99: {
-        std::vector<DialogButton> buttons = {
-            { DialogResult::Custom1, L"Standard Version ($0.99)", true },
-            { DialogResult::Custom2, L"OEM Version (Device)", false },
-            { DialogResult::Cancel,  L"Cancel" }
-        };
-        DialogResult dlgResult = AppContext::GetInstance().DialogCtrl->ShowDialog(hwnd,
-            L"HEVC Codec Required",
-            L"This HEIC/HEIF image requires the HEVC Video Extensions for Windows.\n"
-            L"Please choose the version that fits your device to enable decoding.",
-            D2D1::ColorF(D2D1::ColorF::Orange), buttons);
-
-        if (dlgResult == DialogResult::Custom1) {
-            ShellExecuteW(nullptr, L"open",
-                L"ms-windows-store://pdp/?ProductId=9nmzlz57r3t7", // Standard Paid Version
-                nullptr, nullptr, SW_SHOWNORMAL);
-        } else if (dlgResult == DialogResult::Custom2) {
-            ShellExecuteW(nullptr, L"open",
-                L"ms-windows-store://pdp/?ProductId=9n4wgh0z6vhq", // OEM/Device Version
-                nullptr, nullptr, SW_SHOWNORMAL);
         }
         return 0;
     }
@@ -21460,9 +21489,19 @@ static void PrimePhase1Placeholder(HWND hwnd, const std::wstring& path, ImageID 
         ApplyPhase1PlaceholderFrame(hwnd, path, imageId, skeleton, sourceW, sourceH, L"Skeleton");
     }
 
-    // WIC async fallback: startTick AFTER Shell path to give WIC its own full 50ms budget
-    const DWORD wicStartTick = GetTickCount();
-    LoadPhase1WicFallbackAsync(hwnd, path, imageId, sourceW, sourceH, wicStartTick);
+    // WIC async fallback: startTick AFTER Shell path to give WIC its own full 50ms budget.
+    // Generic circuit breaker: skip Phase 1 WIC fallback for giant (>64MP) images (prevents WIC
+    // commit memory explosion) OR when an enabled OVERRIDE decoder plugin owns this path
+    // (avoids redundant WIC + Plugin double-decode).
+    const bool skipPhase1Wic =
+        (static_cast<uint64_t>(sourceW) * static_cast<uint64_t>(sourceH) > 64000000ULL) ||
+        !QuickView::PluginHost::Instance()
+             .FindDecoderPluginForPath(path, QVX_DECODER_PRIORITY_OVERRIDE)
+             .empty();
+    if (!skipPhase1Wic) {
+        const DWORD wicStartTick = GetTickCount();
+        LoadPhase1WicFallbackAsync(hwnd, path, imageId, sourceW, sourceH, wicStartTick);
+    }
 }
 
 static bool ShouldUsePhase2TitanDebounce(const std::wstring& path, uintmax_t fileSize) {
@@ -21496,7 +21535,9 @@ static bool ShouldUsePhase2TitanDebounce(const std::wstring& path, uintmax_t fil
     std::wstring fmtUpper = info.format;
     std::transform(fmtUpper.begin(), fmtUpper.end(), fmtUpper.begin(), ::towupper);
 
-    const bool isSupportedFormat = QuickView::IsTitanSupportedFormat(fmtUpper);
+    const bool isSupportedFormat =
+        QuickView::IsTitanSupportedFormat(fmtUpper) ||
+        QuickView::PluginHost::Instance().IsPluginImageExtension(QuickView::ExtensionOf(path));
     const bool dimTrigger = (info.width > 0 && info.height > 0) &&
         QuickView::ShouldTriggerTitanByDimensions(
             static_cast<uint32_t>(info.width), static_cast<uint32_t>(info.height),

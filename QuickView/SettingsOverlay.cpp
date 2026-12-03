@@ -4619,6 +4619,9 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                 } else if (rec.id == "com.quickview.decoder.mupdf") {
                     // [NEW-Badge] Added in v6.69.0 (MuPDF Document & E-Book Decoder plugin)
                     itemAccordion.isNewOption = true;
+                } else if (rec.id == "com.quickview.decoder.media_ffmpeg") {
+                    // [NEW-Badge] Added in v6.70.0 (FFmpeg Media & HEIF Decoder plugin)
+                    itemAccordion.isNewOption = true;
                 }
                 itemAccordion.headerBtn1Tooltip = AppStrings::g.Settings_Button_OpenModelFolder;
                 itemAccordion.onHeaderBtn1 = [](SettingsOverlay*, SettingsItem* item) {
@@ -5546,7 +5549,9 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
             const std::wstring wAuthor = Utf8ToWide(rp.author);
             AddHeader(tabPlugins, wName + L" (v" + wVer + L") \u00b7 " + wAuthor);
             if (!tabPlugins.items.empty() &&
-                (rp.id == "com.quickview.indexer.similarity_ncnn" || rp.id == "com.quickview.decoder.mupdf")) {
+                (rp.id == "com.quickview.indexer.similarity_ncnn" ||
+                 rp.id == "com.quickview.decoder.mupdf" ||
+                 rp.id == "com.quickview.decoder.media_ffmpeg")) {
                 // [NEW-Badge] Recently added plugins
                 tabPlugins.items.back().isNewOption = true;
             }

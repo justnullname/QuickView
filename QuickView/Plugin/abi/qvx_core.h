@@ -75,7 +75,8 @@ typedef enum QVX_PixelFormat {
     QVX_PIXFMT_RGBA16F  = 4, // DXGI_FORMAT_R16G16B16A16_FLOAT
     QVX_PIXFMT_RGBA32F  = 5, // DXGI_FORMAT_R32G32B32A32_FLOAT
     QVX_PIXFMT_NV12     = 6,
-    QVX_PIXFMT_P010     = 7
+    QVX_PIXFMT_P010     = 7,
+    QVX_PIXFMT_RGBA16U  = 8  // DXGI_FORMAT_R16G16B16A16_UNORM (10/12/16-bit HDR/SDR)
 } QVX_PixelFormat;
 
 // Generic cancellation predicate: return true to abort immediately.
