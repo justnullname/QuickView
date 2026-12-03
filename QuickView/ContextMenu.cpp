@@ -30,10 +30,8 @@ void ShowContextMenu(HWND hwnd, POINT pt, bool hasImage, bool needsExtensionFix,
     };
 
     auto getHK = [&](HotkeyAction action) -> const wchar_t* {
-        size_t idx = static_cast<size_t>(action);
-        if (idx >= g_hotkeys.size()) return nullptr;
-        std::wstring s = KeyComboToString(g_hotkeys[idx].combo);
-        if (s.empty() || s == L"None") return nullptr;
+        std::wstring s = FormatMenuShortcut(g_config.HotkeyRules, action);
+        if (s.empty()) return nullptr;
         return menuStrings.Store(s);
     };
 
@@ -229,8 +227,8 @@ void ShowContextMenu(HWND hwnd, POINT pt, bool hasImage, bool needsExtensionFix,
     items.push_back(MI::Sep());
 
     // --- Settings Group ---
-    items.push_back(MI::Normal(IDM_SETTINGS, AppStrings::g.Context_Settings, GeekIcons::Settings));
-    items.push_back(MI::Normal(IDM_EXIT, AppStrings::g.Context_Exit, GeekIcons::Exit, L"MButton"));
+    items.push_back(MI::Normal(IDM_SETTINGS, AppStrings::g.Context_Settings, GeekIcons::Settings, getHK(HotkeyAction::ToggleSettings)));
+    items.push_back(MI::Normal(IDM_EXIT, AppStrings::g.Context_Exit, GeekIcons::Exit, getHK(HotkeyAction::Exit)));
 
     // ========================================================
     // Show the Geek Glass menu
@@ -242,12 +240,20 @@ void ShowContextMenu(HWND hwnd, POINT pt, bool hasImage, bool needsExtensionFix,
 // Gallery Context Menu (simplified)
 // ============================================================
 void ShowGalleryContextMenu(HWND hwnd, POINT pt, size_t multiSelectCount, bool hasGroups) {
+    LinearWideStringPool menuStrings;
+    menuStrings.Reserve(256);
+    auto getHK = [&](HotkeyAction action) -> const wchar_t* {
+        std::wstring s = FormatMenuShortcut(g_config.HotkeyRules, action);
+        if (s.empty()) return nullptr;
+        return menuStrings.Store(s);
+    };
+
     const bool isZh = (AppStrings::g.CurrentLocale && wcsncmp(AppStrings::g.CurrentLocale, L"zh", 2) == 0);
     std::vector<MI> items;
     items.push_back(MI::Normal(IDM_GALLERY_OPEN_COMPARE, AppStrings::g.Context_GalleryOpenCompare, GeekIcons::Compare));
     items.push_back(MI::Normal(IDM_GALLERY_OPEN_NEW_WINDOW, AppStrings::g.Context_GalleryOpenNewWindow, GeekIcons::Open));
-    items.push_back(MI::Normal(IDM_GALLERY_SHOW_IN_EXPLORER, AppStrings::g.Context_ShowInExplorer, GeekIcons::Explorer));
-    items.push_back(MI::Normal(IDM_GALLERY_COPY_PATH, AppStrings::g.Context_CopyPath, GeekIcons::Link));
+    items.push_back(MI::Normal(IDM_GALLERY_SHOW_IN_EXPLORER, AppStrings::g.Context_ShowInExplorer, GeekIcons::Explorer, getHK(HotkeyAction::ShowInExplorer)));
+    items.push_back(MI::Normal(IDM_GALLERY_COPY_PATH, AppStrings::g.Context_CopyPath, GeekIcons::Link, getHK(HotkeyAction::CopyPath)));
     items.push_back(MI::Sep());
     items.push_back(MI::Normal(IDM_GALLERY_SELECT_ALL, isZh ? L"全选" : L"Select All", GeekIcons::SelectAll));
     if (hasGroups) {
@@ -259,14 +265,14 @@ void ShowGalleryContextMenu(HWND hwnd, POINT pt, size_t multiSelectCount, bool h
         items.push_back(MI::Normal(IDM_GALLERY_CLEAR_SELECTION, isZh ? L"取消全部选择" : L"Clear Selection", GeekIcons::Close));
     }
     items.push_back(MI::Sep());
-    wchar_t delBuf[64]{};
     const wchar_t* delLabel = AppStrings::g.Context_Delete;
     if (multiSelectCount > 1) {
+        wchar_t delBuf[64]{};
         swprintf_s(delBuf, isZh ? L"删除已选 %zu 项" : L"Delete %zu Selected", multiSelectCount);
-        delLabel = delBuf;
+        delLabel = menuStrings.Store(delBuf);
     }
-    items.push_back(MI::Normal(IDM_GALLERY_DELETE, delLabel, GeekIcons::Delete));
+    items.push_back(MI::Normal(IDM_GALLERY_DELETE, delLabel, GeekIcons::Delete, getHK(HotkeyAction::DeleteFile)));
 
-    GeekContextMenu::ShowMenu(hwnd, pt.x, pt.y, {}, std::move(items));
+    GeekContextMenu::ShowMenu(hwnd, pt.x, pt.y, {}, std::move(items), false, std::move(menuStrings));
 }
 

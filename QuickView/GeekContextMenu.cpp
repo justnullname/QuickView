@@ -572,11 +572,22 @@ void GeekContextMenu::CreateResources() {
         DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
         DWRITE_FONT_STRETCH_NORMAL, 10.5f, L"", &m_actionFont);
 
+    DWRITE_TRIMMING trimming = { DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
     if (m_itemFont) {
         m_itemFont->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         m_itemFont->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        if (SUCCEEDED(m_dwFactory->CreateEllipsisTrimmingSign(m_itemFont.Get(), &m_itemEllipsisSign))) {
+            m_itemFont->SetTrimming(&trimming, m_itemEllipsisSign.Get());
+        }
     }
-    if (m_shortcutFont) m_shortcutFont->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    if (m_shortcutFont) {
+        m_shortcutFont->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        m_shortcutFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+        m_shortcutFont->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        if (SUCCEEDED(m_dwFactory->CreateEllipsisTrimmingSign(m_shortcutFont.Get(), &m_shortcutEllipsisSign))) {
+            m_shortcutFont->SetTrimming(&trimming, m_shortcutEllipsisSign.Get());
+        }
+    }
     if (m_actionFont) {
         m_actionFont->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         m_actionFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -637,6 +648,7 @@ void GeekContextMenu::DiscardResources() {
     m_d2dContext.Reset();
     m_dwFactory.Reset();
     m_itemFont.Reset(); m_shortcutFont.Reset(); m_actionFont.Reset();
+    m_itemEllipsisSign.Reset(); m_shortcutEllipsisSign.Reset();
     m_diagBrush.Reset();
     m_textBrush.Reset(); m_dimBrush.Reset(); m_disabledBrush.Reset();
     m_hoverBrush.Reset(); m_dangerBrush.Reset(); m_dangerTextBrush.Reset();
@@ -869,28 +881,43 @@ void GeekContextMenu::RenderItem(const GeekMenuItem& item, int index) {
     }
 
     if (m_itemFont && item.text) {
+        // Defensively strip any legacy '\t...' suffix; dynamic shortcut comes exclusively from item.shortcut.
         const wchar_t* tab = wcschr(item.text, L'\t');
-        if (tab) {
-            D2D1_RECT_F textR = D2D1::RectF(r.left + TEXT_LEFT, r.top, r.right - TEXT_RIGHT - 24, r.bottom);
-            m_d2dContext->DrawText(item.text, static_cast<UINT32>(tab - item.text), m_itemFont.Get(), textR, tb);
+        const UINT32 labelLen = tab ? static_cast<UINT32>(tab - item.text)
+                                    : static_cast<UINT32>(wcslen(item.text));
 
-            if (m_shortcutFont) {
-                const wchar_t* sc = tab + 1;
-                D2D1_RECT_F scR = D2D1::RectF(r.right - TEXT_RIGHT - 90, r.top, r.right - TEXT_RIGHT, r.bottom);
-                m_shortcutFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-                m_d2dContext->DrawText(sc, static_cast<UINT32>(wcslen(sc)), m_shortcutFont.Get(), scR, m_dimBrush.Get());
-                m_shortcutFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            }
-        } else {
-            D2D1_RECT_F textR = D2D1::RectF(r.left + TEXT_LEFT, r.top, r.right - TEXT_RIGHT - 24, r.bottom);
-            m_d2dContext->DrawText(item.text, static_cast<UINT32>(wcslen(item.text)), m_itemFont.Get(), textR, tb);
+        const float contentLeft = r.left + TEXT_LEFT;
+        const float contentRight = r.right - TEXT_RIGHT;
+        float labelRight = (item.type == MenuItemType::Submenu)
+                               ? (contentRight - 14.0f)
+                               : contentRight;
 
-            if (item.shortcut && item.shortcut[0] != L'\0' && m_shortcutFont) {
-                D2D1_RECT_F scR = D2D1::RectF(r.right - TEXT_RIGHT - 90, r.top, r.right - TEXT_RIGHT, r.bottom);
-                m_shortcutFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-                m_d2dContext->DrawText(item.shortcut, static_cast<UINT32>(wcslen(item.shortcut)), m_shortcutFont.Get(), scR, m_dimBrush.Get());
-                m_shortcutFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        if (item.shortcut && item.shortcut[0] != L'\0' && m_shortcutFont && m_dwFactory) {
+            const float maxShortcutW = (std::max)(0.0f, labelRight - contentLeft - MIN_LABEL_W - SHORTCUT_GAP);
+            if (maxShortcutW > 0.0f) {
+                ComPtr<IDWriteTextLayout> scLayout;
+                const UINT32 scLen = static_cast<UINT32>(wcslen(item.shortcut));
+                if (SUCCEEDED(m_dwFactory->CreateTextLayout(
+                        item.shortcut, scLen, m_shortcutFont.Get(), maxShortcutW, rh, &scLayout)) && scLayout) {
+                    DWRITE_TEXT_METRICS metrics{};
+                    float actualScW = maxShortcutW;
+                    if (SUCCEEDED(scLayout->GetMetrics(&metrics))) {
+                        actualScW = (std::min)(maxShortcutW, std::ceil(metrics.widthIncludingTrailingWhitespace));
+                    }
+                    ID2D1SolidColorBrush* scBrush = item.isEnabled ? m_dimBrush.Get() : m_disabledBrush.Get();
+                    m_d2dContext->DrawTextLayout(
+                        D2D1::Point2F(labelRight - maxShortcutW, r.top),
+                        scLayout.Get(),
+                        scBrush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    labelRight = (std::max)(contentLeft, labelRight - actualScW - SHORTCUT_GAP);
+                }
             }
+        }
+
+        if (labelRight > contentLeft) {
+            D2D1_RECT_F textR = D2D1::RectF(contentLeft, r.top, labelRight, r.bottom);
+            m_d2dContext->DrawText(item.text, labelLen, m_itemFont.Get(), textR, tb, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
 

@@ -223,6 +223,9 @@ private:
     void TickAnimation();
 
     // --- Data ---
+    // String pool must be declared before items/actions/childMenu so pooled wchar_t*
+    // pointers outlive all menu structures during destruction.
+    LinearWideStringPool m_stringCache;
     std::vector<ActionButton> m_actions;
     std::vector<GeekMenuItem> m_items;
 
@@ -240,6 +243,8 @@ private:
     ComPtr<IDWriteTextFormat> m_itemFont;
     ComPtr<IDWriteTextFormat> m_shortcutFont;
     ComPtr<IDWriteTextFormat> m_actionFont;
+    ComPtr<IDWriteInlineObject> m_itemEllipsisSign;
+    ComPtr<IDWriteInlineObject> m_shortcutEllipsisSign;
 
     // Brushes
     ComPtr<ID2D1SolidColorBrush> m_textBrush;
@@ -290,7 +295,6 @@ private:
     float m_scrollOffset = 0.0f;
     float m_maxBodyH = 0.0f;
     float m_totalBodyH = 0.0f;
-    LinearWideStringPool m_stringCache;
 
     // --- Static ---
     static std::unique_ptr<GeekContextMenu> s_root;
@@ -309,6 +313,8 @@ private:
     static constexpr float ICON_LEFT    = 14.0f;
     static constexpr float TEXT_LEFT    = 44.0f;
     static constexpr float TEXT_RIGHT   = 16.0f;
+    static constexpr float SHORTCUT_GAP = 12.0f;
+    static constexpr float MIN_LABEL_W  = 48.0f;
 
     static constexpr UINT_PTR TIMER_ANIM  = 1;
     static constexpr UINT_PTR TIMER_HOVER = 2;

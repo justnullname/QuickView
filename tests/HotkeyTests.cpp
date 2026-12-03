@@ -562,6 +562,52 @@ TEST(HotkeyTest, BookModeAndMultiPageBindingsAndGestures) {
     EXPECT_FALSE(IsMouseTriggerActionCompatible(MouseTrigger::LeftDrag, MouseActionTarget::ToggleBookMode));
 }
 
+TEST(HotkeyTest, FormatMenuShortcutReflectsCustomBindingsAndRemovals) {
+    AppConfig config;
+
+    // Default bindings
+    EXPECT_EQ(FormatMenuShortcut(config.HotkeyRules, HotkeyAction::Exit), L"MButton/Esc");
+    EXPECT_EQ(FormatMenuShortcut(config.HotkeyRules, HotkeyAction::CopyPixels), L"Ctrl+C");
+    EXPECT_EQ(FormatMenuShortcut(config.HotkeyRules, HotkeyAction::ToggleSettings), L"S");
+    EXPECT_EQ(FormatMenuShortcut(config.HotkeyRules, HotkeyAction::ZoomIn), L"+");
+    EXPECT_EQ(FormatMenuShortcut(config.HotkeyRules, HotkeyAction::ZoomOut), L"-");
+    EXPECT_EQ(FormatMenuShortcut(config.HotkeyRules, HotkeyAction::ZoomFitWindow), L"");
+    EXPECT_EQ(FormatMenuShortcut(config.HotkeyRules, HotkeyAction::None), L"");
+
+    // Issue #322: replace Esc with Ctrl+Q while keeping Ctrl+W, Alt+F4, MButton
+    config.RemoveHotkeyRule(HotkeyAction::Exit, KeyCombo{ VK_ESCAPE, 0 });
+    config.AddHotkeyRule(HotkeyAction::Exit, KeyCombo{ 'Q', 1 /* Ctrl */ });
+    EXPECT_EQ(FormatMenuShortcut(config.HotkeyRules, HotkeyAction::Exit), L"MButton/Ctrl+Q");
+
+    // Disable MiddleClick Exit gesture -> MButton removed, only Ctrl+Q shown
+    config.SetMouseGesture(0, 0, MouseTrigger::MiddleClick, MouseActionTarget::None);
+    config.SyncMiddleClickHotkeyFromGestures();
+    EXPECT_EQ(FormatMenuShortcut(config.HotkeyRules, HotkeyAction::Exit), L"Ctrl+Q");
+
+    // Removing custom Ctrl+Q falls back to remaining default keyboard binding (Ctrl+W)
+    config.RemoveHotkeyRule(HotkeyAction::Exit, KeyCombo{ 'Q', 1 });
+    EXPECT_EQ(FormatMenuShortcut(config.HotkeyRules, HotkeyAction::Exit), L"Ctrl+W");
+
+    // Removing all Exit bindings yields empty shortcut (no fallback to legacy string)
+    config.RemoveHotkeyRule(HotkeyAction::Exit, KeyCombo{ 'W', 1 });
+    config.RemoveHotkeyRule(HotkeyAction::Exit, KeyCombo{ VK_F4, 4 });
+    EXPECT_EQ(FormatMenuShortcut(config.HotkeyRules, HotkeyAction::Exit), L"");
+
+    // Mouse-only binding
+    config.AddHotkeyRule(HotkeyAction::Exit, KeyCombo{ VK_MBUTTON, 0 });
+    EXPECT_EQ(FormatMenuShortcut(config.HotkeyRules, HotkeyAction::Exit), L"MButton");
+
+    // Single-binding action modified & cleared
+    config.RemoveHotkeyRule(HotkeyAction::CopyPixels, KeyCombo{ 'C', 1 });
+    EXPECT_EQ(FormatMenuShortcut(config.HotkeyRules, HotkeyAction::CopyPixels), L"");
+    config.AddHotkeyRule(HotkeyAction::CopyPixels, KeyCombo{ 'C', 4 /* Alt */ });
+    EXPECT_EQ(FormatMenuShortcut(config.HotkeyRules, HotkeyAction::CopyPixels), L"Alt+C");
+
+    // Adding a custom shortcut alongside an existing default prefers the custom binding
+    config.AddHotkeyRule(HotkeyAction::ToggleFullscreen, KeyCombo{ 'F', 1 /* Ctrl */ });
+    EXPECT_EQ(FormatMenuShortcut(config.HotkeyRules, HotkeyAction::ToggleFullscreen), L"Ctrl+F");
+}
+
 
 
 

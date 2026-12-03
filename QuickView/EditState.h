@@ -7,6 +7,7 @@
 #include <memory>
 #include <algorithm>
 #include <array>
+#include <span>
 #include <string_view>
 #include "LosslessTransform.h" // For EditQuality enum
 #include <d2d1.h>
@@ -1332,6 +1333,63 @@ inline std::vector<HotkeyRule> GetDefaultHotkeyRules() {
         { HotkeyAction::PanLeftFast,              { VK_LEFT, 3 /* Ctrl+Shift */ } },
         { HotkeyAction::PanRightFast,             { VK_RIGHT, 3 /* Ctrl+Shift */ } },
     };
+}
+
+[[nodiscard]] constexpr bool IsMouseHotkeyVK(uint16_t vk) noexcept {
+    return vk == VK_MBUTTON || vk == VK_XBUTTON1 || vk == VK_XBUTTON2;
+}
+
+[[nodiscard]] inline bool IsDefaultHotkeyRule(HotkeyAction action, const KeyCombo& combo) noexcept {
+    static const std::vector<HotkeyRule> kDefaultRules = GetDefaultHotkeyRules();
+    for (const auto& r : kDefaultRules) {
+        if (r.action == action && r.combo == combo) return true;
+    }
+    return false;
+}
+
+// Formats a concise context menu shortcut label from live HotkeyRules.
+// Prefers user-customized bindings over default bindings when multiple rules exist,
+// and combines a mouse binding with a keyboard binding (e.g. "MButton/Ctrl+Q").
+[[nodiscard]] inline std::wstring FormatMenuShortcut(
+    std::span<const HotkeyRule> rules,
+    HotkeyAction action) {
+    if (action == HotkeyAction::None) return {};
+
+    KeyCombo defaultKeyboard{};
+    KeyCombo customKeyboard{};
+    KeyCombo defaultMouse{};
+    KeyCombo customMouse{};
+
+    for (const auto& r : rules) {
+        if (r.action != action || r.combo.IsEmpty()) continue;
+        const bool isDefault = IsDefaultHotkeyRule(action, r.combo);
+        if (IsMouseHotkeyVK(r.combo.virtualKey)) {
+            if (!isDefault) {
+                if (customMouse.IsEmpty()) customMouse = r.combo;
+            } else {
+                if (defaultMouse.IsEmpty()) defaultMouse = r.combo;
+            }
+        } else {
+            if (!isDefault) {
+                if (customKeyboard.IsEmpty()) customKeyboard = r.combo;
+            } else {
+                if (defaultKeyboard.IsEmpty()) defaultKeyboard = r.combo;
+            }
+        }
+    }
+
+    const KeyCombo bestMouse = !customMouse.IsEmpty() ? customMouse : defaultMouse;
+    const KeyCombo bestKey   = !customKeyboard.IsEmpty() ? customKeyboard : defaultKeyboard;
+
+    if (!bestMouse.IsEmpty() && !bestKey.IsEmpty()) {
+        std::wstring res = KeyComboToString(bestMouse);
+        res += L'/';
+        res += KeyComboToString(bestKey);
+        return res;
+    }
+    if (!bestKey.IsEmpty()) return KeyComboToString(bestKey);
+    if (!bestMouse.IsEmpty()) return KeyComboToString(bestMouse);
+    return {};
 }
 
 /// <summary>
