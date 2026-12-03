@@ -5,7 +5,7 @@
     {
       "id": "com.quickview.sr.ncnn_vulkan",
       "name": "Real-ESRGAN NCNN Vulkan",
-      "version": "0.3.1",
+      "version": "0.3.2",
       "author": "QuickView Core Team",
       "category": "image_processor",
       "abi_version": "3.0.0",
@@ -37,7 +37,7 @@
     {
       "id": "com.quickview.ocr.ppocr_ncnn",
       "name": "PP-OCRv5 NCNN Vulkan",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "author": "QuickView Core Team",
       "category": "analyzer",
       "abi_version": "3.0.0",
@@ -53,7 +53,7 @@
     {
       "id": "com.quickview.indexer.similarity_ncnn",
       "name": "Visual Similarity & Duplicate Indexer",
-      "version": "0.1.0",
+      "version": "0.2.1",
       "author": "QuickView Core Team",
       "category": "indexer",
       "abi_version": "3.0.0",

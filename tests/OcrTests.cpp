@@ -769,20 +769,26 @@ TEST(OcrTests, AllPluginsEightLanguagesAndSingleSourceVersion) {
         const char* id;
         const wchar_t* manifestRel;
         const wchar_t* qvxRel;
+        uint32_t minDistinctParamLocales;
     };
     const PluginCheckTarget targets[] = {
-        { "com.quickview.ocr.ppocr_ncnn", L"plugins\\ocr\\ocr_ppocr_ncnn\\manifest.json", L"plugins\\ocr\\ocr_ppocr_ncnn\\ocr_ppocr_ncnn.qvx" },
-        { "com.quickview.sr.ncnn_vulkan", L"plugins\\sr\\sr_ncnn_vulkan\\manifest.json",  L"plugins\\sr\\sr_ncnn_vulkan\\sr_ncnn_vulkan.qvx" },
-        { "com.quickview.shell.thumb",    L"plugins\\shell\\qv_shell_thumb\\manifest.json", L"plugins\\shell\\qv_shell_thumb\\qv_shell_thumb.qvx" }
+        { "com.quickview.ocr.ppocr_ncnn",          L"plugins\\ocr\\ocr_ppocr_ncnn\\manifest.json",             L"plugins\\ocr\\ocr_ppocr_ncnn\\ocr_ppocr_ncnn.qvx",             6u },
+        { "com.quickview.sr.ncnn_vulkan",          L"plugins\\sr\\sr_ncnn_vulkan\\manifest.json",              L"plugins\\sr\\sr_ncnn_vulkan\\sr_ncnn_vulkan.qvx",              6u },
+        { "com.quickview.shell.thumb",             L"plugins\\shell\\qv_shell_thumb\\manifest.json",           L"plugins\\shell\\qv_shell_thumb\\qv_shell_thumb.qvx",           6u },
+        { "com.quickview.indexer.similarity_ncnn", L"plugins\\indexer\\indexer_similarity_ncnn\\manifest.json", L"plugins\\indexer\\indexer_similarity_ncnn\\indexer_similarity_ncnn.qvx", 6u },
+        { "com.quickview.decoder.mupdf",           L"plugins\\decoder\\decoder_mupdf\\manifest.json",          L"plugins\\decoder\\decoder_mupdf\\decoder_mupdf.qvx",           2u },
+        { "com.quickview.decoder.media_ffmpeg",    L"plugins\\decoder\\media_ffmpeg\\manifest.json",           L"plugins\\decoder\\media_ffmpeg\\media_ffmpeg.qvx",             2u }
     };
     const char* kLangs[8] = { "en-US", "zh-CN", "zh-TW", "ja-JP", "ru-RU", "de-DE", "es-ES", "fr-FR" };
 
+    size_t checkedCount = 0;
     for (const auto& t : targets) {
         const std::wstring qvxPath = exeDir + L"\\" + t.qvxRel;
         const std::wstring manPath = repoRoot + L"\\" + t.manifestRel;
         if (GetFileAttributesW(qvxPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-            GTEST_SKIP() << "Plugin binary not found: " << t.id;
+            continue;
         }
+        ++checkedCount;
 
         const std::string manJson = readFileStr(manPath);
         ASSERT_FALSE(manJson.empty()) << t.id;
@@ -803,8 +809,14 @@ TEST(OcrTests, AllPluginsEightLanguagesAndSingleSourceVersion) {
         QVX_HostServices hostSvc{};
         hostSvc.struct_size = sizeof(QVX_HostServices);
         hostSvc.abi_version = QVX_ABI_VERSION;
+        hostSvc.alloc_buffer = [](void*, size_t sz, size_t align) -> uint8_t* {
+            return static_cast<uint8_t*>(_aligned_malloc(sz, align > 0 ? align : 64));
+        };
+        hostSvc.free_buffer = [](void*, uint8_t* ptr) {
+            if (ptr) _aligned_free(ptr);
+        };
         const QVX_PluginHeader* hdr = nullptr;
-        ASSERT_TRUE(initFn(&hostSvc, &hdr));
+        ASSERT_TRUE(initFn(&hostSvc, &hdr)) << t.id;
         ASSERT_NE(hdr, nullptr);
         ASSERT_NE(hdr->version_str, nullptr);
         ASSERT_NE(hdr->set_language, nullptr);
@@ -815,11 +827,13 @@ TEST(OcrTests, AllPluginsEightLanguagesAndSingleSourceVersion) {
         const std::string verToken = std::string("\"version\": \"") + hdr->version_str + "\"";
         EXPECT_NE(manJson.find(verToken), std::string::npos)
             << "Compiled version " << hdr->version_str << " disagrees with manifest.json for " << t.id;
-        // Verify plugins_manifest.json also contains matching plugin id & version
+        // Verify plugins_manifest.json also contains matching plugin id & version within the same JSON object
         const size_t idPos = remoteJson.find(t.id);
-        ASSERT_NE(idPos, std::string::npos);
+        ASSERT_NE(idPos, std::string::npos) << "plugins_manifest.json missing entry for " << t.id;
+        const size_t objEnd = remoteJson.find('}', idPos);
+        ASSERT_NE(objEnd, std::string::npos) << "Malformed plugins_manifest.json entry for " << t.id;
         const size_t nextVerPos = remoteJson.find(verToken, idPos);
-        EXPECT_NE(nextVerPos, std::string::npos)
+        EXPECT_TRUE(nextVerPos != std::string::npos && nextVerPos < objEnd)
             << "plugins_manifest.json disagrees with compiled version " << hdr->version_str << " for " << t.id;
 
         std::vector<std::string> distinctFirstLabels;
@@ -834,11 +848,14 @@ TEST(OcrTests, AllPluginsEightLanguagesAndSingleSourceVersion) {
                 distinctFirstLabels.emplace_back(p0->label);
             }
         }
-        EXPECT_GE(distinctFirstLabels.size(), 6u)
-            << "Expected rich 8-language param localization for " << t.id;
+        EXPECT_GE(distinctFirstLabels.size(), t.minDistinctParamLocales)
+            << "Expected localized param labels for " << t.id;
 
         if (shutFn) shutFn();
         FreeLibrary(hMod);
+    }
+    if (checkedCount == 0) {
+        GTEST_SKIP() << "No built plugin binaries found next to QuickViewTests.exe";
     }
 }
 

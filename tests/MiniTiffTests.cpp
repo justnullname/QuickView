@@ -45,9 +45,49 @@ static std::vector<uint8_t> ReadFileBytes(const std::wstring& path) {
     return buf;
 }
 
+static std::filesystem::path FindLocalTestImgRoot() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+
+    auto searchUpward = [&](fs::path dir) -> fs::path {
+        for (int depth = 0; depth < 8 && !dir.empty(); ++depth) {
+            fs::path candidate = dir / L"Local-Files" / L"test_img";
+            if (fs::is_directory(candidate, ec) && !ec) {
+                return candidate;
+            }
+            fs::path parent = dir.parent_path();
+            if (parent == dir) break;
+            dir = std::move(parent);
+        }
+        return {};
+    };
+
+    wchar_t exePath[MAX_PATH]{};
+    DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if (len > 0 && len < MAX_PATH) {
+        fs::path found = searchUpward(fs::path(exePath).parent_path());
+        if (!found.empty()) return found;
+    }
+
+    fs::path cwd = fs::current_path(ec);
+    if (!ec) {
+        fs::path found = searchUpward(cwd);
+        if (!found.empty()) return found;
+    }
+    return {};
+}
+
 TEST(MiniTiffTest, LoadUncompressedRGB) {
-    std::wstring path = L"../../../Local-Files/test_img/格式测试/tiff-rgb24.tiff";
-    std::vector<uint8_t> bytes = ReadFileBytes(path);
+    const auto imgRoot = FindLocalTestImgRoot();
+    if (imgRoot.empty()) {
+        GTEST_SKIP() << "Local-Files/test_img fixtures directory not available";
+    }
+    const auto path = imgRoot / L"格式测试" / L"tiff-rgb24.tiff";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec) {
+        GTEST_SKIP() << "Fixture not present: tiff-rgb24.tiff";
+    }
+    std::vector<uint8_t> bytes = ReadFileBytes(path.wstring());
     ASSERT_FALSE(bytes.empty()) << "Failed to read test image tiff-rgb24.tiff";
 
     QuickView::Codec::DecodeContext ctx;
@@ -72,8 +112,16 @@ TEST(MiniTiffTest, LoadUncompressedRGB) {
 }
 
 TEST(MiniTiffTest, LoadLzwARGB) {
-    std::wstring path = L"../../../Local-Files/test_img/透明度测试/test_tiff_argb.tif";
-    std::vector<uint8_t> bytes = ReadFileBytes(path);
+    const auto imgRoot = FindLocalTestImgRoot();
+    if (imgRoot.empty()) {
+        GTEST_SKIP() << "Local-Files/test_img fixtures directory not available";
+    }
+    const auto path = imgRoot / L"透明度测试" / L"test_tiff_argb.tif";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec) {
+        GTEST_SKIP() << "Fixture not present: test_tiff_argb.tif";
+    }
+    std::vector<uint8_t> bytes = ReadFileBytes(path.wstring());
     ASSERT_FALSE(bytes.empty()) << "Failed to read test image test_tiff_argb.tif";
 
     QuickView::Codec::DecodeContext ctx;
@@ -99,7 +147,10 @@ TEST(MiniTiffTest, LoadLzwARGB) {
 
 TEST(MiniTiffTest, RecursiveConsistencyCheck) {
     namespace fs = std::filesystem;
-    std::wstring basePath = L"../../../Local-Files/test_img";
+    const fs::path basePath = FindLocalTestImgRoot();
+    if (basePath.empty()) {
+        GTEST_SKIP() << "Local-Files/test_img fixtures directory not available";
+    }
     
     HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     ASSERT_TRUE(SUCCEEDED(hrCo) || hrCo == S_FALSE);
@@ -114,7 +165,8 @@ TEST(MiniTiffTest, RecursiveConsistencyCheck) {
     uint32_t testedCount = 0;
     uint32_t supportedCount = 0;
 
-    for (const auto& entry : fs::recursive_directory_iterator(basePath)) {
+    std::error_code ec;
+    for (const auto& entry : fs::recursive_directory_iterator(basePath, ec)) {
         if (!entry.is_regular_file()) continue;
         auto path = entry.path();
         auto ext = path.extension().wstring();
@@ -228,8 +280,16 @@ TEST(MiniTiffTest, RecursiveConsistencyCheck) {
 }
 
 TEST(MiniTiffTest, RegionConsistencyCheck) {
-    std::wstring path = L"../../../Local-Files/test_img/格式测试/tiff-rgb24.tiff";
-    std::vector<uint8_t> bytes = ReadFileBytes(path);
+    const auto imgRoot = FindLocalTestImgRoot();
+    if (imgRoot.empty()) {
+        GTEST_SKIP() << "Local-Files/test_img fixtures directory not available";
+    }
+    const auto path = imgRoot / L"格式测试" / L"tiff-rgb24.tiff";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec) {
+        GTEST_SKIP() << "Fixture not present: tiff-rgb24.tiff";
+    }
+    std::vector<uint8_t> bytes = ReadFileBytes(path.wstring());
     ASSERT_FALSE(bytes.empty()) << "Failed to read test image tiff-rgb24.tiff";
 
     // 1. Decode full image
