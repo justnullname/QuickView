@@ -4316,6 +4316,7 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
     static std::deque<ActionBinding> s_actionBindings;
     static bool s_probeInitialized = false;
     static std::string s_lastProbedLang;
+    static uint64_t s_lastRegistryGen = 0;
 
     auto getOrCreateCardCache = [&](const std::string& id, bool defaultExpanded) -> PluginCardCache& {
         for (auto& c : s_cardCaches) {
@@ -4327,10 +4328,14 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
 
     const std::string curLang = pluginHost.GetLanguage();
     const bool langChanged = (curLang != s_lastProbedLang);
-    const bool dlActive = anyDownloadActive();
-    const bool shouldProbe = !s_probeInitialized || langChanged || (m_activeTab == m_pluginsTabIdx && !m_pluginsProbeValid && !dlActive);
+    const bool dlActive = anyDownloadActive() || pluginHost.IsAnyPackageDownloading();
+    const bool regChanged = (pluginHost.GetRegistryGeneration() != s_lastRegistryGen);
+    const bool shouldProbe = !s_probeInitialized || langChanged || regChanged ||
+                             (m_activeTab == m_pluginsTabIdx && !m_pluginsProbeValid && !dlActive);
     if (shouldProbe) {
-        pluginHost.RefreshRegistry();
+        if (!regChanged) {
+            pluginHost.RefreshRegistry();
+        }
         s_installedRecords = pluginHost.GetInstalledPlugins();
         for (size_t idx = 0; idx < s_installedRecords.size(); ++idx) {
             auto& cc = getOrCreateCardCache(s_installedRecords[idx].id, idx == 0);
@@ -4339,14 +4344,15 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
         }
         s_probeInitialized = true;
         s_lastProbedLang = curLang;
+        s_lastRegistryGen = pluginHost.GetRegistryGeneration();
         m_pluginsProbeValid = true;
     }
 
     const bool isPackaged = SystemInfo::IsPackagedApp();
-    if (!isPackaged && m_activeTab == m_pluginsTabIdx && !pluginHost.IsFetchingManifest()) {
-        static bool s_autoManifestChecked = false;
-        if (!s_autoManifestChecked) {
-            s_autoManifestChecked = true;
+    if (!isPackaged && m_activeTab == m_pluginsTabIdx &&
+        !pluginHost.IsFetchingManifest() && !pluginHost.HasFetchedLiveManifest()) {
+        const uint64_t lastTry = pluginHost.GetLastManifestAttemptTickMs();
+        if (lastTry == 0 || (GetTickCount64() - lastTry) >= 15000ULL) {
             pluginHost.TriggerManifestFetch();
         }
     }
@@ -4528,9 +4534,122 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
         });
     };
 
+    static auto s_startUpdateAll = [](SettingsOverlay* overlay, std::vector<QuickView::AvailablePluginUpdate> updates) {
+        if (updates.empty() || QuickView::PluginHost::Instance().IsAnyPackageDownloading()) return;
+        const std::string batchKey = "pkg:__all__";
+        {
+            std::lock_guard<std::mutex> lock(s_dlMutex);
+            for (const auto& e : s_downloads) {
+                if (e.isDownloading) return;
+            }
+            ActiveDownloadEntry* found = nullptr;
+            for (auto& e : s_downloads) {
+                if (e.key == batchKey) { found = &e; break; }
+            }
+            const std::wstring initTxt = L"Updating 1/" + std::to_wstring(updates.size()) + L" (0%)...";
+            if (!found) {
+                s_downloads.push_back({ batchKey, true, 0.0f, initTxt });
+            } else {
+                found->isDownloading = true;
+                found->progress = 0.0f;
+                found->statusText = initTxt;
+            }
+        }
+        if (overlay) overlay->RequestRebuild();
+        extern void RequestRepaint(QuickView::PaintLayer layer);
+        RequestRepaint(QuickView::PaintLayer::Static);
+
+        QuickView::RunDetached([overlay, batchKey, updates = std::move(updates)]() {
+            const size_t total = updates.size();
+            size_t okCount = 0;
+            bool refreshImg = false;
+            auto& ph = QuickView::PluginHost::Instance();
+
+            for (size_t i = 0; i < total; ++i) {
+                const auto& u = updates[i];
+                struct BatchCtx {
+                    SettingsOverlay* ov;
+                    std::string key;
+                    size_t idx;
+                    size_t total;
+                } ctx{ overlay, batchKey, i, total };
+
+                auto progCb = [](float p, bool finished, bool, void* ud) {
+                    auto* c = static_cast<BatchCtx*>(ud);
+                    if (!c || finished) return;
+                    const float clamped = (p >= 0.0f && p <= 1.0f) ? p : 0.5f;
+                    const float overall = (static_cast<float>(c->idx) + clamped) / static_cast<float>(c->total);
+                    const int pct = static_cast<int>(clamped * 100.0f);
+                    {
+                        std::lock_guard<std::mutex> lock(s_dlMutex);
+                        for (auto& e : s_downloads) {
+                            if (e.key == c->key) {
+                                e.progress = overall;
+                                e.statusText = L"Updating " + std::to_wstring(c->idx + 1) + L"/" +
+                                               std::to_wstring(c->total) + L" (" + std::to_wstring(pct) + L"%)...";
+                                break;
+                            }
+                        }
+                    }
+                    auto* payload = new PluginUiPayload{ c->ov, false, {} };
+                    PostSettingsUiEvent(SettingsUiEventKind::PluginProgress, payload);
+                };
+
+                if (ph.DownloadPluginPackage(u.pluginId, u.fileName, u.downloadUrl, u.sha256, progCb, &ctx)) {
+                    ++okCount;
+                    QuickView::PluginRecord rec;
+                    if (ph.FindInstalledPlugin(u.pluginId, rec) &&
+                        rec.HasInterface(QVX_IFACE_IMAGE_PROCESSOR)) {
+                        refreshImg = true;
+                    }
+                }
+            }
+
+            const bool allOk = (okCount == total);
+            {
+                std::lock_guard<std::mutex> lock(s_dlMutex);
+                for (auto it = s_downloads.begin(); it != s_downloads.end(); ++it) {
+                    if (it->key == batchKey) {
+                        if (allOk) {
+                            s_downloads.erase(it);
+                        } else {
+                            it->isDownloading = false;
+                            it->progress = -1.0f;
+                            it->statusText = L"\u2717 Update Failed (" + std::to_wstring(okCount) + L"/" + std::to_wstring(total) + L")";
+                        }
+                        break;
+                    }
+                }
+            }
+            auto* done = new PluginUiPayload{ overlay, okCount > 0, {}, refreshImg };
+            PostSettingsUiEvent(SettingsUiEventKind::PluginDone, done);
+        });
+    };
+
     s_cardBindings.clear();
     s_paramBindings.clear();
     s_actionBindings.clear();
+
+    const std::string curAppVerUtf8 = QuickView::WideToUtf8(GetAppVersion());
+    const auto availableUpdates = isPackaged
+        ? std::vector<QuickView::AvailablePluginUpdate>{}
+        : pluginHost.GetAvailablePluginUpdates(curAppVerUtf8);
+    std::vector<QuickView::AvailablePluginUpdate> compatibleUpdates;
+    compatibleUpdates.reserve(availableUpdates.size());
+    for (const auto& u : availableUpdates) {
+        if (u.appVersionCompatible) compatibleUpdates.push_back(u);
+    }
+    tabPlugins.badgeCount = static_cast<int>(compatibleUpdates.size());
+
+    auto findAvailableUpdate = [&](const std::string& pid) -> const QuickView::AvailablePluginUpdate* {
+        for (const auto& u : availableUpdates) {
+            if (u.pluginId == pid) return &u;
+        }
+        return nullptr;
+    };
+
+    static std::vector<QuickView::AvailablePluginUpdate> s_pendingBatchUpdates;
+    s_pendingBatchUpdates = compatibleUpdates;
 
     if (!isPackaged) {
         SettingsItem itemSegment = { L"", OptionType::Segment, nullptr, nullptr, &s_pluginViewMode, nullptr, 0, 0,
@@ -4552,6 +4671,38 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
         // ====================================================================
         // VIEW 0: Installed Extensions (100% Data-Driven Multi-Plugin View)
         // ====================================================================
+        if (!isPackaged) {
+            // Optional silent auto-update toggle for installed plugins
+            SettingsItem itemAutoUpd = { AppStrings::GetPluginAutoUpdateLabel(), OptionType::Toggle, &g_config.AutoUpdatePlugins };
+            itemAutoUpd.onChange = [](SettingsOverlay*, SettingsItem*) {
+                SaveConfig();
+            };
+            tabPlugins.items.push_back(std::move(itemAutoUpd));
+
+            // One-click Update All banner whenever compatible updates are available or batch update is active
+            const ActiveDownloadEntry batchDl = findDownload("pkg:__all__");
+            if (!compatibleUpdates.empty() || batchDl.isDownloading) {
+                SettingsItem itemUpdAll = { AppStrings::GetPluginUpdatesAvailableLabel(), OptionType::ActionButton };
+                if (batchDl.isDownloading) {
+                    itemUpdAll.progress = batchDl.progress;
+                    itemUpdAll.buttonText = batchDl.statusText;
+                    itemUpdAll.isDisabled = true;
+                } else if (!batchDl.statusText.empty()) {
+                    itemUpdAll.buttonText = batchDl.statusText;
+                    itemUpdAll.isDisabled = dlActive;
+                } else {
+                    wchar_t allBuf[128]{};
+                    swprintf_s(allBuf, AppStrings::GetPluginUpdateAllFormat(), static_cast<unsigned>(compatibleUpdates.size()));
+                    itemUpdAll.buttonText = allBuf;
+                    itemUpdAll.isDisabled = dlActive;
+                }
+                itemUpdAll.onChange = [](SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
+                    s_startUpdateAll(overlay, s_pendingBatchUpdates);
+                };
+                tabPlugins.items.push_back(std::move(itemUpdAll));
+            }
+        }
+
         if (!s_installedRecords.empty()) {
             for (const auto& rec : s_installedRecords) {
                 auto& cc = getOrCreateCardCache(rec.id, false);
@@ -4563,8 +4714,15 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                 card.isShellExt = rec.HasInterface(QVX_IFACE_SHELL_EXT);
                 card.isAnalyzer = rec.HasInterface(QVX_IFACE_ANALYZER);
 
+                const QuickView::AvailablePluginUpdate* cardUpdate = findAvailableUpdate(rec.id);
                 std::wstring title = Utf8ToWide(rec.ResolveName(curLang));
-                if (!rec.version.empty()) title += L" (v" + Utf8ToWide(rec.version) + L")";
+                if (!rec.version.empty()) {
+                    if (cardUpdate && cardUpdate->appVersionCompatible) {
+                        title += L" (v" + Utf8ToWide(rec.version) + L" \u2192 v" + Utf8ToWide(cardUpdate->remoteVersion) + L")";
+                    } else {
+                        title += L" (v" + Utf8ToWide(rec.version) + L")";
+                    }
+                }
                 card.cardTitle = std::move(title);
 
                 // Lazy-load details only when user opens this plugin's accordion card
@@ -4720,43 +4878,47 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
 
                 if (!card.expanded) continue;
 
-                // Optional Update Banner (driven purely by matching plugin id)
-                if (!isPackaged) {
-                    for (const auto& rp : remoteManifest) {
-                        if (rp.id == rec.id && !rp.version.empty() && !rec.version.empty() &&
-                            QuickView::PluginHost::ComparePluginVersions(rp.version, rec.version) > 0) {
-                            auto& act = s_actionBindings.emplace_back();
-                            act.key = "pkg:" + rp.id;
-                            act.pluginId = rp.id;
-                            act.fileName = Utf8ToWide(rp.fileName);
-                            act.downloadUrl = rp.downloadUrl;
-                            act.sha256 = rp.sha256;
-                            act.isUpdate = true;
+                // Optional Update Banner (driven purely by unified PluginHost update engine)
+                if (!isPackaged && cardUpdate != nullptr) {
+                    auto& act = s_actionBindings.emplace_back();
+                    act.key = "pkg:" + cardUpdate->pluginId;
+                    act.pluginId = cardUpdate->pluginId;
+                    act.fileName = cardUpdate->fileName;
+                    act.downloadUrl = cardUpdate->downloadUrl;
+                    act.sha256 = cardUpdate->sha256;
+                    act.isUpdate = true;
 
-                            SettingsItem itemUpd = { AppStrings::g.Settings_Label_PluginUpdate, OptionType::ActionButton, nullptr, nullptr, &act.dummyTag };
-                            const ActiveDownloadEntry dl = findDownload(act.key);
-                            if (dl.isDownloading) {
-                                itemUpd.progress = dl.progress;
-                                itemUpd.buttonText = dl.statusText;
-                                itemUpd.isDisabled = true;
-                            } else if (!dl.statusText.empty()) {
-                                itemUpd.buttonText = dl.statusText;
-                            } else {
-                                std::wstring wVer = Utf8ToWide(rp.version);
-                                wchar_t updBuf[128]{};
-                                swprintf_s(updBuf, AppStrings::g.Settings_Format_UpdateTo, wVer.c_str());
-                                itemUpd.buttonText = updBuf;
-                            }
-                            itemUpd.onChange = [](SettingsOverlay* overlay, SettingsItem* item) {
-                                if (!item || !item->pIntVal) return;
-                                if (auto* a = s_findActionByInt(item->pIntVal)) {
-                                    s_startPackageDownload(overlay, *a);
-                                }
-                            };
-                            tabPlugins.items.push_back(std::move(itemUpd));
-                            break;
+                    SettingsItem itemUpd = { AppStrings::g.Settings_Label_PluginUpdate, OptionType::ActionButton, nullptr, nullptr, &act.dummyTag };
+                    if (!cardUpdate->appVersionCompatible) {
+                        std::wstring wMinApp = Utf8ToWide(cardUpdate->minAppVersion);
+                        wchar_t reqBuf[128]{};
+                        swprintf_s(reqBuf, AppStrings::GetPluginRequiresAppVersionFormat(), wMinApp.c_str());
+                        itemUpd.buttonText = reqBuf;
+                        itemUpd.isDisabled = true;
+                    } else {
+                        const ActiveDownloadEntry dl = findDownload(act.key);
+                        if (dl.isDownloading) {
+                            itemUpd.progress = dl.progress;
+                            itemUpd.buttonText = dl.statusText;
+                            itemUpd.isDisabled = true;
+                        } else if (!dl.statusText.empty()) {
+                            itemUpd.buttonText = dl.statusText;
+                            itemUpd.isDisabled = dlActive;
+                        } else {
+                            std::wstring wVer = Utf8ToWide(cardUpdate->remoteVersion);
+                            wchar_t updBuf[128]{};
+                            swprintf_s(updBuf, AppStrings::g.Settings_Format_UpdateTo, wVer.c_str());
+                            itemUpd.buttonText = updBuf;
+                            itemUpd.isDisabled = dlActive;
                         }
+                        itemUpd.onChange = [](SettingsOverlay* overlay, SettingsItem* item) {
+                            if (!item || !item->pIntVal) return;
+                            if (auto* a = s_findActionByInt(item->pIntVal)) {
+                                s_startPackageDownload(overlay, *a);
+                            }
+                        };
                     }
+                    tabPlugins.items.push_back(std::move(itemUpd));
                 }
 
                 const bool uiPluginEnabled = card.enabled && activePresetReady;
@@ -5512,10 +5674,9 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
         // VIEW 1: Online Plugin Marketplace (Pure Manifest-Driven)
         // ====================================================================
         const bool isFetching = pluginHost.IsFetchingManifest();
-        if (remoteManifest.empty() && !isFetching) {
-            static bool s_autoFetched = false;
-            if (!s_autoFetched) {
-                s_autoFetched = true;
+        if (!pluginHost.HasFetchedLiveManifest() && !isFetching) {
+            const uint64_t lastTry = pluginHost.GetLastManifestAttemptTickMs();
+            if (lastTry == 0 || (GetTickCount64() - lastTry) >= 15000ULL) {
                 pluginHost.TriggerManifestFetch();
             }
         }
@@ -5569,10 +5730,17 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
             act.isUpdate = isUpdate;
 
             SettingsItem itemMkt = { pkgBuf, OptionType::ActionButton, nullptr, nullptr, &act.dummyTag };
+            const bool appCompat = QuickView::PluginHost::IsAppVersionCompatible(curAppVerUtf8, rp.minAppVersion);
             if (isInstalled && !isUpdate) {
                 itemMkt.buttonText = AppStrings::g.Settings_Button_InstalledUpToDate;
                 itemMkt.isDisabled = true;
                 itemMkt.isSuccess = true;
+            } else if (!appCompat) {
+                std::wstring wMinApp = Utf8ToWide(rp.minAppVersion);
+                wchar_t reqBuf[128]{};
+                swprintf_s(reqBuf, AppStrings::GetPluginRequiresAppVersionFormat(), wMinApp.c_str());
+                itemMkt.buttonText = reqBuf;
+                itemMkt.isDisabled = true;
             } else {
                 if (isUpdate) {
                     wchar_t updBuf[128]{};
@@ -5588,6 +5756,9 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                     itemMkt.isDisabled = true;
                 } else if (!dl.statusText.empty()) {
                     itemMkt.buttonText = dl.statusText;
+                    itemMkt.isDisabled = dlActive;
+                } else {
+                    itemMkt.isDisabled = dlActive;
                 }
                 itemMkt.onChange = [](SettingsOverlay* overlay, SettingsItem* item) {
                     if (!item || !item->pIntVal) return;
@@ -6973,7 +7144,13 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
             m_textFormatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             pRT->DrawText(tab.name.c_str(), (UINT32)tab.name.length(), m_textFormatItem.Get(), textRect, isActive ? m_brushText.Get() : m_brushTextDim.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
 
-            if (tab.isNew) {
+            if (tab.badgeCount > 0) {
+                float badgeW = (tab.badgeCount > 9 ? 22.0f : 16.0f) * s;
+                float badgeH = 14.0f * s;
+                float badgeX = hudX + sidebarW - badgeW - 10.0f * s;
+                float badgeY = tabY + (40.0f * s - badgeH) / 2.0f;
+                DrawCountBadge(pRT, badgeX, badgeY, tab.badgeCount, s);
+            } else if (tab.isNew) {
                 float textW = 55.0f * s;
                 if (m_dwriteFactory && m_textFormatItem) {
                     ComPtr<IDWriteTextLayout> tabLayout;
@@ -11706,6 +11883,27 @@ void SettingsOverlay::DrawNewBadge(ID2D1DeviceContext* pRT, float badgeX, float 
     m_textFormatBadge->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     m_textFormatBadge->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     pRT->DrawText(L"NEW", 3, m_textFormatBadge.Get(), badgeRect, m_brushOnAccent.Get());
+}
+
+void SettingsOverlay::DrawCountBadge(ID2D1DeviceContext* pRT, float badgeX, float badgeY, int count, float s) {
+    if (!pRT || !m_brushAccent || !m_brushOnAccent || !m_textFormatBadge || count <= 0) return;
+
+    wchar_t numBuf[8]{};
+    if (count > 9) {
+        wcscpy_s(numBuf, L"9+");
+    } else {
+        swprintf_s(numBuf, L"%d", count);
+    }
+
+    const float badgeW = (count > 9 ? 22.0f : 16.0f) * s;
+    const float badgeH = 14.0f * s;
+    const D2D1_RECT_F badgeRect = D2D1::RectF(badgeX, badgeY, badgeX + badgeW, badgeY + badgeH);
+    const D2D1_ROUNDED_RECT roundedBadge = D2D1::RoundedRect(badgeRect, badgeH * 0.5f, badgeH * 0.5f);
+
+    pRT->FillRoundedRectangle(roundedBadge, m_brushAccent.Get());
+    m_textFormatBadge->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    m_textFormatBadge->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    pRT->DrawText(numBuf, static_cast<UINT32>(wcslen(numBuf)), m_textFormatBadge.Get(), badgeRect, m_brushOnAccent.Get());
 }
 
 D2D1_RECT_F SettingsOverlay::GetGestureDropdownRect() const {

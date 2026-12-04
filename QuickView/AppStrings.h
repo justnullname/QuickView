@@ -954,5 +954,11 @@ namespace AppStrings {
     const wchar_t* GetViewportZoomOptionFill() noexcept;
     const wchar_t* GetViewportZoomOptionActual100() noexcept;
     const wchar_t* GetViewportZoomOptionKeepZoom() noexcept;
+    const wchar_t* GetPluginAutoUpdateLabel() noexcept;
+    const wchar_t* GetPluginUpdatesAvailableLabel() noexcept;
+    const wchar_t* GetPluginUpdateAllFormat() noexcept;
+    const wchar_t* GetPluginRequiresAppVersionFormat() noexcept;
+    const wchar_t* GetOsdPluginUpdatesAvailableFormat() noexcept;
+    const wchar_t* GetOsdPluginsAutoUpdatedFormat() noexcept;
 }
 

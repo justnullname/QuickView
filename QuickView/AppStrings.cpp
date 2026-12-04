@@ -435,7 +435,7 @@ static constexpr char kBlob_EN[] =
     /* Settings_Format_DownloadModel */ "Download Model (~%llu MB)\0"
     /* Settings_Header_SrComponent */ "Super-Resolution AI Component\0"
     /* Settings_Label_QuickEnableEngine */ "Quick Enable Engine\0"
-    /* Settings_Button_QuickEnableNcnn */ "⚡ Enable Real-ESRGAN NCNN Vulkan Engine\0"
+    /* Settings_Button_QuickEnableNcnn */ "⚡ Enable Real-ESRGAN Engine\0"
     /* Settings_Label_OnlineExtensions */ "Online Extensions & Models\0"
     /* Settings_Button_BrowseMarketplace */ "🌐 Browse Online Marketplace\0"
     /* Settings_Label_MarketManifest */ "Marketplace Manifest\0"
@@ -1233,7 +1233,7 @@ static constexpr char kBlob_CN[] =
     /* Settings_Format_DownloadModel */ "下载该模型 (~%llu MB)\0"
     /* Settings_Header_SrComponent */ "超分辨率 AI 增强组件\0"
     /* Settings_Label_QuickEnableEngine */ "快速启用超分引擎\0"
-    /* Settings_Button_QuickEnableNcnn */ "⚡ 启用 Real-ESRGAN NCNN Vulkan 超分引擎\0"
+    /* Settings_Button_QuickEnableNcnn */ "⚡ 启用 Real-ESRGAN 超分引擎\0"
     /* Settings_Label_OnlineExtensions */ "在线扩展与模型\0"
     /* Settings_Button_BrowseMarketplace */ "🌐 前往云端市场浏览更多扩展\0"
     /* Settings_Label_MarketManifest */ "插件市场清单\0"
@@ -2031,7 +2031,7 @@ static constexpr char kBlob_TW[] =
     /* Settings_Format_DownloadModel */ "下載該模型 (~%llu MB)\0"
     /* Settings_Header_SrComponent */ "超解析度 AI 增強元件\0"
     /* Settings_Label_QuickEnableEngine */ "快速啟用超分引擎\0"
-    /* Settings_Button_QuickEnableNcnn */ "⚡ 啟用 Real-ESRGAN NCNN Vulkan 超分引擎\0"
+    /* Settings_Button_QuickEnableNcnn */ "⚡ 啟用 Real-ESRGAN 超分引擎\0"
     /* Settings_Label_OnlineExtensions */ "線上擴充與模型\0"
     /* Settings_Button_BrowseMarketplace */ "🌐 前往雲端市場瀏覽更多擴充\0"
     /* Settings_Label_MarketManifest */ "外掛市場清單\0"
@@ -2829,7 +2829,7 @@ static constexpr char kBlob_JA[] =
     /* Settings_Format_DownloadModel */ "このモデルをダウンロード (~%llu MB)\0"
     /* Settings_Header_SrComponent */ "超解像 AI コンポーネント\0"
     /* Settings_Label_QuickEnableEngine */ "超解像エンジンを有効化\0"
-    /* Settings_Button_QuickEnableNcnn */ "⚡ Real-ESRGAN NCNN Vulkan エンジンを有効化\0"
+    /* Settings_Button_QuickEnableNcnn */ "⚡ Real-ESRGAN エンジンを有効化\0"
     /* Settings_Label_OnlineExtensions */ "オンライン拡張機能とモデル\0"
     /* Settings_Button_BrowseMarketplace */ "🌐 マーケットプレイスを表示\0"
     /* Settings_Label_MarketManifest */ "プラグインリスト\0"
@@ -3627,7 +3627,7 @@ static constexpr char kBlob_RU[] =
     /* Settings_Format_DownloadModel */ "Скачать эту модель (~%llu МБ)\0"
     /* Settings_Header_SrComponent */ "ИИ-компонент суперразрешения\0"
     /* Settings_Label_QuickEnableEngine */ "Включить движок суперразрешения\0"
-    /* Settings_Button_QuickEnableNcnn */ "⚡ Включить движок Real-ESRGAN NCNN Vulkan\0"
+    /* Settings_Button_QuickEnableNcnn */ "⚡ Включить движок Real-ESRGAN\0"
     /* Settings_Label_OnlineExtensions */ "Онлайн-расширения и модели\0"
     /* Settings_Button_BrowseMarketplace */ "🌐 Открыть каталог расширений\0"
     /* Settings_Label_MarketManifest */ "Список плагинов\0"
@@ -4425,7 +4425,7 @@ static constexpr char kBlob_DE[] =
     /* Settings_Format_DownloadModel */ "Dieses Modell herunterladen (~%llu MB)\0"
     /* Settings_Header_SrComponent */ "KI-Super-Resolution-Komponente\0"
     /* Settings_Label_QuickEnableEngine */ "Super-Resolution-Engine aktivieren\0"
-    /* Settings_Button_QuickEnableNcnn */ "⚡ Real-ESRGAN NCNN Vulkan Engine aktivieren\0"
+    /* Settings_Button_QuickEnableNcnn */ "⚡ Real-ESRGAN Engine aktivieren\0"
     /* Settings_Label_OnlineExtensions */ "Online-Erweiterungen & Modelle\0"
     /* Settings_Button_BrowseMarketplace */ "🌐 Marktplatz durchsuchen\0"
     /* Settings_Label_MarketManifest */ "Plugin-Übersicht\0"
@@ -5223,7 +5223,7 @@ static constexpr char kBlob_ES[] =
     /* Settings_Format_DownloadModel */ "Descargar este modelo (~%llu MB)\0"
     /* Settings_Header_SrComponent */ "Componente de superresolución IA\0"
     /* Settings_Label_QuickEnableEngine */ "Activar motor de superresolución\0"
-    /* Settings_Button_QuickEnableNcnn */ "⚡ Activar motor Real-ESRGAN NCNN Vulkan\0"
+    /* Settings_Button_QuickEnableNcnn */ "⚡ Activar motor Real-ESRGAN\0"
     /* Settings_Label_OnlineExtensions */ "Extensiones y modelos online\0"
     /* Settings_Button_BrowseMarketplace */ "🌐 Explorar catálogo\0"
     /* Settings_Label_MarketManifest */ "Lista de complementos\0"
@@ -6021,7 +6021,7 @@ static constexpr char kBlob_FR[] =
     /* Settings_Format_DownloadModel */ "Télécharger ce modèle (~%llu MB)\0"
     /* Settings_Header_SrComponent */ "Composant de super-résolution IA\0"
     /* Settings_Label_QuickEnableEngine */ "Activer le moteur de super-résolution\0"
-    /* Settings_Button_QuickEnableNcnn */ "⚡ Activer le moteur Real-ESRGAN NCNN Vulkan\0"
+    /* Settings_Button_QuickEnableNcnn */ "⚡ Activer le moteur Real-ESRGAN\0"
     /* Settings_Label_OnlineExtensions */ "Extensions et modèles en ligne\0"
     /* Settings_Button_BrowseMarketplace */ "🌐 Explorer le catalogue\0"
     /* Settings_Label_MarketManifest */ "Liste des plugins\0"
@@ -7232,6 +7232,84 @@ const wchar_t* GetViewportZoomOptionKeepZoom() noexcept {
         L"Zoom beibehalten",
         L"Mantener zoom",
         L"Garder le zoom"
+    });
+}
+
+const wchar_t* GetPluginAutoUpdateLabel() noexcept {
+    return PickLang({
+        L"Auto-Update Installed Plugins",
+        L"自动更新已安装插件",
+        L"自動更新已安裝外掛",
+        L"インストール済みプラグインを自動更新",
+        L"Автообновление установленных плагинов",
+        L"Installierte Plugins automatisch aktualisieren",
+        L"Actualizar complementos automáticamente",
+        L"Mettre à jour les plugins automatiquement"
+    });
+}
+
+const wchar_t* GetPluginUpdatesAvailableLabel() noexcept {
+    return PickLang({
+        L"Plugin Updates Available",
+        L"可用插件更新",
+        L"可用外掛更新",
+        L"プラグインの更新があります",
+        L"Доступны обновления плагинов",
+        L"Plugin-Updates verfügbar",
+        L"Actualizaciones de complementos disponibles",
+        L"Mises à jour de plugins disponibles"
+    });
+}
+
+const wchar_t* GetPluginUpdateAllFormat() noexcept {
+    return PickLang({
+        L"\u26A1 Update All (%u)",
+        L"\u26A1 一键更新全部 (%u)",
+        L"\u26A1 一鍵更新全部 (%u)",
+        L"\u26A1 すべて更新 (%u)",
+        L"\u26A1 Обновить все (%u)",
+        L"\u26A1 Alle aktualisieren (%u)",
+        L"\u26A1 Actualizar todo (%u)",
+        L"\u26A1 Tout mettre à jour (%u)"
+    });
+}
+
+const wchar_t* GetPluginRequiresAppVersionFormat() noexcept {
+    return PickLang({
+        L"Requires QuickView v%s+",
+        L"需要 QuickView v%s+",
+        L"需要 QuickView v%s+",
+        L"QuickView v%s 以降が必要",
+        L"Требуется QuickView v%s+",
+        L"Erfordert QuickView v%s+",
+        L"Requiere QuickView v%s+",
+        L"Requiert QuickView v%s+"
+    });
+}
+
+const wchar_t* GetOsdPluginUpdatesAvailableFormat() noexcept {
+    return PickLang({
+        L"Found %u plugin update(s) (Settings \u2192 Plugins)",
+        L"发现 %u 个插件可更新（设置 \u2192 插件）",
+        L"發現 %u 個外掛可更新（設定 \u2192 外掛）",
+        L"%u 件のプラグイン更新があります（設定 \u2192 プラグイン）",
+        L"Доступно обновлений плагинов: %u (Настройки \u2192 Плагины)",
+        L"%u Plugin-Update(s) verfügbar (Einstellungen \u2192 Plugins)",
+        L"Hay %u actualización(es) de complementos (Ajustes \u2192 Complementos)",
+        L"%u mise(s) à jour de plugin disponible(s) (Paramètres \u2192 Plugins)"
+    });
+}
+
+const wchar_t* GetOsdPluginsAutoUpdatedFormat() noexcept {
+    return PickLang({
+        L"Auto-updated %u plugin(s)",
+        L"已自动更新 %u 个插件",
+        L"已自動更新 %u 個外掛",
+        L"%u 件のプラグインを自動更新しました",
+        L"Автоматически обновлено плагинов: %u",
+        L"%u Plugin(s) automatisch aktualisiert",
+        L"Se actualizaron automáticamente %u complemento(s)",
+        L"%u plugin(s) mis à jour automatiquement"
     });
 }
 

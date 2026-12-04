@@ -116,6 +116,15 @@ jobs:
               Write-Warning "[CI-Package] Warning: ocr_ppocr_ncnn.qvx not found at $ocrDir!"
           }
 
+          $indexerDir = "${{ github.workspace }}/out/build/${{ matrix.preset }}/plugins/indexer/indexer_similarity_ncnn"
+          if (Test-Path "$indexerDir/indexer_similarity_ncnn.qvx") {
+              $indexerZip = "Release/dist/indexer_similarity_ncnn_${archUpper}.zip"
+              Write-Host "[CI-Package] Packaging plugin $indexerDir -> $indexerZip"
+              Compress-Archive -Path "$indexerDir/*" -DestinationPath $indexerZip -Force
+          } else {
+              Write-Warning "[CI-Package] Warning: indexer_similarity_ncnn.qvx not found at $indexerDir!"
+          }
+
           $mupdfDir = "${{ github.workspace }}/out/build/${{ matrix.preset }}/plugins/decoder/decoder_mupdf"
           if (Test-Path "$mupdfDir/decoder_mupdf.qvx") {
               $mupdfZip = "Release/dist/decoder_mupdf_${archUpper}.zip"

@@ -90,6 +90,7 @@ protected:
 
     void TearDown() override {
         auto& host = QuickView::PluginHost::Instance();
+        host.SetCachedRemoteManifestForTesting({});
         host.ResetToDefaults();
         host.SetDataRootOverrideForTesting(L"");
         host.RefreshRegistry();
@@ -1353,4 +1354,114 @@ TEST_F(PluginHostTests, RealMediaFfmpegHeifBenchmarkAndE2E) {
 
     host.ClearDecoderCache(rec.id);
     if (SUCCEEDED(comHr)) CoUninitialize();
+}
+
+TEST_F(PluginHostTests, AppVersionCompatibilityAndUpdateDetection) {
+    using QuickView::PluginHost;
+
+    // 1. SemVer min_app_version compatibility checks
+    EXPECT_TRUE(PluginHost::IsAppVersionCompatible("6.70.1.0", ""));
+    EXPECT_TRUE(PluginHost::IsAppVersionCompatible("", "6.70.0.0"));
+    EXPECT_TRUE(PluginHost::IsAppVersionCompatible("6.70.1.0", "6.70.1.0"));
+    EXPECT_TRUE(PluginHost::IsAppVersionCompatible("6.70.1.0", "6.70.0.0"));
+    EXPECT_TRUE(PluginHost::IsAppVersionCompatible("6.70.1.0", "6.69.0"));
+    EXPECT_FALSE(PluginHost::IsAppVersionCompatible("6.70.1.0", "6.71.0.0"));
+    EXPECT_FALSE(PluginHost::IsAppVersionCompatible("6.69.0.0", "6.70.0.0"));
+
+    // 2. Stage isolated mock installed plugins (zero LoadLibrary)
+    wchar_t tempPath[MAX_PATH]{};
+    ASSERT_GT(GetTempPathW(MAX_PATH, tempPath), 0u);
+    const std::wstring root = std::wstring(tempPath) + L"QVX_UpdTest_" + std::to_wstring(GetCurrentProcessId());
+    const std::wstring dirA = root + L"\\com.test.alpha";
+    const std::wstring dirB = root + L"\\com.test.beta";
+    const std::wstring dirC = root + L"\\com.test.gamma";
+    DeleteDirTree(root);
+    ASSERT_TRUE(SystemInfo::EnsureDirectoryRecursive(dirA));
+    ASSERT_TRUE(SystemInfo::EnsureDirectoryRecursive(dirB));
+    ASSERT_TRUE(SystemInfo::EnsureDirectoryRecursive(dirC));
+
+    WriteTextFile(dirA + L"\\alpha.qvx", "STUB");
+    WriteTextFile(dirB + L"\\beta.qvx", "STUB");
+    WriteTextFile(dirC + L"\\gamma.qvx", "STUB");
+
+    WriteTextFile(dirA + L"\\manifest.json", R"({
+      "schema_version": 3, "abi_version": "3.0.0", "id": "com.test.alpha", "version": "0.2.0",
+      "entry": "alpha.qvx", "interfaces": ["analyzer"],
+      "i18n": { "en-US": { "name": "Alpha", "desc": "A" } }
+    })");
+    WriteTextFile(dirB + L"\\manifest.json", R"({
+      "schema_version": 3, "abi_version": "3.0.0", "id": "com.test.beta", "version": "1.0.0",
+      "entry": "beta.qvx", "interfaces": ["analyzer"],
+      "i18n": { "en-US": { "name": "Beta", "desc": "B" } }
+    })");
+    WriteTextFile(dirC + L"\\manifest.json", R"({
+      "schema_version": 3, "abi_version": "3.0.0", "id": "com.test.gamma", "version": "0.1.0",
+      "entry": "gamma.qvx", "interfaces": ["decoder"],
+      "i18n": { "en-US": { "name": "Gamma", "desc": "C" } }
+    })");
+
+    auto& host = PluginHost::Instance();
+    host.RefreshRegistry(root);
+    EXPECT_TRUE(host.HasAnyUpdatableInstalledPlugins());
+
+    // Without live remote manifest, no updates should be reported
+    host.SetCachedRemoteManifestForTesting({});
+    EXPECT_FALSE(host.HasFetchedLiveManifest());
+    EXPECT_TRUE(host.GetAvailablePluginUpdates("6.70.1.0").empty());
+
+    // Inject remote manifest: alpha (compatible update), beta (up-to-date), gamma (requires v7.0), delta (not installed)
+    std::vector<QuickView::RemotePluginItem> remote;
+    {
+        QuickView::RemotePluginItem r;
+        r.id = "com.test.alpha"; r.name = "Alpha"; r.version = "0.3.0";
+        r.minAppVersion = "6.60.0.0"; r.fileName = "alpha.zip"; r.downloadUrl = "https://example.invalid/alpha.zip";
+        remote.push_back(std::move(r));
+    }
+    {
+        QuickView::RemotePluginItem r;
+        r.id = "com.test.beta"; r.name = "Beta"; r.version = "1.0.0";
+        r.minAppVersion = "6.0.0.0"; r.fileName = "beta.zip"; r.downloadUrl = "https://example.invalid/beta.zip";
+        remote.push_back(std::move(r));
+    }
+    {
+        QuickView::RemotePluginItem r;
+        r.id = "com.test.gamma"; r.name = "Gamma"; r.version = "0.2.0";
+        r.minAppVersion = "7.0.0.0"; r.fileName = "gamma.zip"; r.downloadUrl = "https://example.invalid/gamma.zip";
+        remote.push_back(std::move(r));
+    }
+    {
+        QuickView::RemotePluginItem r;
+        r.id = "com.test.delta"; r.name = "Delta"; r.version = "2.0.0";
+        r.minAppVersion = "6.0.0.0"; r.fileName = "delta.zip"; r.downloadUrl = "https://example.invalid/delta.zip";
+        remote.push_back(std::move(r));
+    }
+    host.SetCachedRemoteManifestForTesting(std::move(remote));
+    EXPECT_TRUE(host.HasFetchedLiveManifest());
+
+    const auto updates = host.GetAvailablePluginUpdates("6.70.1.0");
+    ASSERT_EQ(updates.size(), 2u);
+    EXPECT_EQ(host.GetCompatiblePluginUpdateCount("6.70.1.0"), 1u);
+    EXPECT_EQ(host.GetCompatiblePluginUpdateCount("7.0.0.0"), 2u);
+
+    bool foundAlpha = false, foundGamma = false;
+    for (const auto& u : updates) {
+        if (u.pluginId == "com.test.alpha") {
+            foundAlpha = true;
+            EXPECT_EQ(u.installedVersion, "0.2.0");
+            EXPECT_EQ(u.remoteVersion, "0.3.0");
+            EXPECT_TRUE(u.appVersionCompatible);
+        } else if (u.pluginId == "com.test.gamma") {
+            foundGamma = true;
+            EXPECT_EQ(u.installedVersion, "0.1.0");
+            EXPECT_EQ(u.remoteVersion, "0.2.0");
+            EXPECT_FALSE(u.appVersionCompatible);
+        }
+    }
+    EXPECT_TRUE(foundAlpha);
+    EXPECT_TRUE(foundGamma);
+
+    host.SetCachedRemoteManifestForTesting({});
+    host.RefreshRegistry();
+    DeleteDirTree(root);
+    RemoveDirectoryW(root.c_str());
 }

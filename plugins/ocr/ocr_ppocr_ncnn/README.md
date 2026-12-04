@@ -1,4 +1,4 @@
-# PP-OCRv5 NCNN Vulkan Analyzer Plugin (`com.quickview.ocr.ppocr_ncnn`)
+# PP-OCRv5 Analyzer Plugin (`com.quickview.ocr.ppocr_ncnn`)
 
 High-accuracy offline OCR engine for QuickView powered by **NCNN + Vulkan GPU** (with automatic multi-threaded CPU fallback) and zero OpenCV runtime bloat.
 
@@ -7,8 +7,8 @@ High-accuracy offline OCR engine for QuickView powered by **NCNN + Vulkan GPU** 
 ## Option 1: Install or Update Inside QuickView (Recommended)
 
 1. Open QuickView and press `,` (or right-click -> **Settings**).
-2. Go to **Plugins** -> **Marketplace** and install **PP-OCRv5 NCNN Vulkan**.
-3. Expand the **PP-OCRv5 NCNN Vulkan** card, pick your preferred language pack preset, and click **Download Model** (~8–10 MB).
+2. Go to **Plugins** -> **Marketplace** and install **PP-OCRv5**.
+3. Expand the **PP-OCRv5** card, pick your preferred language pack preset, and click **Download Model** (~8–10 MB).
 
 ---
 

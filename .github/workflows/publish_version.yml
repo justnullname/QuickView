@@ -108,8 +108,8 @@ jobs:
              SHA_ARM64=$(sha256sum arm64_pkg | awk '{print $1}')
           fi
           
-          # Sync plugin zip packages from Release to public/plugins/ and auto-populate SHA-256 + size
-          for p_prefix in "sr_ncnn_vulkan" "qv_shell_thumb" "ocr_ppocr_ncnn"; do
+          # Sync all official plugin zip packages from Release to public/plugins/ and auto-populate SHA-256 + size
+          for p_prefix in "sr_ncnn_vulkan" "qv_shell_thumb" "ocr_ppocr_ncnn" "indexer_similarity_ncnn" "decoder_mupdf" "media_ffmpeg"; do
             for p_arch in "AMD64" "ARM64"; do
               P_NAME=$(echo "$ASSETS" | jq -r --arg pre "$p_prefix" --arg a "$p_arch" 'map(select(.name | ascii_downcase | (contains($pre) and contains($a | ascii_downcase) and test("\\.zip$")))) | .[0].name // ""')
               if [ -n "$P_NAME" ] && [ "$P_NAME" != "null" ]; then

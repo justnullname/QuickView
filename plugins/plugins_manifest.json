@@ -1,11 +1,11 @@
 {
   "schema_version": "3.0",
-  "updated_at": "2026-12-03",
+  "updated_at": "2026-12-04",
   "plugins": [
     {
       "id": "com.quickview.sr.ncnn_vulkan",
-      "name": "Real-ESRGAN NCNN Vulkan",
-      "version": "0.3.2",
+      "name": "Real-ESRGAN",
+      "version": "0.3.3",
       "author": "QuickView Core Team",
       "category": "image_processor",
       "abi_version": "3.0.0",
@@ -36,8 +36,8 @@
     },
     {
       "id": "com.quickview.ocr.ppocr_ncnn",
-      "name": "PP-OCRv5 NCNN Vulkan",
-      "version": "0.3.1",
+      "name": "PP-OCRv5",
+      "version": "0.3.2",
       "author": "QuickView Core Team",
       "category": "analyzer",
       "abi_version": "3.0.0",

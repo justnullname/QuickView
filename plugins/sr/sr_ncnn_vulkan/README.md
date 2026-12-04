@@ -1,4 +1,4 @@
-# Real-ESRGAN NCNN Vulkan Plugin (`sr_ncnn_vulkan`)
+# Real-ESRGAN Plugin (`sr_ncnn_vulkan`)
 
 In-process Vulkan GPU neural super-resolution plugin for **QuickView** (`com.quickview.sr.ncnn_vulkan`).
 

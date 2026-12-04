@@ -178,6 +178,8 @@ constexpr UINT WM_PDF_ROI_READY = WM_APP + 67;
 constexpr UINT WM_APP_OCR_DONE  = WM_APP + 68;
 constexpr UINT WM_APP_INDEXER_QUERY_DONE = WM_APP + 69;
 constexpr UINT WM_APP_DECODER_CONFIG_CHANGED = WM_APP + 70;
+constexpr UINT WM_APP_PLUGIN_MANIFEST_READY = WM_APP + 71;
+constexpr UINT WM_APP_PLUGIN_AUTO_UPDATE_DONE = WM_APP + 72;
 
 static bool IsAnyDocumentPath(std::wstring_view path) {
     return QuickView::IsDocumentPath(path) ||
@@ -5935,6 +5937,8 @@ void FlushConfigSnapshotToDiskLocked(
     sec.AddBool(L"CheckUpdates", cfg.CheckUpdates);
     sec.AddInt(L"UpdateChannel", cfg.UpdateChannel);
     sec.AddString(L"LastUpdateChannelCheckVer", cfg.LastUpdateChannelCheckVer);
+    sec.AddBool(L"AutoUpdatePlugins", cfg.AutoUpdatePlugins);
+    sec.AddString(L"LastPluginCheckAppVer", cfg.LastPluginCheckAppVer);
     sec.AddBool(L"NavLoop", cfg.NavLoop);
     sec.AddBool(L"NavTraverse", cfg.NavTraverse);
     sec.AddInt(L"SortOrder", cfg.SortOrder);
@@ -6445,6 +6449,7 @@ void LoadConfig() {
         { L"Registry", L"FileAssocInitialized",               &AppConfig::FileAssocInitialized,               false },
         { L"Registry", L"FileAssocContextMenu",               &AppConfig::FileAssocContextMenu,               false },
         { L"Registry", L"FileAssocAutoRepair",                &AppConfig::FileAssocAutoRepair,                true },
+        { L"General",  L"AutoUpdatePlugins",                  &AppConfig::AutoUpdatePlugins,                  false },
     };
     for (const auto& f : kBoolFields) {
         g_config.*(f.ptr) = ReadIniBool(ini, f.sec, f.key, f.defVal);
@@ -6578,6 +6583,7 @@ void LoadConfig() {
 
     static constexpr IniStrField kStrFields[] = {
         { L"General",  L"LastUpdateChannelCheckVer",  &AppConfig::LastUpdateChannelCheckVer,  L"", 64 },
+        { L"General",  L"LastPluginCheckAppVer",      &AppConfig::LastPluginCheckAppVer,      L"", 64 },
         { L"Controls", L"FixedZoomLevels",            &AppConfig::FixedZoomLevels,            L"0.05,0.1,0.125,0.166,0.25,0.333,0.5,0.66,1,1.5,2,3,4,5,6,7,8,12,16,32,64,128", 512 },
         { L"Controls", L"InfoPanelLiteItemsNormal",   &AppConfig::InfoPanelLiteItemsNormal,   L"Zoom,Position,File,Size,Disk,Format", 256 },
         { L"Controls", L"InfoPanelLiteItemsCompare",  &AppConfig::InfoPanelLiteItemsCompare,  L"File,Size,Disk,Sharp,Ent,BPP,Date", 256 },
@@ -15472,6 +15478,106 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         return 0;
     }
+
+    case WM_APP_PLUGIN_MANIFEST_READY: {
+        const bool ok = (wParam != 0);
+        if (g_settingsInitialized) {
+            g_settingsOverlay.RequestRebuild();
+            if (g_settingsOverlay.IsVisible()) {
+                RequestRepaint(PaintLayer::Static);
+            }
+        }
+        if (!ok || SystemInfo::IsPackagedApp()) {
+            return 0;
+        }
+
+        const std::string curAppVerUtf8 = GetAppVersionUTF8();
+        const std::wstring curAppVerW = SettingsOverlay::GetAppVersion();
+        const auto allUpdates = QuickView::PluginHost::Instance().GetAvailablePluginUpdates(curAppVerUtf8);
+        std::vector<QuickView::AvailablePluginUpdate> compatUpdates;
+        compatUpdates.reserve(allUpdates.size());
+        for (const auto& u : allUpdates) {
+            if (u.appVersionCompatible) compatUpdates.push_back(u);
+        }
+
+        if (compatUpdates.empty()) {
+            if (g_config.LastPluginCheckAppVer != curAppVerW) {
+                g_config.LastPluginCheckAppVer = curAppVerW;
+                SaveConfig();
+            }
+            return 0;
+        }
+
+        static std::atomic<bool> s_bgAutoPluginUpdateRunning{false};
+        static bool s_bgAutoPluginUpdateDoneThisSession = false;
+        static bool s_pluginUpdateOsdShownThisSession = false;
+
+        if (g_config.AutoUpdatePlugins) {
+            if (!s_bgAutoPluginUpdateDoneThisSession &&
+                !QuickView::PluginHost::Instance().IsAnyPackageDownloading() &&
+                !s_bgAutoPluginUpdateRunning.exchange(true, std::memory_order_acq_rel)) {
+                s_bgAutoPluginUpdateDoneThisSession = true;
+                g_config.LastPluginCheckAppVer = curAppVerW;
+                SaveConfig();
+                QuickView::RunDetached([hwnd, updates = std::move(compatUpdates)]() {
+                    uint32_t updatedCount = 0;
+                    bool refreshImg = false;
+                    auto& ph = QuickView::PluginHost::Instance();
+                    for (const auto& u : updates) {
+                        if (ph.DownloadPluginPackage(u.pluginId, u.fileName, u.downloadUrl, u.sha256, nullptr, nullptr)) {
+                            ++updatedCount;
+                            QuickView::PluginRecord rec;
+                            if (ph.FindInstalledPlugin(u.pluginId, rec) &&
+                                rec.HasInterface(QVX_IFACE_IMAGE_PROCESSOR)) {
+                                refreshImg = true;
+                            }
+                        }
+                    }
+                    s_bgAutoPluginUpdateRunning.store(false, std::memory_order_release);
+                    if (updatedCount > 0 && IsWindow(hwnd)) {
+                        PostMessageW(hwnd, WM_APP_PLUGIN_AUTO_UPDATE_DONE,
+                                     static_cast<WPARAM>(updatedCount),
+                                     static_cast<LPARAM>(refreshImg ? 1 : 0));
+                    }
+                });
+            }
+        } else {
+            const bool appJustUpgraded = !g_config.LastPluginCheckAppVer.empty() &&
+                                         g_config.LastPluginCheckAppVer != curAppVerW;
+            if (appJustUpgraded && !s_pluginUpdateOsdShownThisSession) {
+                s_pluginUpdateOsdShownThisSession = true;
+                wchar_t osdBuf[160]{};
+                swprintf_s(osdBuf, AppStrings::GetOsdPluginUpdatesAvailableFormat(),
+                           static_cast<unsigned>(compatUpdates.size()));
+                g_osd.Show(hwnd, osdBuf, false, false, D2D1::ColorF(D2D1::ColorF::White), OSDPosition::Bottom, 4500);
+                RequestRepaint(PaintLayer::Dynamic);
+            }
+            if (g_config.LastPluginCheckAppVer != curAppVerW) {
+                g_config.LastPluginCheckAppVer = curAppVerW;
+                SaveConfig();
+            }
+        }
+        return 0;
+    }
+
+    case WM_APP_PLUGIN_AUTO_UPDATE_DONE: {
+        const unsigned updatedCount = static_cast<unsigned>(wParam);
+        const bool refreshImg = (lParam != 0);
+        if (updatedCount > 0) {
+            wchar_t osdBuf[160]{};
+            swprintf_s(osdBuf, AppStrings::GetOsdPluginsAutoUpdatedFormat(), updatedCount);
+            g_osd.Show(hwnd, osdBuf, false, false, D2D1::ColorF(D2D1::ColorF::LightGreen), OSDPosition::Bottom, 3500);
+            if (g_settingsInitialized) {
+                g_settingsOverlay.RequestRebuild();
+            }
+            if (refreshImg) {
+                RefreshImageDisplay(hwnd);
+            }
+            RequestRepaint(PaintLayer::All);
+        }
+        return 0;
+    }
+
     case QuickView::WebContentHost::kCommitMessage: {
         // NavigationCompleted + open-R: reveal already applied; flush DComp tree.
         if (g_compEngine) g_compEngine->Commit();
@@ -15808,6 +15914,21 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 UpdateManager::Get().StartBackgroundCheck(
                     10, false, g_config.UpdateChannel,
                     QuickView::WideToUtf8(g_config.LastUpdateChannelCheckVer));
+
+                auto& ph = QuickView::PluginHost::Instance();
+                ph.SetManifestFetchedCallback([](bool ok, void* ud) {
+                    HWND targetHwnd = static_cast<HWND>(ud);
+                    if (targetHwnd && IsWindow(targetHwnd)) {
+                        PostMessageW(targetHwnd, WM_APP_PLUGIN_MANIFEST_READY, ok ? 1 : 0, 0);
+                    }
+                }, hwnd);
+                if (ph.HasAnyUpdatableInstalledPlugins()) {
+                    if (ph.HasFetchedLiveManifest()) {
+                        PostMessageW(hwnd, WM_APP_PLUGIN_MANIFEST_READY, 1, 0);
+                    } else {
+                        ph.TriggerManifestFetch();
+                    }
+                }
             }
             return 0;
         }
@@ -16521,6 +16642,7 @@ case WM_DESTROY: {
             QuickView::Ocr::OcrManager::Instance().Shutdown();
             QuickView::PluginHost::Instance().SetInProcThumbLookupCallback(nullptr, nullptr);
             QuickView::PluginHost::Instance().SetDecoderConfigChangedCallback(nullptr, nullptr);
+            QuickView::PluginHost::Instance().SetManifestFetchedCallback(nullptr, nullptr);
             QuickView::PluginHost::Instance().ClearDecoderCache();
             g_ratingStore.Shutdown();
             ClearPdfRoiOverlay(hwnd);

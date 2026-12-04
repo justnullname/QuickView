@@ -56,6 +56,19 @@ struct RemotePluginItem {
     std::string storeProductId;
 };
 
+struct AvailablePluginUpdate {
+    std::string pluginId;
+    std::string displayName;
+    std::string installedVersion;
+    std::string remoteVersion;
+    std::string minAppVersion;
+    bool appVersionCompatible = true;
+    std::wstring fileName;
+    std::string downloadUrl;
+    std::string sha256;
+    uint64_t fileSize = 0;
+};
+
 struct PluginPresetEntry {
     std::string presetId;
     std::string displayName;
@@ -326,6 +339,10 @@ public:
     static int ComparePluginVersions(std::string_view a, std::string_view b) noexcept {
         return PluginRegistry::CompareVersions(a, b);
     }
+    static bool IsAppVersionCompatible(std::string_view currentAppVer, std::string_view minAppVer) noexcept {
+        if (minAppVer.empty() || currentAppVer.empty()) return true;
+        return PluginRegistry::CompareVersions(currentAppVer, minAppVer) >= 0;
+    }
 
     // --- Generic Image Processor Execution ---
     bool EnsureProcessorContext(const std::string& pluginId, ID3D11Device* pDevice);
@@ -451,11 +468,21 @@ public:
     bool RefreshShellExtCache(const std::string& pluginId);
     bool ShouldWarmupSystemThumbCache(std::wstring_view filePath);
 
-    // --- Remote Marketplace ---
+    // --- Remote Marketplace & Update Engine ---
+    using ManifestFetchedCallback = void (*)(bool success, void* userData);
     void FetchRemoteManifestAsync(ManifestCallback callback, void* userData = nullptr);
     std::vector<RemotePluginItem> GetCachedRemoteManifest() const;
     bool IsFetchingManifest() const;
+    bool HasFetchedLiveManifest() const noexcept { return m_hasLiveManifest.load(std::memory_order_acquire); }
+    uint64_t GetLastManifestAttemptTickMs() const noexcept { return m_lastManifestAttemptTickMs.load(std::memory_order_acquire); }
+    uint64_t GetRegistryGeneration() const noexcept { return m_registryGeneration.load(std::memory_order_acquire); }
+    bool IsAnyPackageDownloading() const noexcept { return m_activePackageDownloads.load(std::memory_order_acquire) > 0; }
     void TriggerManifestFetch();
+    bool HasAnyUpdatableInstalledPlugins() const;
+    std::vector<AvailablePluginUpdate> GetAvailablePluginUpdates(std::string_view currentAppVersion) const;
+    size_t GetCompatiblePluginUpdateCount(std::string_view currentAppVersion) const;
+    void SetManifestFetchedCallback(ManifestFetchedCallback cb, void* userData = nullptr);
+    void SetCachedRemoteManifestForTesting(std::vector<RemotePluginItem> items);
     void SetUINotifyCallback(UINotifyCallback cb, void* userData = nullptr);
     void NotifyUI() const;
 
@@ -638,6 +665,12 @@ private:
 
     std::vector<RemotePluginItem> m_cachedManifest;
     std::atomic<bool> m_isFetchingManifest{false};
+    std::atomic<bool> m_hasLiveManifest{false};
+    std::atomic<uint64_t> m_lastManifestAttemptTickMs{0};
+    mutable std::atomic<uint64_t> m_registryGeneration{0};
+    std::atomic<uint32_t> m_activePackageDownloads{0};
+    ManifestFetchedCallback m_manifestFetchedCb = nullptr;
+    void* m_manifestFetchedUserData = nullptr;
     UINotifyCallback m_uiNotifyCb = nullptr;
     void* m_uiNotifyUserData = nullptr;
 

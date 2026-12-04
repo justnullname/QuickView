@@ -1402,6 +1402,8 @@ struct AppConfig {
     bool CheckUpdates = true;
     int UpdateChannel = 0;              // 0=Stable, 1=Pre-release
     std::wstring LastUpdateChannelCheckVer; // App version calibrated against remote channels
+    bool AutoUpdatePlugins = false;     // Optional silent background update for installed plugins
+    std::wstring LastPluginCheckAppVer; // App version at last plugin update check (for post-upgrade notice)
     bool NavLoop = true;                // Loop at limits (Global or Folder)
     bool NavTraverse = false;           // Reach outside current folder (Subfolders)
     int SortOrder = 0;                  // 0=Auto(Name), 1=Name, 2=Modified, 3=DateTaken, 4=Size, 5=Type

@@ -1243,7 +1243,7 @@ static const QVX_PluginHeader s_pluginHeader = {
     sizeof(QVX_PluginHeader),
     QVX_ABI_VERSION,
     "com.quickview.sr.ncnn_vulkan",
-    "Real-ESRGAN NCNN Vulkan",
+    "Real-ESRGAN",
     "QuickView Core Team",
     QVX_PLUGIN_VERSION_STR,
     QVX_FLAG_THREAD_SAFE,

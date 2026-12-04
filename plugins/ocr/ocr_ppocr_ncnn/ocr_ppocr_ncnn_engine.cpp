@@ -1409,7 +1409,7 @@ const QVX_PluginHeader s_pluginHeader = {
     sizeof(QVX_PluginHeader),
     QVX_ABI_VERSION,
     "com.quickview.ocr.ppocr_ncnn",
-    "PP-OCRv5 NCNN Vulkan",
+    "PP-OCRv5",
     "QuickView Core Team",
     QVX_PLUGIN_VERSION_STR,
     QVX_FLAG_THREAD_SAFE,

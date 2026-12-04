@@ -124,6 +124,7 @@ struct SettingsTab {
     Icons::IconGlyph icon = nullptr;
     std::vector<SettingsItem> items;
     bool isNew = false; // Flag to indicate newly added Tab
+    int badgeCount = 0; // Optional numeric badge (e.g. available plugin updates)
 };
 
 class SettingsOverlay {
@@ -266,6 +267,7 @@ private:
     void RenderUpdateToast(ID2D1DeviceContext* pRT, float hudX, float hudY, float hudW, float hudH);
     void RenderTooltip(ID2D1DeviceContext* pRT);
     void DrawNewBadge(ID2D1DeviceContext* pRT, float badgeX, float badgeY, float s);
+    void DrawCountBadge(ID2D1DeviceContext* pRT, float badgeX, float badgeY, int count, float s);
 
     // Keyboard navigation helper methods
     bool IsItemInteractive(const SettingsItem& item) const;

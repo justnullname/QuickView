@@ -498,6 +498,7 @@ void PluginHost::EnsureRegistryScannedLocked() const {
     if (!m_registryScanned) {
         m_registry.Scan(m_customRegistryRoot);
         m_registryScanned = true;
+        m_registryGeneration.fetch_add(1, std::memory_order_release);
         RefreshDecoderShortCircuitFlagsLocked();
     }
 }
@@ -507,6 +508,7 @@ void PluginHost::RefreshRegistry(const std::wstring& customRoot) {
     m_customRegistryRoot = customRoot;
     m_registry.Scan(m_customRegistryRoot);
     m_registryScanned = true;
+    m_registryGeneration.fetch_add(1, std::memory_order_release);
     RefreshDecoderShortCircuitFlagsLocked();
     for (auto& lp : m_loadedPlugins) {
         if (!lp || lp->retired) continue;
@@ -1381,16 +1383,19 @@ bool PluginHost::DownloadPluginPackage(
             return false;
         }
         m_activeDownloads.push_back(dlKey);
+        m_activePackageDownloads.fetch_add(1, std::memory_order_acq_rel);
     }
     struct ActiveDlGuard {
         std::mutex& mtx;
         std::vector<std::string>& list;
         const std::string& key;
+        std::atomic<uint32_t>& pkgCount;
         ~ActiveDlGuard() {
+            pkgCount.fetch_sub(1, std::memory_order_acq_rel);
             std::lock_guard<std::mutex> l(mtx);
             std::erase(list, key);
         }
-    } dlGuard{ m_downloadMutex, m_activeDownloads, dlKey };
+    } dlGuard{ m_downloadMutex, m_activeDownloads, dlKey, m_activePackageDownloads };
 
     const std::wstring pluginsRoot = GetWritablePluginsDirectory();
     if (pluginsRoot.empty() || !SystemInfo::EnsureDirectoryRecursive(pluginsRoot)) {
@@ -1437,6 +1442,7 @@ bool PluginHost::DownloadPluginPackage(
             DeleteFileW(tempZip.c_str());
             if (ok) {
                 FlattenSingleNestedDirectory(destDir, L"manifest.json");
+                ClearDecoderCache(pluginId);
                 {
                     std::lock_guard<std::recursive_mutex> lock(m_mutex);
                     RetirePluginLocked(pluginId);
@@ -1477,6 +1483,7 @@ bool PluginHost::DownloadPluginPackage(
                 if (onProgress) onProgress(0.0f, true, false, userData);
                 return false;
             }
+            ClearDecoderCache(pluginId);
             {
                 std::lock_guard<std::recursive_mutex> lock(m_mutex);
                 RetirePluginLocked(pluginId);
@@ -1486,9 +1493,37 @@ bool PluginHost::DownloadPluginPackage(
     }
 
     if (ok) {
-        std::lock_guard<std::recursive_mutex> lock(m_mutex);
-        m_registry.Scan(m_customRegistryRoot);
-        m_registryScanned = true;
+        bool needsShellSync = false;
+        bool isDecoderPlugin = false;
+        DecoderConfigChangedCallback decoderCb = nullptr;
+        void* decoderUd = nullptr;
+        {
+            std::lock_guard<std::recursive_mutex> lock(m_mutex);
+            m_registry.Scan(m_customRegistryRoot);
+            m_registryScanned = true;
+            m_registryGeneration.fetch_add(1, std::memory_order_release);
+            RefreshDecoderShortCircuitFlagsLocked();
+            if (const PluginRecord* rec = m_registry.FindById(pluginId)) {
+                if (rec->HasInterface(QVX_IFACE_SHELL_EXT) && IsPluginEnabled(pluginId)) {
+                    needsShellSync = true;
+                }
+                if (rec->HasInterface(QVX_IFACE_DECODER)) {
+                    isDecoderPlugin = true;
+                    decoderCb = m_decoderConfigChangedCb;
+                    decoderUd = m_decoderConfigChangedUserData;
+                }
+            }
+        }
+        if (isDecoderPlugin) {
+            ClearDecoderCache(pluginId);
+            if (decoderCb) {
+                decoderCb(pluginId.c_str(), nullptr, decoderUd);
+            }
+        }
+        if (needsShellSync) {
+            // Re-point Explorer COM InprocServer32 to the newly extracted versioned directory
+            SyncShellExtRegistration(pluginId);
+        }
     }
     if (onProgress) onProgress(ok ? 1.0f : 0.0f, true, ok, userData);
     return ok;
@@ -1724,6 +1759,8 @@ bool PluginHost::UninstallPlugin(const std::string& pluginId) {
 
     m_registry.Scan(m_customRegistryRoot);
     m_registryScanned = true;
+    m_registryGeneration.fetch_add(1, std::memory_order_release);
+    RefreshDecoderShortCircuitFlagsLocked();
     return true;
 }
 
@@ -2312,8 +2349,8 @@ std::vector<RemotePluginItem> PluginHost::GetCachedRemoteManifest() const {
 
     RemotePluginItem fallback;
     fallback.id = "com.quickview.sr.ncnn_vulkan";
-    fallback.name = "Real-ESRGAN NCNN Vulkan";
-    fallback.version = "0.3.0";
+    fallback.name = "Real-ESRGAN";
+    fallback.version = "0.3.3";
     fallback.author = "QuickView Core Team";
     fallback.category = "image_processor";
     fallback.abiVersion = "3.0.0";
@@ -2463,19 +2500,99 @@ void PluginHost::TriggerManifestFetch() {
         std::lock_guard<std::recursive_mutex> lock(m_mutex);
         if (m_isFetchingManifest.load(std::memory_order_relaxed)) return;
         m_isFetchingManifest.store(true, std::memory_order_relaxed);
+        m_lastManifestAttemptTickMs.store(GetTickCount64(), std::memory_order_release);
     }
     FetchRemoteManifestAsync([](const std::vector<RemotePluginItem>& items, void* ud) {
         auto* self = static_cast<PluginHost*>(ud);
         if (!self) return;
+        const bool ok = !items.empty();
+        ManifestFetchedCallback fetchedCb = nullptr;
+        void* fetchedUd = nullptr;
         {
             std::lock_guard<std::recursive_mutex> lock(self->m_mutex);
-            if (!items.empty()) self->m_cachedManifest = items;
+            if (ok) {
+                self->m_cachedManifest = items;
+                self->m_hasLiveManifest.store(true, std::memory_order_release);
+            }
             self->m_isFetchingManifest.store(false, std::memory_order_relaxed);
+            fetchedCb = self->m_manifestFetchedCb;
+            fetchedUd = self->m_manifestFetchedUserData;
         }
         if (!self->m_shuttingDown.load(std::memory_order_acquire)) {
             self->NotifyUI();
+            if (fetchedCb) fetchedCb(ok, fetchedUd);
         }
     }, this);
+}
+
+void PluginHost::SetManifestFetchedCallback(ManifestFetchedCallback cb, void* userData) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_manifestFetchedCb = cb;
+    m_manifestFetchedUserData = userData;
+}
+
+void PluginHost::SetCachedRemoteManifestForTesting(std::vector<RemotePluginItem> items) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    m_hasLiveManifest.store(!items.empty(), std::memory_order_release);
+    m_cachedManifest = std::move(items);
+}
+
+bool PluginHost::HasAnyUpdatableInstalledPlugins() const {
+    if (SystemInfo::IsPackagedApp()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    EnsureRegistryScannedLocked();
+    for (const auto& rec : m_registry.GetAll()) {
+        if (rec.sourceKind != PluginSourceKind::MsixBundled) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<AvailablePluginUpdate> PluginHost::GetAvailablePluginUpdates(std::string_view currentAppVersion) const {
+    std::vector<AvailablePluginUpdate> updates;
+    if (SystemInfo::IsPackagedApp()) return updates;
+
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_hasLiveManifest.load(std::memory_order_acquire) || m_cachedManifest.empty()) {
+        return updates;
+    }
+    EnsureRegistryScannedLocked();
+    const auto& installed = m_registry.GetAll();
+    const std::string curLang = m_currentLanguage;
+
+    for (const auto& rec : installed) {
+        if (rec.sourceKind == PluginSourceKind::MsixBundled || rec.version.empty()) continue;
+        for (const auto& rp : m_cachedManifest) {
+            if (rp.id != rec.id || rp.version.empty()) continue;
+            if (ComparePluginVersions(rp.version, rec.version) > 0) {
+                AvailablePluginUpdate upd;
+                upd.pluginId = rec.id;
+                upd.displayName = rec.ResolveName(curLang);
+                if (upd.displayName.empty()) upd.displayName = rp.name;
+                upd.installedVersion = rec.version;
+                upd.remoteVersion = rp.version;
+                upd.minAppVersion = rp.minAppVersion;
+                upd.appVersionCompatible = IsAppVersionCompatible(currentAppVersion, rp.minAppVersion);
+                upd.fileName = Utf8ToWide(rp.fileName);
+                upd.downloadUrl = rp.downloadUrl;
+                upd.sha256 = rp.sha256;
+                upd.fileSize = rp.fileSize;
+                updates.push_back(std::move(upd));
+            }
+            break;
+        }
+    }
+    return updates;
+}
+
+size_t PluginHost::GetCompatiblePluginUpdateCount(std::string_view currentAppVersion) const {
+    const auto updates = GetAvailablePluginUpdates(currentAppVersion);
+    size_t count = 0;
+    for (const auto& u : updates) {
+        if (u.appVersionCompatible) ++count;
+    }
+    return count;
 }
 
 std::string PluginHost::ResolveActiveOcrIdLocked() const {
@@ -2768,11 +2885,12 @@ PluginInstallState PluginHost::GetSrPluginInstallState() const {
     const PluginRecord* rec = m_registry.FindById(id);
     if (!rec) return PluginInstallState::NotInstalled;
 
-    const auto manifest = GetCachedRemoteManifest();
-    for (const auto& rp : manifest) {
-        if (rp.id == rec->id && !rp.version.empty() && !rec->version.empty() &&
-            ComparePluginVersions(rp.version, rec->version) > 0) {
-            return PluginInstallState::UpdateAvailable;
+    if (m_hasLiveManifest.load(std::memory_order_acquire)) {
+        for (const auto& rp : m_cachedManifest) {
+            if (rp.id == rec->id && !rp.version.empty() && !rec->version.empty() &&
+                ComparePluginVersions(rp.version, rec->version) > 0) {
+                return PluginInstallState::UpdateAvailable;
+            }
         }
     }
     return PluginInstallState::Installed;
