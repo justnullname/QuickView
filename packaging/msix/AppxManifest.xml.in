@@ -58,25 +58,7 @@
             </com:SurrogateServer>
           </com:ComServer>
         </com:Extension>
-        <uap:Extension Category="windows.fileTypeAssociation">
-          <uap:FileTypeAssociation Name="quickview-image-assoc">
-            <uap:DisplayName>QuickView Image Viewer</uap:DisplayName>
-            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
-            <uap:SupportedFileTypes>
-@FILE_TYPES_NATIVE@
-            </uap:SupportedFileTypes>
-          </uap:FileTypeAssociation>
-        </uap:Extension>
-        <uap:Extension Category="windows.fileTypeAssociation">
-          <uap:FileTypeAssociation Name="quickview-image-assoc-thumb">
-            <uap:DisplayName>QuickView Extended Format Viewer</uap:DisplayName>
-            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
-            <uap:SupportedFileTypes>
-@FILE_TYPES_THUMB@
-            </uap:SupportedFileTypes>
-            <desktop2:ThumbnailHandler Clsid="8b4f2a19-6e3c-4d7a-9c51-2e7a9f0b4d31" />
-          </uap:FileTypeAssociation>
-        </uap:Extension>
+@FILE_TYPE_ASSOCIATIONS@
       </Extensions>
     </Application>
   </Applications>

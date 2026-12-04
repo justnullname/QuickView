@@ -30,6 +30,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $RcPath = Join-Path $RepoRoot "QuickView\QuickView.rc"
 $ExtHeaderPath = Join-Path $RepoRoot "QuickView\SupportedExtensions.h"
+$FileAssocSourcePath = Join-Path $RepoRoot "QuickView\FileAssociationManager.cpp"
 $ManifestTemplatePath = Join-Path $PSScriptRoot "AppxManifest.xml.in"
 $AssetsDir = Join-Path $PSScriptRoot "Assets"
 
@@ -83,8 +84,39 @@ function Get-StoreVersionFromRc {
     throw "Could not parse FILEVERSION from $RcFile"
 }
 
-function Get-LowercaseExtensionsXmlGroups {
-    param([string]$HeaderFile)
+function Get-ExtensionDescriptionsFromSource {
+    param([string]$SourceFile)
+    if (-not (Test-Path $SourceFile)) {
+        throw "FileAssociationManager.cpp not found: $SourceFile"
+    }
+    $content = Get-Content -Path $SourceFile -Raw -Encoding UTF8
+    $tablePattern = 'kExtMetadataTable\s*=\s*\{\{(?<body>.*?)\}\};'
+    $m = [regex]::Match($content, $tablePattern, [System.Text.RegularExpressions.RegexOptions]::Singleline)
+    if (-not $m.Success) {
+        throw "Failed to locate kExtMetadataTable in $SourceFile"
+    }
+
+    $map = @{}
+    $entryMatches = [regex]::Matches($m.Groups["body"].Value, '\{\s*L"(\.[A-Za-z0-9]+)"\s*,\s*L"([^"]+)"\s*\}')
+    foreach ($em in $entryMatches) {
+        $extLower = $em.Groups[1].Value.ToLowerInvariant()
+        $desc = $em.Groups[2].Value.Trim()
+        if ([string]::IsNullOrWhiteSpace($desc)) {
+            throw "Empty type description for $extLower in $SourceFile"
+        }
+        $map[$extLower] = $desc
+    }
+    if ($map.Count -eq 0) {
+        throw "Parsed 0 extension descriptions from kExtMetadataTable in $SourceFile"
+    }
+    return $map
+}
+
+function Get-FileTypeAssociationsXml {
+    param(
+        [string]$HeaderFile,
+        [string]$AssocSourceFile
+    )
     $content = Get-Content -Path $HeaderFile -Raw -Encoding UTF8
     $arrayNames = @(
         "STANDARD_EXTENSIONS",
@@ -118,6 +150,8 @@ function Get-LowercaseExtensionsXmlGroups {
         throw "Expected 93 associable extensions from SupportedExtensions.h, found $($exts.Count)"
     }
 
+    $descMap = Get-ExtensionDescriptionsFromSource -SourceFile $AssocSourceFile
+
     # Align MSIX ThumbnailHandler FileTypes with qv_shell_thumb default-enabled groups
     # (kModernExts + kProExts + kRawExts + kComicExts), excluding native Windows formats,
     # Store-extension-dependent HEIC/HEIF/HIF, and generic .data/.cap.
@@ -143,20 +177,36 @@ function Get-LowercaseExtensionsXmlGroups {
         ".cbz", ".cbr"
     ) | ForEach-Object { [void]$shellDefaultThumbSet.Add($_) }
 
-    $nativeExts = New-Object System.Collections.Generic.List[string]
-    $thumbExts = New-Object System.Collections.Generic.List[string]
+    # Emit one FileTypeAssociation per extension using standard format descriptions so
+    # Windows File Explorer shows and groups each format independently (Issue #324).
+    $thumbClsid = "8b4f2a19-6e3c-4d7a-9c51-2e7a9f0b4d31"
+    $blocks = New-Object System.Collections.Generic.List[string]
     foreach ($e in $exts) {
-        if ($shellDefaultThumbSet.Contains($e) -and -not $nativeSet.Contains($e)) {
-            $thumbExts.Add("              <uap:FileType>$e</uap:FileType>")
-        } else {
-            $nativeExts.Add("              <uap:FileType>$e</uap:FileType>")
+        if (-not $descMap.ContainsKey($e)) {
+            throw "Missing standard type description for '$e' in $AssocSourceFile"
         }
+        $extNoDot = $e.TrimStart('.')
+        $ftaName = "quickview-$extNoDot"
+        $displayName = [System.Security.SecurityElement]::Escape($descMap[$e])
+        $useThumb = $shellDefaultThumbSet.Contains($e) -and -not $nativeSet.Contains($e)
+
+        $lines = New-Object System.Collections.Generic.List[string]
+        $lines.Add('        <uap:Extension Category="windows.fileTypeAssociation">')
+        $lines.Add("          <uap:FileTypeAssociation Name=`"$ftaName`">")
+        $lines.Add("            <uap:DisplayName>$displayName</uap:DisplayName>")
+        $lines.Add('            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>')
+        $lines.Add('            <uap:SupportedFileTypes>')
+        $lines.Add("              <uap:FileType>$e</uap:FileType>")
+        $lines.Add('            </uap:SupportedFileTypes>')
+        if ($useThumb) {
+            $lines.Add("            <desktop2:ThumbnailHandler Clsid=`"$thumbClsid`" />")
+        }
+        $lines.Add('          </uap:FileTypeAssociation>')
+        $lines.Add('        </uap:Extension>')
+        $blocks.Add(($lines -join "`r`n"))
     }
 
-    return [PSCustomObject]@{
-        NativeXml = ($nativeExts -join "`r`n")
-        ThumbXml  = ($thumbExts -join "`r`n")
-    }
+    return ($blocks -join "`r`n")
 }
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
@@ -265,12 +315,11 @@ try {
     New-Item -ItemType Directory -Force -Path $assetsDestDir | Out-Null
     Copy-Item -Path (Join-Path $AssetsDir "*.png") -Destination $assetsDestDir -Force
 
-    $fileTypeGroups = Get-LowercaseExtensionsXmlGroups -HeaderFile $ExtHeaderPath
+    $fileTypeAssociationsXml = Get-FileTypeAssociationsXml -HeaderFile $ExtHeaderPath -AssocSourceFile $FileAssocSourcePath
     $manifestXml = Get-Content -Path $ManifestTemplatePath -Raw -Encoding UTF8
     $manifestXml = $manifestXml.Replace("@MSIX_VERSION@", $Version)
     $manifestXml = $manifestXml.Replace("@ARCH@", $Arch)
-    $manifestXml = $manifestXml.Replace("@FILE_TYPES_NATIVE@", $fileTypeGroups.NativeXml)
-    $manifestXml = $manifestXml.Replace("@FILE_TYPES_THUMB@", $fileTypeGroups.ThumbXml)
+    $manifestXml = $manifestXml.Replace("@FILE_TYPE_ASSOCIATIONS@", $fileTypeAssociationsXml)
     $stagedManifestPath = Join-Path $stagingDir "AppxManifest.xml"
     [System.IO.File]::WriteAllText($stagedManifestPath, $manifestXml, [System.Text.UTF8Encoding]::new($false))
 
