@@ -2,8 +2,8 @@
  * QuickView - WebContentHost implementation
  * Copyright (C) 2026-Present QuickView Contributors
  *
- * Viewport-150% tile: viewBox owns the committed view; DComp owns the delta.
- * See WebContentHost.h.
+ * Unified root-viewBox ROI engine with atomic zero-jump DComp proxy transitions.
+ * See WebContentHost.h and WebContentKinds.h.
  */
 
 #include "pch.h"
@@ -30,6 +30,41 @@ void SetVisualOpacitySafe(IDCompositionVisual2* visual, float opacity) {
         v3->SetOpacity(opacity);
     }
 }
+
+// Zero-allocation sink IStream used solely to issue a Chromium Viz CopyOutputRequest GPU fence
+// via CapturePreview(JPEG) without allocating memory or keeping encoded bytes.
+class NullDiscardStream final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IStream> {
+public:
+    HRESULT STDMETHODCALLTYPE Read(void*, ULONG, ULONG* pcbRead) override {
+        if (pcbRead) *pcbRead = 0;
+        return S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Write(const void*, ULONG cb, ULONG* pcbWritten) override {
+        if (pcbWritten) *pcbWritten = cb;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER, DWORD, ULARGE_INTEGER* plibNewPosition) override {
+        if (plibNewPosition) plibNewPosition->QuadPart = 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE CopyTo(IStream*, ULARGE_INTEGER, ULARGE_INTEGER* r, ULARGE_INTEGER* w) override {
+        if (r) r->QuadPart = 0;
+        if (w) w->QuadPart = 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Commit(DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE Revert() override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Stat(STATSTG* pstatstg, DWORD) override {
+        if (!pstatstg) return E_POINTER;
+        *pstatstg = {};
+        pstatstg->type = STGTY_STREAM;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Clone(IStream**) override { return E_NOTIMPL; }
+};
 
 LPWSTR AllocCoTaskWideString(const wchar_t* s) noexcept {
     if (!s) return nullptr;
@@ -132,31 +167,93 @@ std::wstring WebContentHost::GetUserDataFolder() {
 }
 
 std::wstring WebContentHost::BuildBlankHtml() {
-    // Transparent empty page — clears residual SVG when leaving the surface.
     return L"<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head>"
            L"<body style=\"margin:0;padding:0;background:transparent\"></body></html>";
 }
 
-std::string WebContentHost::BuildComplexSvgHtmlUtf8(std::string_view utf8Svg) {
-    // Single root <svg> (no nesting). CSS forces it to Bounds (1.5× window).
-    // Never assign contentW×contentH as element size — Chromium would raster
-    // a full-document layer and freeze on large SVGs.
+std::string WebContentHost::BuildComplexSvgHtmlUtf8(std::string_view utf8Svg,
+                                                    float contentW, float contentH) {
+    // Direct root <svg> viewBox reprojection:
+    // - Root <svg> is NEVER reparented in the DOM (preserves SMIL timelines, CSS @keyframes,
+    //   and <foreignObject> layouts cleanly).
+    // - CSS layout box stays strictly equal to Bounds (e.g. 4K viewport tile) even at 10000x zoom,
+    //   avoiding Blink LayoutUnit overflow and oversized offscreen layer allocations.
     static constexpr std::string_view kHead =
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
         "<style>"
         "html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;}"
-        "svg{width:100% !important;height:100% !important;display:block;}"
+        "body>svg{width:100% !important;height:100% !important;max-width:none !important;max-height:none !important;margin:0 !important;display:block !important;}"
         "</style></head><body>";
-    static constexpr std::string_view kTail =
-        "<script>(function(){var w=window,r=w.requestAnimationFrame;"
-        "function n(){if(w.chrome&&w.chrome.webview)w.chrome.webview.postMessage('SvgPainted');}"
-        "if(r){r(function(){r(n);});}else{n();}})();</script></body></html>";
+
+    char initBuf[128];
+    const int initLen = sprintf_s(
+        initBuf,
+        "<script>(function(){var cw=%.9g,ch=%.9g;",
+        static_cast<double>((std::max)(1.0f, contentW)),
+        static_cast<double>((std::max)(1.0f, contentH)));
+
+    static constexpr std::string_view kTailBody =
+        "var w=window,d=document,r=w.requestAnimationFrame,activeSerial=0;"
+        "var svg=null,origVb=null,origPar=null,bx=0,by=0,bw=cw,bh=ch;"
+        "function initSvg(){"
+        "if(!svg)svg=d.body?d.body.querySelector('svg'):d.querySelector('svg');"
+        "if(!svg||origVb!==null)return;"
+        "origPar=svg.getAttribute('preserveAspectRatio');"
+        "if(svg.hasAttribute('viewBox')){"
+        "origVb=svg.getAttribute('viewBox');"
+        "var vb=svg.viewBox&&svg.viewBox.baseVal;"
+        "if(vb&&vb.width>0&&vb.height>0){bx=vb.x;by=vb.y;bw=vb.width;bh=vb.height;}"
+        "}else{"
+        "origVb='0 0 '+cw+' '+ch;"
+        "if(cw>0&&ch>0)svg.setAttribute('viewBox',origVb);"
+        "}"
+        "}"
+        "initSvg();"
+        "function pm(m){if(w.chrome&&w.chrome.webview)w.chrome.webview.postMessage(m);}"
+        "function notifyPaint(){pm('SvgPainted');}"
+        "if(r){r(function(){r(notifyPaint);});}else{notifyPaint();}"
+        "function waitPainted(s,expW,expH,tries){"
+        "if(s!==activeSerial)return;"
+        "if(tries>0&&expW>0&&expH>0&&(Math.abs(w.innerWidth-expW)>2||Math.abs(w.innerHeight-expH)>2)){"
+        "if(r){r(function(){waitPainted(s,expW,expH,tries-1);});return;}"
+        "}"
+        "if(r){r(function(){if(s===activeSerial)r(function(){if(s===activeSerial)r(function(){if(s===activeSerial)pm('ViewReady:'+s);});});});}"
+        "else{pm('ViewReady:'+s);}"
+        "}"
+        "w.__qvApplyRoi=function(rx,ry,rw,rh,expW,expH,serial){"
+        "activeSerial=serial;initSvg();"
+        "if(svg&&bw>0&&bh>0&&cw>0&&ch>0){"
+        "var vx,vy,vw,vh;"
+        "if(origPar&&origPar.trim().toLowerCase()==='none'){"
+        "vx=bx+rx*(bw/cw);vy=by+ry*(bh/ch);vw=rw*(bw/cw);vh=rh*(bh/ch);"
+        "}else{"
+        "var sc=Math.min(cw/bw,ch/bh);"
+        "var ox=(cw-bw*sc)*0.5,oy=(ch-bh*sc)*0.5;"
+        "vx=bx+(rx-ox)/sc;vy=by+(ry-oy)/sc;vw=rw/sc;vh=rh/sc;"
+        "}"
+        "svg.setAttribute('preserveAspectRatio','none');"
+        "svg.setAttribute('viewBox',vx+' '+vy+' '+vw+' '+vh);"
+        "}"
+        "waitPainted(serial,expW,expH,12);"
+        "};"
+        "w.__qvApplyFullDoc=function(expW,expH,serial){"
+        "activeSerial=serial;initSvg();"
+        "if(svg){"
+        "if(origPar===null)svg.removeAttribute('preserveAspectRatio');"
+        "else svg.setAttribute('preserveAspectRatio',origPar);"
+        "if(origVb)svg.setAttribute('viewBox',origVb);"
+        "}"
+        "waitPainted(serial,expW,expH,12);"
+        "};"
+        "})();</script></body></html>";
 
     std::string html;
-    html.reserve(kHead.size() + utf8Svg.size() + kTail.size());
+    const size_t initSize = (initLen > 0) ? static_cast<size_t>(initLen) : 0u;
+    html.reserve(kHead.size() + utf8Svg.size() + initSize + kTailBody.size());
     html.append(kHead);
     html.append(utf8Svg);
-    html.append(kTail);
+    html.append(initBuf, initSize);
+    html.append(kTailBody);
     return html;
 }
 
@@ -164,50 +261,14 @@ WebContentHost::~WebContentHost() {
     Shutdown();
 }
 
-float WebContentHost::ComputeMaxRasterScale(float contentW, float contentH, UINT maxTextureDim) {
-    if (contentW < 1.0f) contentW = 1.0f;
-    if (contentH < 1.0f) contentH = 1.0f;
-    if (maxTextureDim < 256) maxTextureDim = 256;
-    const float maxByW = static_cast<float>(maxTextureDim) / contentW;
-    const float maxByH = static_cast<float>(maxTextureDim) / contentH;
-    return (std::max)(0.25f, (std::min)(maxByW, maxByH) * 0.98f);
-}
-
-float WebContentHost::ComputeViewportRasterCap(float contentW, float contentH,
-                                               float viewportW, float viewportH) {
-    if (contentW < 1.0f) contentW = 1.0f;
-    if (contentH < 1.0f) contentH = 1.0f;
-    if (viewportW < 1.0f) viewportW = 1.0f;
-    if (viewportH < 1.0f) viewportH = 1.0f;
-    return kOverscanFactor * (std::min)(viewportW / contentW, viewportH / contentH);
-}
-
-float WebContentHost::ComputeOpenRasterScale(float displayZoom, float contentW, float contentH,
-                                             UINT maxTextureDim) {
-    const float rMax = ComputeMaxRasterScale(contentW, contentH, maxTextureDim);
-    if (displayZoom < 0.05f) displayZoom = 0.05f;
-
-    // Cover open display density with modest headroom; never exceed GPU cap.
-    const float baseline = (std::max)(displayZoom, 1.0f);
-    float r = baseline * kOpenRasterHeadroom;
-    if (r < displayZoom) r = displayZoom;
-    return (std::clamp)(r, 0.25f, rMax);
-}
-
-float WebContentHost::ComputeTrackedRasterScale(float displayZoom, float contentW, float contentH,
-                                                UINT maxTextureDim) {
-    const float rMax = ComputeMaxRasterScale(contentW, contentH, maxTextureDim);
-    if (displayZoom < 0.05f) displayZoom = 0.05f;
-    // Track current on-screen density (not open-time absolute floor of 1.0).
-    float r = displayZoom * kTrackHeadroom;
-    if (r < displayZoom) r = displayZoom;
-    return (std::clamp)(r, 0.25f, rMax);
-}
-
-float WebContentHost::GetMaxRasterScale() const {
-    if (contentW_ == 0 || contentH_ == 0) return 1.0f;
-    return ComputeMaxRasterScale(static_cast<float>(contentW_), static_cast<float>(contentH_),
-                                 maxTextureDim_);
+void WebContentHost::SetContainerLayerSize(UINT layerW, UINT layerH) noexcept {
+    if (layerW == 0 || layerH == 0) return;
+    if (containerLayerW_ == layerW && containerLayerH_ == layerH) return;
+    containerLayerW_ = layerW;
+    containerLayerH_ = layerH;
+    if (containerVisual_ && scaleTransform_ && webviewVisual_) {
+        ApplyDensityCompensation();
+    }
 }
 
 HRESULT WebContentHost::CreateVisualTree(IDCompositionDesktopDevice* dcompDevice) {
@@ -240,7 +301,6 @@ HRESULT WebContentHost::CreateVisualTree(IDCompositionDesktopDevice* dcompDevice
         return FAILED(hr) ? hr : E_FAIL;
     }
 
-    // invScale compensates composition visual growth with RasterizationScale.
     scaleTransform_->SetScaleX(1.0f);
     scaleTransform_->SetScaleY(1.0f);
     scaleTransform_->SetCenterX(0.0f);
@@ -251,28 +311,61 @@ HRESULT WebContentHost::CreateVisualTree(IDCompositionDesktopDevice* dcompDevice
     webviewVisual_->SetOffsetX(0.0f);
     webviewVisual_->SetOffsetY(0.0f);
     SetVisualOpacitySafe(containerVisual_.Get(), 0.0f);
-    rasterScale_ = 1.0f;
     return S_OK;
 }
 
 void WebContentHost::ApplyDensityCompensation() {
-    const float r = (rasterScale_ > 0.0f) ? rasterScale_ : 1.0f;
+    // RasterizationScale is permanently 1.0; Bounds are physical pixels.
+    // Maps WebView Bounds into m_imageContainer's active layer space [-lw/2, +lw/2] x [-lh/2, +lh/2]
+    // so m_imageContainer's compScale (cw / lw) cancels out with zero rounding error.
+    const bool hideSurface = (surfaceOpacity_ <= 0.0f) || transitionMasked_;
+    const float cw = (contentW_ > 1.0e-3f) ? contentW_ : 1.0f;
+    const float ch = (contentH_ > 1.0e-3f) ? contentH_ : 1.0f;
+    const float lw = (containerLayerW_ > 0) ? static_cast<float>(containerLayerW_) : cw;
+    const float lh = (containerLayerH_ > 0) ? static_cast<float>(containerLayerH_) : ch;
 
-    // Viewport tile: visual ≈ (tileW·R, tileH·R), top-left at local (0,0).
-    // Offset by half so ImageContainer (window center) sees a centered tile.
+    if (committed_.isRoi) {
+        const double rs = (committed_.renderScale > 1.0e-6) ? committed_.renderScale : 1.0;
+        const float scaleX = static_cast<float>(static_cast<double>(lw) / (static_cast<double>(cw) * rs));
+        const float scaleY = static_cast<float>(static_cast<double>(lh) / (static_cast<double>(ch) * rs));
+
+        if (scaleTransform_) {
+            scaleTransform_->SetCenterX(0.0f);
+            scaleTransform_->SetCenterY(0.0f);
+            if (hideSurface) {
+                scaleTransform_->SetScaleX(0.0f);
+                scaleTransform_->SetScaleY(0.0f);
+            } else {
+                scaleTransform_->SetScaleX(scaleX);
+                scaleTransform_->SetScaleY(scaleY);
+            }
+        }
+        if (containerVisual_) {
+            containerVisual_->SetOffsetX(committed_.cxOffset * (lw / cw));
+            containerVisual_->SetOffsetY(committed_.cyOffset * (lh / ch));
+        }
+        if (webviewVisual_) {
+            const float visW = static_cast<float>((std::max)(1u, committed_.boundsW));
+            const float visH = static_cast<float>((std::max)(1u, committed_.boundsH));
+            webviewVisual_->SetOffsetX(-0.5f * visW);
+            webviewVisual_->SetOffsetY(-0.5f * visH);
+        }
+        return;
+    }
+
+    // Full-Document mode: Bounds = (committed_.boundsW, committed_.boundsH) at R = 1.0.
+    const float bw = static_cast<float>((std::max)(1u, committed_.boundsW));
+    const float bh = static_cast<float>((std::max)(1u, committed_.boundsH));
+
     if (scaleTransform_) {
-        const float inv = 1.0f / r;
         scaleTransform_->SetCenterX(0.0f);
         scaleTransform_->SetCenterY(0.0f);
-        
-        // When masked or hidden, physically scale to zero to prevent WebView2 
-        // from showing stretched residual frames from a previous navigation.
-        if (surfaceOpacity_ <= 0.0f || densityMasked_) {
+        if (hideSurface) {
             scaleTransform_->SetScaleX(0.0f);
             scaleTransform_->SetScaleY(0.0f);
         } else {
-            scaleTransform_->SetScaleX(inv);
-            scaleTransform_->SetScaleY(inv);
+            scaleTransform_->SetScaleX(lw / bw);
+            scaleTransform_->SetScaleY(lh / bh);
         }
     }
     if (containerVisual_) {
@@ -280,15 +373,10 @@ void WebContentHost::ApplyDensityCompensation() {
         containerVisual_->SetOffsetY(0.0f);
     }
     if (webviewVisual_) {
-        float visW = static_cast<float>(contentW_);
-        float visH = static_cast<float>(contentH_);
-        if (visW > 0.0f && visH > 0.0f) {
-            webviewVisual_->SetOffsetX(-0.5f * visW * r);
-            webviewVisual_->SetOffsetY(-0.5f * visH * r);
-        }
+        webviewVisual_->SetOffsetX(-0.5f * bw);
+        webviewVisual_->SetOffsetY(-0.5f * bh);
     }
 }
-
 
 Microsoft::WRL::ComPtr<ICoreWebView2EnvironmentOptions> WebContentHost::CreateLeanEnvironmentOptions() {
     auto opts = Make<LeanEnvironmentOptions>();
@@ -302,11 +390,97 @@ Microsoft::WRL::ComPtr<ICoreWebView2EnvironmentOptions> WebContentHost::CreateLe
 void WebContentHost::NotifyInitFailedIfPending() {
     const bool hadPending = hasPendingPresentation_;
     hasPendingPresentation_ = false;
-    hasPendingOpenRaster_ = false;
+    hasPendingOpenLayout_ = false;
     pendingPayload_ = {};
     if (hadPending && surfaceActive_ && hwnd_ && IsWindow(hwnd_)) {
         PostMessageW(hwnd_, kInitFailedMessage, 0, 0);
     }
+}
+
+void WebContentHost::OnViewReadyCallback(uint32_t msgSerial) {
+    if (!surfaceActive_ || !viewHandshakePending_ || msgSerial != viewSerial_) {
+        return;
+    }
+
+    if (transitionMasked_ && webview_) {
+        // Issue a genuine Chromium Viz CopyOutputRequest GPU fence (zero-allocation JPEG sink).
+        // The callback fires strictly AFTER Chromium GPU finishes rasterizing & compositing the
+        // new viewBox/Bounds frame into Viz, regardless of whether the SVG takes 15ms or 300ms!
+        RequestVizSyncFence(msgSerial);
+        return;
+    }
+
+    committed_ = inFlight_;
+    viewHandshakePending_ = false;
+    viewPresented_ = true;
+    contentReady_ = true;
+    FinalizeViewReadyReveal();
+}
+
+void WebContentHost::RequestVizSyncFence(uint32_t expectedViewSerial) {
+    if (!webview_ || !surfaceActive_) {
+        committed_ = inFlight_;
+        viewHandshakePending_ = false;
+        viewPresented_ = true;
+        contentReady_ = true;
+        FinalizeViewReadyReveal();
+        return;
+    }
+
+    auto nullStream = Make<NullDiscardStream>();
+    if (!nullStream) {
+        committed_ = inFlight_;
+        viewHandshakePending_ = false;
+        viewPresented_ = true;
+        contentReady_ = true;
+        FinalizeViewReadyReveal();
+        return;
+    }
+
+    auto alive = aliveToken_;
+    HRESULT hr = webview_->CapturePreview(
+        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+        nullStream.Get(),
+        Callback<ICoreWebView2CapturePreviewCompletedHandler>(
+            [this, alive, expectedViewSerial, nullStream](HRESULT /*errorCode*/) -> HRESULT {
+                if (!alive || !alive->load(std::memory_order_acquire)) return S_OK;
+                if (!surfaceActive_ || !viewHandshakePending_ || expectedViewSerial != viewSerial_) {
+                    return S_OK;
+                }
+                committed_ = inFlight_;
+                viewHandshakePending_ = false;
+                viewPresented_ = true;
+                contentReady_ = true;
+                FinalizeViewReadyReveal();
+                return S_OK;
+            }).Get());
+
+    if (FAILED(hr)) {
+        committed_ = inFlight_;
+        viewHandshakePending_ = false;
+        viewPresented_ = true;
+        contentReady_ = true;
+        FinalizeViewReadyReveal();
+    }
+}
+
+void WebContentHost::FinalizeViewReadyReveal() {
+    if (transitionMasked_ || pendingReveal_ || surfaceOpacity_ <= 0.0f) {
+        transitionMasked_ = false;
+        pendingReveal_ = true;
+        TryRevealSurface();
+    } else {
+        KillRevealFallbackTimer();
+        ApplyDensityCompensation();
+        if (dcompDevice_) {
+            dcompDevice_->Commit();
+        }
+        if (hwnd_ && IsWindow(hwnd_)) {
+            PostMessageW(hwnd_, kCommitMessage, 0, 0);
+        }
+    }
+
+    FlushPendingViewSync();
 }
 
 HRESULT WebContentHost::StartCreateControllerAsync(uint32_t expectedEpoch) {
@@ -375,8 +549,6 @@ HRESULT WebContentHost::StartCreateControllerAsync(uint32_t expectedEpoch) {
                 }
 
                 if (controller3_) {
-                    // App owns density via RasterizationScale (not monitor DPI auto).
-                    // Bounds are logical CSS pixels; R multiplies to raw pixels.
                     controller3_->put_ShouldDetectMonitorScaleChanges(FALSE);
                     controller3_->put_BoundsMode(
                         COREWEBVIEW2_BOUNDS_MODE_USE_RASTERIZATION_SCALE);
@@ -396,8 +568,7 @@ HRESULT WebContentHost::StartCreateControllerAsync(uint32_t expectedEpoch) {
                     settings->put_IsScriptEnabled(TRUE);
                     settings->put_IsWebMessageEnabled(TRUE);
                 }
-                // Reveal only after the *current* document finishes loading so a
-                // shared host never paints the previous SVG (a→b→c residual).
+
                 if (hasNavCompletedToken_) {
                     webview_->remove_NavigationCompleted(navCompletedToken_);
                     hasNavCompletedToken_ = false;
@@ -448,13 +619,15 @@ HRESULT WebContentHost::StartCreateControllerAsync(uint32_t expectedEpoch) {
                 }
                 if (SUCCEEDED(webview_->add_WebMessageReceived(
                         Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                            [this, alive](ICoreWebView2* /*sender*/, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                            [this, alive](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
                                 if (!alive || !alive->load(std::memory_order_acquire)) return S_OK;
                                 LPWSTR message = nullptr;
                                 if (SUCCEEDED(args->TryGetWebMessageAsString(&message)) && message) {
-                                    if (wcscmp(message, L"ReprojectionReady") == 0 && hwnd_) {
-                                        // Snap DComp delta first (main handler), then reveal.
-                                        PostMessageW(hwnd_, kReprojectionReadyMessage, 0, 0);
+                                    constexpr size_t kViewReadyPrefixLen = 10; // "ViewReady:"
+                                    if (wcsncmp(message, L"ViewReady:", kViewReadyPrefixLen) == 0) {
+                                        const uint32_t msgSerial = static_cast<uint32_t>(
+                                            wcstoul(message + kViewReadyPrefixLen, nullptr, 10));
+                                        OnViewReadyCallback(msgSerial);
                                     } else if (wcscmp(message, L"SvgPainted") == 0) {
                                         if (pendingNavSerial_ != 0 && pendingNavSerial_ == navSerial_ && surfaceActive_) {
                                             paintedReady_ = true;
@@ -471,13 +644,12 @@ HRESULT WebContentHost::StartCreateControllerAsync(uint32_t expectedEpoch) {
 
                 if (SUCCEEDED(webview_->add_NavigationCompleted(
                         Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                            [this, alive](ICoreWebView2* /*sender*/,
+                            [this, alive](ICoreWebView2*,
                                           ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
                                 if (!alive || !alive->load(std::memory_order_acquire)) return S_OK;
                                 BOOL ok = FALSE;
                                 if (args) args->get_IsSuccess(&ok);
                                 if (!ok) return S_OK;
-                                // Stale navigations (blank clear, superseded Present).
                                 if (pendingNavSerial_ == 0 || pendingNavSerial_ != navSerial_) {
                                     return S_OK;
                                 }
@@ -494,24 +666,23 @@ HRESULT WebContentHost::StartCreateControllerAsync(uint32_t expectedEpoch) {
                 ready_ = true;
                 failed_ = false;
                 initializing_ = false;
-                rasterScale_ = 1.0f;
                 ApplyDensityCompensation();
 
                 if (hasPendingPresentation_ && surfaceActive_) {
                     WebContentPayload payload = std::move(pendingPayload_);
                     pendingPayload_ = {};
-                    const float initR = pendingInitialRasterScale_;
+                    const float initZoom = pendingInitialDisplayZoom_;
                     const UINT texDim = pendingMaxTexDim_;
-                    const bool applyOpen = hasPendingOpenRaster_;
+                    const bool applyOpen = hasPendingOpenLayout_;
                     const float openZoom = pendingDisplayZoom_;
                     const UINT openTexDim = pendingOpenTexDim_;
                     hasPendingPresentation_ = false;
-                    hasPendingOpenRaster_ = false;
+                    hasPendingOpenLayout_ = false;
 
-                    HRESULT hrPres = Present(payload, initR, texDim);
+                    HRESULT hrPres = Present(payload, initZoom, texDim);
                     if (SUCCEEDED(hrPres)) {
                         if (applyOpen) {
-                            ApplyOpenRasterScale(openZoom, openTexDim);
+                            ApplyOpenLayout(openZoom, openTexDim);
                         }
                     } else {
                         if (hwnd_ && IsWindow(hwnd_)) {
@@ -529,10 +700,7 @@ HRESULT WebContentHost::BeginInitAsync(HWND hwnd, IDCompositionDesktopDevice* dc
     hwnd_ = hwnd;
     dcompDevice_ = dcompDevice;
     KillRetentionTimer();
-    KillDensitySettleTimer();
-    KillViewportSettleTimer();
     surfaceActive_ = true;
-    densityMasked_ = false;
 
     if (!containerVisual_ || !webviewVisual_ || !scaleTransform_) {
         HRESULT hrTree = CreateVisualTree(dcompDevice);
@@ -605,23 +773,23 @@ HRESULT WebContentHost::BeginInitAsync(HWND hwnd, IDCompositionDesktopDevice* dc
 }
 
 HRESULT WebContentHost::PresentOrQueue(HWND hwnd, IDCompositionDesktopDevice* dcompDevice,
-                                       WebContentPayload payload, float initialRasterScale,
+                                       WebContentPayload payload, float initialDisplayZoom,
                                        UINT maxTextureDim) {
     if (!hwnd || !dcompDevice) return E_INVALIDARG;
 
     NotifySurfaceActive();
     if (IsReady()) {
         hasPendingPresentation_ = false;
-        hasPendingOpenRaster_ = false;
+        hasPendingOpenLayout_ = false;
         pendingPayload_ = {};
-        return Present(payload, initialRasterScale, maxTextureDim);
+        return Present(payload, initialDisplayZoom, maxTextureDim);
     }
 
     pendingPayload_ = std::move(payload);
-    pendingInitialRasterScale_ = initialRasterScale;
+    pendingInitialDisplayZoom_ = initialDisplayZoom;
     pendingMaxTexDim_ = maxTextureDim;
     hasPendingPresentation_ = true;
-    hasPendingOpenRaster_ = false;
+    hasPendingOpenLayout_ = false;
 
     HRESULT hr = BeginInitAsync(hwnd, dcompDevice);
     if (FAILED(hr)) {
@@ -629,77 +797,23 @@ HRESULT WebContentHost::PresentOrQueue(HWND hwnd, IDCompositionDesktopDevice* dc
         pendingPayload_ = {};
         return hr;
     }
-    // In case BeginInitAsync completed synchronously on a fast path
     if (IsReady() && hasPendingPresentation_) {
         WebContentPayload readyPayload = std::move(pendingPayload_);
         pendingPayload_ = {};
         hasPendingPresentation_ = false;
-        hasPendingOpenRaster_ = false;
-        return Present(readyPayload, initialRasterScale, maxTextureDim);
+        hasPendingOpenLayout_ = false;
+        return Present(readyPayload, initialDisplayZoom, maxTextureDim);
     }
     return S_OK;
 }
 
-HRESULT WebContentHost::SetRasterScaleInternal(float rasterScale, bool allowDecrease,
-                                               bool maskFlash) {
-    if (!controller3_) return E_NOINTERFACE;
-    if (contentW_ == 0 || contentH_ == 0) return E_FAIL;
-    if (!scaleTransform_) return E_FAIL;
-
-    const float rMax = ComputeMaxRasterScale(static_cast<float>(contentW_),
-                                             static_cast<float>(contentH_), maxTextureDim_);
-    float r = (std::clamp)(rasterScale, 0.25f, rMax);
-
-    if (!allowDecrease && r < rasterScale_) {
-        r = rasterScale_;
-    }
-
-    const float prev = rasterScale_ > 0.0f ? rasterScale_ : 1.0f;
-    const float rel = std::abs(r - prev) / prev;
-    if (rel < kRasterEpsilon && std::abs(r - prev) < kRasterEpsilon) {
-        ApplyDensityCompensation();
-        return S_OK;
-    }
-
-    // WebView2 re-rasters asynchronously: invScale and visual size can desync for
-    // a frame. Hide the surface, apply R + compensation atomically from our side,
-    // then unhide after a short settle.
-    if (maskFlash && surfaceActive_) {
-        densityMasked_ = true;
-        SetVisualOpacitySafe(containerVisual_.Get(), 0.0f);
-        if (hwnd_) PostMessageW(hwnd_, kProxyStateMessage, 1, 0); // Show proxy
-    }
-
-    // 1) Update logical R + invScale/offset first (parent size stays W×H once visual matches).
-    rasterScale_ = r;
-    ApplyDensityCompensation();
-
-    // 2) Ask WebView for new density (visual may grow/shrink async).
-    HRESULT hr = controller3_->put_RasterizationScale(static_cast<double>(r));
-    if (FAILED(hr)) {
-        rasterScale_ = prev;
-        ApplyDensityCompensation();
-        if (densityMasked_) {
-            densityMasked_ = false;
-            SetVisualOpacitySafe(containerVisual_.Get(), surfaceOpacity_);
-        }
-        return hr;
-    }
-
-    // Re-apply compensation after put (guards against any side effects).
-    ApplyDensityCompensation();
-
-    if (maskFlash && densityMasked_) {
-        ScheduleDensityUnhide();
-    }
-    return S_OK;
-}
-
-HRESULT WebContentHost::ApplyLayout() {
+HRESULT WebContentHost::ApplyLayoutForBounds(UINT targetW, UINT targetH) {
     if (!hwnd_ || !controller_ || !webview_) return E_FAIL;
-    RECT bounds{0, 0, static_cast<LONG>(contentW_), static_cast<LONG>(contentH_)};
-    if (bounds.right < 1) bounds.right = 1;
-    if (bounds.bottom < 1) bounds.bottom = 1;
+    RECT bounds{
+        0, 0,
+        static_cast<LONG>((std::max)(1u, targetW)),
+        static_cast<LONG>((std::max)(1u, targetH))
+    };
 
     RECT current{};
     if (SUCCEEDED(controller_->get_Bounds(&current)) &&
@@ -713,14 +827,42 @@ HRESULT WebContentHost::ApplyLayout() {
 void WebContentHost::HideSurface() {
     surfaceOpacity_ = 0.0f;
     pendingReveal_ = false;
+    transitionMasked_ = false;
     SetVisualOpacitySafe(containerVisual_.Get(), 0.0f);
     ApplyDensityCompensation();
 }
 
-void WebContentHost::ScheduleRevealFallbackTimer() {
+void WebContentHost::ScheduleViewportSettleTimer(DWORD delayMs) {
+    if (!hwnd_) return;
+    SetTimer(hwnd_, kViewportSettleTimerId, delayMs, nullptr);
+}
+
+void WebContentHost::KillViewportSettleTimer() {
+    if (hwnd_) {
+        KillTimer(hwnd_, kViewportSettleTimerId);
+    }
+}
+
+void WebContentHost::OnViewportSettleTimer() {
+    KillViewportSettleTimer();
+    if (!surfaceActive_ || !IsReady() || !latestViewport_.valid) return;
+
+    const ViewportSnapshot snap = latestViewport_;
+    if (SUCCEEDED(SyncViewToViewport(
+            snap.displayZoom, snap.displayPanX, snap.displayPanY,
+            snap.galleryH, snap.viewportW, snap.effViewportH,
+            snap.totalRotationDeg, snap.flipX, snap.flipY,
+            /*isInteracting=*/false, /*isDragging=*/false, snap.maxTextureDim))) {
+        if (dcompDevice_) {
+            dcompDevice_->Commit();
+        }
+    }
+}
+
+void WebContentHost::ScheduleRevealFallbackTimer(DWORD delayMs) {
     if (!hwnd_) return;
     KillRevealFallbackTimer();
-    SetTimer(hwnd_, kRevealFallbackTimerId, kRevealFallbackMs, nullptr);
+    SetTimer(hwnd_, kRevealFallbackTimerId, delayMs, nullptr);
 }
 
 void WebContentHost::KillRevealFallbackTimer() {
@@ -732,19 +874,27 @@ void WebContentHost::KillRevealFallbackTimer() {
 void WebContentHost::OnRevealFallbackTimer() {
     KillRevealFallbackTimer();
     if (!surfaceActive_) return;
+    if (viewHandshakePending_) {
+        committed_ = inFlight_;
+        viewHandshakePending_ = false;
+    }
+    transitionMasked_ = false;
     domReady_ = true;
     paintedReady_ = true;
     previewVerified_ = true;
     contentReady_ = true;
+    viewPresented_ = true;
+    pendingReveal_ = true;
     TryRevealSurface();
+    FlushPendingViewSync();
 }
 
 void WebContentHost::AdvancePaintHandshake() {
     if (!surfaceActive_ || !domReady_ || !paintedReady_) return;
     if (hasVisualProxy_ && !previewVerified_) {
-        // When a D2D/bitmap proxy covers the viewport, wait for CapturePreview so Viz
-        // is guaranteed to have committed pixel frame 0 before hiding the proxy.
-        RequestMinimapCapture();
+        if (!minimapCapturePending_) {
+            RequestCaptureInternal(/*publishMinimap=*/!hasPublishedMinimap_);
+        }
         return;
     }
     KillRevealFallbackTimer();
@@ -753,69 +903,94 @@ void WebContentHost::AdvancePaintHandshake() {
 }
 
 void WebContentHost::TryRevealSurface() {
-    // Need both: open-R applied (pendingReveal_) and document painted (contentReady_).
     if (!surfaceActive_ || !contentReady_ || !pendingReveal_) return;
-    if (densityMasked_) return;
-    // Overscan: wait until CSS committed view has presented, else first frame is
-    // identity-at-origin inside a window-sized surface (top-left flash).
-    if (reprojectionActive_ && !cssPresented_) return;
+    if (viewHandshakePending_) return;
 
     KillRevealFallbackTimer();
     pendingReveal_ = false;
+    transitionMasked_ = false;
     surfaceOpacity_ = 1.0f;
     if (controller_) {
         controller_->put_IsVisible(TRUE);
     }
     SetVisualOpacitySafe(containerVisual_.Get(), 1.0f);
     ApplyDensityCompensation();
-    if (hwnd_) {
+
+    if (hwnd_ && IsWindow(hwnd_)) {
+        // Hide proxy synchronously in the exact same DComp commit transaction!
+        SendMessageW(hwnd_, kProxyStateMessage, 0, 0);
+        if (dcompDevice_) {
+            dcompDevice_->Commit();
+        }
         PostMessageW(hwnd_, kCommitMessage, 0, 0);
-        PostMessageW(hwnd_, kProxyStateMessage, 0, 0); // Hide proxy
+    } else if (dcompDevice_) {
+        dcompDevice_->Commit();
     }
-    // Capture after content is shown (if not already captured during proxy handshake).
-    if (!previewVerified_ && !minimapCapturePending_) {
+
+    // Acquire high-res Full-Doc minimap & proxy bitmap right after initial reveal.
+    if (!hasPublishedMinimap_ && !committed_.isRoi && !minimapCapturePending_) {
         RequestMinimapCapture();
+    }
+
+    // If viewport state arrived before initial paint finished (e.g. preserved zoom across
+    // image switch or wide banner), schedule one settle pass to engage ROI cleanly.
+    if (viewportDirtyWhileLoading_ && latestViewport_.valid) {
+        viewportDirtyWhileLoading_ = false;
+        ScheduleViewportSettleTimer(kViewportSettleMs);
     }
 }
 
 void WebContentHost::RequestMinimapCapture() {
-    if (!webview_ || !surfaceActive_ || (!contentReady_ && !(domReady_ && paintedReady_))) return;
+    if (!webview_ || !surfaceActive_ || committed_.isRoi) return;
+    if (!contentReady_ && !(domReady_ && paintedReady_)) return;
     if (minimapCapturePending_) return;
+    RequestCaptureInternal(/*publishMinimap=*/true);
+}
+
+void WebContentHost::RequestCaptureInternal(bool publishMinimap) {
+    if (!webview_ || !surfaceActive_) return;
 
     Microsoft::WRL::ComPtr<IStream> stream;
-    // CreateStreamOnHGlobal grows as CapturePreview writes PNG bytes.
-    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || !stream) return;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || !stream) {
+        if (!viewHandshakePending_) {
+            viewPresented_ = true;
+            contentReady_ = true;
+            TryRevealSurface();
+        }
+        return;
+    }
 
     minimapCapturePending_ = true;
     const uint32_t serial = ++minimapPreviewSerial_;
-    minimapPreviewStream_.Reset();
+    const bool startedInFullDoc = !committed_.isRoi;
+    if (publishMinimap) {
+        minimapPreviewStream_.Reset();
+    }
 
-    // CapturePreview uses the live document (filter/foreignObject intact).
-    // Works with composition host; independent of DComp opacity.
     auto alive = aliveToken_;
     HRESULT hr = webview_->CapturePreview(
         COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
         stream.Get(),
         Callback<ICoreWebView2CapturePreviewCompletedHandler>(
-            [this, alive, serial, stream](HRESULT errorCode) -> HRESULT {
+            [this, alive, serial, stream, publishMinimap, startedInFullDoc](HRESULT errorCode) -> HRESULT {
                 if (!alive || !alive->load(std::memory_order_acquire)) return S_OK;
+                if (serial != minimapPreviewSerial_) return S_OK;
                 minimapCapturePending_ = false;
                 if (!surfaceActive_) return S_OK;
-                if (serial != minimapPreviewSerial_) return S_OK;
 
                 previewVerified_ = true;
                 if (domReady_ && paintedReady_ && !contentReady_) {
                     contentReady_ = true;
-                    TryRevealSurface();
                 }
+                TryRevealSurface();
 
-                if (FAILED(errorCode)) return S_OK;
+                if (!publishMinimap || !startedInFullDoc || FAILED(errorCode)) return S_OK;
 
-                // Rewind for WIC decoder.
                 LARGE_INTEGER zero{};
                 stream->Seek(zero, STREAM_SEEK_SET, nullptr);
                 minimapPreviewStream_ = stream;
-                if (hwnd_) {
+                hasPublishedMinimap_ = true;
+                if (hwnd_ && IsWindow(hwnd_)) {
                     PostMessageW(hwnd_, kPreviewReadyMessage, 0,
                                  static_cast<LPARAM>(serial));
                 }
@@ -827,8 +1002,8 @@ void WebContentHost::RequestMinimapCapture() {
         previewVerified_ = true;
         if (domReady_ && paintedReady_ && !contentReady_) {
             contentReady_ = true;
-            TryRevealSurface();
         }
+        TryRevealSurface();
     }
 }
 
@@ -838,52 +1013,57 @@ Microsoft::WRL::ComPtr<IStream> WebContentHost::TakeMinimapPreviewStream() {
     return out;
 }
 
-HRESULT WebContentHost::Present(const WebContentPayload& payload, float initialRasterScale,
+HRESULT WebContentHost::CaptureLiveTilePng(
+    IStream* targetStream,
+    void (*onCompleted)(HRESULT hr, void* userData),
+    void* userData) {
+    if (!webview_ || !targetStream) return E_INVALIDARG;
+    return webview_->CapturePreview(
+        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+        targetStream,
+        Callback<ICoreWebView2CapturePreviewCompletedHandler>(
+            [onCompleted, userData](HRESULT errorCode) -> HRESULT {
+                if (onCompleted) {
+                    onCompleted(errorCode, userData);
+                }
+                return S_OK;
+            }).Get());
+}
+
+HRESULT WebContentHost::Present(const WebContentPayload& payload, float initialDisplayZoom,
                                 UINT maxTextureDim) {
     if (!IsReady() || !webview_ || !controller_) return E_FAIL;
 
     NotifySurfaceActive();
-    KillDensitySettleTimer();
     KillViewportSettleTimer();
     KillRevealFallbackTimer();
-    ResetOverscanState();
-    densityMasked_ = false;
+    ResetViewportSyncState();
     contentReady_ = false;
     domReady_ = false;
     paintedReady_ = false;
     previewVerified_ = false;
     minimapCapturePending_ = false;
+    hasPublishedMinimap_ = false;
     minimapPreviewStream_.Reset();
-    ++minimapPreviewSerial_; // invalidate in-flight captures
+    ++minimapPreviewSerial_;
     HideSurface();
 
-    UINT w = static_cast<UINT>(std::lround(
-        payload.intrinsicW > 0.0f ? payload.intrinsicW : 512.0f));
-    UINT h = static_cast<UINT>(std::lround(
-        payload.intrinsicH > 0.0f ? payload.intrinsicH : 512.0f));
-
-    constexpr UINT kMaxContent = 16384;
-    if (w > kMaxContent) w = kMaxContent;
-    if (h > kMaxContent) h = kMaxContent;
-
-    contentW_ = w;
-    contentH_ = h;
+    constexpr float kMaxContent = 65536.0f;
+    contentW_ = (std::clamp)(payload.intrinsicW > 0.0f ? payload.intrinsicW : 512.0f, 1.0f, kMaxContent);
+    contentH_ = (std::clamp)(payload.intrinsicH > 0.0f ? payload.intrinsicH : 512.0f, 1.0f, kMaxContent);
+    containerLayerW_ = 0;
+    containerLayerH_ = 0;
     maxTextureDim_ = (maxTextureDim >= 256) ? maxTextureDim : 256;
 
-    const float rMax = ComputeMaxRasterScale(static_cast<float>(w), static_cast<float>(h),
-                                             maxTextureDim_);
-    float r = (initialRasterScale > 0.0f) ? initialRasterScale : 1.0f;
-    RECT client{};
-    if (hwnd_ && GetClientRect(hwnd_, &client) && client.right > 0 && client.bottom > 0) {
-        const float cap = ComputeViewportRasterCap(
-            static_cast<float>(w), static_cast<float>(h),
-            static_cast<float>(client.right), static_cast<float>(client.bottom));
-        r = (std::min)(r, cap);
-    }
-    rasterScale_ = (std::clamp)(r, 0.25f, rMax);
-    if (controller3_) {
-        controller3_->put_RasterizationScale(static_cast<double>(rasterScale_));
-    }
+    uint32_t initW = 1, initH = 1;
+    ComputeFullDocBounds(contentW_, contentH_, initialDisplayZoom,
+                         maxTextureDim_, /*isInitialOpen=*/true, initW, initH);
+
+    committed_ = {};
+    committed_.isRoi = false;
+    committed_.boundsW = initW;
+    committed_.boundsH = initH;
+    inFlight_ = committed_;
     ApplyDensityCompensation();
 
     controller_->put_IsVisible(TRUE);
@@ -892,14 +1072,14 @@ HRESULT WebContentHost::Present(const WebContentPayload& payload, float initialR
         compositionController_->put_RootVisualTarget(webviewVisual_.Get());
     }
 
-    HRESULT hrLayout = ApplyLayout();
+    HRESULT hrLayout = ApplyLayoutForBounds(committed_.boundsW, committed_.boundsH);
     if (FAILED(hrLayout)) return hrLayout;
 
     switch (payload.kind) {
     case WebContentKind::ComplexSvg: {
         if (payload.utf8Document.empty()) return E_INVALIDARG;
-        std::string htmlUtf8 = BuildComplexSvgHtmlUtf8(payload.utf8Document);
-        // Invalidate prior navigations (including blank clear from leave).
+        std::string htmlUtf8 = BuildComplexSvgHtmlUtf8(
+            payload.utf8Document, contentW_, contentH_);
         pendingNavSerial_ = ++navSerial_;
         contentReady_ = false;
         if (htmlUtf8.size() <= kMaxNavigateToStringUtf8Bytes || !hasWebResToken_) {
@@ -922,68 +1102,50 @@ HRESULT WebContentHost::Present(const WebContentPayload& payload, float initialR
     }
 }
 
-HRESULT WebContentHost::ApplyOpenRasterScale(float displayZoom, UINT maxTextureDim) {
+HRESULT WebContentHost::ApplyOpenLayout(float displayZoom, UINT maxTextureDim) {
     if (!IsReady()) {
         if (initializing_ && hasPendingPresentation_) {
             pendingDisplayZoom_ = displayZoom;
             pendingOpenTexDim_ = maxTextureDim;
-            hasPendingOpenRaster_ = true;
+            hasPendingOpenLayout_ = true;
             return S_OK;
         }
         return E_FAIL;
     }
     if (maxTextureDim >= 256) maxTextureDim_ = maxTextureDim;
 
-    float openR = ComputeOpenRasterScale(
-        displayZoom, static_cast<float>(contentW_), static_cast<float>(contentH_),
-        maxTextureDim_);
-    RECT client{};
-    if (hwnd_ && GetClientRect(hwnd_, &client) && client.right > 0 && client.bottom > 0) {
-        const float cap = ComputeViewportRasterCap(
-            static_cast<float>(contentW_), static_cast<float>(contentH_),
-            static_cast<float>(client.right), static_cast<float>(client.bottom));
-        openR = (std::min)(openR, cap);
-    }
-    HRESULT hr = SetRasterScaleInternal(openR, /*allowDecrease=*/true, /*maskFlash=*/false);
+    uint32_t targetW = committed_.boundsW;
+    uint32_t targetH = committed_.boundsH;
+    ComputeFullDocBounds(contentW_, contentH_, displayZoom,
+                         maxTextureDim_, /*isInitialOpen=*/true, targetW, targetH);
 
-    KillDensitySettleTimer();
-    densityMasked_ = false;
+    const UINT diffW = (targetW > committed_.boundsW) ? (targetW - committed_.boundsW) : (committed_.boundsW - targetW);
+    const UINT diffH = (targetH > committed_.boundsH) ? (targetH - committed_.boundsH) : (committed_.boundsH - targetH);
+    const bool meaningfulChange =
+        !committed_.isRoi &&
+        ((diffW >= kBoundsGrowMinDeltaPx && diffW * 10u >= committed_.boundsW) ||
+         (diffH >= kBoundsGrowMinDeltaPx && diffH * 10u >= committed_.boundsH));
+
+    if (meaningfulChange) {
+        if (domReady_ && paintedReady_) {
+            WebViewRasterState target{};
+            target.isRoi = false;
+            target.boundsW = targetW;
+            target.boundsH = targetH;
+            pendingReveal_ = true;
+            return DispatchRasterTransition(target);
+        }
+        committed_.boundsW = targetW;
+        committed_.boundsH = targetH;
+        inFlight_ = committed_;
+        ApplyLayoutForBounds(committed_.boundsW, committed_.boundsH);
+        ApplyDensityCompensation();
+    }
+
     HideSurface();
     pendingReveal_ = true;
     TryRevealSurface();
-    return hr;
-}
-
-HRESULT WebContentHost::SyncRasterScaleToDisplay(float displayZoom, UINT maxTextureDim) {
-    if (!controller3_ || contentW_ == 0 || contentH_ == 0) return E_FAIL;
-    if (maxTextureDim >= 256) maxTextureDim_ = maxTextureDim;
-
-    const float z = (std::max)(displayZoom, 0.05f);
-    const float rMax = GetMaxRasterScale();
-    const float cur = rasterScale_ > 0.0f ? rasterScale_ : 1.0f;
-    float target = ComputeTrackedRasterScale(z, static_cast<float>(contentW_),
-                                             static_cast<float>(contentH_), maxTextureDim_);
-
-    // Soft: need more pixels.
-    if (z > cur * kSoftThreshold) {
-        target = (std::min)(rMax, (std::max)(target, z * kTrackHeadroom));
-    }
-    // Oversampled after zoom-out: lower R to avoid harsh over-sharp downscale.
-    else if (cur > z * kMaxOversample) {
-        target = ComputeTrackedRasterScale(z, static_cast<float>(contentW_),
-                                           static_cast<float>(contentH_), maxTextureDim_);
-    } else {
-        return S_OK;
-    }
-
-    target = (std::min)(target, rMax);
-
-    const float rel = std::abs(target - cur) / cur;
-    if (rel < kRasterRelEpsilon) {
-        return S_OK;
-    }
-
-    return SetRasterScaleInternal(target, /*allowDecrease=*/true, /*maskFlash=*/true);
+    return S_OK;
 }
 
 HRESULT WebContentHost::PrepareForRemount() {
@@ -993,9 +1155,8 @@ HRESULT WebContentHost::PrepareForRemount() {
     if (compositionController_ && webviewVisual_) {
         compositionController_->put_RootVisualTarget(webviewVisual_.Get());
     }
-    ApplyLayout();
-    // Never force-show previous document. Visibility is gated by TryRevealSurface.
-    if (!contentReady_ || pendingReveal_ || densityMasked_ || surfaceOpacity_ <= 0.0f) {
+    ApplyLayoutForBounds(committed_.boundsW, committed_.boundsH);
+    if (!contentReady_ || pendingReveal_ || transitionMasked_ || surfaceOpacity_ <= 0.0f) {
         SetVisualOpacitySafe(containerVisual_.Get(), 0.0f);
     } else {
         SetVisualOpacitySafe(containerVisual_.Get(), surfaceOpacity_);
@@ -1006,37 +1167,9 @@ HRESULT WebContentHost::PrepareForRemount() {
 
 void WebContentHost::SetSurfaceOpacity(float opacity) {
     surfaceOpacity_ = opacity;
-    if (densityMasked_) {
-        // Keep hidden until density settle completes.
-        SetVisualOpacitySafe(containerVisual_.Get(), 0.0f);
-        ApplyDensityCompensation();
-        return;
-    }
     if (containerVisual_) {
-        SetVisualOpacitySafe(containerVisual_.Get(), opacity);
+        SetVisualOpacitySafe(containerVisual_.Get(), transitionMasked_ ? 0.0f : opacity);
         ApplyDensityCompensation();
-    }
-}
-
-void WebContentHost::ScheduleDensityUnhide() {
-    if (!hwnd_) return;
-    KillDensitySettleTimer();
-    SetTimer(hwnd_, kDensitySettleTimerId, kDensitySettleMs, nullptr);
-}
-
-void WebContentHost::KillDensitySettleTimer() {
-    if (hwnd_) {
-        KillTimer(hwnd_, kDensitySettleTimerId);
-    }
-}
-
-void WebContentHost::OnDensitySettleTimer() {
-    KillDensitySettleTimer();
-    densityMasked_ = false;
-    if (containerVisual_ && surfaceActive_) {
-        SetVisualOpacitySafe(containerVisual_.Get(), surfaceOpacity_);
-        ApplyDensityCompensation();
-        if (hwnd_) PostMessageW(hwnd_, kProxyStateMessage, 0, 0); // Hide proxy
     }
 }
 
@@ -1062,27 +1195,26 @@ void WebContentHost::NotifySurfaceActive() {
 void WebContentHost::NotifySurfaceInactive(HWND hwnd, size_t webFriendlyFileCount) {
     surfaceActive_ = false;
     hasPendingPresentation_ = false;
-    hasPendingOpenRaster_ = false;
+    hasPendingOpenLayout_ = false;
     pendingPayload_ = {};
-    KillDensitySettleTimer();
     KillViewportSettleTimer();
     KillRevealFallbackTimer();
-    densityMasked_ = false;
+    ResetViewportSyncState();
     contentReady_ = false;
     domReady_ = false;
     paintedReady_ = false;
     previewVerified_ = false;
     hasVisualProxy_ = false;
     pendingReveal_ = false;
+    transitionMasked_ = false;
     minimapCapturePending_ = false;
+    hasPublishedMinimap_ = false;
     minimapPreviewStream_.Reset();
     ++minimapPreviewSerial_;
-    // Invalidate any in-flight NavigationCompleted so blank/clear cannot reveal.
     ++navSerial_;
     pendingNavSerial_ = 0;
     HideSurface();
 
-    // Drop residual SVG from the shared WebView so remount never paints it.
     pendingHtmlUtf8_.clear();
     pendingHtmlUtf8_.shrink_to_fit();
     if (webview_) {
@@ -1098,7 +1230,6 @@ void WebContentHost::NotifySurfaceInactive(HWND hwnd, size_t webFriendlyFileCoun
 
 void WebContentHost::OnRetentionTimer() {
     KillRetentionTimer();
-    // surfaceActive_ or EnsureReady/CreateController in progress — never tear down.
     if (surfaceActive_ || initializing_) return;
     ReleaseRuntime();
 }
@@ -1135,18 +1266,18 @@ void WebContentHost::ResetControllerState() {
     paintedReady_ = false;
     previewVerified_ = false;
     pendingReveal_ = false;
+    transitionMasked_ = false;
     pendingNavSerial_ = 0;
 }
 
 void WebContentHost::ResetAllState() {
     ++initEpoch_;
-    KillDensitySettleTimer();
     KillViewportSettleTimer();
     KillRevealFallbackTimer();
     ResetControllerState();
     environment_.Reset();
     hasPendingPresentation_ = false;
-    hasPendingOpenRaster_ = false;
+    hasPendingOpenLayout_ = false;
     pendingPayload_ = {};
     hasVisualProxy_ = false;
 
@@ -1157,32 +1288,33 @@ void WebContentHost::ResetAllState() {
     scaleTransform_.Reset();
     containerVisual_.Reset();
 
-    contentW_ = 0;
-    contentH_ = 0;
-    rasterScale_ = 1.0f;
+    contentW_ = 0.0f;
+    contentH_ = 0.0f;
+    containerLayerW_ = 0;
+    containerLayerH_ = 0;
     ready_ = false;
     surfaceActive_ = false;
-    densityMasked_ = false;
     surfaceOpacity_ = 1.0f;
     contentReady_ = false;
     pendingReveal_ = false;
+    transitionMasked_ = false;
     pendingNavSerial_ = 0;
     minimapCapturePending_ = false;
+    hasPublishedMinimap_ = false;
     minimapPreviewStream_.Reset();
     pendingHtmlUtf8_.clear();
     pendingHtmlUtf8_.shrink_to_fit();
-    ResetOverscanState();
+    ResetViewportSyncState();
 }
 
 void WebContentHost::ReleaseRuntime() {
     ++initEpoch_;
     KillRetentionTimer();
-    KillDensitySettleTimer();
     KillViewportSettleTimer();
     KillRevealFallbackTimer();
     ResetControllerState();
     hasPendingPresentation_ = false;
-    hasPendingOpenRaster_ = false;
+    hasPendingOpenLayout_ = false;
     pendingPayload_ = {};
     hasVisualProxy_ = false;
     if (containerVisual_) {
@@ -1191,23 +1323,25 @@ void WebContentHost::ReleaseRuntime() {
     webviewVisual_.Reset();
     scaleTransform_.Reset();
     containerVisual_.Reset();
-    contentW_ = 0;
-    contentH_ = 0;
-    rasterScale_ = 1.0f;
+    contentW_ = 0.0f;
+    contentH_ = 0.0f;
+    containerLayerW_ = 0;
+    containerLayerH_ = 0;
     ready_ = false;
     failed_ = false;
     surfaceActive_ = false;
-    densityMasked_ = false;
     surfaceOpacity_ = 1.0f;
     contentReady_ = false;
     pendingReveal_ = false;
+    transitionMasked_ = false;
     pendingNavSerial_ = 0;
     minimapCapturePending_ = false;
+    hasPublishedMinimap_ = false;
     minimapPreviewStream_.Reset();
     pendingHtmlUtf8_.clear();
     pendingHtmlUtf8_.shrink_to_fit();
     initializing_ = false;
-    ResetOverscanState();
+    ResetViewportSyncState();
 }
 
 void WebContentHost::Shutdown() {
@@ -1216,7 +1350,6 @@ void WebContentHost::Shutdown() {
     }
     ++initEpoch_;
     KillRetentionTimer();
-    KillDensitySettleTimer();
     KillViewportSettleTimer();
     KillRevealFallbackTimer();
     ResetAllState();
@@ -1226,146 +1359,345 @@ void WebContentHost::Shutdown() {
     dcompDevice_ = nullptr;
 }
 
-void WebContentHost::ResetOverscanState() {
-    reprojectionActive_ = false;
-    overscanViewportW_ = 0.0f;
-    overscanViewportH_ = 0.0f;
-    overscanPixelW_ = 0.0f;
-    overscanPixelH_ = 0.0f;
-    lastCssScale_ = 1.0f;
-    lastCssPanX_ = 0.0f;
-    lastCssPanY_ = 0.0f;
-    hasCommittedViewport_ = false;
-    cssPresented_ = false;
+void WebContentHost::ResetViewportSyncState() {
+    committed_ = {};
+    inFlight_ = {};
+    latestViewport_ = {};
+    viewportDirtyWhileLoading_ = false;
+    viewHandshakePending_ = false;
+    transitionMasked_ = false;
+    pendingViewSync_ = false;
+    deferredViewSync_ = {};
+    viewPresented_ = false;
+    ++viewSerial_;
 }
 
-void WebContentHost::InjectCommittedViewport() {
-    if (!webview_ || !hasCommittedViewport_) return;
-    const float z = lastCssScale_ > 1.0e-6f ? lastCssScale_ : 1.0f;
-    const float tileW = overscanPixelW_ > 0.0f ? overscanPixelW_ : (kOverscanFactor * overscanViewportW_);
-    const float tileH = overscanPixelH_ > 0.0f ? overscanPixelH_ : (kOverscanFactor * overscanViewportH_);
-    if (tileW <= 0.0f || tileH <= 0.0f) return;
-
-    const float vbW = tileW / z;
-    const float vbH = tileH / z;
-    const float cx = static_cast<float>(contentW_) * 0.5f - lastCssPanX_ / z;
-    const float cy = static_cast<float>(contentH_) * 0.5f - lastCssPanY_ / z;
-    const float vbX = cx - vbW * 0.5f;
-    const float vbY = cy - vbH * 0.5f;
-
-    wchar_t script[320];
-    swprintf_s(script, L"if(window.updateViewport) window.updateViewport(%f,%f,%f,%f);",
-               vbX, vbY, vbW, vbH);
-    webview_->ExecuteScript(script, nullptr);
-    // viewBox re-raster is slower than 2 rAFs; reveal only after this settle.
-    ScheduleViewportSettle();
-}
-
-void WebContentHost::ScheduleViewportSettle() {
-    if (!hwnd_) return;
-    KillViewportSettleTimer();
-    SetTimer(hwnd_, kViewportSettleTimerId, kViewportSettleMs, nullptr);
-}
-
-void WebContentHost::KillViewportSettleTimer() {
-    if (hwnd_) {
-        KillTimer(hwnd_, kViewportSettleTimerId);
+void WebContentHost::FlushPendingViewSync() {
+    if (!pendingViewSync_ || !surfaceActive_ || viewHandshakePending_) return;
+    const ViewportSnapshot next = deferredViewSync_;
+    pendingViewSync_ = false;
+    if (SUCCEEDED(SyncViewToViewport(
+            next.displayZoom, next.displayPanX, next.displayPanY,
+            next.galleryH, next.viewportW, next.effViewportH,
+            next.totalRotationDeg, next.flipX, next.flipY,
+            /*isInteracting=*/false, next.isDragging, next.maxTextureDim))) {
+        if (dcompDevice_) {
+            dcompDevice_->Commit();
+        }
     }
 }
 
-void WebContentHost::OnViewportSettleTimer() {
-    KillViewportSettleTimer();
-    if (hwnd_) {
-        PostMessageW(hwnd_, kReprojectionReadyMessage, 0, 0);
+bool WebContentHost::IsPanApproachingRoiEdge(
+    float displayZoom, float displayPanX, float displayPanY,
+    float galleryH, float viewportW, float effViewportH,
+    float totalRotationDeg, float edgeRatio) const noexcept {
+    if (!committed_.isRoi || committed_.zoom <= 1.0e-5f || committed_.renderScale <= 1.0e-6) {
+        return false;
     }
+
+    const float zoomRatio = displayZoom / committed_.zoom;
+    const float dxScreen = displayPanX - committed_.panX * zoomRatio;
+    const float dyScreen =
+        (displayPanY - galleryH * 0.5f) - (committed_.panY - committed_.galleryH * 0.5f) * zoomRatio;
+
+    const float normRot = std::fmod(std::fmod(totalRotationDeg, 360.0f) + 360.0f, 360.0f);
+    constexpr float kDegToRad = 0.01745329251994329577f;
+    const float rad = normRot * kDegToRad;
+    const float c = std::cos(rad);
+    const float s = std::sin(rad);
+    const float absC = std::fabs(c);
+    const float absS = std::fabs(s);
+
+    const float du = dxScreen * c + dyScreen * s;
+    const float dv = -dxScreen * s + dyScreen * c;
+    const float svgVpW = viewportW * absC + effViewportH * absS;
+    const float svgVpH = viewportW * absS + effViewportH * absC;
+
+    const float halfCoverW =
+        0.5f * static_cast<float>(static_cast<double>(committed_.boundsW) / committed_.renderScale) * displayZoom;
+    const float halfCoverH =
+        0.5f * static_cast<float>(static_cast<double>(committed_.boundsH) / committed_.renderScale) * displayZoom;
+
+    const float marginLeft = halfCoverW + du - 0.5f * svgVpW;
+    const float marginRight = halfCoverW - du - 0.5f * svgVpW;
+    const float marginTop = halfCoverH + dv - 0.5f * svgVpH;
+    const float marginBottom = halfCoverH - dv - 0.5f * svgVpH;
+
+    const float trigW = svgVpW * edgeRatio;
+    const float trigH = svgVpH * edgeRatio;
+    return marginLeft < trigW || marginRight < trigW ||
+           marginTop < trigH || marginBottom < trigH;
 }
 
-void WebContentHost::NotifyReprojectionPresented() {
-    cssPresented_ = true;
-    TryRevealSurface();
-}
+HRESULT WebContentHost::DispatchRasterTransition(const WebViewRasterState& target) {
+    if (!webview_ || !controller_) return E_FAIL;
 
-void WebContentHost::HideForViewportRebase() {
-    if (surfaceOpacity_ > 0.0f) {
-        HideSurface();
+    const bool boundsChanged =
+        target.boundsW != committed_.boundsW ||
+        target.boundsH != committed_.boundsH;
+
+    inFlight_ = target;
+    viewHandshakePending_ = true;
+    viewPresented_ = false;
+
+    // Chromium GPU (Viz) commits new viewBox/Bounds frames on its own independent DComp clock.
+    // Atomically cover with the pixel-aligned high-res proxy in m_imageA during the ~2-frame
+    // re-raster handshake so the user NEVER sees a 1-frame scale/position jump!
+    if (hasVisualProxy_ && surfaceOpacity_ > 0.0f && !pendingReveal_) {
+        transitionMasked_ = true;
         pendingReveal_ = true;
-        cssPresented_ = false;
-    }
-    if (controller_) {
-        controller_->put_IsVisible(FALSE);
-    }
-}
-
-HRESULT WebContentHost::SetViewportReprojection(float scaleFactor, float panX, float panY, float viewportW, float viewportH) {
-    if (!webview_) return E_FAIL;
-    if (viewportW <= 0.0f || viewportH <= 0.0f) return E_INVALIDARG;
-
-    const bool firstArm = !reprojectionActive_;
-    const bool viewportChanged =
-        firstArm ||
-        std::abs(viewportW - overscanViewportW_) > 5.0f ||
-        std::abs(viewportH - overscanViewportH_) > 5.0f;
-
-    reprojectionActive_ = true;
-    overscanViewportW_ = viewportW;
-    overscanViewportH_ = viewportH;
-    lastCssScale_ = scaleFactor;
-    lastCssPanX_ = panX;
-    lastCssPanY_ = panY;
-    hasCommittedViewport_ = true;
-
-    float tileW = viewportW * kOverscanFactor;
-    float tileH = viewportH * kOverscanFactor;
-    const float cap = static_cast<float>((std::max)(256u, maxTextureDim_));
-    const float peak = (std::max)(tileW, tileH);
-    if (peak > cap) {
-        const float s = cap / peak;
-        tileW *= s;
-        tileH *= s;
-    }
-    const bool tileChanged =
-        firstArm ||
-        std::abs(tileW - overscanPixelW_) > 1.0f ||
-        std::abs(tileH - overscanPixelH_) > 1.0f;
-    overscanPixelW_ = tileW;
-    overscanPixelH_ = tileH;
-
-    // viewBox re-raster shows a stale tile if left visible; cover with proxy.
-    if (surfaceOpacity_ > 0.0f) {
-        HideSurface();
-        pendingReveal_ = true;
-        cssPresented_ = false;
-    }
-
-    if (viewportChanged || tileChanged) {
-        RECT bounds = {
-            0, 0,
-            static_cast<LONG>(std::lround(tileW)),
-            static_cast<LONG>(std::lround(tileH))
-        };
-        RECT current{};
-        const bool sameBounds = controller_ &&
-            SUCCEEDED(controller_->get_Bounds(&current)) &&
-            current.left == bounds.left && current.top == bounds.top &&
-            current.right == bounds.right && current.bottom == bounds.bottom;
-        if (controller_ && !sameBounds) {
-            controller_->put_Bounds(bounds);
+        SetVisualOpacitySafe(containerVisual_.Get(), 0.0f);
+        ApplyDensityCompensation();
+        if (hwnd_ && IsWindow(hwnd_)) {
+            SendMessageW(hwnd_, kProxyStateMessage, 1, 0);
+        }
+        if (dcompDevice_) {
+            dcompDevice_->Commit();
         }
     }
 
-    if (controller3_ && std::abs(rasterScale_ - 1.0f) > kRasterEpsilon) {
-        rasterScale_ = 1.0f;
-        controller3_->put_RasterizationScale(1.0);
-    } else {
-        rasterScale_ = 1.0f;
+    if (boundsChanged) {
+        ApplyLayoutForBounds(inFlight_.boundsW, inFlight_.boundsH);
     }
 
-    if (viewportChanged || tileChanged) {
-        ApplyDensityCompensation();
+    ScheduleRevealFallbackTimer(kViewSyncFallbackMs);
+
+    uint32_t serial = ++viewSerial_;
+    if (serial == 0) serial = ++viewSerial_;
+
+    wchar_t script[384];
+    if (inFlight_.isRoi) {
+        swprintf_s(script,
+                   L"if(window.__qvApplyRoi)window.__qvApplyRoi(%.12g,%.12g,%.12g,%.12g,%u,%u,%u);",
+                   inFlight_.vbX,
+                   inFlight_.vbY,
+                   inFlight_.vbW,
+                   inFlight_.vbH,
+                   inFlight_.boundsW, inFlight_.boundsH, serial);
+    } else {
+        swprintf_s(script,
+                   L"if(window.__qvApplyFullDoc)window.__qvApplyFullDoc(%u,%u,%u);",
+                   inFlight_.boundsW, inFlight_.boundsH, serial);
     }
-    InjectCommittedViewport();
+
+    auto alive = aliveToken_;
+    return webview_->ExecuteScript(
+        script,
+        Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            [this, alive, serial](HRESULT errorCode, LPCWSTR /*result*/) -> HRESULT {
+                if (!alive || !alive->load(std::memory_order_acquire)) return S_OK;
+                if (FAILED(errorCode) && surfaceActive_ && viewHandshakePending_ && serial == viewSerial_) {
+                    OnViewReadyCallback(serial);
+                }
+                return S_OK;
+            }).Get());
+}
+
+HRESULT WebContentHost::OnViewportChanged(
+    float displayZoom, float displayPanX, float displayPanY,
+    float galleryH, float viewportW, float effViewportH,
+    float totalRotationDeg, float flipX, float flipY,
+    bool deferForContinuousZoom, bool isDragging,
+    UINT maxTextureDim) {
+    (void)deferForContinuousZoom;
+    if (maxTextureDim >= 256) maxTextureDim_ = maxTextureDim;
+
+    const bool unchanged =
+        latestViewport_.valid &&
+        std::fabs(displayZoom - latestViewport_.displayZoom) <= (std::max)(1.0e-4f, latestViewport_.displayZoom * 1.0e-4f) &&
+        std::fabs(displayPanX - latestViewport_.displayPanX) <= 0.25f &&
+        std::fabs(displayPanY - latestViewport_.displayPanY) <= 0.25f &&
+        std::fabs(galleryH - latestViewport_.galleryH) <= 0.5f &&
+        std::fabs(viewportW - latestViewport_.viewportW) <= 0.5f &&
+        std::fabs(effViewportH - latestViewport_.effViewportH) <= 0.5f &&
+        std::fabs(totalRotationDeg - latestViewport_.totalRotationDeg) <= 0.1f &&
+        (flipX < 0.0f) == (latestViewport_.flipX < 0.0f) &&
+        (flipY < 0.0f) == (latestViewport_.flipY < 0.0f);
+
+    latestViewport_ = {
+        true,
+        displayZoom, displayPanX, displayPanY,
+        galleryH, viewportW, effViewportH,
+        totalRotationDeg, flipX, flipY,
+        isDragging, maxTextureDim_
+    };
+
+    if (!IsReady() || !surfaceActive_ || contentW_ <= 0.0f || contentH_ <= 0.0f) {
+        viewportDirtyWhileLoading_ = true;
+        return S_OK;
+    }
+    if (!domReady_ || !paintedReady_) {
+        viewportDirtyWhileLoading_ = true;
+        return S_OK;
+    }
+
+    // Ignore redundant SyncDCompState calls with identical viewport state (e.g. IDT_INTERACTION
+    // ending at 150ms or repaint ticks) so they never preempt or reset the 280ms settle timer.
+    if (unchanged) {
+        return S_OK;
+    }
+
+    if (isDragging) {
+        ScheduleViewportSettleTimer(kViewportSettleMs);
+        if (committed_.isRoi &&
+            IsPanApproachingRoiEdge(displayZoom, displayPanX, displayPanY,
+                                    galleryH, viewportW, effViewportH,
+                                    totalRotationDeg, /*edgeRatio=*/0.04f)) {
+            return SyncViewToViewport(
+                displayZoom, displayPanX, displayPanY,
+                galleryH, viewportW, effViewportH,
+                totalRotationDeg, flipX, flipY,
+                /*isInteracting=*/false, /*isDragging=*/true, maxTextureDim_);
+        }
+        return S_OK;
+    }
+
+    // Unified 280ms settle debounce: keeps all zooming & panning 100% uninterrupted on DComp
+    // at 120fps and performs a single clean, zero-jump ROI sharpen once motion truly rests.
+    ScheduleViewportSettleTimer(kViewportSettleMs);
     return S_OK;
 }
 
+HRESULT WebContentHost::SyncViewToViewport(
+    float displayZoom, float displayPanX, float displayPanY,
+    float galleryH, float viewportW, float effViewportH,
+    float totalRotationDeg, float flipX, float flipY,
+    bool isInteracting, bool isDragging, UINT maxTextureDim) {
+    if (!controller_ || contentW_ <= 0.0f || contentH_ <= 0.0f) return E_FAIL;
+    if (maxTextureDim >= 256) maxTextureDim_ = maxTextureDim;
+
+    if (!domReady_ || !paintedReady_) {
+        return S_OK;
+    }
+
+    // Single-Flight Coalescing: never stack overlapping ExecuteScript calls.
+    if (viewHandshakePending_) {
+        pendingViewSync_ = true;
+        deferredViewSync_ = {
+            true,
+            displayZoom, displayPanX, displayPanY,
+            galleryH, viewportW, effViewportH,
+            totalRotationDeg, flipX, flipY,
+            isDragging, maxTextureDim_
+        };
+        return S_OK;
+    }
+
+    if (isInteracting && !isDragging) {
+        ScheduleViewportSettleTimer(kViewportSettleMs);
+        return S_OK;
+    }
+
+    const SvgRoiProjection proj = ComputeSvgRoiProjection(
+        contentW_, contentH_,
+        displayZoom, displayPanX, displayPanY, galleryH,
+        viewportW, effViewportH,
+        totalRotationDeg, flipX, flipY,
+        maxTextureDim_, committed_.isRoi);
+
+    if (!proj.useRoi) {
+        uint32_t targetW = committed_.boundsW;
+        uint32_t targetH = committed_.boundsH;
+        ComputeFullDocBounds(contentW_, contentH_, displayZoom,
+                             maxTextureDim_, /*isInitialOpen=*/false, targetW, targetH);
+
+        if (committed_.isRoi) {
+            WebViewRasterState target{};
+            target.isRoi = false;
+            target.boundsW = targetW;
+            target.boundsH = targetH;
+            return DispatchRasterTransition(target);
+        }
+
+        if (isDragging) {
+            return S_OK;
+        }
+
+        const bool needGrow =
+            (targetW >= committed_.boundsW + kBoundsGrowMinDeltaPx &&
+             static_cast<float>(targetW) >= static_cast<float>(committed_.boundsW) * kBoundsGrowRatio) ||
+            (targetH >= committed_.boundsH + kBoundsGrowMinDeltaPx &&
+             static_cast<float>(targetH) >= static_cast<float>(committed_.boundsH) * kBoundsGrowRatio);
+        const bool needShrink =
+            (committed_.boundsW >= targetW + kBoundsShrinkMinDeltaPx &&
+             static_cast<float>(committed_.boundsW) >= static_cast<float>(targetW) * kBoundsShrinkRatio) ||
+            (committed_.boundsH >= targetH + kBoundsShrinkMinDeltaPx &&
+             static_cast<float>(committed_.boundsH) >= static_cast<float>(targetH) * kBoundsShrinkRatio);
+
+        if (needGrow || needShrink) {
+            WebViewRasterState target{};
+            target.isRoi = false;
+            target.boundsW = targetW;
+            target.boundsH = targetH;
+            return DispatchRasterTransition(target);
+        }
+        return S_OK;
+    }
+
+    if (committed_.isRoi) {
+        const bool transformOrBoundsChanged =
+            proj.boundsW != committed_.boundsW ||
+            proj.boundsH != committed_.boundsH ||
+            std::fabs(totalRotationDeg - committed_.rotDeg) > 0.5f ||
+            (flipX < 0.0f) != (committed_.flipX < 0.0f) ||
+            (flipY < 0.0f) != (committed_.flipY < 0.0f) ||
+            std::fabs(viewportW - committed_.viewportW) > 2.0f ||
+            std::fabs(effViewportH - committed_.effViewportH) > 2.0f;
+
+        if (!transformOrBoundsChanged && committed_.zoom > 1.0e-5f) {
+            const float edgeTrigger = isDragging ? 0.04f : 0.06f;
+            const bool edgeReached = IsPanApproachingRoiEdge(
+                displayZoom, displayPanX, displayPanY,
+                galleryH, viewportW, effViewportH,
+                totalRotationDeg, edgeTrigger);
+
+            if (!edgeReached) {
+                if (isDragging) {
+                    return S_OK;
+                }
+                // Avoid re-raster flicker on minor zoom/pan adjustments easily absorbed by DComp.
+                const double scaleRelDiff =
+                    std::fabs(proj.renderScale - committed_.renderScale) /
+                    (std::max)(1.0e-6, committed_.renderScale);
+                const float zoomRatio = displayZoom / committed_.zoom;
+                const float dx = displayPanX - committed_.panX * zoomRatio;
+                const float dy =
+                    (displayPanY - galleryH * 0.5f) - (committed_.panY - committed_.galleryH * 0.5f) * zoomRatio;
+                const float panResetThresh = (std::min)(140.0f, (std::min)(viewportW, effViewportH) * 0.14f);
+                const bool panMovedFar = std::fabs(dx) > panResetThresh || std::fabs(dy) > panResetThresh;
+
+                if (scaleRelDiff < 0.12 && !panMovedFar) {
+                    return S_OK;
+                }
+            }
+        }
+    }
+
+    WebViewRasterState target{};
+    target.isRoi = true;
+    target.boundsW = proj.boundsW;
+    target.boundsH = proj.boundsH;
+    target.renderScale = proj.renderScale;
+    target.cxOffset = proj.cxOffset;
+    target.cyOffset = proj.cyOffset;
+    target.vbX = proj.vbX;
+    target.vbY = proj.vbY;
+    target.vbW = proj.vbW;
+    target.vbH = proj.vbH;
+    target.tileScreenW = proj.tileScreenW;
+    target.tileScreenH = proj.tileScreenH;
+    target.capScale = proj.capScale;
+    target.zoom = displayZoom;
+    target.panX = displayPanX;
+    target.panY = displayPanY;
+    target.galleryH = galleryH;
+    target.viewportW = viewportW;
+    target.effViewportH = effViewportH;
+    target.rotDeg = totalRotationDeg;
+    target.flipX = flipX;
+    target.flipY = flipY;
+
+    return DispatchRasterTransition(target);
+}
 
 } // namespace QuickView

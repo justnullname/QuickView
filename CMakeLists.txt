@@ -964,6 +964,7 @@ add_executable(QuickViewTests
     QuickView/GeekIconData.cpp
     QuickView/GeekIconRenderer.cpp
     QuickView/OffscreenWebView2.cpp
+    QuickView/WebContentHost.cpp
     QuickView/LosslessTransform.cpp
     QuickView/ImageLoaderSimd.cpp
     QuickView/WuffsImpl.cpp
@@ -1026,6 +1027,7 @@ target_link_libraries(QuickViewTests PRIVATE
     windowscodecs.lib 
     dxgi.lib 
     d3d11.lib 
+    dcomp.lib
     shcore.lib
     shlwapi.lib 
     shell32.lib 
@@ -1045,8 +1047,9 @@ target_link_libraries(QuickViewTests PRIVATE
     libjxl::jxl_cms
     lcms2::lcms2
     hwy::hwy
+    ${QV_WEBVIEW2_LIB}
 )
-target_include_directories(QuickViewTests PRIVATE QuickView plugins/ocr/ocr_ppocr_ncnn third_party/yyjson third_party/unrar-mini)
+target_include_directories(QuickViewTests PRIVATE QuickView plugins/ocr/ocr_ppocr_ncnn third_party/yyjson third_party/unrar-mini third_party/webview2)
 target_compile_definitions(QuickViewTests PRIVATE UNICODE _UNICODE)
 add_test(NAME QuickViewTests COMMAND QuickViewTests)
 

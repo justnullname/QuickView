@@ -2670,22 +2670,7 @@ struct SvgSurfaceSpec {
     float RawH = 0.0f;
 };
 
-// [Reprojection] Global state for WebView Overscan Reprojection
-struct WebViewReprojectionState {
-    float committedZoom = 1.0f;
-    float committedPanX = 0.0f;
-    float committedPanY = 0.0f;
-    float targetZoom = 1.0f;
-    float targetPanX = 0.0f;
-    float targetPanY = 0.0f;
-    float baseFit = 1.0f;
-    float overscanWinW = 0.0f;
-    float overscanWinH = 0.0f;
-    DWORD pendingTick = 0;
-    bool isPending = false;
-    bool isInitialized = false;
-};
-static WebViewReprojectionState g_webViewReproject;
+// WebView overscan ROI state is owned internally by WebContentHost.
 
 static bool UseSvgViewportRendering(const ImageResource& res) {
     return res.isSvg && res.svgDoc;
@@ -2776,6 +2761,8 @@ static float ComputeWebContentFitZoom(HWND hwnd, float contentW, float contentH)
     return baseFit * GetPaneContext(PaneSlot::Primary).view.Zoom;
 }
 
+static void MaybeSyncWebContentRaster(HWND hwnd);
+
 // After AdjustWindowToImage: commit the 150% viewport tile, remount, sync DComp.
 static void SyncWebContentLayerAfterLayout(HWND hwnd) {
     if (!g_webContentHost || (!g_webContentHost->IsReady() && !g_webContentHost->IsInitializing())) return;
@@ -2783,26 +2770,15 @@ static void SyncWebContentLayerAfterLayout(HWND hwnd) {
     if (!res || !res.isWebView) return;
 
     const float displayZoom = ComputeWebContentFitZoom(hwnd, res.svgW, res.svgH);
-    g_webContentHost->ApplyOpenRasterScale(displayZoom, GetSvgSurfaceSizeLimit());
+    g_webContentHost->ApplyOpenLayout(displayZoom, GetSvgSurfaceSizeLimit());
 
     RenderImageToDComp(hwnd, res, false);
     RECT rc = {};
     if (GetClientRect(hwnd, &rc)) {
         SyncDCompState(hwnd, (float)rc.right, (float)rc.bottom, false);
     }
+    MaybeSyncWebContentRaster(hwnd);
     if (g_compEngine) g_compEngine->Commit();
-}
-
-static void MaybeSyncWebContentRaster(HWND hwnd) {
-    if (!g_webContentHost || !g_webContentHost->IsReady()) return;
-    auto& res = GetPaneContext(PaneSlot::Primary).resource;
-    if (!res || !res.isWebView) return;
-
-    const float displayZoom = ComputeWebContentFitZoom(hwnd, res.svgW, res.svgH);
-    if (SUCCEEDED(g_webContentHost->SyncRasterScaleToDisplay(
-            displayZoom, GetSvgSurfaceSizeLimit()))) {
-        if (g_compEngine) g_compEngine->Commit();
-    }
 }
 
 static UINT GetSvgSurfaceSizeLimit() {
@@ -3089,46 +3065,79 @@ bool RenderImageToDComp(HWND hwnd, ImageResource& res, [[maybe_unused]] bool isF
     UINT surfH = winH;
 
     if (res.isWebView) {
-        const UINT logicalW = (UINT)std::lround(res.svgW > 0.0f ? res.svgW : 512.0f);
-        const UINT logicalH = (UINT)std::lround(res.svgH > 0.0f ? res.svgH : 512.0f);
+        const float rawSvgW = res.svgW > 0.0f ? res.svgW : 512.0f;
+        const float rawSvgH = res.svgH > 0.0f ? res.svgH : 512.0f;
+        const UINT logicalW = (std::max)(1u, (UINT)std::lround(rawSvgW));
+        const UINT logicalH = (std::max)(1u, (UINT)std::lround(rawSvgH));
         const bool webViewRevealed = g_webContentHost && g_webContentHost->IsSurfaceRevealed();
         const bool useSvgProxy = !res.bitmap && res.svgDoc && !webViewRevealed;
+        const bool showProxy = (res.bitmap || res.svgDoc) && !webViewRevealed;
+
+        // Render m_imageA proxy at full CapturePreview bitmap resolution (or high-DPI vector floor)
+        // instead of logicalW x logicalH so tiny viewBox icons (e.g. 24x24 / 65x65) never mosaic.
+        UINT proxyW = logicalW;
+        UINT proxyH = logicalH;
+        if (res.bitmap) {
+            const D2D1_SIZE_U bmpSize = res.bitmap->GetPixelSize();
+            if (bmpSize.width > 0 && bmpSize.height > 0) {
+                proxyW = bmpSize.width;
+                proxyH = bmpSize.height;
+            }
+        } else if (useSvgProxy) {
+            const float maxEdge = (std::max)(rawSvgW, rawSvgH);
+            const UINT maxTex = (std::min)(4096u, GetSvgSurfaceSizeLimit());
+            if (maxEdge > 0.0f && maxEdge < 2048.0f) {
+                const float boost = (std::min)(static_cast<float>(maxTex) / maxEdge, 2048.0f / maxEdge);
+                proxyW = (std::clamp)(static_cast<UINT>(std::lround(rawSvgW * boost)), 1u, maxTex);
+                proxyH = (std::clamp)(static_cast<UINT>(std::lround(rawSvgH * boost)), 1u, maxTex);
+            }
+        }
 
         ID2D1DeviceContext* ctx = g_compEngine->BeginPendingUpdate(
-            logicalW, logicalH, false, 0, 0, false,
+            proxyW, proxyH, false, 0, 0, false,
             DXGI_FORMAT_B8G8R8A8_UNORM, GetPaneContext(PaneSlot::Primary).metadata.hasAlpha);
         if (ctx) {
             ctx->Clear(D2D1::ColorF(0, 0, 0, 0));
             if (res.bitmap) {
-                D2D1_RECT_F destRect = D2D1::RectF(0.0f, 0.0f, (float)logicalW, (float)logicalH);
+                D2D1_RECT_F destRect = D2D1::RectF(0.0f, 0.0f, (float)proxyW, (float)proxyH);
                 ctx->DrawBitmap(res.bitmap.Get(), &destRect, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
             } else if (useSvgProxy) {
                 ComPtr<ID2D1DeviceContext5> ctx5;
                 if (SUCCEEDED(ctx->QueryInterface(IID_PPV_ARGS(&ctx5)))) {
                     D2D1_MATRIX_3X2_F prevTf{};
                     ctx5->GetTransform(&prevTf);
-                    ctx5->SetTransform(D2D1::Matrix3x2F::Identity());
+                    ctx5->SetTransform(D2D1::Matrix3x2F::Scale(
+                        static_cast<float>(proxyW) / rawSvgW,
+                        static_cast<float>(proxyH) / rawSvgH));
                     ctx5->DrawSvgDocument(res.svgDoc.Get());
                     ctx5->SetTransform(prevTf);
                 }
             }
         }
         g_compEngine->EndPendingUpdate();
+        g_compEngine->SwapLayers();
 
+        UINT activeLayerW = proxyW, activeLayerH = proxyH;
+        g_compEngine->GetLayerSpecs(g_compEngine->GetActiveLayerIndex(), &activeLayerW, &activeLayerH);
+
+        const bool silentProxyRefresh = isFastUpgrade && g_compEngine->IsWebViewMode() && webViewRevealed;
         if (g_webContentHost) {
-            g_webContentHost->PrepareForRemount();
-            IDCompositionVisual2* vis = res.webViewVisual.Get()
-                ? res.webViewVisual.Get()
-                : g_webContentHost->GetVisual();
-            if (vis) {
-                g_compEngine->MountWebViewVisual(vis);
+            g_webContentHost->SetContainerLayerSize(activeLayerW, activeLayerH);
+            g_webContentHost->SetHasVisualProxy(res.bitmap != nullptr || res.svgDoc != nullptr);
+            if (!silentProxyRefresh) {
+                g_webContentHost->PrepareForRemount();
+                IDCompositionVisual2* vis = res.webViewVisual.Get()
+                    ? res.webViewVisual.Get()
+                    : g_webContentHost->GetVisual();
+                if (vis) {
+                    g_compEngine->MountWebViewVisual(vis);
+                }
             }
         }
 
-        g_compEngine->SwapLayers();
         g_compEngine->SetWebViewMode(true);
-        // Show D2D proxy immediately while WebView2 initializes/navigates; kCommitMessage hides it atomically.
-        g_compEngine->SetWebViewProxyOpacity(useSvgProxy ? 1.0f : 0.0f);
+        // Show D2D/bitmap proxy immediately while WebView2 initializes/navigates or rebases viewBox.
+        g_compEngine->SetWebViewProxyOpacity(showProxy ? 1.0f : 0.0f);
 
         // Keep layout metrics coherent with other paths (UI overlays, etc.).
         g_lastSurfaceSize = D2D1::SizeF((float)logicalW, (float)logicalH);
@@ -8973,10 +8982,74 @@ void SyncDCompState([[maybe_unused]] HWND hwnd, float winW, float winH, [[maybe_
                 DCOMPOSITION_BITMAP_INTERPOLATION_MODE interpMode = GetOptimalDCompInterpolationMode(displayZoom, origW, origH);
                 g_compEngine->SetImageInterpolationMode(interpMode);
                 SchedulePdfRoiDebounce(hwnd);
+                if (GetPaneContext(PaneSlot::Primary).resource.isWebView && g_webContentHost) {
+                    UINT activeW = 0, activeH = 0;
+                    g_compEngine->GetLayerSpecs(g_compEngine->GetActiveLayerIndex(), &activeW, &activeH);
+                    if (activeW > 0 && activeH > 0) {
+                        g_webContentHost->SetContainerLayerSize(activeW, activeH);
+                    }
+                    const auto& primaryView = GetPaneContext(PaneSlot::Primary).view;
+                    const bool deferContinuous =
+                        AppContext::GetInstance().SmoothZoom.Active ||
+                        g_isInSizeMove ||
+                        (primaryView.IsInteracting && !primaryView.IsDragging);
+                    g_webContentHost->OnViewportChanged(
+                        displayZoom, displayPanX, displayPanY,
+                        galleryH, winW, effWinH,
+                        vs.TotalRotation, vs.FlipX, vs.FlipY,
+                        deferContinuous, primaryView.IsDragging,
+                        GetSvgSurfaceSizeLimit());
+                }
             }
         }
     } else {
         AppContext::GetInstance().ZoomAnimCtrl->Reset();
+    }
+}
+
+static void MaybeSyncWebContentRaster(HWND hwnd) {
+    if (!g_webContentHost || !g_webContentHost->IsReady() || IsCompareModeActive()) return;
+    const auto& pane = GetPaneContext(PaneSlot::Primary);
+    if (!pane.resource || !pane.resource.isWebView) return;
+
+    RECT rc = {};
+    if (!hwnd || !GetClientRect(hwnd, &rc) || rc.right <= 0 || rc.bottom <= 0) return;
+    const float winW = static_cast<float>(rc.right);
+    const float winH = static_cast<float>(rc.bottom);
+    const float galleryH = (g_gallery.IsPinned() && g_gallery.IsVisible())
+        ? g_gallery.GetVisualHeight(winH) : 0.0f;
+    const float effWinH = (std::max)(1.0f, winH - galleryH);
+
+    if (g_compEngine) {
+        UINT activeW = 0, activeH = 0;
+        g_compEngine->GetLayerSpecs(g_compEngine->GetActiveLayerIndex(), &activeW, &activeH);
+        if (activeW > 0 && activeH > 0) {
+            g_webContentHost->SetContainerLayerSize(activeW, activeH);
+        }
+    }
+
+    const VisualState vs = GetVisualState();
+    const float baseFit = ComputeEffectiveBaseFitScale(vs, winW, winH);
+    float displayZoom = baseFit * pane.view.Zoom;
+    float displayPanX = pane.view.PanX;
+    float displayPanY = pane.view.PanY;
+    if (AppContext::GetInstance().SmoothZoom.Active) {
+        displayZoom = AppContext::GetInstance().SmoothZoom.CurrentZoom;
+        displayPanX = AppContext::GetInstance().SmoothZoom.CurrentPanX;
+        displayPanY = AppContext::GetInstance().SmoothZoom.CurrentPanY;
+    }
+    displayPanY += galleryH * 0.5f;
+
+    const bool deferContinuous =
+        AppContext::GetInstance().SmoothZoom.Active ||
+        g_isInSizeMove ||
+        (pane.view.IsInteracting && !pane.view.IsDragging);
+    if (SUCCEEDED(g_webContentHost->OnViewportChanged(
+            displayZoom, displayPanX, displayPanY,
+            galleryH, winW, effWinH,
+            vs.TotalRotation, vs.FlipX, vs.FlipY,
+            deferContinuous, pane.view.IsDragging, GetSvgSurfaceSizeLimit()))) {
+        if (g_compEngine) g_compEngine->Commit();
     }
 }
 
@@ -9270,7 +9343,8 @@ void PerformTransform(HWND hwnd, TransformType type) {
     // 4. Adjust Window & Layout (Handles aspect ratio change)
     if (!IsCompareModeActive()) {
         AdjustWindowToImage(hwnd); 
-    } 
+    }
+    MaybeSyncWebContentRaster(hwnd);
     // Note: AdjustWindow calls SetWindowPos -> WM_SIZE -> UpdateLayout -> Commit.
     
     // 5. Show OSD
@@ -10100,7 +10174,7 @@ static FireAndForget RasterizeComplexSvgForCompareAsync(
 
     CImageLoader::ThumbData thumb;
     const HRESULT hr = QuickView::WebViewThumbService::Instance().RasterizeSvgToThumb(
-        xmlData, svgW, svgH, 2048, &thumb, true);
+        xmlData, svgW, svgH, 3840, &thumb, true);
 
     co_await ResumeMainThread(hwnd);
     if (!IsWindow(hwnd) || !IsCompareModeActive()) co_return;
@@ -10222,18 +10296,10 @@ static bool MountWebViewSvgFrame(HWND hwnd, const std::shared_ptr<QuickView::Raw
 
         const UINT texLimit = GetSvgSurfaceSizeLimit();
         const float fitZoom = ComputeWebContentFitZoom(hwnd, svgW, svgH);
-        float initialR = QuickView::WebContentHost::ComputeOpenRasterScale(
-            fitZoom, svgW, svgH, texLimit);
-        RECT rcClient = {};
-        if (GetClientRect(hwnd, &rcClient) && rcClient.right > 0 && rcClient.bottom > 0) {
-            const float cap = QuickView::WebContentHost::ComputeViewportRasterCap(
-                svgW, svgH, static_cast<float>(rcClient.right), static_cast<float>(rcClient.bottom));
-            initialR = (std::min)(initialR, cap);
-        }
 
         g_webContentHost->SetHasVisualProxy(proxySvgDoc != nullptr);
         if (SUCCEEDED(g_webContentHost->PresentOrQueue(
-                hwnd, g_compEngine->GetDevice(), std::move(payload), initialR, texLimit)) &&
+                hwnd, g_compEngine->GetDevice(), std::move(payload), fitZoom, texLimit)) &&
             g_webContentHost->GetVisual()) {
             pane.resource.Reset();
             pane.resource.isWebView = true;
@@ -15719,16 +15785,22 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
 
     case QuickView::WebContentHost::kCommitMessage: {
         // NavigationCompleted + open-R: reveal already applied; hide proxy & flush DComp atomically.
+        const bool revealed = g_webContentHost && g_webContentHost->IsSurfaceRevealed();
         if (g_compEngine) {
-            if (g_webContentHost && g_webContentHost->IsSurfaceRevealed()) {
+            if (revealed) {
                 g_compEngine->SetWebViewProxyOpacity(0.0f);
             }
             g_compEngine->Commit();
         }
-        if (g_isLoading && g_webContentHost && g_webContentHost->IsSurfaceRevealed()) {
-            g_isLoading = false;
-            SyncDecodeProgressTimer(hwnd);
-            RequestRepaint(PaintLayer::Dynamic);
+        if (revealed) {
+            if (g_isLoading) {
+                g_isLoading = false;
+                SyncDecodeProgressTimer(hwnd);
+                RequestRepaint(PaintLayer::Dynamic);
+            }
+            if (!g_webContentHost->IsReprojectionActive()) {
+                MaybeSyncWebContentRaster(hwnd);
+            }
         }
         return 0;
     }
@@ -15829,18 +15901,19 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             }
 
             // [Feature] Snapshot Cover (LOD) Proxy Layer
-            // Push the newly acquired thumbnail into the DComp proxy layer (m_imageA)
-            // so it's ready to cover the WebView2 visual when it's hidden during RasterizationScale updates.
+            // Silently populate the hidden proxy surface (m_imageA) without detaching/remounting
+            // the active WebView2 visual, avoiding any reveal-time micro-jitter.
             if (res.isWebView && !IsCompareModeActive()) {
                 extern bool RenderImageToDComp(HWND hwnd, ImageResource& res, bool isFastUpgrade);
-                RenderImageToDComp(hwnd, res, false);
+                RenderImageToDComp(hwnd, res, true);
                 RECT rc = {};
                 if (GetClientRect(hwnd, &rc)) {
                     SyncDCompState(hwnd, (float)rc.right, (float)rc.bottom, false);
                 }
                 if (g_compEngine) {
-                    // Hide it immediately so it doesn't bleed through the active WebView2
-                    g_compEngine->SetWebViewProxyOpacity(0.0f);
+                    if (g_webContentHost && g_webContentHost->IsSurfaceRevealed()) {
+                        g_compEngine->SetWebViewProxyOpacity(0.0f);
+                    }
                     g_compEngine->Commit();
                 }
             }
@@ -15853,40 +15926,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case QuickView::WebContentHost::kProxyStateMessage: {
         if (g_compEngine) {
             g_compEngine->SetWebViewProxyOpacity(wParam ? 1.0f : 0.0f);
-            g_compEngine->Commit();
-        }
-        return 0;
-    }
-
-    case QuickView::WebContentHost::kReprojectionReadyMessage: {
-        if (!GetPaneContext(PaneSlot::Primary).resource.isWebView || !g_compEngine || !g_compEngine->IsWebViewMode()) {
-            g_webViewReproject.isPending = false;
-            return 0;
-        }
-        if (g_webViewReproject.isPending) {
-            g_webViewReproject.committedZoom = g_webViewReproject.targetZoom;
-            g_webViewReproject.committedPanX = g_webViewReproject.targetPanX;
-            g_webViewReproject.committedPanY = g_webViewReproject.targetPanY;
-            g_webViewReproject.isPending = false;
-        }
-        if (g_compEngine && g_webContentHost) {
-            if (IDCompositionVisual2* vis = g_webContentHost->GetVisual()) {
-                g_compEngine->MountWebViewVisual(vis);
-            }
-        }
-        if (g_webViewReproject.isInitialized) {
-            RECT rc = {};
-            if (GetClientRect(hwnd, &rc)) {
-                SyncDCompState(hwnd, static_cast<float>(rc.right), static_cast<float>(rc.bottom), false);
-            }
-        }
-        if (g_compEngine) {
-            g_compEngine->SetWebViewProxyOpacity(0.0f);
-        }
-        if (g_webContentHost) {
-            g_webContentHost->NotifyReprojectionPresented();
-        }
-        if (g_compEngine) {
             g_compEngine->Commit();
         }
         return 0;
@@ -16286,7 +16325,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             KillTimer(hwnd, IDT_INTERACTION);
             GetPaneContext(PaneSlot::Primary).view.IsInteracting = false;  // End interaction mode
             TryUpgradeBitmapSurface(hwnd);
-            MaybeSyncWebContentRaster(hwnd); // density ↔ displayZoom
             {
                 RECT rcIdle = {};
                 if (GetClientRect(hwnd, &rcIdle)) {
@@ -16299,7 +16337,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (wParam == IDT_SMOOTH_ZOOM) {
             if (!AppContext::GetInstance().ZoomAnimCtrl->Tick(hwnd)) {
                 KillTimer(hwnd, IDT_SMOOTH_ZOOM);
-                MaybeSyncWebContentRaster(hwnd);
                 RECT rcIdle = {};
                 if (GetClientRect(hwnd, &rcIdle)) {
                     SyncDCompState(hwnd, (float)rcIdle.right, (float)rcIdle.bottom, false);
@@ -16312,16 +16349,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 g_uiRenderer->TriggerBorderGlow();
             }
             RequestRepaint(PaintLayer::Static | PaintLayer::Dynamic);
-            return 0;
-        }
-
-
-        if (wParam == QuickView::WebContentHost::kDensitySettleTimerId) {
-            // Density R/invScale settled; restore surface opacity after mask.
-            if (g_webContentHost) {
-                g_webContentHost->OnDensitySettleTimer();
-            }
-            if (g_compEngine) g_compEngine->Commit();
             return 0;
         }
 
@@ -16684,6 +16711,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     OnPaint(hwnd);
                 } else if (forceCommit && g_compEngine) {
                     g_compEngine->Commit();
+                }
+                if (!g_isInSizeMove && !g_isLoading) {
+                    MaybeSyncWebContentRaster(hwnd);
                 }
             }
 
@@ -17791,6 +17821,7 @@ SKIP_EDGE_NAV:;
 
                  RECT rc; GetClientRect(hwnd, &rc);
                  SyncDCompState(hwnd, (float)rc.right, (float)rc.bottom);
+                 MaybeSyncWebContentRaster(hwnd);
                  NotifyBorderGlowInteraction(hwnd);
                  if (UseSvgViewportRendering(GetPaneContext(PaneSlot::Primary).resource)) {
                      RequestRepaint(PaintLayer::Image | PaintLayer::Dynamic | PaintLayer::Static);
@@ -19478,6 +19509,7 @@ SKIP_EDGE_NAV:;
             ReleaseCapture(); 
             GetPaneContext(PaneSlot::Primary).view.IsDragging = false; 
             GetPaneContext(PaneSlot::Primary).view.IsInteracting = false;  // End interaction mode
+            MaybeSyncWebContentRaster(hwnd);
 
             // If it was a real drag, return
             if (elapsed > 300 || dx > 5 || dy > 5) {
@@ -22049,7 +22081,6 @@ void StartNavigation(HWND hwnd, std::wstring path, [[maybe_unused]] bool showOSD
     // to prevent rotation flicker/snapping before the new image arrives.
     if (!g_preserveViewStateOnNextLoad) {
         g_runtime.ShowHdrDetailsExpanded = false;
-        g_webViewReproject = {}; // [Reprojection] Reset WebView state on new image
     }
     ClearGamutWarningState(hwnd);
 
@@ -23378,6 +23409,7 @@ void PerformSmartZoom(HWND hwnd, float newTotalScale, const POINT* centerPt, boo
                   KillTimer(hwnd, IDT_SMOOTH_ZOOM);
                   AppContext::GetInstance().ZoomAnimCtrl->SyncToLogical(winW, effWinH, false);
                   SyncDCompState(hwnd, winW, winH, false);
+                  MaybeSyncWebContentRaster(hwnd);
                   ShowZoomOsd(hwnd, newTotalScale);
                   OnPaint(hwnd);
                   if (g_compEngine) g_compEngine->Commit();

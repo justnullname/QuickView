@@ -264,7 +264,7 @@ std::string WebViewThumbService::BuildHtmlUtf8(const std::vector<uint8_t>& utf8X
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
         "<style>"
         "html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;}"
-        "svg{width:100% !important;height:100% !important;display:block;}"
+        "body>svg{width:100% !important;height:100% !important;display:block;}"
         "</style></head><body>";
     static constexpr std::string_view kTail = "</body></html>";
 
@@ -380,6 +380,12 @@ HRESULT WebViewThumbService::EnsureController(DWORD timeoutMs) {
     if (SUCCEEDED(controller_.As(&c2))) {
         COREWEBVIEW2_COLOR color = {0, 0, 0, 0};
         c2->put_DefaultBackgroundColor(color);
+    }
+    ComPtr<ICoreWebView2Controller3> c3;
+    if (SUCCEEDED(controller_.As(&c3))) {
+        c3->put_ShouldDetectMonitorScaleChanges(FALSE);
+        c3->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RASTERIZATION_SCALE);
+        c3->put_RasterizationScale(1.0);
     }
     ComPtr<ICoreWebView2Settings> settings;
     if (SUCCEEDED(webview_->get_Settings(&settings)) && settings) {
