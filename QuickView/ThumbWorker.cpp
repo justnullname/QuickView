@@ -189,6 +189,7 @@ bool IsHeavyThumbnailExtension(std::wstring_view pathOrExt) noexcept {
            ExtEqualsIgnoreCase(ext, L".psb") ||
            ExtEqualsIgnoreCase(ext, L".exr") ||
            ExtEqualsIgnoreCase(ext, L".hdr") ||
+           ExtEqualsIgnoreCase(ext, L".eps") ||
            ExtEqualsIgnoreCase(ext, L".tif") ||
            ExtEqualsIgnoreCase(ext, L".tiff");
 }

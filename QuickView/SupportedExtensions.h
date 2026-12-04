@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <string_view>
 #include <array>
 #include <span>
@@ -28,9 +29,9 @@ consteval auto Concat(const std::array<std::wstring_view, Ns>&... lists) {
 }
 
 // Standard raster formats
-inline constexpr std::array<std::wstring_view, 12> STANDARD_EXTENSIONS = {
+inline constexpr std::array<std::wstring_view, 13> STANDARD_EXTENSIONS = {
     L".jpg", L".jpeg", L".jpe", L".jfif", L".png", L".bmp", L".dib", L".gif",
-    L".tif", L".tiff", L".ico", L".cur"
+    L".tif", L".tiff", L".ico", L".cur", L".ani"
 };
 
 // Web / Modern formats
@@ -39,25 +40,26 @@ inline constexpr std::array<std::wstring_view, 9> WEB_MODERN_EXTENSIONS = {
 };
 
 // Professional / HDR / Legacy formats
-inline constexpr std::array<std::wstring_view, 25> PRO_LEGACY_EXTENSIONS = {
+inline constexpr std::array<std::wstring_view, 27> PRO_LEGACY_EXTENSIONS = {
     L".exr", L".hdr", L".pic", L".psd", L".psb", L".tga", L".icb", L".vda", L".vst", L".pcx", L".qoi",
     L".wbmp", L".pam", L".pbm", L".pgm", L".ppm", L".pnm", L".wdp", L".hdp", L".jxr", L".hif",
-    L".wmf", L".emf", L".wmz", L".emz"
+    L".wmf", L".emf", L".wmz", L".emz", L".dds", L".eps"
 };
 
 // Camera RAW formats that QuickView browses (LibRaw-decoded, part of
-// SUPPORTED_EXTENSIONS)
-inline constexpr std::array<std::wstring_view, 22> CAMERA_RAW_EXTENSIONS = {
+// SUPPORTED_EXTENSIONS and Shell Thumbnail default RAW group)
+inline constexpr std::array<std::wstring_view, 39> CAMERA_RAW_EXTENSIONS = {
     L".arw", L".cr2", L".cr3", L".crw", L".dng", L".nef", L".orf", L".raf", L".rw2", L".srw", L".x3f",
-    L".mrw", L".mos", L".kdc", L".dcr", L".sr2", L".pef", L".erf", L".3fr", L".mef", L".nrw", L".raw"
+    L".mrw", L".mos", L".kdc", L".dcr", L".sr2", L".pef", L".erf", L".3fr", L".mef", L".mfw", L".nrw", L".raw",
+    L".bay", L".dcs", L".drf", L".eip", L".fff", L".gpr", L".iiq", L".k25", L".mdc", L".obm", L".ptx",
+    L".pxn", L".rwl", L".rwz", L".srf", L".sti"
 };
 
 // Additional RAW extensions recognized for classification/decode-routing but
-// not browsed in folder playlists (rare stills, digital-back and cine formats;
-// reachable via Open dialog "All Files", drag-drop or the command line)
-inline constexpr std::array<std::wstring_view, 21> EXTENDED_RAW_EXTENSIONS = {
-    L".ari", L".bay", L".braw", L".cap", L".data", L".dcs", L".drf", L".eip", L".fff", L".gpr",
-    L".iiq", L".k25", L".mdc", L".obm", L".ptx", L".pxn", L".r3d", L".rwl", L".rwz", L".srf", L".sti"
+// not browsed in folder playlists (cinema video RAWs and generic extensions
+// such as .data/.cap; reachable via Open dialog, drag-drop or CLI)
+inline constexpr std::array<std::wstring_view, 5> EXTENDED_RAW_EXTENSIONS = {
+    L".ari", L".braw", L".cap", L".data", L".r3d"
 };
 
 // Archive container formats browsed via the VFS
@@ -97,6 +99,35 @@ inline constexpr auto ARCHIVE_EXTENSIONS = detail::ARCHIVE_EXTENSIONS_SEG;
 
 // Explicit-open document formats
 inline constexpr auto DOCUMENT_EXTENSIONS = detail::DOCUMENT_EXTENSIONS_SEG;
+
+// ============================================================================
+// Shell Explorer Thumbnail Provider Groups — single source of truth
+// ============================================================================
+// Shared directly by qv_shell_thumb.cpp (COM IThumbnailProvider) and aligned
+// with packaging/msix/build_msix.ps1 so Explorer thumbnail coverage never drifts.
+inline constexpr std::array<std::wstring_view, 6> SHELL_THUMB_MODERN_EXTENSIONS = {
+    L".jxl", L".avif", L".avifs", L".svg", L".svgz", L".apng"
+};
+
+inline constexpr std::array<std::wstring_view, 27> SHELL_THUMB_PRO_EXTENSIONS = {
+    L".psd", L".psb", L".exr", L".hdr", L".pic", L".tga", L".icb", L".vda",
+    L".vst", L".pcx", L".qoi", L".wbmp", L".pam", L".pbm", L".pgm", L".ppm", L".pnm",
+    L".wmf", L".emf", L".wmz", L".emz", L".dds", L".eps", L".jxr", L".wdp", L".hdp",
+    L".ani"
+};
+
+inline constexpr auto SHELL_THUMB_RAW_EXTENSIONS = detail::CAMERA_RAW_EXTENSIONS;
+
+inline constexpr std::array<std::wstring_view, 2> SHELL_THUMB_COMIC_EXTENSIONS = {
+    L".cbz", L".cbr"
+};
+
+inline constexpr std::array<std::wstring_view, 16> SHELL_THUMB_STANDARD_EXTENSIONS = {
+    L".jpg", L".jpeg", L".jpe", L".jfif", L".png", L".bmp", L".dib",
+    L".gif", L".tif", L".tiff", L".ico", L".cur", L".webp", L".heic", L".heif", L".hif"
+};
+
+inline constexpr auto SHELL_THUMB_DOCUMENT_EXTENSIONS = detail::DOCUMENT_EXTENSIONS_SEG;
 
 enum class AssocExtCategory : uint8_t {
     Standard = 0,
@@ -227,11 +258,24 @@ constexpr bool IsRenderedPairExtension(std::wstring_view ext) {
 }
 
 // Compile-time regression tests (zero runtime cost)
-static_assert(SUPPORTED_EXTENSIONS.size() == 72);
-static_assert(ALL_ASSOCIABLE_EXTENSIONS.size() == 95);
-static_assert(RAW_EXTENSIONS.size() == 43);
+static_assert(SUPPORTED_EXTENSIONS.size() == 92);
+static_assert(ALL_ASSOCIABLE_EXTENSIONS.size() == 99);
+static_assert(RAW_EXTENSIONS.size() == 44);
+static_assert(SHELL_THUMB_MODERN_EXTENSIONS.size() + SHELL_THUMB_PRO_EXTENSIONS.size() +
+              SHELL_THUMB_RAW_EXTENSIONS.size() + SHELL_THUMB_COMIC_EXTENSIONS.size() +
+              SHELL_THUMB_STANDARD_EXTENSIONS.size() + SHELL_THUMB_DOCUMENT_EXTENSIONS.size() == 92);
 static_assert(IsRawExtension(L".crw"));   // was missing from main.cpp's IsRawFile
 static_assert(IsRawExtension(L".CR3"));   // case-insensitive
+static_assert(IsRawExtension(L".mfw"));
+static_assert(IsRawExtension(L".iiq"));
+static_assert(IsRawExtension(L".fff"));
+static_assert(IsRawExtension(L".ptx"));
+static_assert(IsRawExtension(L".srf"));
+static_assert(IsSupportedExtension(L".ani"));
+static_assert(IsSupportedExtension(L".eps"));
+static_assert(IsSupportedExtension(L".dds"));
+static_assert(IsSupportedExtension(L".iiq"));
+static_assert(IsSupportedExtension(L".mfw"));
 static_assert(!IsRawExtension(L".jpg"));
 static_assert(!IsRawExtension(L""));
 static_assert(IsRawPath(L"C:\\Photos\\IMG_0001.NEF"));
@@ -329,11 +373,13 @@ inline std::wstring GetPhotoAndRawAssocExtensionsString() {
 }
 
 // Generate the COMDLG double-null-terminated filter string directly from
-// ALL_ASSOCIABLE_EXTENSIONS and AssocExtCategory (single source of truth).
+// ALL_ASSOCIABLE_EXTENSIONS, AssocExtCategory, and optional active plugin
+// decoder extensions (single source of truth).
 inline std::wstring GetSupportedExtensionsFilter(
     std::span<const wchar_t* const> categoryLabels = {},
     const wchar_t* allSupportedLabel = L"All Supported Files",
-    const wchar_t* allFilesLabel = L"All Files") {
+    const wchar_t* allFilesLabel = L"All Files",
+    std::span<const std::wstring> extraPluginExtensions = {}) {
     static constexpr std::array<const wchar_t*, static_cast<size_t>(AssocExtCategory::Count)> kDefaultCatLabels = {
         L"Standard Raster",
         L"Modern & Vector",
@@ -343,42 +389,72 @@ inline std::wstring GetSupportedExtensionsFilter(
         L"Documents, Comics & Archives",
     };
 
-    std::wstring filter;
-    filter.reserve(1536);
+    // Deduplicate plugin-provided extensions against built-in ALL_ASSOCIABLE_EXTENSIONS
+    std::wstring extraNormalizedBuf;
+    std::array<std::wstring_view, 32> extraUnique{};
+    size_t extraCount = 0;
+    if (!extraPluginExtensions.empty()) {
+        size_t totalChars = 0;
+        for (const auto& pe : extraPluginExtensions) totalChars += pe.size() + 1;
+        extraNormalizedBuf.reserve(totalChars);
+        for (const auto& pe : extraPluginExtensions) {
+            if (pe.size() < 2 || pe[0] != L'.') continue;
+            if (IsAssociableExtension(pe)) continue;
+            bool dup = false;
+            for (size_t k = 0; k < extraCount; ++k) {
+                if (ExtEqualsIgnoreCase(extraUnique[k], pe)) { dup = true; break; }
+            }
+            if (dup || extraCount >= extraUnique.size()) continue;
+            const size_t start = extraNormalizedBuf.size();
+            for (wchar_t c : pe) extraNormalizedBuf.push_back(ToLowerAscii(c));
+            extraUnique[extraCount++] = std::wstring_view(extraNormalizedBuf.data() + start, pe.size());
+        }
+    }
 
-    auto appendFilterGroup = [&](const wchar_t* label, std::span<const std::wstring_view> exts) {
-        if (!label || !*label || exts.empty()) return;
+    std::wstring filter;
+    filter.reserve(1792);
+
+    auto appendFilterGroup = [&](const wchar_t* label,
+                                 std::span<const std::wstring_view> exts,
+                                 std::span<const std::wstring_view> extraExts = {}) {
+        const size_t total = exts.size() + extraExts.size();
+        if (!label || !*label || total == 0) return;
         constexpr size_t kMaxPreviewExts = 6u;
         filter.append(label);
         filter.append(L" (");
-        const size_t previewCount = (std::min)(exts.size(), kMaxPreviewExts);
+        const size_t previewCount = (std::min)(total, kMaxPreviewExts);
         for (size_t i = 0; i < previewCount; ++i) {
             if (i > 0) filter.append(L"; ");
             filter.push_back(L'*');
-            filter.append(exts[i]);
+            filter.append(i < exts.size() ? exts[i] : extraExts[i - exts.size()]);
         }
-        if (exts.size() > kMaxPreviewExts) {
+        if (total > kMaxPreviewExts) {
             filter.append(L"; ...");
         }
         filter.push_back(L')');
         filter.push_back(L'\0');
-        for (size_t i = 0; i < exts.size(); ++i) {
+        for (size_t i = 0; i < total; ++i) {
             if (i > 0) filter.push_back(L';');
             filter.push_back(L'*');
-            filter.append(exts[i]);
+            filter.append(i < exts.size() ? exts[i] : extraExts[i - exts.size()]);
         }
         filter.push_back(L'\0');
     };
 
+    const std::span<const std::wstring_view> extraSpan(extraUnique.data(), extraCount);
     appendFilterGroup((allSupportedLabel && *allSupportedLabel) ? allSupportedLabel : L"All Supported Files",
-                      ALL_ASSOCIABLE_EXTENSIONS);
+                      ALL_ASSOCIABLE_EXTENSIONS, extraSpan);
 
     for (size_t ci = 0; ci < static_cast<size_t>(AssocExtCategory::Count); ++ci) {
         const auto cat = static_cast<AssocExtCategory>(ci);
         const wchar_t* label = (ci < categoryLabels.size() && categoryLabels[ci] && *categoryLabels[ci])
             ? categoryLabels[ci]
             : kDefaultCatLabels[ci];
-        appendFilterGroup(label, GetExtensionsByCategory(cat));
+        if (cat == AssocExtCategory::Archive && !extraSpan.empty()) {
+            appendFilterGroup(label, GetExtensionsByCategory(cat), extraSpan);
+        } else {
+            appendFilterGroup(label, GetExtensionsByCategory(cat));
+        }
     }
 
     filter.append((allFilesLabel && *allFilesLabel) ? allFilesLabel : L"All Files");

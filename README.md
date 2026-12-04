@@ -69,10 +69,10 @@ Rewritten from scratch using **Direct2D** and **C++23**, QuickView abandons lega
 ### 📂 Supported Formats
 QuickView supports almost all modern and professional image formats:
 
-* **Classic:** `JPG`, `JPEG`, `PNG`, `BMP`, `GIF`, `TIF`, `TIFF`, `ICO`
-* **Web/Modern:** `WEBP`, `AVIF`, `HEIC`, `HEIF`, `SVG`, `SVGZ`, `JXL`
-* **Pro/HDR:** `EXR`, `HDR`, `PIC`, `PSD`, `TGA`, `PCX`, `QOI`, `WBMP`, `PAM`, `PBM`, `PGM`, `PPM`, `WDP`, `HDP`
-* **RAW (LibRaw):** `ARW`, `CR2`, `CR3`, `DNG`, `NEF`, `ORF`, `RAF`, `RW2`, `SRW`, `X3F`, `MRW`, `MOS`, `KDC`, `DCR`, `SR2`, `PEF`, `ERF`, `3FR`, `MEF`, `NRW`, `RAW`
+* **Classic:** `JPG`, `JPEG`, `PNG`, `BMP`, `DIB`, `GIF`, `TIF`, `TIFF`, `ICO`, `CUR`, `ANI`
+* **Web/Modern:** `WEBP`, `AVIF`, `AVIFS`, `HEIC`, `HEIF`, `SVG`, `SVGZ`, `JXL`, `APNG`
+* **Pro/HDR:** `EXR`, `HDR`, `PIC`, `PSD`, `PSB`, `TGA`, `PCX`, `QOI`, `WBMP`, `PAM`, `PBM`, `PGM`, `PPM`, `PNM`, `WDP`, `HDP`, `JXR`, `WMF`, `EMF`, `DDS`, `EPS (Preview)`
+* **RAW (LibRaw):** `ARW`, `CR2`, `CR3`, `CRW`, `DNG`, `NEF`, `ORF`, `RAF`, `RW2`, `SRW`, `X3F`, `MRW`, `MOS`, `KDC`, `DCR`, `SR2`, `PEF`, `ERF`, `3FR`, `MEF`, `MFW`, `NRW`, `RAW`, `IIQ`, `FFF`, `PTX`, `SRF`, `RWL`, `GPR`, etc.
 
 ---
 

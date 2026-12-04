@@ -92,6 +92,7 @@ set(QUICKVIEW_SOURCES
     QuickView/MiniTiffLzw.cpp
     QuickView/MiniTiffCmyk.cpp
     QuickView/IcoDecoder.cpp
+    QuickView/AniDecoder.cpp
     QuickView/PdfDecoder.cpp
     QuickView/LosslessTransform.cpp
     QuickView/StbLoader.cpp
@@ -934,6 +935,7 @@ add_executable(QuickViewTests
     tests/PdfDecoderTests.cpp
     tests/StringUtilsTests.cpp
     tests/SupportedExtensionsTests.cpp
+    tests/AniEpsDecoderTests.cpp
     tests/MiniTiffTests.cpp
     tests/Transform2DTests.cpp
     tests/SettingsSliderMathTests.cpp
@@ -974,6 +976,7 @@ add_executable(QuickViewTests
     QuickView/MiniTiffLzw.cpp
     QuickView/MiniTiffCmyk.cpp
     QuickView/IcoDecoder.cpp
+    QuickView/AniDecoder.cpp
     QuickView/PdfDecoder.cpp
     QuickView/ColorMath.cpp 
     QuickView/FileNavigator.cpp 
@@ -1059,6 +1062,8 @@ add_executable(QuickViewAnimationTests
     QuickView/WebPAnimator.cpp
     QuickView/AvifAnimator.cpp
     QuickView/JxlAnimator.cpp
+    QuickView/IcoDecoder.cpp
+    QuickView/AniDecoder.cpp
     QuickView/ImageLoaderSimd.cpp
     QuickView/pch.cpp
 )
@@ -1066,6 +1071,10 @@ target_precompile_headers(QuickViewAnimationTests PRIVATE $<$<COMPILE_LANGUAGE:C
 target_link_libraries(QuickViewAnimationTests PRIVATE
     GTest::gtest_main
     GTest::gtest
+    d2d1.lib
+    dwrite.lib
+    windowscodecs.lib
+    ole32.lib
     ZLIB::ZLIB
     brotli::common
     brotli::dec

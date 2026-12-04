@@ -2,7 +2,7 @@
   "schema_version": 3,
   "abi_version": "3.0.0",
   "id": "com.quickview.indexer.similarity_ncnn",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "author": "QuickView Core Team",
   "entry": "indexer_similarity_ncnn.qvx",
   "arch": "x64",

@@ -19,6 +19,7 @@
 
 #include "Plugin/qvx_sdk.hpp"
 #include "Plugin/abi/qvx_indexer.h"
+#include "SupportedExtensions.h"
 #include "perceptual_features.h"
 
 #include <windows.h>
@@ -146,18 +147,8 @@ void EnsureDirRecursiveW(const std::wstring& dir) {
 }
 
 bool IsSupportedImageExtension(std::wstring_view fileName) noexcept {
-    const size_t dot = fileName.find_last_of(L'.');
-    if (dot == std::wstring_view::npos) return false;
-    const std::wstring_view ext = fileName.substr(dot);
-    static constexpr const wchar_t* kExts[] = {
-        L".jpg", L".jpeg", L".png", L".webp", L".bmp", L".tif", L".tiff",
-        L".gif", L".avif", L".jxl", L".heic", L".heif", L".qoi", L".tga",
-        L".psd", L".cr2", L".cr3", L".nef", L".arw", L".dng", L".raf", L".orf"
-    };
-    for (const wchar_t* e : kExts) {
-        if (_wcsicmp(ext.data(), e) == 0) return true;
-    }
-    return false;
+    const std::wstring_view ext = QuickView::ExtensionOf(fileName);
+    return QuickView::IsPlaylistImageExtension(ext);
 }
 
 // --- Localization (0:en-US, 1:zh-CN, 2:zh-TW, 3:ja-JP, 4:ru-RU, 5:de-DE, 6:es-ES, 7:fr-FR) ---

@@ -41,6 +41,7 @@ std::unique_ptr<IAnimationDecoder> CreateWuffsAnimator();
 std::unique_ptr<IAnimationDecoder> CreateWebPAnimator();
 std::unique_ptr<IAnimationDecoder> CreateAvifAnimator();
 std::unique_ptr<IAnimationDecoder> CreateJxlAnimator();
+std::unique_ptr<IAnimationDecoder> CreateAniAnimator();
 
 /// Extract frame 0 from an initialized animated decoder, copying into `allocator`
 /// when provided or taking ownership of frame 0's aligned pixel buffer otherwise.

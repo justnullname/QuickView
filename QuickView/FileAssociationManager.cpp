@@ -48,8 +48,8 @@ struct ExtMetaEntry {
 };
 
 // Compile-time contiguous DOD lookup table for friendly type names in Windows Explorer.
-constexpr std::array<ExtMetaEntry, 95> kExtMetadataTable = {{
-    // Standard (12)
+constexpr std::array<ExtMetaEntry, 99> kExtMetadataTable = {{
+    // Standard (13)
     { L".jpg",   L"JPEG Image" },
     { L".jpeg",  L"JPEG Image" },
     { L".jpe",   L"JPEG Image" },
@@ -62,6 +62,7 @@ constexpr std::array<ExtMetaEntry, 95> kExtMetadataTable = {{
     { L".tiff",  L"TIFF Image" },
     { L".ico",   L"Windows Icon" },
     { L".cur",   L"Windows Cursor" },
+    { L".ani",   L"Animated Windows Cursor" },
     // Web / Modern (9)
     { L".webp",  L"WebP Image" },
     { L".avif",  L"AV1 Image (AVIF)" },
@@ -72,7 +73,7 @@ constexpr std::array<ExtMetaEntry, 95> kExtMetadataTable = {{
     { L".svgz",  L"Compressed SVG Graphics" },
     { L".jxl",   L"JPEG XL Image" },
     { L".apng",  L"Animated PNG Image" },
-    // Pro / Legacy (25)
+    // Pro / Legacy (27)
     { L".exr",   L"OpenEXR HDR Image" },
     { L".hdr",   L"Radiance HDR Image" },
     { L".pic",   L"Radiance PIC Image" },
@@ -98,7 +99,9 @@ constexpr std::array<ExtMetaEntry, 95> kExtMetadataTable = {{
     { L".emf",   L"Enhanced Metafile" },
     { L".wmz",   L"Compressed Windows Metafile" },
     { L".emz",   L"Compressed Enhanced Metafile" },
-    // Camera RAW (22)
+    { L".dds",   L"DirectDraw Surface Image" },
+    { L".eps",   L"Encapsulated PostScript Image" },
+    // Camera RAW (39)
     { L".arw",   L"Sony Alpha RAW Image" },
     { L".cr2",   L"Canon RAW 2 Image" },
     { L".cr3",   L"Canon RAW 3 Image" },
@@ -119,14 +122,10 @@ constexpr std::array<ExtMetaEntry, 95> kExtMetadataTable = {{
     { L".erf",   L"Epson RAW Image" },
     { L".3fr",   L"Hasselblad 3F RAW Image" },
     { L".mef",   L"Mamiya RAW Image" },
+    { L".mfw",   L"Mamiya MFW RAW Image" },
     { L".nrw",   L"Nikon Coolpix RAW" },
     { L".raw",   L"Camera RAW Image" },
-    // Extended RAW (21)
-    { L".ari",   L"ARRI Alexa RAW Image" },
     { L".bay",   L"Casio Bayer RAW Image" },
-    { L".braw",  L"Blackmagic RAW Image" },
-    { L".cap",   L"Phase One Capture RAW" },
-    { L".data",  L"Raw Sensor Data Image" },
     { L".dcs",   L"Kodak DCS RAW Image" },
     { L".drf",   L"Kodak DRF RAW Image" },
     { L".eip",   L"Phase One Enhanced Image" },
@@ -138,11 +137,16 @@ constexpr std::array<ExtMetaEntry, 95> kExtMetadataTable = {{
     { L".obm",   L"Olympus OBM RAW Image" },
     { L".ptx",   L"Pentax PTX RAW Image" },
     { L".pxn",   L"Logitech Fotoman RAW" },
-    { L".r3d",   L"RED Digital Cinema RAW" },
     { L".rwl",   L"Leica RAW Image" },
     { L".rwz",   L"Rawzor Compressed RAW" },
     { L".srf",   L"Sony SRF RAW Image" },
     { L".sti",   L"Sinar CaptureShop RAW" },
+    // Extended / Cinema RAW (5)
+    { L".ari",   L"ARRI Alexa RAW Image" },
+    { L".braw",  L"Blackmagic RAW Image" },
+    { L".cap",   L"Phase One Capture RAW" },
+    { L".data",  L"Raw Sensor Data Image" },
+    { L".r3d",   L"RED Digital Cinema RAW" },
     // Archives & Documents (6)
     { L".cbz",   L"Comic Book ZIP Archive" },
     { L".zip",   L"ZIP Image Archive" },
@@ -361,12 +365,14 @@ void RemoveContextMenuForAll(bool& modified) {
 
 bool IsPerExtContextMenuNeeded(std::wstring_view ext) {
     // Windows built-in SystemFileAssociations\image covers standard web/raster extensions,
-    // while RAWs, PSD, EXR, QOI, archives need explicit per-extension entries for context menu coverage.
+    // while RAWs, PSD, EXR, QOI, archives and .ani cursors need explicit per-extension entries.
     AssocExtCategory cat = GetCategoryOfExtension(ext);
     return cat == AssocExtCategory::ProLegacy ||
            cat == AssocExtCategory::CameraRaw ||
            cat == AssocExtCategory::ExtendedRaw ||
            cat == AssocExtCategory::Archive ||
+           ExtEqualsIgnoreCase(ext, L".ani") ||
+           ExtEqualsIgnoreCase(ext, L".cur") ||
            ExtEqualsIgnoreCase(ext, L".webp") ||
            ExtEqualsIgnoreCase(ext, L".avif") ||
            ExtEqualsIgnoreCase(ext, L".avifs") ||
@@ -658,7 +664,7 @@ const wchar_t* GetExtensionTypeDescription(std::wstring_view ext) {
 }
 
 std::wstring GetExtensionNativeIcon(std::wstring_view ext, std::wstring_view sysDir) {
-    if (ExtEqualsIgnoreCase(ext, L".ico") || ExtEqualsIgnoreCase(ext, L".cur")) {
+    if (ExtEqualsIgnoreCase(ext, L".ico") || ExtEqualsIgnoreCase(ext, L".cur") || ExtEqualsIgnoreCase(ext, L".ani")) {
         return L"%1";
     }
     std::wstring base(sysDir);

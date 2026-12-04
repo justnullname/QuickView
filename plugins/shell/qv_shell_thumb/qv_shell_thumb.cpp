@@ -29,6 +29,7 @@
 
 #include "Plugin/abi/qvx_core.h"
 #include "Plugin/abi/qvx_shell_ext.h"
+#include "SupportedExtensions.h"
 #include "ThumbWorkerProtocol.h"
 
 namespace {
@@ -68,29 +69,8 @@ std::atomic<uint8_t> g_localeIdx{0}; // 0:en-US, 1:zh-CN, 2:zh-TW, 3:ja-JP, 4:ru
 // Optional isolated extension list override for unit testing registry backup/restore cleanly.
 wchar_t g_testOverrideExts[512]{};
 
-constexpr const wchar_t* kModernExts[] = {
-    L".jxl", L".avif", L".avifs", L".svg", L".svgz", L".apng"
-};
-constexpr const wchar_t* kProExts[] = {
-    L".psd", L".psb", L".exr", L".hdr", L".pic", L".tga", L".icb", L".vda",
-    L".vst", L".pcx", L".qoi", L".wbmp", L".pam", L".pbm", L".pgm", L".ppm", L".pnm",
-    L".wmf", L".emf", L".wmz", L".emz", L".dds", L".jxr", L".wdp"
-};
-constexpr const wchar_t* kRawExts[] = {
-    L".arw", L".cr2", L".cr3", L".crw", L".dng", L".nef", L".orf", L".raf",
-    L".rw2", L".srw", L".x3f", L".mrw", L".mos", L".kdc", L".dcr", L".sr2",
-    L".pef", L".erf", L".3fr", L".mef", L".nrw", L".raw"
-};
-constexpr const wchar_t* kComicExts[] = {
-    L".cbz", L".cbr"
-};
-constexpr const wchar_t* kStandardExts[] = {
-    L".jpg", L".jpeg", L".jpe", L".jfif", L".png", L".bmp", L".dib",
-    L".gif", L".tif", L".tiff", L".webp", L".heic", L".heif", L".hif"
-};
-constexpr const wchar_t* kPdfExts[] = {
-    L".pdf"
-};
+// Extension groups are sourced directly from QuickView/SupportedExtensions.h
+// (SHELL_THUMB_*_EXTENSIONS) so Explorer thumbnails stay in 1:1 sync with the viewer.
 
 bool EqualsIgnoreCaseAscii(const wchar_t* a, const wchar_t* b) noexcept {
     if (!a || !b) return false;
@@ -262,24 +242,24 @@ void ForEachExtensionGroup(Fn&& cb) noexcept {
         return;
     }
 
-    for (const wchar_t* ext : kModernExts)   cb(ext, enModern);
-    for (const wchar_t* ext : kProExts)      cb(ext, enPro);
-    for (const wchar_t* ext : kRawExts)      cb(ext, enRaw);
-    for (const wchar_t* ext : kComicExts)    cb(ext, enComic);
-    for (const wchar_t* ext : kStandardExts) cb(ext, enStd);
-    for (const wchar_t* ext : kPdfExts)      cb(ext, enPdf);
+    for (const auto ext : QuickView::SHELL_THUMB_MODERN_EXTENSIONS)   cb(ext.data(), enModern);
+    for (const auto ext : QuickView::SHELL_THUMB_PRO_EXTENSIONS)      cb(ext.data(), enPro);
+    for (const auto ext : QuickView::SHELL_THUMB_RAW_EXTENSIONS)      cb(ext.data(), enRaw);
+    for (const auto ext : QuickView::SHELL_THUMB_COMIC_EXTENSIONS)    cb(ext.data(), enComic);
+    for (const auto ext : QuickView::SHELL_THUMB_STANDARD_EXTENSIONS) cb(ext.data(), enStd);
+    for (const auto ext : QuickView::SHELL_THUMB_DOCUMENT_EXTENSIONS) cb(ext.data(), enPdf);
 }
 
 bool IsExtensionWarmupEnabled(const wchar_t* ext) noexcept {
     if (!ext || ext[0] != L'.') return false;
     if (!g_syncGalleryCache.load(std::memory_order_relaxed)) return false;
 
-    for (const wchar_t* e : kModernExts)   if (EqualsIgnoreCaseAscii(ext, e)) return g_grpModern.load(std::memory_order_relaxed);
-    for (const wchar_t* e : kProExts)      if (EqualsIgnoreCaseAscii(ext, e)) return g_grpPro.load(std::memory_order_relaxed);
-    for (const wchar_t* e : kRawExts)      if (EqualsIgnoreCaseAscii(ext, e)) return g_grpRaw.load(std::memory_order_relaxed);
-    for (const wchar_t* e : kComicExts)    if (EqualsIgnoreCaseAscii(ext, e)) return g_grpComic.load(std::memory_order_relaxed);
-    for (const wchar_t* e : kStandardExts) if (EqualsIgnoreCaseAscii(ext, e)) return g_grpStandard.load(std::memory_order_relaxed);
-    for (const wchar_t* e : kPdfExts)      if (EqualsIgnoreCaseAscii(ext, e)) return g_grpPdf.load(std::memory_order_relaxed);
+    for (const auto e : QuickView::SHELL_THUMB_MODERN_EXTENSIONS)   if (EqualsIgnoreCaseAscii(ext, e.data())) return g_grpModern.load(std::memory_order_relaxed);
+    for (const auto e : QuickView::SHELL_THUMB_PRO_EXTENSIONS)      if (EqualsIgnoreCaseAscii(ext, e.data())) return g_grpPro.load(std::memory_order_relaxed);
+    for (const auto e : QuickView::SHELL_THUMB_RAW_EXTENSIONS)      if (EqualsIgnoreCaseAscii(ext, e.data())) return g_grpRaw.load(std::memory_order_relaxed);
+    for (const auto e : QuickView::SHELL_THUMB_COMIC_EXTENSIONS)    if (EqualsIgnoreCaseAscii(ext, e.data())) return g_grpComic.load(std::memory_order_relaxed);
+    for (const auto e : QuickView::SHELL_THUMB_STANDARD_EXTENSIONS) if (EqualsIgnoreCaseAscii(ext, e.data())) return g_grpStandard.load(std::memory_order_relaxed);
+    for (const auto e : QuickView::SHELL_THUMB_DOCUMENT_EXTENSIONS) if (EqualsIgnoreCaseAscii(ext, e.data())) return g_grpPdf.load(std::memory_order_relaxed);
     return false;
 }
 
@@ -1283,14 +1263,14 @@ constexpr ParamText kParamTexts[9] = {
     },
     { // 1: grp_pro
         {
-            "Pro & HDR (PSD / EXR / HDR / TGA / QOI / PNM)",
-            "专业与 HDR (PSD / EXR / HDR / TGA / QOI / PNM)",
-            "專業與 HDR (PSD / EXR / HDR / TGA / QOI / PNM)",
-            "プロ・HDR (PSD / EXR / HDR / TGA / QOI / PNM)",
-            "Про и HDR (PSD / EXR / HDR / TGA / QOI / PNM)",
-            "Pro & HDR (PSD / EXR / HDR / TGA / QOI / PNM)",
-            "Profesional y HDR (PSD / EXR / HDR / TGA / QOI / PNM)",
-            "Pro & HDR (PSD / EXR / HDR / TGA / QOI / PNM)"
+            "Pro, HDR & Cursors (PSD / EXR / TGA / EPS / ANI / DDS)",
+            "专业、HDR 与光标 (PSD / EXR / TGA / EPS / ANI / DDS)",
+            "專業、HDR 與游標 (PSD / EXR / TGA / EPS / ANI / DDS)",
+            "プロ・HDR・カーソル (PSD / EXR / TGA / EPS / ANI / DDS)",
+            "Про, HDR и курсоры (PSD / EXR / TGA / EPS / ANI / DDS)",
+            "Pro, HDR & Cursor (PSD / EXR / TGA / EPS / ANI / DDS)",
+            "Profesional, HDR y cursores (PSD / EXR / TGA / EPS / ANI / DDS)",
+            "Pro, HDR & curseurs (PSD / EXR / TGA / EPS / ANI / DDS)"
         },
         { "", "", "", "", "", "", "", "" }
     },
@@ -1344,14 +1324,14 @@ constexpr ParamText kParamTexts[9] = {
     },
     { // 5: grp_pdf
         {
-            "PDF Documents (.pdf)",
-            "PDF 文档 (.pdf)",
-            "PDF 文件 (.pdf)",
-            "PDF ドキュメント (.pdf)",
-            "Документы PDF (.pdf)",
-            "PDF-Dokumente (.pdf)",
-            "Documentos PDF (.pdf)",
-            "Documents PDF (.pdf)"
+            "PDF & Illustrator Documents (.pdf / .ai)",
+            "PDF 与 AI 文档 (.pdf / .ai)",
+            "PDF 與 AI 文件 (.pdf / .ai)",
+            "PDF・Illustrator ドキュメント (.pdf / .ai)",
+            "Документы PDF и AI (.pdf / .ai)",
+            "PDF- & AI-Dokumente (.pdf / .ai)",
+            "Documentos PDF y AI (.pdf / .ai)",
+            "Documents PDF et AI (.pdf / .ai)"
         },
         { "", "", "", "", "", "", "", "" }
     },

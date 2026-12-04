@@ -5449,12 +5449,19 @@ static constexpr FormatExtRule g_formatRules[] = {
     { L"qoi",  L".qoi" },
     { L"tga",  L".tga", L".icb", L".vda", L".vst" },
     { L"pcx",  L".pcx" },
-    { L"svg",  L".svg" },
-    { L"ico",  L".ico" },
-    { L"pnm",  L".pnm", L".pgm", L".ppm", L".pbm" },
-    { L"pgm",  L".pgm", L".pnm", L".ppm", L".pbm" },
-    { L"ppm",  L".ppm", L".pnm", L".pgm", L".pbm" },
-    { L"pbm",  L".pbm", L".pnm", L".pgm", L".ppm" },
+    { L"svg",  L".svg", L".svgz" },
+    { L"ico",  L".ico", L".cur" },
+    { L"cur",  L".cur", L".ico" },
+    { L"ani",  L".ani" },
+    { L"wmf",  L".wmf", L".wmz" },
+    { L"emf",  L".emf", L".emz" },
+    { L"eps",  L".eps" },
+    { L"pdf",  L".pdf", L".ai" },
+    { L"pnm",  L".pnm", L".pgm", L".ppm", L".pbm", L".pam" },
+    { L"pam",  L".pam", L".pnm", L".pgm", L".ppm", L".pbm" },
+    { L"pgm",  L".pgm", L".pnm", L".ppm", L".pbm", L".pam" },
+    { L"ppm",  L".ppm", L".pnm", L".pgm", L".pbm", L".pam" },
+    { L"pbm",  L".pbm", L".pnm", L".pgm", L".ppm", L".pam" },
     
     // [v10.1] RAW: any extension in QuickView::RAW_EXTENSIONS is accepted
     // (special-cased in CheckExtensionMismatch); .dng stays the rename target.
@@ -12452,7 +12459,9 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
                 AppStrings::g.Settings_Label_FileAssocCatExtRaw,
                 AppStrings::g.Settings_Label_FileAssocCatArchive,
             };
-            std::wstring filterStr = QuickView::GetSupportedExtensionsFilter(catLabels);
+            const auto pluginExts = QuickView::PluginHost::Instance().GetPluginDecoderExtensions();
+            std::wstring filterStr = QuickView::GetSupportedExtensionsFilter(
+                catLabels, L"All Supported Files", L"All Files", pluginExts);
             ofn.lpstrFilter = filterStr.c_str();
             ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
                 if (GetOpenFileNameW(&ofn)) {

@@ -758,10 +758,11 @@ bool ImageEngine::ShouldSkipFastLaneForFastFormat(const std::wstring& path) {
     std::wstring e = ext.substr(dot);
     std::transform(e.begin(), e.end(), e.begin(), ::towlower);
     
-    // Fast formats where Wuffs decode is faster than WIC thumbnail
-    bool isFastFormat = (e == L".png" || e == L".apng" || e == L".gif" || e == L".bmp" ||
-                         e == L".tga" || e == L".wbmp" || e == L".qoi" ||
-                         e == L".ppm" || e == L".pgm" || e == L".pbm" || e == L".pam");
+    // Fast formats where native/Wuffs decode is faster than WIC thumbnail
+    bool isFastFormat = (e == L".png" || e == L".apng" || e == L".gif" || e == L".bmp" || e == L".dib" ||
+                         e == L".tga" || e == L".icb" || e == L".vda" || e == L".vst" ||
+                         e == L".wbmp" || e == L".qoi" || e == L".ico" || e == L".cur" || e == L".ani" ||
+                         e == L".ppm" || e == L".pgm" || e == L".pbm" || e == L".pam" || e == L".pnm");
     if (!isFastFormat) return false;
     
     // Check image size - skip FastLane only for small images

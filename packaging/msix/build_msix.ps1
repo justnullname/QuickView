@@ -124,37 +124,44 @@ function Get-FileTypeAssociationsXml {
         "PRO_LEGACY_EXTENSIONS",
         "CAMERA_RAW_EXTENSIONS",
         "EXTENDED_RAW_EXTENSIONS",
-        "ARCHIVE_EXTENSIONS_SEG"
+        "ARCHIVE_EXTENSIONS_SEG",
+        "DOCUMENT_EXTENSIONS_SEG"
     )
+
+    $extractArrayExts = {
+        param([string]$ArrayName)
+        $pattern = [regex]::Escape($ArrayName) + '\s*=\s*\{(?<body>.*?)\};'
+        $m = [regex]::Match($content, $pattern, [System.Text.RegularExpressions.RegexOptions]::Singleline)
+        if (-not $m.Success) {
+            throw "Failed to locate $ArrayName in $HeaderFile"
+        }
+        $list = New-Object System.Collections.Generic.List[string]
+        foreach ($em in [regex]::Matches($m.Groups["body"].Value, 'L"(\.[A-Za-z0-9]+)"')) {
+            $list.Add($em.Groups[1].Value.ToLowerInvariant())
+        }
+        return $list
+    }
 
     $exts = New-Object System.Collections.Generic.List[string]
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
 
     foreach ($name in $arrayNames) {
-        $pattern = [regex]::Escape($name) + '\s*=\s*\{(?<body>.*?)\};'
-        $m = [regex]::Match($content, $pattern, [System.Text.RegularExpressions.RegexOptions]::Singleline)
-        if (-not $m.Success) {
-            throw "Failed to locate $name in $HeaderFile"
-        }
-        $body = $m.Groups["body"].Value
-        $extMatches = [regex]::Matches($body, 'L"(\.[A-Za-z0-9]+)"')
-        foreach ($em in $extMatches) {
-            $extLower = $em.Groups[1].Value.ToLowerInvariant()
+        foreach ($extLower in (& $extractArrayExts $name)) {
             if ($seen.Add($extLower)) {
                 $exts.Add($extLower)
             }
         }
     }
 
-    if ($exts.Count -ne 93) {
-        throw "Expected 93 associable extensions from SupportedExtensions.h, found $($exts.Count)"
+    $descMap = Get-ExtensionDescriptionsFromSource -SourceFile $AssocSourceFile
+    if ($exts.Count -ne $descMap.Count) {
+        throw "Extension count mismatch: SupportedExtensions.h has $($exts.Count) associable extensions, FileAssociationManager.cpp has $($descMap.Count)"
     }
 
-    $descMap = Get-ExtensionDescriptionsFromSource -SourceFile $AssocSourceFile
-
-    # Align MSIX ThumbnailHandler FileTypes with qv_shell_thumb default-enabled groups
-    # (kModernExts + kProExts + kRawExts + kComicExts), excluding native Windows formats,
-    # Store-extension-dependent HEIC/HEIF/HIF, and generic .data/.cap.
+    # Align MSIX ThumbnailHandler FileTypes directly with SupportedExtensions.h default-enabled
+    # shell groups (SHELL_THUMB_MODERN + SHELL_THUMB_PRO + CAMERA_RAW + SHELL_THUMB_COMIC),
+    # excluding Windows-native raster/metafile/WDP formats, Store-extension HEIC/HEIF/HIF,
+    # and generic .zip/.rar/.data/.cap.
     $nativeSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
     @(
         ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".dib", ".gif", ".tif", ".tiff", ".ico", ".cur",
@@ -164,18 +171,11 @@ function Get-FileTypeAssociationsXml {
     ) | ForEach-Object { [void]$nativeSet.Add($_) }
 
     $shellDefaultThumbSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
-    @(
-        # kModernExts
-        ".jxl", ".avif", ".avifs", ".svg", ".svgz", ".apng",
-        # kProExts (non-native subset; native .wmf/.emf/.wmz/.emz/.jxr/.wdp are in $nativeSet)
-        ".psd", ".psb", ".exr", ".hdr", ".pic", ".tga", ".icb", ".vda", ".vst",
-        ".pcx", ".qoi", ".wbmp", ".pam", ".pbm", ".pgm", ".ppm", ".pnm", ".dds",
-        # kRawExts (22 standard camera RAWs)
-        ".arw", ".cr2", ".cr3", ".crw", ".dng", ".nef", ".orf", ".raf", ".rw2", ".srw", ".x3f",
-        ".mrw", ".mos", ".kdc", ".dcr", ".sr2", ".pef", ".erf", ".3fr", ".mef", ".nrw", ".raw",
-        # kComicExts
-        ".cbz", ".cbr"
-    ) | ForEach-Object { [void]$shellDefaultThumbSet.Add($_) }
+    foreach ($grp in @("SHELL_THUMB_MODERN_EXTENSIONS", "SHELL_THUMB_PRO_EXTENSIONS", "CAMERA_RAW_EXTENSIONS", "SHELL_THUMB_COMIC_EXTENSIONS")) {
+        foreach ($extLower in (& $extractArrayExts $grp)) {
+            [void]$shellDefaultThumbSet.Add($extLower)
+        }
+    }
 
     # Emit one FileTypeAssociation per extension using standard format descriptions so
     # Windows File Explorer shows and groups each format independently (Issue #324).

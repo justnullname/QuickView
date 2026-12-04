@@ -141,8 +141,8 @@ TEST(FileAssociationTest, CommandLineValidationDetectsIssue265UnquotedPercentOne
     EXPECT_FALSE(IsCommandLineTemplateValid(L"", exe));
 }
 
-TEST(FileAssociationTest, All95SupportedExtensionsHaveValidCategoryMetadataAndIcon) {
-    constexpr size_t kExpectedTotal = 95;
+TEST(FileAssociationTest, All99SupportedExtensionsHaveValidCategoryMetadataAndIcon) {
+    constexpr size_t kExpectedTotal = 99;
     ASSERT_EQ(ALL_ASSOCIABLE_EXTENSIONS.size(), kExpectedTotal);
 
     size_t categorySum = 0;
@@ -167,6 +167,9 @@ TEST(FileAssociationTest, All95SupportedExtensionsHaveValidCategoryMetadataAndIc
     }
     EXPECT_EQ(categorySum, kExpectedTotal);
     EXPECT_EQ(covered.size(), kExpectedTotal);
+    EXPECT_EQ(GetExtensionNativeIcon(L".ico", L"C:\\Windows\\System32"), L"%1");
+    EXPECT_EQ(GetExtensionNativeIcon(L".cur", L"C:\\Windows\\System32"), L"%1");
+    EXPECT_EQ(GetExtensionNativeIcon(L".ani", L"C:\\Windows\\System32"), L"%1");
 }
 
 TEST(FileAssociationTest, RecommendedPresetNeverIncludesArchives) {
@@ -252,6 +255,14 @@ TEST(FileAssociationTest, AllImagesPresetIncludesComicsAndExcludesZipRarAndDocum
     EXPECT_TRUE(IsExtensionInCsv(allImg, L".cbz"));
     EXPECT_TRUE(IsExtensionInCsv(allImg, L".cbr"));
     EXPECT_TRUE(IsExtensionInCsv(allImg, L".cur"));
+    EXPECT_TRUE(IsExtensionInCsv(allImg, L".ani"));
+    EXPECT_TRUE(IsExtensionInCsv(allImg, L".eps"));
+    EXPECT_TRUE(IsExtensionInCsv(allImg, L".dds"));
+    EXPECT_TRUE(IsExtensionInCsv(allImg, L".mfw"));
+    EXPECT_TRUE(IsExtensionInCsv(allImg, L".iiq"));
+    EXPECT_TRUE(IsExtensionInCsv(allImg, L".fff"));
+    EXPECT_TRUE(IsExtensionInCsv(allImg, L".ptx"));
+    EXPECT_TRUE(IsExtensionInCsv(allImg, L".srf"));
     EXPECT_FALSE(IsExtensionInCsv(allImg, L".zip"));
     EXPECT_FALSE(IsExtensionInCsv(allImg, L".rar"));
     EXPECT_FALSE(IsExtensionInCsv(allImg, L".pdf"));

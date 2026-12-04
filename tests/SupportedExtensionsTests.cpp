@@ -146,4 +146,61 @@ TEST(SupportedExtensionsTest, FilterStringIsWellFormed) {
     EXPECT_NE(customFilter.find(L"CustomDoc (*.cbz; "), std::wstring::npos);
     EXPECT_NE(customFilter.find(L"CustomAny"), std::wstring::npos);
     EXPECT_EQ(customFilter.find(L"Standard Raster"), std::wstring::npos);
+
+    // Extra plugin extensions merge into All Supported & Documents/Archives with deduplication
+    const std::wstring pluginExts[] = { L".epub", L".MOBI", L".pdf", L".epub" };
+    const std::wstring withPlugins = GetSupportedExtensionsFilter(
+        customLabels, L"CustomAll", L"CustomAny", pluginExts);
+    EXPECT_NE(withPlugins.find(L"*.epub"), std::wstring::npos);
+    EXPECT_NE(withPlugins.find(L"*.mobi"), std::wstring::npos);
+    // Built-in .pdf should not be duplicated in the All Supported pattern
+    const size_t firstPdf = withPlugins.find(L"*.pdf");
+    ASSERT_NE(firstPdf, std::wstring::npos);
+    const size_t firstNullAfterAll = withPlugins.find(L'\0', firstPdf);
+    EXPECT_EQ(withPlugins.find(L"*.pdf", firstPdf + 5), withPlugins.find(L"*.pdf", firstNullAfterAll + 1));
+}
+
+TEST(SupportedExtensionsTest, ShellThumbGroupsAreDisjointAndCoverAllEligibleFormats) {
+    std::set<std::wstring> covered;
+    auto addGroup = [&](auto span) {
+        for (const auto& e : span) {
+            EXPECT_TRUE(IsAssociableExtension(e)) << std::string(e.begin(), e.end());
+            EXPECT_TRUE(covered.insert(std::wstring(e)).second)
+                << "duplicate shell thumb ext: " << std::string(e.begin(), e.end());
+        }
+    };
+    addGroup(SHELL_THUMB_MODERN_EXTENSIONS);
+    addGroup(SHELL_THUMB_PRO_EXTENSIONS);
+    addGroup(SHELL_THUMB_RAW_EXTENSIONS);
+    addGroup(SHELL_THUMB_COMIC_EXTENSIONS);
+    addGroup(SHELL_THUMB_STANDARD_EXTENSIONS);
+    addGroup(SHELL_THUMB_DOCUMENT_EXTENSIONS);
+
+    // Explicitly verify newly requested formats are covered in default-enabled groups
+    EXPECT_TRUE(covered.count(L".ani") == 1u);
+    EXPECT_TRUE(covered.count(L".eps") == 1u);
+    EXPECT_TRUE(covered.count(L".dds") == 1u);
+    EXPECT_TRUE(covered.count(L".hdp") == 1u);
+    EXPECT_TRUE(covered.count(L".ai") == 1u);
+    EXPECT_TRUE(covered.count(L".mfw") == 1u);
+    EXPECT_TRUE(covered.count(L".iiq") == 1u);
+    EXPECT_TRUE(covered.count(L".fff") == 1u);
+    EXPECT_TRUE(covered.count(L".ptx") == 1u);
+    EXPECT_TRUE(covered.count(L".srf") == 1u);
+
+    // The only associable formats intentionally excluded from Shell thumbnails are
+    // generic archives (.zip/.rar) and cinema/generic EXTENDED_RAW_EXTENSIONS.
+    std::set<std::wstring> expectedExcluded = { L".zip", L".rar" };
+    for (const auto& e : detail::EXTENDED_RAW_EXTENSIONS) {
+        expectedExcluded.insert(std::wstring(e));
+    }
+
+    for (const auto& e : ALL_ASSOCIABLE_EXTENSIONS) {
+        const std::wstring s(e);
+        if (expectedExcluded.count(s)) {
+            EXPECT_FALSE(covered.count(s)) << "should not register shell thumb for: " << std::string(e.begin(), e.end());
+        } else {
+            EXPECT_TRUE(covered.count(s)) << "missing from shell thumb groups: " << std::string(e.begin(), e.end());
+        }
+    }
 }

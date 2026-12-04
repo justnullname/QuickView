@@ -63,10 +63,10 @@
 ### 📂 支持格式
 QuickView 支持几乎所有现代和专业图像格式：
 
-* **经典格式：** `JPG`, `JPEG`, `PNG`, `BMP`, `GIF`, `TIF`, `TIFF`, `ICO`
-* **现代/Web格式：** `WEBP`, `AVIF`, `HEIC`, `HEIF`, `SVG`, `SVGZ`, `JXL`
-* **专业/HDR：** `EXR`, `HDR`, `PIC`, `PSD`, `TGA`, `PCX`, `QOI`, `WBMP`, `PAM`, `PBM`, `PGM`, `PPM`, `WDP`, `HDP`
-* **RAW (LibRaw)：** `ARW`, `CR2`, `CR3`, `DNG`, `NEF`, `ORF`, `RAF`, `RW2`, `SRW`, `X3F`, `MRW`, `MOS`, `KDC`, `DCR`, `SR2`, `PEF`, `ERF`, `3FR`, `MEF`, `NRW`, `RAW`
+* **经典格式：** `JPG`, `JPEG`, `PNG`, `BMP`, `DIB`, `GIF`, `TIF`, `TIFF`, `ICO`, `CUR`, `ANI`
+* **现代/Web格式：** `WEBP`, `AVIF`, `AVIFS`, `HEIC`, `HEIF`, `SVG`, `SVGZ`, `JXL`, `APNG`
+* **专业/HDR：** `EXR`, `HDR`, `PIC`, `PSD`, `PSB`, `TGA`, `PCX`, `QOI`, `WBMP`, `PAM`, `PBM`, `PGM`, `PPM`, `PNM`, `WDP`, `HDP`, `JXR`, `WMF`, `EMF`, `DDS`, `EPS (预览)`
+* **RAW (LibRaw)：** `ARW`, `CR2`, `CR3`, `CRW`, `DNG`, `NEF`, `ORF`, `RAF`, `RW2`, `SRW`, `X3F`, `MRW`, `MOS`, `KDC`, `DCR`, `SR2`, `PEF`, `ERF`, `3FR`, `MEF`, `MFW`, `NRW`, `RAW`, `IIQ`, `FFF`, `PTX`, `SRF`, `RWL`, `GPR` 等
 
 ---
 

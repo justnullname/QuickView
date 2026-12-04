@@ -5982,8 +5982,12 @@ void SettingsOverlay::BuildFileAssocTab(SettingsTab& tabFileAssoc) {
     };
     tabFileAssoc.items.push_back(std::move(itemPresetRow2));
 
-    // 3. All 92 Supported Formats (Data-driven Category Accordion Cards)
-    AddHeader(tabFileAssoc, AppStrings::g.Settings_Header_FileAssocFormats);
+    // 3. All Supported Formats (Data-driven Category Accordion Cards)
+    wchar_t formatsHeader[160] = {};
+    swprintf_s(formatsHeader, L"%s (%zu)",
+               AppStrings::g.Settings_Header_FileAssocFormats,
+               QuickView::ALL_ASSOCIABLE_EXTENSIONS.size());
+    AddHeader(tabFileAssoc, formatsHeader);
     AddInfoLabel(tabFileAssoc, AppStrings::g.Settings_Status_AssocLegend);
     constexpr size_t kCatCount = static_cast<size_t>(QuickView::AssocExtCategory::Count);
     for (size_t ci = 0; ci < kCatCount; ++ci) {

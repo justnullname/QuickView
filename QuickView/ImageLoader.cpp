@@ -48,6 +48,8 @@ using namespace QuickView;
 #include <thread>
 #include "MiniTiff.h"
 #include "IcoDecoder.h"
+#include "AniDecoder.h"
+#include "EpsPreview.h"
 #include "PdfDecoder.h"
 #include "Plugin/PluginHost.h"
 #include "OffscreenWebView2.h"
@@ -815,6 +817,7 @@ static std::wstring DetectFormatFromContent(const uint8_t *magic, size_t size) {
   static const uint8_t sig_jpeg[] = {0xFF, 0xD8, 0xFF};
   static const uint8_t sig_png[] = {0x89, 0x50, 0x4E, 0x47};
   static const uint8_t sig_webp[] = {'W', 'E', 'B', 'P'};
+  static const uint8_t sig_ani[] = {'A', 'C', 'O', 'N'};
   static const uint8_t sig_jxl1[] = {0xFF, 0x0A};
   static const uint8_t sig_jxl2[] = {'J', 'X', 'L', ' '};
   static const uint8_t sig_dds[] = {'D', 'D', 'S', ' '};
@@ -836,6 +839,7 @@ static std::wstring DetectFormatFromContent(const uint8_t *magic, size_t size) {
       {L"JPEG", 0, sig_jpeg, sizeof(sig_jpeg)},
       {L"PNG", 0, sig_png, sizeof(sig_png)},
       {L"WebP", 8, sig_webp, sizeof(sig_webp)},
+      {L"ANI", 8, sig_ani, sizeof(sig_ani)},
       {L"JXL", 0, sig_jxl1, sizeof(sig_jxl1)},
       {L"JXL", 4, sig_jxl2, sizeof(sig_jxl2)},
       {L"DDS", 0, sig_dds, sizeof(sig_dds)},
@@ -867,7 +871,7 @@ static std::wstring DetectFormatFromContent(const uint8_t *magic, size_t size) {
       }
       // Additional context rules for WebP / JXL box / ICO-CUR vs TGA disambiguation
       if (match) {
-        if (wcscmp(sig.name, L"WebP") == 0 &&
+        if ((wcscmp(sig.name, L"WebP") == 0 || wcscmp(sig.name, L"ANI") == 0) &&
             !(magic[0] == 'R' && magic[1] == 'I' && magic[2] == 'F' &&
               magic[3] == 'F'))
           match = false;
@@ -920,6 +924,9 @@ static std::wstring DetectFormatFromContent(const uint8_t *magic, size_t size) {
       magic[3] == '8' && (magic[4] == '7' || magic[4] == '9') &&
       magic[5] == 'a')
     return L"GIF";
+  if (QuickView::EpsPreview::IsEpsMagic(magic, size))
+    return L"EPS";
+
   if (size >= 2 && magic[0] == 'P' && magic[1] >= '1' && magic[1] <= '7')
     return L"PNM";
 
@@ -958,12 +965,14 @@ bool IsUnifiedBufferCodec(const std::wstring &fmt) {
          fmt == L"BMP" || fmt == L"JXL" || fmt == L"AVIF" || fmt == L"QOI" ||
          fmt == L"TGA" || fmt == L"PNM" || fmt == L"WBMP" || fmt == L"PSD" ||
          fmt == L"HDR" || fmt == L"PIC" || fmt == L"PCX" || fmt == L"EXR" ||
-         fmt == L"TIFF" || fmt == L"ICO" || fmt == L"CUR";
+         fmt == L"TIFF" || fmt == L"ICO" || fmt == L"CUR" || fmt == L"ANI" ||
+         fmt == L"EPS";
 }
 
 bool ShouldProbeAnimatedBufferCodec(const std::wstring &fmt) {
   return fmt == L"WebP" || fmt == L"WEBP" || fmt == L"GIF" ||
-         fmt == L"PNG" || fmt == L"APNG" || fmt == L"AVIF" || fmt == L"JXL";
+         fmt == L"PNG" || fmt == L"APNG" || fmt == L"AVIF" || fmt == L"JXL" ||
+         fmt == L"ANI";
 }
 
 bool IsMetafileFormat(const std::wstring &fmt) {
@@ -1221,6 +1230,8 @@ bool TryProbeAnimatedBuffer(std::shared_ptr<QuickView::MappedFile> fileMap,
     animator = QuickView::CreateAvifAnimator();
   } else if (fmt == L"JXL") {
     animator = QuickView::CreateJxlAnimator();
+  } else if (fmt == L"ANI") {
+    animator = QuickView::CreateAniAnimator();
   } else {
     animator = QuickView::CreateWuffsAnimator();
   }
@@ -1248,9 +1259,11 @@ bool TryProbeAnimatedBuffer(std::shared_ptr<QuickView::MappedFile> fileMap,
   result.metadata.LoaderName =
       (fmt == L"WebP" || fmt == L"WEBP")
           ? L"WebPAnimator"
-          : (fmt == L"AVIF" ? L"AvifAnimator"
-                            : (fmt == L"JXL" ? L"JxlAnimator"
-                                             : L"WuffsAnimator"));
+          : (fmt == L"AVIF"
+                 ? L"AvifAnimator"
+                 : (fmt == L"JXL"
+                        ? L"JxlAnimator"
+                        : (fmt == L"ANI" ? L"AniAnimator" : L"WuffsAnimator")));
   QV_LOG("Anim_Loader",
          TraceLoggingString("Hijack Success", "Action"));
   return true;
@@ -1504,6 +1517,68 @@ HRESULT LoadBufferUnified(const uint8_t *mappedData, size_t mappedSize,
     HRESULT hr = DecodeMetafileBuffer(mappedData, mappedSize, fmt, ctx, result);
     if (SUCCEEDED(hr)) {
       return S_OK;
+    }
+  } else if (fmt == L"EPS") {
+    QuickView::EpsPreview::ExtractedPreview preview;
+    if (QuickView::EpsPreview::ExtractPreview(mappedData, mappedSize, preview)) {
+      if (preview.kind == QuickView::EpsPreview::PreviewKind::Tiff) {
+        HRESULT hr = QuickView::MiniTiff::Load(
+            mappedData + preview.offset, preview.length, ctx, result, 0);
+        if (SUCCEEDED(hr)) {
+          result.metadata.Format = L"EPS";
+          result.metadata.LoaderName = L"EPS Preview (TIFF)";
+          result.metadata.FormatDetails = L"EPS Embedded TIFF Preview";
+          return S_OK;
+        }
+        if (hr == E_OUTOFMEMORY || hr == E_ABORT) return hr;
+      } else if (preview.kind == QuickView::EpsPreview::PreviewKind::Wmf) {
+        HRESULT hr = DecodeMetafileBuffer(
+            mappedData + preview.offset, preview.length, L"WMF", ctx, result);
+        if (SUCCEEDED(hr)) {
+          result.metadata.Format = L"EPS";
+          result.metadata.LoaderName = L"EPS Preview (WMF)";
+          result.metadata.FormatDetails = L"EPS Embedded WMF Preview";
+          return S_OK;
+        }
+        if (hr == E_OUTOFMEMORY || hr == E_ABORT) return hr;
+      } else if (preview.kind == QuickView::EpsPreview::PreviewKind::XmpJpeg) {
+        std::vector<uint8_t> jpegBuf;
+        if (QuickView::EpsPreview::DecodeXmpJpegBytes(mappedData, mappedSize, preview, jpegBuf)) {
+          HRESULT hr = JPEG::Load(jpegBuf.data(), jpegBuf.size(), ctx, result);
+          if (SUCCEEDED(hr)) {
+            result.metadata.Format = L"EPS";
+            result.metadata.LoaderName = L"EPS Preview (XMP JPEG)";
+            result.metadata.FormatDetails = L"EPS Embedded XMP JPEG Preview";
+            return S_OK;
+          }
+          if (hr == E_OUTOFMEMORY || hr == E_ABORT) return hr;
+        }
+      } else if (preview.kind == QuickView::EpsPreview::PreviewKind::Epsi) {
+        QuickView::RawImageFrame epsiFrame;
+        HRESULT hr = QuickView::EpsPreview::DecodeEpsiToFrame(
+            mappedData, mappedSize, preview, epsiFrame);
+        if (SUCCEEDED(hr) && epsiFrame.pixels) {
+          const size_t totalBytes = static_cast<size_t>(epsiFrame.stride) * epsiFrame.height;
+          uint8_t* dst = ctx.allocator
+              ? ctx.allocator(totalBytes)
+              : static_cast<uint8_t*>(_aligned_malloc(totalBytes, 64));
+          if (!dst) return E_OUTOFMEMORY;
+          std::memcpy(dst, epsiFrame.pixels, totalBytes);
+          result.pixels = dst;
+          result.width = epsiFrame.width;
+          result.height = epsiFrame.height;
+          result.stride = epsiFrame.stride;
+          result.format = epsiFrame.format;
+          result.success = true;
+          result.metadata.Format = L"EPS";
+          result.metadata.LoaderName = L"EPS Preview (EPSI)";
+          result.metadata.FormatDetails = L"EPS Embedded ASCII Preview";
+          result.metadata.Width = static_cast<UINT>(result.width);
+          result.metadata.Height = static_cast<UINT>(result.height);
+          result.metadata.colorInfo = epsiFrame.colorInfo;
+          return S_OK;
+        }
+      }
     }
   }
 
@@ -2065,6 +2140,10 @@ static std::wstring DetectFormatFromHeaderBytes(LPCWSTR filePath,
       return L"JXR";
     if (QuickView::ExtEqualsIgnoreCase(ext, L".hif"))
       return L"HEIC";
+    if (QuickView::ExtEqualsIgnoreCase(ext, L".ani"))
+      return L"ANI";
+    if (QuickView::ExtEqualsIgnoreCase(ext, L".eps"))
+      return L"EPS";
   }
 
   return fmt;
@@ -6217,6 +6296,57 @@ HRESULT CImageLoader::LoadThumbnailFromMappedBuffer(
       tryEmbeddedPreview(L"PSD Preview", PreviewExtractor::ExtractFromPSD)) {
     return S_OK;
   }
+  if (format == L"EPS" && mappedData && mappedSize > 0) {
+    QuickView::EpsPreview::ExtractedPreview epsPrev;
+    if (QuickView::EpsPreview::ExtractPreview(mappedData, mappedSize, epsPrev)) {
+      if (epsPrev.kind == QuickView::EpsPreview::PreviewKind::Tiff) {
+        if (SUCCEEDED(LoadThumbnailFromMemory(mappedData + epsPrev.offset, epsPrev.length,
+                                              L"preview.tif", targetSize, pData, allowSlow, checkCancel)) &&
+            pData->isValid) {
+          if (fallbackFileSize > 0) pData->fileSize = fallbackFileSize;
+          pData->loaderName = L"EPS Preview (TIFF)";
+          return S_OK;
+        }
+      } else if (epsPrev.kind == QuickView::EpsPreview::PreviewKind::Wmf) {
+        if (SUCCEEDED(LoadThumbnailFromMemory(mappedData + epsPrev.offset, epsPrev.length,
+                                              L"preview.wmf", targetSize, pData, allowSlow, checkCancel)) &&
+            pData->isValid) {
+          if (fallbackFileSize > 0) pData->fileSize = fallbackFileSize;
+          pData->loaderName = L"EPS Preview (WMF)";
+          return S_OK;
+        }
+      } else if (epsPrev.kind == QuickView::EpsPreview::PreviewKind::XmpJpeg) {
+        std::vector<uint8_t> jpegBuf;
+        if (QuickView::EpsPreview::DecodeXmpJpegBytes(mappedData, mappedSize, epsPrev, jpegBuf) &&
+            SUCCEEDED(LoadThumbJPEGFromMemory(jpegBuf.data(), jpegBuf.size(), targetSize, pData)) &&
+            pData->isValid) {
+          DownscaleThumbDataIfNeeded(pData, targetSize);
+          if (fallbackFileSize > 0) pData->fileSize = fallbackFileSize;
+          pData->loaderName = L"EPS Preview (XMP JPEG)";
+          return S_OK;
+        }
+      } else if (epsPrev.kind == QuickView::EpsPreview::PreviewKind::Epsi) {
+        QuickView::RawImageFrame epsiFrame;
+        if (SUCCEEDED(QuickView::EpsPreview::DecodeEpsiToFrame(mappedData, mappedSize, epsPrev, epsiFrame)) &&
+            epsiFrame.pixels && epsiFrame.width > 0 && epsiFrame.height > 0) {
+          pData->width = epsiFrame.width;
+          pData->height = epsiFrame.height;
+          pData->stride = epsiFrame.stride;
+          pData->pixels.assign(epsiFrame.pixels,
+                               epsiFrame.pixels + static_cast<size_t>(epsiFrame.stride) * epsiFrame.height);
+          pData->origWidth = epsiFrame.width;
+          pData->origHeight = epsiFrame.height;
+          pData->fileSize = fallbackFileSize > 0 ? fallbackFileSize : mappedSize;
+          pData->loaderName = L"EPS Preview (EPSI)";
+          pData->isValid = true;
+          pData->isPremultiplied = true;
+          DownscaleThumbDataIfNeeded(pData, targetSize);
+          return S_OK;
+        }
+      }
+    }
+    return E_FAIL;
+  }
 
   if ((format == L"AVIF" || format == L"HEIC" ||
        pathLower.ends_with(L".avif") || pathLower.ends_with(L".avifs") ||
@@ -6862,7 +6992,7 @@ HRESULT CImageLoader::LoadThumbnail(LPCWSTR filePath, int targetSize,
               ent.uncompSize > 64ULL * 1024ULL * 1024ULL)
             continue;
           std::wstring ename = arc->GetEntryName(i);
-          if (!QuickView::IsSupportedExtension(QuickView::ExtensionOf(ename)))
+          if (!QuickView::IsPlaylistImageExtension(QuickView::ExtensionOf(ename)))
             continue;
           if (bestIdx == SIZE_MAX || _wcsicmp(ename.c_str(), bestName.c_str()) < 0) {
             bestIdx = i;
@@ -7040,12 +7170,12 @@ HRESULT CImageLoader::LoadThumbnail(LPCWSTR filePath, int targetSize,
   }
 
   std::wstring format = headerInfo.format;
-  if (format.empty()) {
+  if (format.empty() || format == L"Unknown") {
     if (mappedData)
-      format = DetectFormatFromContent(mappedData,
-                                       std::min<size_t>(mappedSize, 1024));
+      format = DetectFormatFromHeaderBytes(thumbTargetPath, mappedData,
+                                           std::min<size_t>(mappedSize, 1024));
     else
-      format = DetectFormatFromContent(isMultiPageVirtual ? multiHostPath.c_str() : filePath);
+      format = DetectFormatFromContent(thumbTargetPath);
   }
 
   // Multi-page TIFF thumbnail (extract requested pageIndex cleanly without loading page 0)
@@ -7169,6 +7299,26 @@ HRESULT CImageLoader::LoadThumbnail(LPCWSTR filePath, int targetSize,
     }
   }
 
+  // ANI animated cursor thumbnail: decode first animation step cleanly
+  if (format == L"ANI" && mappedData && mappedSize > 0 && m_wicFactory) {
+    QuickView::RawImageFrame aniFrame;
+    if (SUCCEEDED(QuickView::AniDecoder::DecodeFirstFrame(mappedData, mappedSize, m_wicFactory.Get(), aniFrame)) &&
+        aniFrame.pixels && aniFrame.width > 0 && aniFrame.height > 0) {
+      pData->width = aniFrame.width;
+      pData->height = aniFrame.height;
+      pData->stride = aniFrame.stride;
+      pData->pixels.assign(aniFrame.pixels, aniFrame.pixels + static_cast<size_t>(aniFrame.stride) * aniFrame.height);
+      pData->origWidth = aniFrame.width;
+      pData->origHeight = aniFrame.height;
+      pData->fileSize = mappedSize;
+      pData->loaderName = L"AniDecoder";
+      pData->isValid = true;
+      pData->isPremultiplied = true;
+      DownscaleThumbDataIfNeeded(pData, targetSize);
+      return S_OK;
+    }
+  }
+
   std::wstring pathLower = filePath;
   std::transform(pathLower.begin(), pathLower.end(), pathLower.begin(), ::towlower);
 
@@ -7210,6 +7360,9 @@ HRESULT CImageLoader::LoadThumbnailFromMemory(const uint8_t *data, size_t size,
     else if (pathLower.ends_with(L".heic") || pathLower.ends_with(L".heif") || pathLower.ends_with(L".hif")) format = L"HEIC";
     else if (pathLower.ends_with(L".ico")) format = L"ICO";
     else if (pathLower.ends_with(L".cur")) format = L"CUR";
+    else if (pathLower.ends_with(L".ani")) format = L"ANI";
+    else if (pathLower.ends_with(L".eps")) format = L"EPS";
+    else if (pathLower.ends_with(L".dds")) format = L"DDS";
     else if (QuickView::IsRawExtension(QuickView::ExtensionOf(pathLower))) format = L"RAW";
   }
 
@@ -7241,6 +7394,25 @@ HRESULT CImageLoader::LoadThumbnailFromMemory(const uint8_t *data, size_t size,
         pData->isPremultiplied = true;
         return S_OK;
       }
+    }
+  }
+
+  if (format == L"ANI" && m_wicFactory) {
+    QuickView::RawImageFrame aniFrame;
+    if (SUCCEEDED(QuickView::AniDecoder::DecodeFirstFrame(data, size, m_wicFactory.Get(), aniFrame)) &&
+        aniFrame.pixels && aniFrame.width > 0 && aniFrame.height > 0) {
+      pData->width = aniFrame.width;
+      pData->height = aniFrame.height;
+      pData->stride = aniFrame.stride;
+      pData->pixels.assign(aniFrame.pixels, aniFrame.pixels + static_cast<size_t>(aniFrame.stride) * aniFrame.height);
+      pData->origWidth = aniFrame.width;
+      pData->origHeight = aniFrame.height;
+      pData->fileSize = size;
+      pData->loaderName = L"AniDecoder";
+      pData->isValid = true;
+      pData->isPremultiplied = true;
+      DownscaleThumbDataIfNeeded(pData, targetSize);
+      return S_OK;
     }
   }
 
@@ -13242,12 +13414,91 @@ HRESULT CImageLoader::LoadImageUnifiedInternal(LPCWSTR filePath,
           }
         }
       }
+      if (fmt == L"ANI" && m_wicFactory) {
+        QuickView::RawImageFrame aniFrame;
+        uint32_t totalSteps = 0;
+        HRESULT hr = QuickView::AniDecoder::DecodeFirstFrame(
+            mappedData, mappedSize, m_wicFactory.Get(), aniFrame, &totalSteps);
+        if (SUCCEEDED(hr) && aniFrame.pixels) {
+          const size_t totalBytes = static_cast<size_t>(aniFrame.stride) * aniFrame.height;
+          uint8_t* dst = effCtx.allocator
+              ? effCtx.allocator(totalBytes)
+              : static_cast<uint8_t*>(_aligned_malloc(totalBytes, 64));
+          if (!dst) return E_OUTOFMEMORY;
+          std::memcpy(dst, aniFrame.pixels, totalBytes);
+          result.pixels = dst;
+          result.width = aniFrame.width;
+          result.height = aniFrame.height;
+          result.stride = aniFrame.stride;
+          result.format = aniFrame.format;
+          result.success = true;
+          result.metadata.Format = L"ANI";
+          result.metadata.LoaderName = L"AniDecoder";
+          result.metadata.Width = static_cast<UINT>(result.width);
+          result.metadata.Height = static_cast<UINT>(result.height);
+          wchar_t detailBuf[64]{};
+          swprintf_s(detailBuf, L"ANI %ux%u (%u frame%s)",
+                     result.metadata.Width, result.metadata.Height,
+                     totalSteps > 0 ? totalSteps : 1u, totalSteps > 1 ? L"s" : L"");
+          result.metadata.FormatDetails = detailBuf;
+          result.metadata.colorInfo = aniFrame.colorInfo;
+          return S_OK;
+        }
+      }
 
       HRESULT hr = LoadBufferUnified(mappedData, mappedSize, fmt, effCtx, result);
       if (hr == E_OUTOFMEMORY || hr == E_ABORT)
         return hr;
       if (SUCCEEDED(hr))
         return S_OK;
+
+      // EPS embedded TIFF WIC fallback (when MiniTiff does not support a rare TIFF compression)
+      if (fmt == L"EPS" && m_wicFactory) {
+        QuickView::EpsPreview::ExtractedPreview epsPrev;
+        if (QuickView::EpsPreview::ExtractPreview(mappedData, mappedSize, epsPrev) &&
+            epsPrev.kind == QuickView::EpsPreview::PreviewKind::Tiff &&
+            epsPrev.length <= 0xFFFFFFFFu) {
+          ComPtr<IWICStream> stream;
+          ComPtr<IWICBitmapDecoder> dec;
+          ComPtr<IWICBitmapFrameDecode> frame;
+          ComPtr<IWICFormatConverter> conv;
+          UINT w = 0, h = 0;
+          if (SUCCEEDED(m_wicFactory->CreateStream(&stream)) &&
+              SUCCEEDED(stream->InitializeFromMemory(const_cast<BYTE*>(mappedData + epsPrev.offset),
+                                                     static_cast<DWORD>(epsPrev.length))) &&
+              SUCCEEDED(m_wicFactory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &dec)) &&
+              SUCCEEDED(dec->GetFrame(0, &frame)) &&
+              SUCCEEDED(frame->GetSize(&w, &h)) && w > 0 && h > 0 &&
+              SUCCEEDED(m_wicFactory->CreateFormatConverter(&conv)) &&
+              SUCCEEDED(conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA,
+                                         WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+            const int stride = static_cast<int>(w) * 4;
+            const size_t totalBytes = static_cast<size_t>(stride) * h;
+            uint8_t* dst = effCtx.allocator
+                ? effCtx.allocator(totalBytes)
+                : static_cast<uint8_t*>(_aligned_malloc(totalBytes, 64));
+            if (!dst) return E_OUTOFMEMORY;
+            if (SUCCEEDED(conv->CopyPixels(nullptr, static_cast<UINT>(stride), static_cast<UINT>(totalBytes), dst))) {
+              result.pixels = dst;
+              result.width = static_cast<int>(w);
+              result.height = static_cast<int>(h);
+              result.stride = stride;
+              result.format = QuickView::PixelFormat::BGRA8888;
+              result.success = true;
+              result.metadata.Format = L"EPS";
+              result.metadata.LoaderName = L"EPS Preview (WIC TIFF)";
+              result.metadata.FormatDetails = L"EPS Embedded TIFF Preview";
+              result.metadata.Width = w;
+              result.metadata.Height = h;
+              result.metadata.colorInfo.dataSpace = QuickView::PixelDataSpace::EncodedSdr;
+              result.metadata.colorInfo.transfer = QuickView::TransferFunction::SRGB;
+              result.metadata.colorInfo.nominalBitDepth = 8;
+              return S_OK;
+            }
+            if (!effCtx.allocator) _aligned_free(dst);
+          }
+        }
+      }
     }
   }
 
@@ -13917,6 +14168,31 @@ HRESULT CImageLoader::GetImageInfoFastFromMemory(const uint8_t *data, size_t siz
     }
     pInfo->width = maxW;
     pInfo->height = maxH;
+    return S_OK;
+  }
+
+  // --- ANI (Animated Windows Cursor) ---
+  if (QuickView::AniDecoder::IsAniMagic(data, size)) {
+    pInfo->format = L"ANI";
+    uint32_t w = 0, h = 0, steps = 0;
+    if (QuickView::AniDecoder::ProbeHeader(data, size, w, h, steps)) {
+      pInfo->width = static_cast<int>(w);
+      pInfo->height = static_cast<int>(h);
+      pInfo->bitDepth = 32;
+    }
+    return S_OK;
+  }
+
+  // --- EPS (Encapsulated PostScript Embedded Preview) ---
+  if (QuickView::EpsPreview::IsEpsMagic(data, size)) {
+    pInfo->format = L"EPS";
+    QuickView::EpsPreview::ExtractedPreview epsPrev;
+    if (QuickView::EpsPreview::ExtractPreview(data, size, epsPrev) &&
+        epsPrev.kind == QuickView::EpsPreview::PreviewKind::Epsi) {
+      pInfo->width = static_cast<int>(epsPrev.epsiWidth);
+      pInfo->height = static_cast<int>(epsPrev.epsiHeight);
+      pInfo->bitDepth = static_cast<int>(epsPrev.epsiDepth);
+    }
     return S_OK;
   }
 
@@ -15529,7 +15805,8 @@ HRESULT CImageLoader::ReadMetadata(LPCWSTR filePath, ImageMetadata *pMetadata,
   // [v6.9.5] Safety: Skip EXIF for BMP/ICO to prevent WIC crashes (unsupported
   // op)
   bool skipExif = (pMetadata->Format == L"BMP" || pMetadata->Format == L"ICO" ||
-                   pMetadata->Format == L"CUR");
+                   pMetadata->Format == L"CUR" || pMetadata->Format == L"ANI" ||
+                   pMetadata->Format == L"EPS");
 
   if (!skipExif && SUCCEEDED(frame->GetMetadataQueryReader(&reader))) {
     PopulateExifFromQueryReader(reader.Get(), pMetadata);
