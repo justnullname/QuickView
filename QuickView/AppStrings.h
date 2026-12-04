@@ -960,5 +960,10 @@ namespace AppStrings {
     const wchar_t* GetPluginRequiresAppVersionFormat() noexcept;
     const wchar_t* GetOsdPluginUpdatesAvailableFormat() noexcept;
     const wchar_t* GetOsdPluginsAutoUpdatedFormat() noexcept;
+    const wchar_t* GetOsdNoNextFolder() noexcept;
+    const wchar_t* GetOsdNoPrevFolder() noexcept;
+    const wchar_t* GetNavCrossSiblingLabel() noexcept;
+    const wchar_t* GetOsdNavCrossSibling(bool enabled) noexcept;
+    const wchar_t* GetOsdNavTraverse(bool enabled) noexcept;
 }
 

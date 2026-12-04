@@ -391,6 +391,9 @@ enum class MouseActionTarget : int {
     SuperResolution,     // AI Super-Resolution
     AiAction,            // AI Actions Palette & Execution
     SplitClickNav,       // Navigate Prev/Next by left/right half of viewport
+    NavNextFolder,       // Next Sibling Folder / Archive (Click/Button)
+    NavPrevFolder,       // Previous Sibling Folder / Archive (Click/Button)
+    NavigateFolder,      // Navigate Next/Prev Sibling Folder (Wheel)
     Count
 };
 
@@ -457,6 +460,7 @@ inline bool IsMouseTriggerActionCompatible(MouseTrigger trig, MouseActionTarget 
         case MouseActionTarget::LockWindowZoomWheel:
         case MouseActionTarget::AdjustZoomSpeedWheel:
         case MouseActionTarget::Navigate:
+        case MouseActionTarget::NavigateFolder:
         case MouseActionTarget::NextFrameOrPage:
         case MouseActionTarget::PrevFrameOrPage:
             return true;
@@ -473,6 +477,7 @@ inline bool IsMouseTriggerActionCompatible(MouseTrigger trig, MouseActionTarget 
     case MouseActionTarget::PanHorizontal:
     case MouseActionTarget::Zoom:
     case MouseActionTarget::Navigate:
+    case MouseActionTarget::NavigateFolder:
     case MouseActionTarget::LockWindowZoomWheel:
     case MouseActionTarget::AdjustZoomSpeedWheel:
     case MouseActionTarget::CropRegionDrag:
@@ -652,6 +657,8 @@ enum class HotkeyAction : uint8_t {
     NavPrev,           // Previous Image
     NavFirst,          // First Image
     NavLast,           // Last Image
+    NavNextFolder,     // Next Sibling Folder / Archive
+    NavPrevFolder,     // Previous Sibling Folder / Archive
     ZoomIn,            // Zoom In
     ZoomInFine,        // Zoom In Fine
     ZoomOut,           // Zoom Out
@@ -733,6 +740,8 @@ inline std::wstring_view HotkeyActionToString(HotkeyAction action) noexcept {
         case HotkeyAction::NavPrev: return L"NavPrev";
         case HotkeyAction::NavFirst: return L"NavFirst";
         case HotkeyAction::NavLast: return L"NavLast";
+        case HotkeyAction::NavNextFolder: return L"NavNextFolder";
+        case HotkeyAction::NavPrevFolder: return L"NavPrevFolder";
         case HotkeyAction::ZoomIn: return L"ZoomIn";
         case HotkeyAction::ZoomInFine: return L"ZoomInFine";
         case HotkeyAction::ZoomOut: return L"ZoomOut";
@@ -812,6 +821,8 @@ inline HotkeyAction StringToHotkeyAction(std::wstring_view sv) noexcept {
     if (sv == L"NavPrev") return HotkeyAction::NavPrev;
     if (sv == L"NavFirst") return HotkeyAction::NavFirst;
     if (sv == L"NavLast") return HotkeyAction::NavLast;
+    if (sv == L"NavNextFolder" || sv == L"NextFolder") return HotkeyAction::NavNextFolder;
+    if (sv == L"NavPrevFolder" || sv == L"PrevFolder") return HotkeyAction::NavPrevFolder;
     if (sv == L"ZoomIn") return HotkeyAction::ZoomIn;
     if (sv == L"ZoomInFine") return HotkeyAction::ZoomInFine;
     if (sv == L"ZoomOut") return HotkeyAction::ZoomOut;
@@ -894,6 +905,8 @@ constexpr HotkeyAction MouseActionToHotkeyAction(MouseActionTarget act) noexcept
         case MouseActionTarget::NavPrev:             return HotkeyAction::NavPrev;
         case MouseActionTarget::NavFirst:            return HotkeyAction::NavFirst;
         case MouseActionTarget::NavLast:             return HotkeyAction::NavLast;
+        case MouseActionTarget::NavNextFolder:       return HotkeyAction::NavNextFolder;
+        case MouseActionTarget::NavPrevFolder:       return HotkeyAction::NavPrevFolder;
         case MouseActionTarget::ZoomIn:              return HotkeyAction::ZoomIn;
         case MouseActionTarget::ZoomInFine:          return HotkeyAction::ZoomInFine;
         case MouseActionTarget::ZoomOut:             return HotkeyAction::ZoomOut;
@@ -1020,6 +1033,8 @@ inline std::wstring_view VKToString(uint16_t vk) noexcept {
         case VK_OEM_MINUS: return L"-";
         case VK_OEM_COMMA: return L",";
         case VK_OEM_PERIOD: return L".";
+        case VK_OEM_4: return L"[";
+        case VK_OEM_6: return L"]";
         case VK_ADD: return L"Numpad+";
         case VK_SUBTRACT: return L"Numpad-";
         case VK_MULTIPLY: return L"Numpad*";
@@ -1040,6 +1055,8 @@ inline uint16_t StringToVK(std::wstring_view sv) noexcept {
         if (c == L'-') return VK_OEM_MINUS;
         if (c == L',') return VK_OEM_COMMA;
         if (c == L'.') return VK_OEM_PERIOD;
+        if (c == L'[') return VK_OEM_4;
+        if (c == L']') return VK_OEM_6;
     }
     if (sv.starts_with(L"F") && sv.length() > 1) {
         std::wstring_view num = sv.substr(1);
@@ -1232,13 +1249,15 @@ inline std::vector<HotkeyRule> GetDefaultHotkeyRules() {
         { HotkeyAction::Exit,                     { VK_F4, 4 /* Alt */ } },
         { HotkeyAction::Exit,                     { VK_MBUTTON, 0 } },
 
-        // Navigation (Strictly match b2d9198: Right/Left arrow, PageDown/PageUp, Home/End)
+        // Navigation (Strictly match b2d9198: Right/Left arrow, PageDown/PageUp, Home/End, ]/[ for sibling folders)
         { HotkeyAction::NavNext,                  { VK_RIGHT, 0 } },
         { HotkeyAction::NavNext,                  { VK_NEXT, 0 /* PageDown */ } },
         { HotkeyAction::NavPrev,                  { VK_LEFT, 0 } },
         { HotkeyAction::NavPrev,                  { VK_PRIOR, 0 /* PageUp */ } },
         { HotkeyAction::NavFirst,                 { VK_HOME, 0 } },
         { HotkeyAction::NavLast,                  { VK_END, 0 } },
+        { HotkeyAction::NavNextFolder,            { VK_OEM_6, 0 /* ']' */ } },
+        { HotkeyAction::NavPrevFolder,            { VK_OEM_4, 0 /* '[' */ } },
 
         // Zoom (Strictly match b2d9198: +/-, Numpad +/-, Up/Down, Z for 100%, F for Fit)
         { HotkeyAction::ZoomIn,                   { VK_OEM_PLUS, 0 } },
@@ -1405,7 +1424,8 @@ struct AppConfig {
     bool AutoUpdatePlugins = false;     // Optional silent background update for installed plugins
     std::wstring LastPluginCheckAppVer; // App version at last plugin update check (for post-upgrade notice)
     bool NavLoop = true;                // Loop at limits (Global or Folder)
-    bool NavTraverse = false;           // Reach outside current folder (Subfolders)
+    bool NavTraverse = false;           // Traverse into subfolders & archives within current folder
+    bool NavCrossSibling = false;       // Auto-switch to adjacent sibling folder/archive at playlist boundary
     int SortOrder = 0;                  // 0=Auto(Name), 1=Name, 2=Modified, 3=DateTaken, 4=Size, 5=Type
     bool SortDescending = false;
     bool SortArchivesByNameAscending = true;
@@ -1638,7 +1658,28 @@ struct AppConfig {
     }
 
     // --- Dynamic Multi-Binding Hotkey Rules Customization ---
+    static constexpr int kCurrentHotkeyRulesMigrationVer = 1;
+    int HotkeyRulesMigrationVer = kCurrentHotkeyRulesMigrationVer;
     std::vector<HotkeyRule> HotkeyRules = GetDefaultHotkeyRules();
+
+    // One-time migration for existing INI configs when new default hotkeys are introduced.
+    // Respects user removals once migrated and never steals combos already bound elsewhere.
+    static bool ApplyHotkeyRulesMigrations(std::vector<HotkeyRule>& rules, int& migrationVer) {
+        bool changed = false;
+        auto addIfFree = [&](HotkeyAction act, const KeyCombo& combo) {
+            for (const auto& r : rules) {
+                if (r.action == act || r.combo == combo) return;
+            }
+            rules.push_back({ act, combo });
+            changed = true;
+        };
+        if (migrationVer < 1) {
+            addIfFree(HotkeyAction::NavNextFolder, { VK_OEM_6, 0 });
+            addIfFree(HotkeyAction::NavPrevFolder, { VK_OEM_4, 0 });
+            migrationVer = 1;
+        }
+        return changed;
+    }
 
     std::vector<KeyCombo> GetCombosForAction(HotkeyAction act) const {
         std::vector<KeyCombo> res;
@@ -1668,6 +1709,7 @@ struct AppConfig {
 
     void ResetHotkeyRulesToDefault() {
         HotkeyRules = GetDefaultHotkeyRules();
+        HotkeyRulesMigrationVer = kCurrentHotkeyRulesMigrationVer;
     }
 
     bool HasMouseGesture(uint8_t modifiers, MouseTrigger trigger) const noexcept {
@@ -2104,6 +2146,7 @@ struct RuntimeConfig {
     // Navigation & Sort Session Overrides
     bool NavLoop = true;          // Sync from AppConfig
     bool NavTraverse = false;     // Sync from AppConfig
+    bool NavCrossSibling = false; // Sync from AppConfig
     int SortOrder = 0;            // Sync from AppConfig
     bool SortDescending = false;  // Sync from AppConfig
 
@@ -2154,6 +2197,7 @@ struct RuntimeConfig {
         CrossMonitorMode = cfg.EnableCrossMonitor; // Init from config
         NavLoop = cfg.NavLoop;
         NavTraverse = cfg.NavTraverse;
+        NavCrossSibling = cfg.NavCrossSibling;
         SortOrder = cfg.SortOrder;
         SortDescending = cfg.SortDescending;
         InfoPanelX = cfg.InfoPanelX;

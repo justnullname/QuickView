@@ -222,6 +222,7 @@ void ShowContextMenu(HWND hwnd, POINT pt, bool hasImage, bool needsExtensionFix,
     items.push_back(MI::Sub(AppStrings::g.Context_NavOrder, GeekIcons::Navigation, {
         MI::Check(IDM_NAV_LOOP, AppStrings::g.Settings_Option_NavLoop, g_runtime.NavLoop),
         MI::Check(IDM_NAV_THROUGH, AppStrings::g.Settings_Option_NavThrough, g_runtime.NavTraverse),
+        MI::Check(IDM_NAV_CROSS_SIBLING, AppStrings::GetNavCrossSiblingLabel(), g_runtime.NavCrossSibling),
     }));
 
     items.push_back(MI::Sep());

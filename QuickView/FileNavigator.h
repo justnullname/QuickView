@@ -26,11 +26,17 @@ constexpr UINT WM_NAVIGATOR_DIR_CHANGED = WM_APP + 50;
 // [ImageID Architecture] Stable content-based unique identifier
 using ImageID = size_t;  // 64-bit path hash
 
-// Helper: Compute normalized path hash (case-insensitive for Windows)
-inline ImageID ComputePathHash(const std::wstring& path) {
-    std::wstring normalized = path;
-    std::transform(normalized.begin(), normalized.end(), normalized.begin(), ::towlower);
-    return std::hash<std::wstring>{}(normalized);
+// Helper: Zero-allocation case-insensitive 64-bit FNV-1a path hash (Windows paths)
+inline ImageID ComputePathHash(std::wstring_view path) noexcept {
+    uint64_t hash = 14695981039346656037ULL;
+    for (wchar_t c : path) {
+        const wchar_t lower = (c >= L'A' && c <= L'Z')
+            ? static_cast<wchar_t>(c + (L'a' - L'A'))
+            : static_cast<wchar_t>(std::towlower(c));
+        hash ^= static_cast<uint64_t>(static_cast<uint16_t>(lower));
+        hash *= 1099511628211ULL;
+    }
+    return static_cast<ImageID>(hash);
 }
 
 struct ExplorerFolderView;
@@ -44,12 +50,19 @@ public:
         ImageID id = 0;
     };
 
+    // Container (subfolder/archive) anchored to its exact sorted slot before a playlist file
+    struct InterleavedContainer {
+        int beforeFileIndex = 0; // Slot in m_files where this container sits (0..m_files.size())
+        std::wstring path;
+    };
+
     // Background scan result (produced by watcher thread, consumed by main thread)
     struct DirectoryScanResult {
         std::vector<std::wstring> files;
         std::vector<uintmax_t> sizes;
         std::vector<ImageID> ids;
         std::unordered_map<ImageID, PairedRaw> pairedRaws;
+        std::vector<InterleavedContainer> dirContainers;
     };
 
     // Background Explorer cursor bind result (produced by watcher thread, consumed on UI thread)
@@ -103,6 +116,8 @@ public:
     std::wstring Previous(bool loop = true);
     std::wstring First();
     std::wstring Last();
+    std::wstring FindAdjacentSiblingFolder(bool next);
+    std::wstring FindAdjacentSiblingFolderWithEdge(bool next, bool wantLastImage);
     
     inline bool HitEnd() const { return m_hitEnd; }
 
@@ -256,7 +271,23 @@ public:
 
 private:
     static std::wstring_view GetPhysicalHostPath(std::wstring_view vfsPath);
-    static std::vector<std::wstring> GetSortedSiblings(std::wstring_view parentDir);
+    static std::wstring FormatCrossFolderMessage(bool next, std::wstring_view targetPath);
+    void ResolveSortParamsGuarded(const std::wstring& dirPath, int& sortOrder, bool& sortDesc) const;
+    static std::wstring PickEdgeImageInFolder(const std::wstring& dirPath, bool wantLast, int sortOrder, bool sortDesc);
+    static std::wstring PickEdgeImageInArchive(const std::wstring& archivePath, bool wantLast);
+    std::wstring FindAdjacentEntryInDir(
+        std::wstring_view parentDir,
+        std::wstring_view currentEntryName,
+        bool includeImages,
+        bool next,
+        bool wantLastImage,
+        bool allowLoop) const;
+    static std::vector<InterleavedContainer> BuildInterleavedContainers(
+        const std::vector<SortEntry>& sortedFiles,
+        const std::vector<SortEntry>& sortedContainers,
+        int sortOrder,
+        bool sortDesc);
+    std::wstring FindContainerBetweenFiles(int fromIndex, int toIndex, bool next) const;
     std::wstring FindAdjacentFolderImage(bool next);
 
     // [Directory Watcher] Background directory monitoring
@@ -265,7 +296,7 @@ private:
     void StartDirectoryWatcher(const std::wstring& dirPath);
     void StopDirectoryWatcher();
     void SeedOpenedFile(const std::wstring& path);
-    bool CollectFolderEntries(const std::wstring& dir, std::vector<SortEntry>& entries) const;
+    bool CollectFolderEntries(const std::wstring& dir, std::vector<SortEntry>& entries, std::vector<SortEntry>* outContainers = nullptr) const;
     bool ScanCancelled() const;
     bool TryBindExplorer(const std::wstring& dir, const std::wstring& openedPath);
     void ApplyExplorerBindResult(ExplorerBindResult&& res);
@@ -292,6 +323,7 @@ private:
     std::vector<std::wstring> m_files;
     std::vector<uintmax_t> m_sizes;
     std::vector<ImageID> m_ids;  // [ImageID] Precomputed path hashes
+    std::vector<InterleavedContainer> m_dirContainers; // Subfolders/archives mapped to exact sorted slots in m_files
     // [RAW+JPEG Pairing] Hidden RAWs keyed by their rendered sibling's ImageID
     std::unordered_map<ImageID, PairedRaw> m_pairedRaws;
 
@@ -318,6 +350,7 @@ private:
     std::vector<std::wstring> m_savedFolderFiles;
     std::vector<uintmax_t> m_savedFolderSizes;
     std::vector<ImageID> m_savedFolderIds;
+    std::vector<InterleavedContainer> m_savedDirContainers;
     std::unordered_map<ImageID, PairedRaw> m_savedFolderPairedRaws;
     int m_savedFolderIndex = -1;
     std::wstring m_savedWatchedDir;

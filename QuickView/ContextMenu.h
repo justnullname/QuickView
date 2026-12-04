@@ -97,6 +97,7 @@ enum ContextMenuCommand : UINT {
     IDM_NAV_LOOP,
     IDM_NAV_STOP,
     IDM_NAV_THROUGH,
+    IDM_NAV_CROSS_SIBLING,
 
     // [CMS] Color Space Options
     IDM_CMS_UNMANAGED,

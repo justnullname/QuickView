@@ -414,6 +414,8 @@ std::array<HotkeyBinding, static_cast<size_t>(HotkeyAction::Count)> g_hotkeys = 
     HotkeyBinding{ HotkeyAction::NavPrev, KeyCombo{ VK_LEFT, 0 }, KeyCombo{ VK_LEFT, 0 } },
     HotkeyBinding{ HotkeyAction::NavFirst, KeyCombo{ VK_HOME, 0 }, KeyCombo{ VK_HOME, 0 } },
     HotkeyBinding{ HotkeyAction::NavLast, KeyCombo{ VK_END, 0 }, KeyCombo{ VK_END, 0 } },
+    HotkeyBinding{ HotkeyAction::NavNextFolder, KeyCombo{ VK_OEM_6, 0 }, KeyCombo{ VK_OEM_6, 0 } },
+    HotkeyBinding{ HotkeyAction::NavPrevFolder, KeyCombo{ VK_OEM_4, 0 }, KeyCombo{ VK_OEM_4, 0 } },
     HotkeyBinding{ HotkeyAction::ZoomIn, KeyCombo{ VK_OEM_PLUS, 0 }, KeyCombo{ VK_OEM_PLUS, 0 } },
     HotkeyBinding{ HotkeyAction::ZoomInFine, KeyCombo{ VK_OEM_PLUS, 1 }, KeyCombo{ VK_OEM_PLUS, 1 } }, // Ctrl + +
     HotkeyBinding{ HotkeyAction::ZoomOut, KeyCombo{ VK_OEM_MINUS, 0 }, KeyCombo{ VK_OEM_MINUS, 0 } },
@@ -1940,6 +1942,7 @@ void RefreshImageDisplay(HWND hwnd);
 void ReloadCurrentImage(HWND hwnd);
 void Navigate(HWND hwnd, int direction);
 void NavigateEdge(HWND hwnd, bool toLast);
+void NavigateSiblingFolder(HWND hwnd, bool next);
 void RebuildInfoGrid(); // Fwd decl
 void ProcessEngineEvents(HWND hwnd);
 void ReleaseImageResources();
@@ -5941,6 +5944,7 @@ void FlushConfigSnapshotToDiskLocked(
     sec.AddString(L"LastPluginCheckAppVer", cfg.LastPluginCheckAppVer);
     sec.AddBool(L"NavLoop", cfg.NavLoop);
     sec.AddBool(L"NavTraverse", cfg.NavTraverse);
+    sec.AddBool(L"NavCrossSibling", cfg.NavCrossSibling);
     sec.AddInt(L"SortOrder", cfg.SortOrder);
     sec.AddBool(L"SortDescending", cfg.SortDescending);
     sec.AddBool(L"SortArchivesByNameAscending", cfg.SortArchivesByNameAscending);
@@ -6176,6 +6180,7 @@ void FlushConfigSnapshotToDiskLocked(
     sec.Flush(L"Registry", pIni);
 
     // [Hotkeys]
+    sec.AddInt(L"HotkeyRulesMigrationVer", cfg.HotkeyRulesMigrationVer);
     sec.AddInt(L"HotkeyRuleCount", static_cast<int>(cfg.HotkeyRules.size()));
     for (size_t i = 0; i < cfg.HotkeyRules.size(); ++i) {
         wchar_t keyName[64];
@@ -6615,6 +6620,7 @@ void LoadConfig() {
         g_config.NavLoop = ReadIniBool(ini, L"General", L"NavLoop", true);
         g_config.NavTraverse = ReadIniBool(ini, L"General", L"NavTraverse", false);
     }
+    g_config.NavCrossSibling = ReadIniBool(ini, L"General", L"NavCrossSibling", false);
 
     g_config.PortableMode = isPackaged ? false : ReadIniBool(ini, L"General", L"PortableMode", detectedPortable);
     if (g_config.PortableMode) {
@@ -6798,6 +6804,7 @@ void LoadConfig() {
 
     // Load Multi-Rule Hotkeys
     int hotkeyRuleCount = ReadIniInt(ini, L"Hotkeys", L"HotkeyRuleCount", -1);
+    g_config.HotkeyRulesMigrationVer = ReadIniInt(ini, L"Hotkeys", L"HotkeyRulesMigrationVer", 0);
     if (hotkeyRuleCount >= 0) {
         g_config.HotkeyRules.clear();
         for (int i = 0; i < hotkeyRuleCount; ++i) {
@@ -6815,8 +6822,10 @@ void LoadConfig() {
                 }
             }
         }
+        AppConfig::ApplyHotkeyRulesMigrations(g_config.HotkeyRules, g_config.HotkeyRulesMigrationVer);
     } else {
         g_config.HotkeyRules = GetDefaultHotkeyRules();
+        g_config.HotkeyRulesMigrationVer = AppConfig::kCurrentHotkeyRulesMigrationVer;
     }
 
     // Load Legacy Hotkeys
@@ -13122,7 +13131,14 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
             g_config.NavTraverse = !g_config.NavTraverse;
             g_runtime.NavTraverse = g_config.NavTraverse;
             SaveConfig();
-            g_osd.Show(hwnd, g_runtime.NavTraverse ? L"Traverse Subfolders: ON" : L"Traverse Subfolders: OFF", false);
+            g_osd.Show(hwnd, AppStrings::GetOsdNavTraverse(g_runtime.NavTraverse), false);
+            break;
+        }
+        case IDM_NAV_CROSS_SIBLING: {
+            g_config.NavCrossSibling = !g_config.NavCrossSibling;
+            g_runtime.NavCrossSibling = g_config.NavCrossSibling;
+            SaveConfig();
+            g_osd.Show(hwnd, AppStrings::GetOsdNavCrossSibling(g_runtime.NavCrossSibling), false);
             break;
         }
 
@@ -19445,6 +19461,10 @@ SKIP_EDGE_NAV:;
             if (delta != 0.0f && CheckUnsavedChanges(hwnd, pending)) {
                 Navigate(hwnd, direction);
             }
+        } else if (gestureHWheel == MouseActionTarget::NavigateFolder) {
+            if (delta != 0.0f) {
+                NavigateSiblingFolder(hwnd, delta > 0.0f);
+            }
         } else if (gestureHWheel == MouseActionTarget::NextFrameOrPage || gestureHWheel == MouseActionTarget::PrevFrameOrPage) {
             if (delta != 0.0f) {
                 const bool forward = (gestureHWheel == MouseActionTarget::NextFrameOrPage) ? (delta > 0.0f) : (delta < 0.0f);
@@ -19594,6 +19614,12 @@ SKIP_EDGE_NAV:;
         bool isLockZoom = (wheelAct == MouseActionTarget::LockWindowZoomWheel);
         bool isZoomWheel = (wheelAct == MouseActionTarget::Zoom) || isLockZoom;
         if (!shouldNavigate && !isZoomWheel) {
+            if (wheelAct == MouseActionTarget::NavigateFolder) {
+                if (delta != 0.0f) {
+                    NavigateSiblingFolder(hwnd, delta < 0.0f);
+                }
+                return 0;
+            }
             if (wheelAct == MouseActionTarget::NextFrameOrPage || wheelAct == MouseActionTarget::PrevFrameOrPage) {
                 if (delta != 0.0f) {
                     const bool forward = (wheelAct == MouseActionTarget::NextFrameOrPage) ? (delta < 0.0f) : (delta > 0.0f);
@@ -22420,7 +22446,14 @@ void Navigate(HWND hwnd, int direction) {
                 : QuickView::BrowseDirection::BACKWARD;
             std::wstring crossMsg = GetPaneContext(PaneSlot::Primary).navigator.GetCrossFolderMessage();
             if (!crossMsg.empty()) {
-                GetPaneContext(PaneSlot::Primary).navigator.Initialize(path, hwnd); // Update playlist to new folder
+                auto& pane = GetPaneContext(PaneSlot::Primary);
+                const bool isArchiveTarget = pane.navigator.IsVirtualPath(path) || QuickView::IsArchivePath(path);
+                pane.navigator.Initialize(path, hwnd, !isArchiveTarget);
+                path = pane.navigator.GetResolvedPath(path);
+                g_thumbMgr.ClearCache();
+                if (g_thumbMgrInitialized) {
+                    g_gallery.Initialize(&g_thumbMgr, &pane.navigator);
+                }
                 g_osd.Show(hwnd, crossMsg.c_str());
             } else if (GetPaneContext(PaneSlot::Primary).navigator.HitEnd() && g_runtime.NavLoop) {
                 wchar_t buf[256];
@@ -22474,7 +22507,18 @@ void Navigate(HWND hwnd, int direction) {
         
         std::wstring crossMsg = GetPaneContext(PaneSlot::Primary).navigator.GetCrossFolderMessage();
         if (!crossMsg.empty()) {
-            GetPaneContext(PaneSlot::Primary).navigator.Initialize(path, hwnd); // Update playlist to new folder
+            auto& pane = GetPaneContext(PaneSlot::Primary);
+            const bool isArchiveTarget = pane.navigator.IsVirtualPath(path) || QuickView::IsArchivePath(path);
+            const bool deferScan = !isArchiveTarget && !g_gallery.IsVisible();
+            pane.navigator.Initialize(path, hwnd, deferScan); // Fast-seed first image + background folder scan
+            path = pane.navigator.GetResolvedPath(path);
+            g_thumbMgr.ClearCache();
+            if (g_thumbMgrInitialized) {
+                g_gallery.Initialize(&g_thumbMgr, &pane.navigator);
+            }
+            if (g_gallery.IsVisible() && pane.navigator.Count() > 0) {
+                g_gallery.Open((std::max)(0, pane.navigator.Index()), g_gallery.GetMode(), g_gallery.IsPinned());
+            }
             g_osd.Show(hwnd, crossMsg.c_str());
         } else if (GetPaneContext(PaneSlot::Primary).navigator.HitEnd() && g_runtime.NavLoop) {
             wchar_t buf[256];
@@ -22490,6 +22534,132 @@ void Navigate(HWND hwnd, int direction) {
         } else {
             g_osd.Show(hwnd, std::wstring(AppStrings::g.OSD_FirstImage), false);
         }
+    }
+}
+
+void NavigateSiblingFolder(HWND hwnd, bool next) {
+    CancelPendingClickNav(hwnd);
+    if (g_cropState.IsActive) return;
+
+    const QuickView::PendingAction pending = next
+        ? QuickView::PendingAction::NavigateNextFolder
+        : QuickView::PendingAction::NavigatePrevFolder;
+    if (!CheckUnsavedChanges(hwnd, pending)) return;
+
+    const QuickView::BrowseDirection browseDir = next
+        ? QuickView::BrowseDirection::FORWARD
+        : QuickView::BrowseDirection::BACKWARD;
+
+    // In standard Compare mode with Left pane selected, step the Left pane to its adjacent sibling folder
+    if (IsCompareModeActive() && !g_toolbar.IsBookOrComicMode() && !g_pairCompareSession &&
+        AppContext::GetInstance().Compare.selectedPane == ComparePane::Left) {
+        auto& leftPane = GetPaneContext(PaneSlot::Left);
+        if (!leftPane.valid || leftPane.path.empty()) return;
+        if (leftPane.navigator.Count() <= 0 || leftPane.navigator.GetFile(leftPane.navigator.Index()) != leftPane.path) {
+            leftPane.navigator.Initialize(leftPane.path);
+        }
+
+        std::wstring targetPath = leftPane.navigator.FindAdjacentSiblingFolder(next);
+        if (targetPath.empty()) {
+            g_osd.Show(hwnd, std::wstring(next ? AppStrings::GetOsdNoNextFolder() : AppStrings::GetOsdNoPrevFolder()), false);
+            return;
+        }
+        std::wstring crossMsg = leftPane.navigator.GetCrossFolderMessage();
+        const bool isArchiveTarget = leftPane.navigator.IsVirtualPath(targetPath) || QuickView::IsArchivePath(targetPath);
+        leftPane.navigator.Initialize(targetPath, nullptr, !isArchiveTarget);
+        const std::wstring resolvedLeft = leftPane.navigator.GetResolvedPath(targetPath);
+        if (!crossMsg.empty()) {
+            g_osd.Show(hwnd, crossMsg.c_str());
+        }
+        AppContext::GetInstance().CompareCtrl->LoadImageIntoLeftSlot(hwnd, resolvedLeft, [](bool success) {
+            if (success) {
+                AppContext::GetInstance().Compare.activePane = ComparePane::Left;
+                AppContext::GetInstance().Compare.contextPane = ComparePane::Left;
+                AppContext::GetInstance().Compare.selectedPane = ComparePane::Left;
+                MarkCompareDirty();
+                RequestRepaint(PaintLayer::Image | PaintLayer::Static);
+            }
+        });
+        return;
+    }
+
+    auto& pane = GetPaneContext(PaneSlot::Primary);
+    std::wstring targetPath = pane.navigator.FindAdjacentSiblingFolder(next);
+    if (targetPath.empty()) {
+        g_osd.Show(hwnd, std::wstring(next ? AppStrings::GetOsdNoNextFolder() : AppStrings::GetOsdNoPrevFolder()), false);
+        return;
+    }
+
+    std::wstring crossMsg = pane.navigator.GetCrossFolderMessage();
+    const bool isArchiveTarget = pane.navigator.IsVirtualPath(targetPath) || QuickView::IsArchivePath(targetPath);
+
+    // Dual-page Comic / Book Mode: materialize the new volume so page 0 & 1 can be paired immediately
+    if (IsCompareModeActive() && g_toolbar.IsBookOrComicMode()) {
+        pane.navigator.Initialize(targetPath, hwnd, false);
+        g_thumbMgr.ClearCache();
+        if (g_thumbMgrInitialized) {
+            g_gallery.Initialize(&g_thumbMgr, &pane.navigator);
+        }
+        if (g_gallery.IsVisible() && pane.navigator.Count() > 0) {
+            g_gallery.Open(0, g_gallery.GetMode(), g_gallery.IsPinned());
+        }
+        if (pane.navigator.Count() <= 0) return;
+
+        std::wstring leftPath;
+        std::wstring rightPath;
+        if (pane.navigator.Count() >= 2) {
+            leftPath = pane.navigator.GetFile(0);
+            rightPath = pane.navigator.GetFile(1);
+            pane.navigator.SetIndex(1);
+        } else {
+            rightPath = pane.navigator.GetFile(0);
+            pane.navigator.SetIndex(0);
+        }
+
+        AppContext::GetInstance().Compare.activePane = ComparePane::Right;
+        AppContext::GetInstance().Compare.contextPane = ComparePane::Right;
+        AppContext::GetInstance().Compare.selectedPane = ComparePane::Right;
+        pane.editState.Reset();
+        if (!g_preserveViewStateOnNextLoad) {
+            pane.view.Reset();
+        }
+        if (!crossMsg.empty()) {
+            g_osd.Show(hwnd, crossMsg.c_str());
+        }
+        LoadComicComparePair(hwnd, leftPath, std::move(rightPath), browseDir);
+        return;
+    }
+
+    // Standard single-pane & Compare Right-pane path:
+    // Defer full folder scan so the first image of the sibling folder decodes immediately
+    const bool deferScan = !isArchiveTarget && !g_gallery.IsVisible();
+    pane.navigator.Initialize(targetPath, hwnd, deferScan);
+    targetPath = pane.navigator.GetResolvedPath(targetPath);
+    g_thumbMgr.ClearCache();
+    if (g_thumbMgrInitialized) {
+        g_gallery.Initialize(&g_thumbMgr, &pane.navigator);
+    }
+    if (g_gallery.IsVisible() && pane.navigator.Count() > 0) {
+        g_gallery.Open((std::max)(0, pane.navigator.Index()), g_gallery.GetMode(), g_gallery.IsPinned());
+    }
+
+    if (IsCompareModeActive()) {
+        g_pairCompareSession = false;
+        AppContext::GetInstance().Compare.activePane = ComparePane::Right;
+        AppContext::GetInstance().Compare.contextPane = ComparePane::Right;
+        AppContext::GetInstance().Compare.selectedPane = ComparePane::Right;
+        pane.editState.Reset();
+        if (!g_preserveViewStateOnNextLoad) {
+            pane.view.Reset();
+        }
+    }
+
+    if (!crossMsg.empty()) {
+        g_osd.Show(hwnd, crossMsg.c_str());
+    }
+    LoadImageAsync(hwnd, targetPath, true, browseDir);
+    if (IsCompareModeActive()) {
+        MarkCompareDirty();
     }
 }
 
@@ -24172,6 +24342,20 @@ bool HandleHotkeyAction(HWND hwnd, HotkeyAction action) {
     case HotkeyAction::NavLast:
         if (CheckUnsavedChanges(hwnd)) {
             NavigateEdge(hwnd, true);
+            resetSlideshowTimerIfPlaying();
+        }
+        return true;
+
+    case HotkeyAction::NavNextFolder:
+        if (CheckUnsavedChanges(hwnd, QuickView::PendingAction::NavigateNextFolder)) {
+            NavigateSiblingFolder(hwnd, true);
+            resetSlideshowTimerIfPlaying();
+        }
+        return true;
+
+    case HotkeyAction::NavPrevFolder:
+        if (CheckUnsavedChanges(hwnd, QuickView::PendingAction::NavigatePrevFolder)) {
+            NavigateSiblingFolder(hwnd, false);
             resetSlideshowTimerIfPlaying();
         }
         return true;

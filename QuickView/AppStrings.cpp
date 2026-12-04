@@ -397,7 +397,7 @@ static constexpr char kBlob_EN[] =
     /* Settings_Option_SortSize */ "Size\0"
     /* Settings_Option_SortType */ "Type\0"
     /* Settings_Option_NavLoop */ "Loop\0"
-    /* Settings_Option_NavThrough */ "Through Subfolders\0"
+    /* Settings_Option_NavThrough */ "Traverse Subfolders & Archives\0"
     /* Settings_Option_Linear */ "Linear: Basic smoothing\0"
     /* Settings_Option_Nearest */ "Nearest: Extreme sharpness\0"
     /* Settings_Option_HighQualityCubic */ "HQ Cubic: Extreme smoothing\0"
@@ -1195,7 +1195,7 @@ static constexpr char kBlob_CN[] =
     /* Settings_Option_SortSize */ "大小\0"
     /* Settings_Option_SortType */ "类型\0"
     /* Settings_Option_NavLoop */ "循环播放\0"
-    /* Settings_Option_NavThrough */ "穿透子文件夹\0"
+    /* Settings_Option_NavThrough */ "穿透子文件夹与压缩包\0"
     /* Settings_Option_Linear */ "线性 (Linear)：基础平滑\0"
     /* Settings_Option_Nearest */ "最近邻 (Nearest)：极端锐利\0"
     /* Settings_Option_HighQualityCubic */ "高质量双三次 (HQ Cubic)：极端平滑\0"
@@ -1993,7 +1993,7 @@ static constexpr char kBlob_TW[] =
     /* Settings_Option_SortSize */ "大小\0"
     /* Settings_Option_SortType */ "類型\0"
     /* Settings_Option_NavLoop */ "資料夾內循環\0"
-    /* Settings_Option_NavThrough */ "穿透子資料夾\0"
+    /* Settings_Option_NavThrough */ "穿透子資料夾與壓縮檔\0"
     /* Settings_Option_Linear */ "線性 (Linear)：基礎平滑\0"
     /* Settings_Option_Nearest */ "最近鄰 (Nearest)：極端銳利\0"
     /* Settings_Option_HighQualityCubic */ "高品質雙三次 (HQ Cubic)：極端平滑\0"
@@ -2791,7 +2791,7 @@ static constexpr char kBlob_JA[] =
     /* Settings_Option_SortSize */ "サイズ\0"
     /* Settings_Option_SortType */ "種類\0"
     /* Settings_Option_NavLoop */ "ループ\0"
-    /* Settings_Option_NavThrough */ "サブフォルダーを含める\0"
+    /* Settings_Option_NavThrough */ "サブフォルダーと書庫を連続閲覧\0"
     /* Settings_Option_Linear */ "バイリニア: 基本的な平滑化\0"
     /* Settings_Option_Nearest */ "ニアレストネイバー : 極限の鮮明さ\0"
     /* Settings_Option_HighQualityCubic */ "HQ バイキュービック : 高精度な平滑化\0"
@@ -3589,7 +3589,7 @@ static constexpr char kBlob_RU[] =
     /* Settings_Option_SortSize */ "Размер\0"
     /* Settings_Option_SortType */ "Тип\0"
     /* Settings_Option_NavLoop */ "Циклично в папке\0"
-    /* Settings_Option_NavThrough */ "Заходить во вложенные папки\0"
+    /* Settings_Option_NavThrough */ "Заходить во вложенные папки и архивы\0"
     /* Settings_Option_Linear */ "Линейный (простое сглаживание)\0"
     /* Settings_Option_Nearest */ "По соседним (макс. резкость)\0"
     /* Settings_Option_HighQualityCubic */ "HQ кубический (макс. сглаживание)\0"
@@ -4387,7 +4387,7 @@ static constexpr char kBlob_DE[] =
     /* Settings_Option_SortSize */ "Größe\0"
     /* Settings_Option_SortType */ "Typ\0"
     /* Settings_Option_NavLoop */ "Schleife im Ordner\0"
-    /* Settings_Option_NavThrough */ "Durch Unterordner\0"
+    /* Settings_Option_NavThrough */ "Durch Unterordner & Archive\0"
     /* Settings_Option_Linear */ "Linear: Grundglättung\0"
     /* Settings_Option_Nearest */ "Nächster: Extreme Schärfe\0"
     /* Settings_Option_HighQualityCubic */ "HQ Kubisch: Extreme Glättung\0"
@@ -5185,7 +5185,7 @@ static constexpr char kBlob_ES[] =
     /* Settings_Option_SortSize */ "Tamaño\0"
     /* Settings_Option_SortType */ "Tipo\0"
     /* Settings_Option_NavLoop */ "Bucle en carpeta\0"
-    /* Settings_Option_NavThrough */ "A través de subcarpetas\0"
+    /* Settings_Option_NavThrough */ "Recorrer subcarpetas y archivos\0"
     /* Settings_Option_Linear */ "Lineal: Suavizado básico\0"
     /* Settings_Option_Nearest */ "Cercano: Extrema nitidez\0"
     /* Settings_Option_HighQualityCubic */ "Cúbico HQ: Extremo suavizado\0"
@@ -5983,7 +5983,7 @@ static constexpr char kBlob_FR[] =
     /* Settings_Option_SortSize */ "Size\0"
     /* Settings_Option_SortType */ "Type\0"
     /* Settings_Option_NavLoop */ "Loop\0"
-    /* Settings_Option_NavThrough */ "Through Subfolders\0"
+    /* Settings_Option_NavThrough */ "Traverse Subfolders & Archives\0"
     /* Settings_Option_Linear */ "Linear: Basic smoothing\0"
     /* Settings_Option_Nearest */ "Nearest: Extreme sharpness\0"
     /* Settings_Option_HighQualityCubic */ "HQ Cubic: Extreme smoothing\0"
@@ -6569,6 +6569,16 @@ std::wstring GetHotkeyActionName(HotkeyAction action) {
         raw = PickLang({ L"Last Image", L"最后一张", L"最後一張", L"最後の画像", L"Последнее изображение", L"Letztes Bild", L"Última imagen", L"Dernière image" });
         break;
     }
+    case HotkeyAction::NavNextFolder: {
+        needsCleaning = false;
+        raw = PickLang({ L"Next Folder / Archive", L"下一个文件夹 / 压缩包", L"下一個資料夾 / 壓縮檔", L"次のフォルダー / 書庫", L"Следующая папка / архив", L"Nächster Ordner / Archiv", L"Siguiente carpeta / archivo", L"Dossier / Archive suivant" });
+        break;
+    }
+    case HotkeyAction::NavPrevFolder: {
+        needsCleaning = false;
+        raw = PickLang({ L"Previous Folder / Archive", L"上一个文件夹 / 压缩包", L"上一個資料夾 / 壓縮檔", L"前のフォルダー / 書庫", L"Предыдущая папка / архив", L"Vorheriger Ordner / Archiv", L"Carpeta / archivo anterior", L"Dossier / Archive précédent" });
+        break;
+    }
     case HotkeyAction::ZoomIn:
         raw = AppStrings::g.Context_ZoomIn;
         break;
@@ -6934,6 +6944,9 @@ std::wstring GetMouseActionTargetName(::MouseActionTarget action) {
     }
     case MouseActionTarget::Navigate: {
         return PickLang({ L"Navigate (Next/Prev)", L"翻页 (上一张/下一张)", L"翻頁 (上一張/下一張)", L"移動 (前/次)", L"Переход (След./Пред.)", L"Navigieren (Vor/Zurück)", L"Navegar (Siguiente/Anterior)", L"Naviguer (Suivant/Précédent)" });
+    }
+    case MouseActionTarget::NavigateFolder: {
+        return PickLang({ L"Switch Folder / Archive (Next/Prev)", L"切换文件夹 / 压缩包 (上一个/下一个)", L"切換資料夾 / 壓縮檔 (上一個/下一個)", L"フォルダー / 書庫を切替 (前/次)", L"Сменить папку / архив (Пред./След.)", L"Ordner / Archiv wechseln (Vor/Zurück)", L"Cambiar carpeta / archivo (Ant./Sig.)", L"Changer de dossier / archive (Préc./Suiv.)" });
     }
     case MouseActionTarget::SplitClickNav: {
         return PickLang({ L"Split-Half Navigate (Left/Right)", L"左右半屏翻页 (上一张/下一张)", L"左右半屏翻頁 (上一張/下一張)", L"左右半分クリックで移動 (前/次)", L"Навигация по половинам экрана", L"Halbseiten-Klick-Navigation", L"Navegar por mitades (Izq./Der.)", L"Navigation par moitié (Gauche/Droite)" });
@@ -7310,6 +7323,95 @@ const wchar_t* GetOsdPluginsAutoUpdatedFormat() noexcept {
         L"%u Plugin(s) automatisch aktualisiert",
         L"Se actualizaron automáticamente %u complemento(s)",
         L"%u plugin(s) mis à jour automatiquement"
+    });
+}
+
+const wchar_t* GetOsdNoNextFolder() noexcept {
+    return PickLang({
+        L"No next folder",
+        L"已是最后一个文件夹",
+        L"已是最後一個資料夾",
+        L"次のフォルダーはありません",
+        L"Нет следующей папки",
+        L"Kein weiterer Ordner",
+        L"No hay carpeta siguiente",
+        L"Aucun dossier suivant"
+    });
+}
+
+const wchar_t* GetOsdNoPrevFolder() noexcept {
+    return PickLang({
+        L"No previous folder",
+        L"已是第一个文件夹",
+        L"已是第一個資料夾",
+        L"前のフォルダーはありません",
+        L"Нет предыдущей папки",
+        L"Kein vorheriger Ordner",
+        L"No hay carpeta anterior",
+        L"Aucun dossier précédent"
+    });
+}
+
+const wchar_t* GetNavCrossSiblingLabel() noexcept {
+    return PickLang({
+        L"Traverse Sibling Folders",
+        L"穿透同级文件夹",
+        L"穿透同級資料夾",
+        L"同階層フォルダーを連続閲覧",
+        L"Переходить в соседние папки",
+        L"Durch Nachbarordner",
+        L"Recorrer carpetas hermanas",
+        L"Parcourir les dossiers voisins"
+    });
+}
+
+const wchar_t* GetOsdNavCrossSibling(bool enabled) noexcept {
+    if (enabled) {
+        return PickLang({
+            L"Traverse Sibling Folders: ON",
+            L"穿透同级文件夹: 开启",
+            L"穿透同級資料夾: 開啟",
+            L"同階層フォルダーを連続閲覧: ON",
+            L"Соседние папки: ВКЛ",
+            L"Durch Nachbarordner: EIN",
+            L"Recorrer carpetas hermanas: SÍ",
+            L"Dossiers voisins : ACTIVÉ"
+        });
+    }
+    return PickLang({
+        L"Traverse Sibling Folders: OFF",
+        L"穿透同级文件夹: 关闭",
+        L"穿透同級資料夾: 關閉",
+        L"同階層フォルダーを連続閲覧: OFF",
+        L"Соседние папки: ВЫКЛ",
+        L"Durch Nachbarordner: AUS",
+        L"Recorrer carpetas hermanas: NO",
+        L"Dossiers voisins : DÉSACTIVÉ"
+    });
+}
+
+const wchar_t* GetOsdNavTraverse(bool enabled) noexcept {
+    if (enabled) {
+        return PickLang({
+            L"Traverse Subfolders & Archives: ON",
+            L"穿透子文件夹与压缩包: 开启",
+            L"穿透子資料夾與壓縮檔: 開啟",
+            L"サブフォルダーと書庫を連続閲覧: ON",
+            L"Вложенные папки и архивы: ВКЛ",
+            L"Durch Unterordner & Archive: EIN",
+            L"Recorrer subcarpetas y archivos: SÍ",
+            L"Sous-dossiers et archives : ACTIVÉ"
+        });
+    }
+    return PickLang({
+        L"Traverse Subfolders & Archives: OFF",
+        L"穿透子文件夹与压缩包: 关闭",
+        L"穿透子資料夾與壓縮檔: 關閉",
+        L"サブフォルダーと書庫を連続閲覧: OFF",
+        L"Вложенные папки и архивы: ВЫКЛ",
+        L"Durch Unterordner & Archive: AUS",
+        L"Recorrer subcarpetas y archivos: NO",
+        L"Sous-dossiers et archives : DÉSACTIVÉ"
     });
 }
 

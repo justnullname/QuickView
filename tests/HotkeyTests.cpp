@@ -608,6 +608,71 @@ TEST(HotkeyTest, FormatMenuShortcutReflectsCustomBindingsAndRemovals) {
     EXPECT_EQ(FormatMenuShortcut(config.HotkeyRules, HotkeyAction::ToggleFullscreen), L"Ctrl+F");
 }
 
+TEST(HotkeyTest, SiblingFolderBracketKeysAndMigration) {
+    // VK_OEM_4 '[' and VK_OEM_6 ']' round-trip serialization
+    EXPECT_EQ(KeyComboToString(KeyCombo{ VK_OEM_4, 0 }), L"[");
+    EXPECT_EQ(KeyComboToString(KeyCombo{ VK_OEM_6, 0 }), L"]");
+    EXPECT_EQ(StringToKeyCombo(L"["), (KeyCombo{ VK_OEM_4, 0 }));
+    EXPECT_EQ(StringToKeyCombo(L"]"), (KeyCombo{ VK_OEM_6, 0 }));
+    EXPECT_EQ(StringToKeyCombo(L"Ctrl+]"), (KeyCombo{ VK_OEM_6, 1 }));
+
+    // Action string mapping and aliases
+    EXPECT_EQ(HotkeyActionToString(HotkeyAction::NavNextFolder), L"NavNextFolder");
+    EXPECT_EQ(HotkeyActionToString(HotkeyAction::NavPrevFolder), L"NavPrevFolder");
+    EXPECT_EQ(StringToHotkeyAction(L"NavNextFolder"), HotkeyAction::NavNextFolder);
+    EXPECT_EQ(StringToHotkeyAction(L"NextFolder"), HotkeyAction::NavNextFolder);
+    EXPECT_EQ(StringToHotkeyAction(L"NavPrevFolder"), HotkeyAction::NavPrevFolder);
+    EXPECT_EQ(StringToHotkeyAction(L"PrevFolder"), HotkeyAction::NavPrevFolder);
+
+    // Default rules bind ] and [
+    AppConfig fresh;
+    EXPECT_EQ(FormatMenuShortcut(fresh.HotkeyRules, HotkeyAction::NavNextFolder), L"]");
+    EXPECT_EQ(FormatMenuShortcut(fresh.HotkeyRules, HotkeyAction::NavPrevFolder), L"[");
+
+    // Migration from v0 INI adds ] / [ when unbound and unconflicted
+    std::vector<HotkeyRule> legacyRules = {
+        { HotkeyAction::NavNext, { VK_RIGHT, 0 } },
+        { HotkeyAction::ZoomIn,  { VK_OEM_4, 0 } } // Simulate user already bound '[' elsewhere
+    };
+    int ver = 0;
+    EXPECT_TRUE(AppConfig::ApplyHotkeyRulesMigrations(legacyRules, ver));
+    EXPECT_EQ(ver, 1);
+
+    // ']' added to NavNextFolder; '[' NOT stolen from ZoomIn
+    bool hasNextFolder = false;
+    bool hasPrevFolder = false;
+    for (const auto& r : legacyRules) {
+        if (r.action == HotkeyAction::NavNextFolder && r.combo == KeyCombo{ VK_OEM_6, 0 }) hasNextFolder = true;
+        if (r.action == HotkeyAction::NavPrevFolder) hasPrevFolder = true;
+    }
+    EXPECT_TRUE(hasNextFolder);
+    EXPECT_FALSE(hasPrevFolder);
+
+    // Once migrated to v1, removing NavNextFolder must NOT be re-added on next launch
+    legacyRules.erase(std::remove_if(legacyRules.begin(), legacyRules.end(),
+        [](const HotkeyRule& r) { return r.action == HotkeyAction::NavNextFolder; }), legacyRules.end());
+    EXPECT_FALSE(AppConfig::ApplyHotkeyRulesMigrations(legacyRules, ver));
+}
+
+TEST(HotkeyTest, SiblingFolderMouseActionsAndCompatibility) {
+    EXPECT_EQ(MouseActionToHotkeyAction(MouseActionTarget::NavNextFolder), HotkeyAction::NavNextFolder);
+    EXPECT_EQ(MouseActionToHotkeyAction(MouseActionTarget::NavPrevFolder), HotkeyAction::NavPrevFolder);
+    EXPECT_EQ(MouseActionToHotkeyAction(MouseActionTarget::NavigateFolder), HotkeyAction::None);
+
+    // Click / side-button actions
+    EXPECT_TRUE(IsMouseTriggerActionCompatible(MouseTrigger::XButton2Click, MouseActionTarget::NavNextFolder));
+    EXPECT_TRUE(IsMouseTriggerActionCompatible(MouseTrigger::XButton1Click, MouseActionTarget::NavPrevFolder));
+    EXPECT_FALSE(IsMouseTriggerActionCompatible(MouseTrigger::VerticalWheel, MouseActionTarget::NavNextFolder));
+    EXPECT_FALSE(IsMouseTriggerActionCompatible(MouseTrigger::LeftDrag, MouseActionTarget::NavNextFolder));
+
+    // Wheel-only bidirectional folder switch action
+    EXPECT_TRUE(IsMouseTriggerActionCompatible(MouseTrigger::VerticalWheel, MouseActionTarget::NavigateFolder));
+    EXPECT_TRUE(IsMouseTriggerActionCompatible(MouseTrigger::HorizontalWheel, MouseActionTarget::NavigateFolder));
+    EXPECT_TRUE(IsMouseTriggerActionCompatible(MouseTrigger::RightHoldWheel, MouseActionTarget::NavigateFolder));
+    EXPECT_FALSE(IsMouseTriggerActionCompatible(MouseTrigger::LeftClick, MouseActionTarget::NavigateFolder));
+    EXPECT_FALSE(IsMouseTriggerActionCompatible(MouseTrigger::LeftDrag, MouseActionTarget::NavigateFolder));
+}
+
 
 
 

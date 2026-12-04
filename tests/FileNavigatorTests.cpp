@@ -970,3 +970,342 @@ TEST(FileNavigatorTest, ForceEnsureMaterializedBuildsFullPlaylistInAutoSortMode)
     fs::remove_all(tempDir, ec);
 }
 
+TEST(FileNavigatorTest, FindAdjacentSiblingFolder_SkipsEmptyAndOpensFirstImage) {
+    namespace fs = std::filesystem;
+    fs::path root = fs::current_path() / "test_sibling_folders_basic";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    auto touch = [](const fs::path& p) {
+        fs::create_directories(p.parent_path());
+        std::ofstream f(p, std::ios::binary);
+        f << "img";
+    };
+
+    touch(root / "Set1" / "a.jpg");
+    touch(root / "Set1" / "b.jpg");
+    fs::create_directories(root / "Set2_Empty", ec);
+    touch(root / "Set3_DocsOnly" / "readme.txt");
+    touch(root / "Set4" / "img10.jpg");
+    touch(root / "Set4" / "img2.jpg");
+    touch(root / "Set5" / "first.png");
+    touch(root / "Set5" / "last.png");
+
+    const int oldSortOrder = g_runtime.SortOrder;
+    const bool oldSortDesc = g_runtime.SortDescending;
+    const bool oldNavLoop = g_runtime.NavLoop;
+    g_runtime.SortOrder = 1; // Name ascending
+    g_runtime.SortDescending = false;
+    g_runtime.NavLoop = false;
+
+    FileNavigator nav;
+    nav.Initialize((root / "Set1" / "b.jpg").wstring(), nullptr, false);
+
+    // Next sibling skips Set2_Empty and Set3_DocsOnly, lands on natural-sort first image of Set4
+    std::wstring next1 = nav.FindAdjacentSiblingFolder(true);
+    EXPECT_EQ(next1, (root / "Set4" / "img2.jpg").wstring());
+    EXPECT_EQ(nav.GetCrossFolderMessage(), L">>> Entering [Set4] >>>");
+
+    nav.Initialize(next1, nullptr, false);
+    std::wstring next2 = nav.FindAdjacentSiblingFolder(true);
+    EXPECT_EQ(next2, (root / "Set5" / "first.png").wstring());
+    EXPECT_EQ(nav.GetCrossFolderMessage(), L">>> Entering [Set5] >>>");
+
+    // Boundary with NavLoop = false returns empty
+    nav.Initialize((root / "Set5" / "last.png").wstring(), nullptr, false);
+    EXPECT_TRUE(nav.FindAdjacentSiblingFolder(true).empty());
+
+    // Prev sibling from Set5 opens the FIRST image of Set4 (not last)
+    std::wstring prev1 = nav.FindAdjacentSiblingFolder(false);
+    EXPECT_EQ(prev1, (root / "Set4" / "img2.jpg").wstring());
+    EXPECT_EQ(nav.GetCrossFolderMessage(), L"<<< Entering [Set4] <<<");
+
+    // Prev sibling from Set4 skips Set3_DocsOnly & Set2_Empty and opens FIRST image of Set1
+    nav.Initialize((root / "Set4" / "img10.jpg").wstring(), nullptr, false);
+    std::wstring prev2 = nav.FindAdjacentSiblingFolder(false);
+    EXPECT_EQ(prev2, (root / "Set1" / "a.jpg").wstring());
+    EXPECT_EQ(nav.GetCrossFolderMessage(), L"<<< Entering [Set1] <<<");
+
+    g_runtime.SortOrder = oldSortOrder;
+    g_runtime.SortDescending = oldSortDesc;
+    g_runtime.NavLoop = oldNavLoop;
+    fs::remove_all(root, ec);
+}
+
+TEST(FileNavigatorTest, FindAdjacentSiblingFolder_RespectsSortDescendingAndNavLoop) {
+    namespace fs = std::filesystem;
+    fs::path root = fs::current_path() / "test_sibling_folders_sort_loop";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    auto touch = [](const fs::path& p) {
+        fs::create_directories(p.parent_path());
+        std::ofstream f(p, std::ios::binary);
+        f << "img";
+    };
+
+    touch(root / "Alpha" / "1.jpg");
+    touch(root / "Alpha" / "2.jpg");
+    touch(root / "Beta" / "1.jpg");
+    touch(root / "Gamma" / "1.jpg");
+
+    const int oldSortOrder = g_runtime.SortOrder;
+    const bool oldSortDesc = g_runtime.SortDescending;
+    const bool oldNavLoop = g_runtime.NavLoop;
+    g_runtime.SortOrder = 1; // Name
+    g_runtime.SortDescending = true; // Order: Gamma -> Beta -> Alpha; inside folder: 2.jpg -> 1.jpg
+    g_runtime.NavLoop = true;
+
+    FileNavigator nav;
+    nav.Initialize((root / "Gamma" / "1.jpg").wstring(), nullptr, false);
+
+    // Next in descending order goes Gamma -> Beta -> Alpha -> wraps to Gamma
+    std::wstring s1 = nav.FindAdjacentSiblingFolder(true);
+    EXPECT_EQ(s1, (root / "Beta" / "1.jpg").wstring());
+
+    nav.Initialize(s1, nullptr, false);
+    std::wstring s2 = nav.FindAdjacentSiblingFolder(true);
+    EXPECT_EQ(s2, (root / "Alpha" / "2.jpg").wstring()); // Descending first image inside Alpha is 2.jpg
+
+    nav.Initialize(s2, nullptr, false);
+    std::wstring s3 = nav.FindAdjacentSiblingFolder(true);
+    EXPECT_EQ(s3, (root / "Gamma" / "1.jpg").wstring()); // Wrapped around with NavLoop = true
+
+    g_runtime.SortOrder = oldSortOrder;
+    g_runtime.SortDescending = oldSortDesc;
+    g_runtime.NavLoop = oldNavLoop;
+    fs::remove_all(root, ec);
+}
+
+TEST(FileNavigatorTest, NavTraverse_InFolderSubfolderPenetrationWithoutEscaping) {
+    namespace fs = std::filesystem;
+    fs::path root = fs::current_path() / "test_nav_traverse_subfolders";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    auto touch = [](const fs::path& p) {
+        fs::create_directories(p.parent_path());
+        std::ofstream f(p, std::ios::binary);
+        f << "img";
+    };
+
+    touch(root / "01.jpg");
+    fs::create_directories(root / "02_EmptySub", ec);
+    touch(root / "03_Sub" / "sub_a.jpg");
+    touch(root / "03_Sub" / "sub_b.jpg");
+    touch(root / "04.jpg");
+
+    const int oldSortOrder = g_runtime.SortOrder;
+    const bool oldSortDesc = g_runtime.SortDescending;
+    const bool oldNavLoop = g_runtime.NavLoop;
+    const bool oldNavTraverse = g_runtime.NavTraverse;
+    g_runtime.SortOrder = 1;
+    g_runtime.SortDescending = false;
+    g_runtime.NavLoop = false;
+    g_runtime.NavTraverse = true;
+
+    FileNavigator nav;
+    nav.Initialize((root / "01.jpg").wstring(), nullptr, false);
+
+    // At 01.jpg, Previous() must NOT escape outside `root`
+    EXPECT_TRUE(nav.Previous().empty());
+
+    // 01.jpg -> skips 02_EmptySub -> enters 03_Sub/sub_a.jpg via cached in-folder containers
+    std::wstring entered = nav.Next();
+    EXPECT_EQ(entered, (root / "03_Sub" / "sub_a.jpg").wstring());
+    EXPECT_EQ(nav.GetCrossFolderMessage(), L">>> Entering [03_Sub] >>>");
+
+    // 04.jpg -> Previous() enters 03_Sub/sub_b.jpg (last image)
+    nav.Initialize((root / "04.jpg").wstring(), nullptr, false);
+    std::wstring enteredBack = nav.Previous();
+    EXPECT_EQ(enteredBack, (root / "03_Sub" / "sub_b.jpg").wstring());
+    EXPECT_EQ(nav.GetCrossFolderMessage(), L"<<< Entering [03_Sub] <<<");
+
+    g_runtime.SortOrder = oldSortOrder;
+    g_runtime.SortDescending = oldSortDesc;
+    g_runtime.NavLoop = oldNavLoop;
+    g_runtime.NavTraverse = oldNavTraverse;
+    fs::remove_all(root, ec);
+}
+
+TEST(FileNavigatorTest, FindAdjacentSiblingFolder_MixesFoldersAndArchives) {
+    namespace fs = std::filesystem;
+    fs::path root = fs::current_path() / "test_sibling_mixed_archives";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    auto touch = [](const fs::path& p) {
+        fs::create_directories(p.parent_path());
+        std::ofstream f(p, std::ios::binary);
+        f << "img";
+    };
+
+    touch(root / "Vol1" / "01.jpg");
+    fs::path vol2Zip = root / "Vol2.zip";
+    ASSERT_TRUE(CreateMockZip(vol2Zip.wstring(), "p01.png"));
+    fs::path vol3EmptyZip = root / "Vol3_NoImg.zip";
+    ASSERT_TRUE(CreateMockZip(vol3EmptyZip.wstring(), "notes.txt"));
+    touch(root / "Vol4" / "cover.jpg");
+
+    const int oldSortOrder = g_runtime.SortOrder;
+    const bool oldSortDesc = g_runtime.SortDescending;
+    const bool oldNavLoop = g_runtime.NavLoop;
+    g_runtime.SortOrder = 1;
+    g_runtime.SortDescending = false;
+    g_runtime.NavLoop = false;
+
+    FileNavigator nav;
+    nav.Initialize((root / "Vol1" / "01.jpg").wstring(), nullptr, false);
+
+    // Vol1 -> Vol2.zip
+    std::wstring toZip = nav.FindAdjacentSiblingFolder(true);
+    EXPECT_EQ(toZip, vol2Zip.wstring() + L"|0|p01.png");
+    EXPECT_EQ(nav.GetCrossFolderMessage(), L">>> Entering [Vol2.zip] >>>");
+
+    // Vol2.zip -> skips Vol3_NoImg.zip -> Vol4
+    nav.Initialize(toZip, nullptr, false);
+    std::wstring toVol4 = nav.FindAdjacentSiblingFolder(true);
+    EXPECT_EQ(toVol4, (root / "Vol4" / "cover.jpg").wstring());
+    EXPECT_EQ(nav.GetCrossFolderMessage(), L">>> Entering [Vol4] >>>");
+
+    // Vol4 -> skips Vol3_NoImg.zip -> Vol2.zip
+    nav.Initialize(toVol4, nullptr, false);
+    std::wstring backToZip = nav.FindAdjacentSiblingFolder(false);
+    EXPECT_EQ(backToZip, vol2Zip.wstring() + L"|0|p01.png");
+    EXPECT_EQ(nav.GetCrossFolderMessage(), L"<<< Entering [Vol2.zip] <<<");
+
+    // Vol2.zip -> Vol1
+    nav.Initialize(backToZip, nullptr, false);
+    std::wstring backToVol1 = nav.FindAdjacentSiblingFolder(false);
+    EXPECT_EQ(backToVol1, (root / "Vol1" / "01.jpg").wstring());
+    EXPECT_EQ(nav.GetCrossFolderMessage(), L"<<< Entering [Vol1] <<<");
+
+    g_runtime.SortOrder = oldSortOrder;
+    g_runtime.SortDescending = oldSortDesc;
+    g_runtime.NavLoop = oldNavLoop;
+    fs::remove_all(root, ec);
+}
+
+TEST(FileNavigatorTest, NavCrossSibling_AutoSwitchesAtBoundaryAndReversesCleanly) {
+    namespace fs = std::filesystem;
+    fs::path root = fs::current_path() / "test_nav_cross_sibling_toggle";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    auto touch = [](const fs::path& p) {
+        fs::create_directories(p.parent_path());
+        std::ofstream f(p, std::ios::binary);
+        f << "img";
+    };
+
+    touch(root / "SetA" / "01.jpg");
+    touch(root / "SetA" / "02.jpg");
+    touch(root / "SetB" / "01.jpg");
+    touch(root / "SetB" / "02.jpg");
+
+    const int oldSortOrder = g_runtime.SortOrder;
+    const bool oldSortDesc = g_runtime.SortDescending;
+    const bool oldNavLoop = g_runtime.NavLoop;
+    const bool oldNavTraverse = g_runtime.NavTraverse;
+    const bool oldNavCross = g_runtime.NavCrossSibling;
+
+    g_runtime.SortOrder = 1;
+    g_runtime.SortDescending = false;
+    g_runtime.NavLoop = false;
+    g_runtime.NavTraverse = false;
+    g_runtime.NavCrossSibling = false;
+
+    FileNavigator nav;
+    nav.Initialize((root / "SetA" / "02.jpg").wstring(), nullptr, false);
+    // Toggle OFF: stops at end of SetA
+    EXPECT_TRUE(nav.Next().empty());
+
+    // Toggle ON: Next() at end of SetA jumps to FIRST image of SetB
+    g_runtime.NavCrossSibling = true;
+    std::wstring crossed = nav.Next();
+    EXPECT_EQ(crossed, (root / "SetB" / "01.jpg").wstring());
+    EXPECT_EQ(nav.GetCrossFolderMessage(), L">>> Entering [SetB] >>>");
+
+    // Previous() at start of SetB jumps back to LAST image of SetA (reversible arrow nav)
+    nav.Initialize(crossed, nullptr, false);
+    std::wstring crossedBack = nav.Previous();
+    EXPECT_EQ(crossedBack, (root / "SetA" / "02.jpg").wstring());
+    EXPECT_EQ(nav.GetCrossFolderMessage(), L"<<< Entering [SetA] <<<");
+
+    // With NavLoop = true, end of SetB wraps around to FIRST image of SetA
+    g_runtime.NavLoop = true;
+    nav.Initialize((root / "SetB" / "02.jpg").wstring(), nullptr, false);
+    std::wstring wrapped = nav.Next();
+    EXPECT_EQ(wrapped, (root / "SetA" / "01.jpg").wstring());
+
+    g_runtime.SortOrder = oldSortOrder;
+    g_runtime.SortDescending = oldSortDesc;
+    g_runtime.NavLoop = oldNavLoop;
+    g_runtime.NavTraverse = oldNavTraverse;
+    g_runtime.NavCrossSibling = oldNavCross;
+    fs::remove_all(root, ec);
+}
+
+TEST(FileNavigatorTest, InterleavedContainers_ExactUnderSizeSortAndDescending) {
+    namespace fs = std::filesystem;
+    fs::path root = fs::current_path() / "test_interleaved_size_sort";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+
+    auto writeBytes = [](const fs::path& p, size_t n) {
+        std::ofstream f(p, std::ios::binary);
+        std::string data(n, 'a');
+        f.write(data.data(), static_cast<std::streamsize>(data.size()));
+    };
+
+    // Create small image (10B), mock zip (~130B), and large image (1000B)
+    // Name order puts z_small.jpg AFTER a_large.jpg, while Size order puts:
+    // z_small.jpg (10B) < mid.zip (~130B) < a_large.jpg (1000B)
+    writeBytes(root / "z_small.jpg", 10);
+    fs::path midZip = root / "mid.zip";
+    ASSERT_TRUE(CreateMockZip(midZip.wstring(), "inside.png"));
+    writeBytes(root / "a_large.jpg", 1000);
+
+    const int oldSortOrder = g_runtime.SortOrder;
+    const bool oldSortDesc = g_runtime.SortDescending;
+    const bool oldNavLoop = g_runtime.NavLoop;
+    const bool oldNavTraverse = g_runtime.NavTraverse;
+    const bool oldNavCross = g_runtime.NavCrossSibling;
+
+    g_runtime.SortOrder = 4; // Sort by Size
+    g_runtime.SortDescending = false;
+    g_runtime.NavLoop = false;
+    g_runtime.NavTraverse = true;
+    g_runtime.NavCrossSibling = false;
+
+    FileNavigator nav;
+    nav.Initialize((root / "z_small.jpg").wstring(), nullptr, false);
+    ASSERT_EQ(nav.Count(), 2u);
+    EXPECT_EQ(nav.GetFile(0), (root / "z_small.jpg").wstring());
+    EXPECT_EQ(nav.GetFile(1), (root / "a_large.jpg").wstring());
+
+    // Size-ascending Next from z_small.jpg must hit mid.zip sitting between 10B and 1000B
+    EXPECT_EQ(nav.Next(), midZip.wstring() + L"|0|inside.png");
+
+    // Size-descending Previous from z_small.jpg (now at index 1) must also hit mid.zip
+    g_runtime.SortDescending = true;
+    nav.Initialize((root / "z_small.jpg").wstring(), nullptr, false);
+    ASSERT_EQ(nav.Count(), 2u);
+    EXPECT_EQ(nav.GetFile(0), (root / "a_large.jpg").wstring());
+    EXPECT_EQ(nav.GetFile(1), (root / "z_small.jpg").wstring());
+    EXPECT_EQ(nav.Previous(), midZip.wstring() + L"|0|inside.png");
+
+    g_runtime.SortOrder = oldSortOrder;
+    g_runtime.SortDescending = oldSortDesc;
+    g_runtime.NavLoop = oldNavLoop;
+    g_runtime.NavTraverse = oldNavTraverse;
+    g_runtime.NavCrossSibling = oldNavCross;
+    fs::remove_all(root, ec);
+}
+
+TEST(FileNavigatorTest, ComputePathHash_ZeroAllocCaseInsensitive) {
+    EXPECT_EQ(ComputePathHash(L"C:\\Photos\\IMG_001.JPG"), ComputePathHash(L"c:\\photos\\img_001.jpg"));
+    EXPECT_NE(ComputePathHash(L"C:\\Photos\\IMG_001.JPG"), ComputePathHash(L"C:\\Photos\\IMG_002.JPG"));
+}
+

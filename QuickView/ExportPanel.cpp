@@ -32,6 +32,7 @@ extern std::unique_ptr<UIRenderer> g_uiRenderer;
 extern CompositionEngine* g_compEngine;
 extern void TryExitCropMode(HWND hwnd, bool forceQuit = false);
 extern void Navigate(HWND hwnd, int direction);
+extern void NavigateSiblingFolder(HWND hwnd, bool next);
 extern void RequestRepaint(QuickView::PaintLayer layer);
 extern void DiscardChanges();
 extern void ReloadCurrentImage(HWND hwnd);
@@ -1782,6 +1783,10 @@ void ExportPanel::ExecutePendingAction() {
         ::Navigate(m_hwnd, 1);
     } else if (act == PendingAction::NavigatePrev) {
         ::Navigate(m_hwnd, -1);
+    } else if (act == PendingAction::NavigateNextFolder) {
+        ::NavigateSiblingFolder(m_hwnd, true);
+    } else if (act == PendingAction::NavigatePrevFolder) {
+        ::NavigateSiblingFolder(m_hwnd, false);
     } else if (act == PendingAction::ExitCropMode) {
         ::TryExitCropMode(m_hwnd, true);
     } else if (act == PendingAction::CloseApp) {

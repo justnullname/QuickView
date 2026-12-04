@@ -2297,6 +2297,14 @@ void SettingsOverlay::BuildGeneralTab(SettingsTab& tabGeneral) {
     };
     tabGeneral.items.push_back(std::move(itemTraverse));
 
+    SettingsItem itemCrossSibling = { AppStrings::GetNavCrossSiblingLabel(), OptionType::Toggle, &g_config.NavCrossSibling };
+    itemCrossSibling.isNewOption = true; // [NEW-Badge] Traverse sibling folder/archive at playlist boundary (#323)
+    itemCrossSibling.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
+        g_runtime.NavCrossSibling = g_config.NavCrossSibling;
+        SaveConfig();
+    };
+    tabGeneral.items.push_back(std::move(itemCrossSibling));
+
     SettingsItem itemSortOrder = { AppStrings::g.Settings_Label_SortOrder, OptionType::ComboBox, nullptr, nullptr, &g_config.SortOrder };
     { const std::wstring_view opts[] = {
         AppStrings::g.Settings_Option_SortAuto, AppStrings::g.Settings_Option_SortName,
@@ -3661,7 +3669,8 @@ void SettingsOverlay::BuildKeysTab(SettingsTab& tabKeys) {
         HotkeyAction::Help, HotkeyAction::ToggleSettings, HotkeyAction::AlwaysOnTop, HotkeyAction::Exit
     };
     static constexpr HotkeyAction kNavActions[] = {
-        HotkeyAction::NavNext, HotkeyAction::NavPrev, HotkeyAction::NavFirst, HotkeyAction::NavLast
+        HotkeyAction::NavNext, HotkeyAction::NavPrev, HotkeyAction::NavFirst, HotkeyAction::NavLast,
+        HotkeyAction::NavNextFolder, HotkeyAction::NavPrevFolder
     };
     static constexpr HotkeyAction kPanActions[] = {
         HotkeyAction::PanUp, HotkeyAction::PanDown, HotkeyAction::PanLeft, HotkeyAction::PanRight,
@@ -3715,6 +3724,9 @@ void SettingsOverlay::BuildKeysTab(SettingsTab& tabKeys) {
                 item.isNewOption = true;
             } else if (action == HotkeyAction::IndexerRelated) {
                 // [NEW-Badge] Added in v6.64.0 (Find similar/related images hotkey)
+                item.isNewOption = true;
+            } else if (action == HotkeyAction::NavNextFolder || action == HotkeyAction::NavPrevFolder) {
+                // [NEW-Badge] Sibling folder/archive quick jump hotkeys (#323)
                 item.isNewOption = true;
             }
             if (m_lastConflictAction == action && GetTickCount() - m_lastConflictTime < 3000) {
@@ -11199,9 +11211,11 @@ SettingsAction SettingsOverlay::OnLButtonDown(float x, float y) {
                             MouseActionTarget::CropRegionDrag, MouseActionTarget::ContextMenu
                         };
                         static constexpr MouseActionTarget kNav[] = {
-                            MouseActionTarget::Navigate, MouseActionTarget::SplitClickNav,
+                            MouseActionTarget::Navigate, MouseActionTarget::NavigateFolder,
+                            MouseActionTarget::SplitClickNav,
                             MouseActionTarget::NavNext, MouseActionTarget::NavPrev,
-                            MouseActionTarget::NavFirst, MouseActionTarget::NavLast
+                            MouseActionTarget::NavFirst, MouseActionTarget::NavLast,
+                            MouseActionTarget::NavNextFolder, MouseActionTarget::NavPrevFolder
                         };
                         static constexpr MouseActionTarget kZoom[] = {
                             MouseActionTarget::SmartZoom, MouseActionTarget::ZoomIn, MouseActionTarget::ZoomInFine,
