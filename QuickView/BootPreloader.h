@@ -24,6 +24,7 @@ struct BootPreloadData {
     std::shared_ptr<RawImageFrame> rawFrame;
     std::wstring loaderName;
     std::atomic<bool> isTitan{false};
+    std::atomic<bool> isWebViewSvg{false};
     bool decodeSuccess = false;
     std::atomic<bool> headerReady{false};
     std::atomic<bool> frameReady{false};
@@ -54,6 +55,9 @@ public:
 
     // True if target is a Titan candidate (>8192 or >50MP)
     bool IsTitan() const;
+
+    // True if target is an SVG requiring WebView2 compositing
+    bool IsWebViewSvg() const;
 
     // True if decoding is complete (success or failure)
     bool IsFrameReady() const;

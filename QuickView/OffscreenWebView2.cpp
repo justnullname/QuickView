@@ -140,44 +140,259 @@ bool TryParseOptionalPxAttr(std::string_view attrs, std::string_view lowerAttrNa
     return true;
 }
 
-bool HasNonPatternFallbackFeatures(std::string_view svgContent) noexcept {
-    const size_t len = svgContent.size();
-    for (size_t i = 0; i < len; ++i) {
-        const unsigned char ch = AsciiLower(static_cast<unsigned char>(svgContent[i]));
-        switch (ch) {
-        case '<':
-            if (MatchTagI(svgContent, i, "<foreignobject") ||
-                MatchTagI(svgContent, i, "<filter") ||
-                MatchTagI(svgContent, i, "<mask") ||
-                MatchTagI(svgContent, i, "<set") ||
-                MatchTagI(svgContent, i, "<script") ||
-                StartsWithI(svgContent, i, "<animate")) {
-                return true;
-            }
-            break;
-        case 'b':
-            if (StartsWithI(svgContent, i, "begin=")) return true;
-            break;
-        case 'r':
-            if (StartsWithI(svgContent, i, "repeatcount=") ||
-                StartsWithI(svgContent, i, "repeatdur=")) {
-                return true;
-            }
-            break;
-        case '@':
-            if (StartsWithI(svgContent, i, "@keyframes")) return true;
-            break;
-        case 'a':
-            if (StartsWithI(svgContent, i, "animation:") ||
-                StartsWithI(svgContent, i, "animation-name")) {
-                return true;
-            }
-            break;
-        default:
-            break;
+constexpr bool IsIdentChar(unsigned char c) noexcept {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_' || c == '-';
+}
+
+// Scans a CSS snippet (from <style> body or inline style="...") for animation rules,
+// ignoring /* ... */ comments and quoted string literals.
+bool HasCssAnimationInSlice(std::string_view css) noexcept {
+    const size_t n = css.size();
+    for (size_t i = 0; i < n;) {
+        const unsigned char c = static_cast<unsigned char>(css[i]);
+        // Skip CSS /* ... */ comments
+        if (c == '/' && i + 1 < n && css[i + 1] == '*') {
+            const size_t end = css.find("*/", i + 2);
+            if (end == std::string_view::npos) return false;
+            i = end + 2;
+            continue;
         }
+        // Skip quoted strings ('...' or "...")
+        if (c == '\'' || c == '"') {
+            const char q = css[i++];
+            while (i < n) {
+                if (css[i] == '\\' && i + 1 < n) {
+                    i += 2;
+                    continue;
+                }
+                if (css[i++] == q) break;
+            }
+            continue;
+        }
+
+        const unsigned char lower = AsciiLower(c);
+        if (lower == '@') {
+            if (StartsWithI(css, i, "@keyframes")) {
+                const size_t after = i + 10;
+                if (after >= n || !IsIdentChar(static_cast<unsigned char>(css[after]))) {
+                    return true;
+                }
+            }
+        } else if (lower == 'a') {
+            const bool atBoundary = (i == 0) || !IsIdentChar(static_cast<unsigned char>(css[i - 1]));
+            if (atBoundary) {
+                size_t matchLen = 0;
+                if (StartsWithI(css, i, "animation-name")) {
+                    matchLen = 14;
+                } else if (StartsWithI(css, i, "animation")) {
+                    matchLen = 9;
+                }
+                if (matchLen > 0) {
+                    size_t cur = i + matchLen;
+                    while (cur < n && IsAsciiWS(static_cast<unsigned char>(css[cur]))) ++cur;
+                    if (cur < n && css[cur] == ':') {
+                        return true;
+                    }
+                }
+            }
+        }
+        ++i;
     }
     return false;
+}
+
+// Single-pass, zero-allocation XML-aware scanner.
+// Skips XML comments, processing instructions, CDATA in regular text, and text node content
+// so literal substrings inside <desc>/<title>/comments never trigger false positives.
+bool ScanSvgFeatures(std::string_view svg, bool includePattern, bool breakingOnly) noexcept {
+    const size_t n = svg.size();
+    size_t i = 0;
+
+    while (i < n) {
+        const size_t lt = svg.find('<', i);
+        if (lt == std::string_view::npos) break;
+        i = lt;
+
+        if (i + 1 >= n) break;
+
+        // 1. XML comments <!-- ... -->
+        if (StartsWithI(svg, i, "<!--")) {
+            const size_t end = svg.find("-->", i + 4);
+            if (end == std::string_view::npos) break;
+            i = end + 3;
+            continue;
+        }
+
+        // 2. CDATA outside <style> (ordinary text content)
+        if (StartsWithI(svg, i, "<![cdata[")) {
+            const size_t end = svg.find("]]>", i + 9);
+            if (end == std::string_view::npos) break;
+            i = end + 3;
+            continue;
+        }
+
+        // 3. Declarations <!...> and processing instructions <?...?>
+        if (svg[i + 1] == '!' || svg[i + 1] == '?') {
+            size_t cur = i + 2;
+            char quote = 0;
+            while (cur < n) {
+                const char ch = svg[cur++];
+                if (quote) {
+                    if (ch == quote) quote = 0;
+                } else {
+                    if (ch == '\'' || ch == '"') quote = ch;
+                    else if (ch == '>') break;
+                }
+            }
+            i = cur;
+            continue;
+        }
+
+        // 4. Closing tag </...>
+        if (svg[i + 1] == '/') {
+            const size_t gt = svg.find('>', i + 2);
+            if (gt == std::string_view::npos) break;
+            i = gt + 1;
+            continue;
+        }
+
+        // 5. Opening tag <tagName ...>
+        size_t nameStart = i + 1;
+        while (nameStart < n && IsAsciiWS(static_cast<unsigned char>(svg[nameStart]))) ++nameStart;
+        size_t nameEnd = nameStart;
+        while (nameEnd < n && !IsTagDelimiter(static_cast<unsigned char>(svg[nameEnd]))) ++nameEnd;
+        const std::string_view tagName = svg.substr(nameStart, nameEnd - nameStart);
+
+        // Strip optional namespace prefix (e.g. "svg:text" -> "text")
+        const size_t colon = tagName.rfind(':');
+        const std::string_view localTag =
+            (colon != std::string_view::npos) ? tagName.substr(colon + 1) : tagName;
+
+        if (breakingOnly) {
+            if (EqualsI(localTag, "mask") ||
+                EqualsI(localTag, "filter") ||
+                EqualsI(localTag, "pattern")) {
+                return true;
+            }
+        } else {
+            if (EqualsI(localTag, "foreignobject") ||
+                EqualsI(localTag, "filter") ||
+                EqualsI(localTag, "mask") ||
+                (includePattern && EqualsI(localTag, "pattern")) ||
+                EqualsI(localTag, "set") ||
+                EqualsI(localTag, "script") ||
+                EqualsI(localTag, "text") ||
+                EqualsI(localTag, "tspan") ||
+                EqualsI(localTag, "textpath") ||
+                StartsWithI(localTag, 0, "animate")) {
+                return true;
+            }
+        }
+
+        const bool isStyleTag = EqualsI(localTag, "style");
+
+        // Parse attributes up to closing '>' while respecting quoted values
+        size_t cur = nameEnd;
+        bool selfClosing = false;
+        bool foundTagEnd = false;
+        while (cur < n) {
+            while (cur < n && IsAsciiWS(static_cast<unsigned char>(svg[cur]))) ++cur;
+            if (cur >= n) break;
+            if (svg[cur] == '>') {
+                selfClosing = (cur > nameStart && svg[cur - 1] == '/');
+                ++cur;
+                foundTagEnd = true;
+                break;
+            }
+            if (svg[cur] == '/') {
+                selfClosing = true;
+                ++cur;
+                if (cur < n && svg[cur] == '>') {
+                    ++cur;
+                    foundTagEnd = true;
+                    break;
+                }
+                continue;
+            }
+
+            const size_t attrStart = cur;
+            while (cur < n && !IsAsciiWS(static_cast<unsigned char>(svg[cur])) &&
+                   svg[cur] != '=' && svg[cur] != '>' && svg[cur] != '/') {
+                ++cur;
+            }
+            const std::string_view attrName = svg.substr(attrStart, cur - attrStart);
+            if (attrName.empty()) {
+                ++cur;
+                continue;
+            }
+
+            while (cur < n && IsAsciiWS(static_cast<unsigned char>(svg[cur]))) ++cur;
+            if (cur >= n || svg[cur] != '=') {
+                continue;
+            }
+            ++cur; // skip '='
+            while (cur < n && IsAsciiWS(static_cast<unsigned char>(svg[cur]))) ++cur;
+            if (cur >= n) break;
+
+            std::string_view attrVal;
+            const char q = svg[cur];
+            if (q == '"' || q == '\'') {
+                const size_t valStart = ++cur;
+                const size_t valEnd = svg.find(q, valStart);
+                if (valEnd == std::string_view::npos) {
+                    cur = n;
+                    break;
+                }
+                attrVal = svg.substr(valStart, valEnd - valStart);
+                cur = valEnd + 1;
+            } else {
+                const size_t valStart = cur;
+                while (cur < n && !IsAsciiWS(static_cast<unsigned char>(svg[cur])) &&
+                       svg[cur] != '>' && svg[cur] != '/') {
+                    ++cur;
+                }
+                attrVal = svg.substr(valStart, cur - valStart);
+            }
+
+            if (!breakingOnly) {
+                if (EqualsI(attrName, "begin") ||
+                    EqualsI(attrName, "repeatcount") ||
+                    EqualsI(attrName, "repeatdur")) {
+                    return true;
+                }
+                if (EqualsI(attrName, "style") && HasCssAnimationInSlice(attrVal)) {
+                    return true;
+                }
+            }
+        }
+
+        if (!foundTagEnd) break;
+
+        if (isStyleTag && !selfClosing) {
+            const size_t closeStyle = FindTagI(svg, cur, "</style");
+            const size_t styleEnd = (closeStyle != std::string_view::npos) ? closeStyle : n;
+            if (!breakingOnly) {
+                const std::string_view styleBody = svg.substr(cur, styleEnd - cur);
+                if (HasCssAnimationInSlice(styleBody)) {
+                    return true;
+                }
+            }
+            if (closeStyle == std::string_view::npos) break;
+            const size_t closeGt = svg.find('>', closeStyle);
+            if (closeGt == std::string_view::npos) break;
+            i = closeGt + 1;
+            continue;
+        }
+
+        i = cur;
+    }
+
+    return false;
+}
+
+bool HasNonPatternFallbackFeatures(std::string_view svgContent) noexcept {
+    return ScanSvgFeatures(svgContent, /*includePattern=*/false, /*breakingOnly=*/false);
 }
 
 // Checks whether url(...) at urlPos references #<patternId>.
@@ -204,60 +419,13 @@ bool IsMatchingUrlRef(std::string_view svg, size_t urlPos, std::string_view patt
 } // namespace
 
 bool OffscreenWebView2::NeedsFallback(std::string_view svgContent) noexcept {
-    // D2D native SVG lacks filters/masks/patterns/foreignObject and has no SMIL/CSS/JS.
-    // Single-pass linear scan to avoid repeated full-buffer traversals on large SVGs.
-    const size_t len = svgContent.size();
-    for (size_t i = 0; i < len; ++i) {
-        const unsigned char ch = AsciiLower(static_cast<unsigned char>(svgContent[i]));
-        switch (ch) {
-        case '<':
-            if (MatchTagI(svgContent, i, "<foreignobject") ||
-                MatchTagI(svgContent, i, "<filter") ||
-                MatchTagI(svgContent, i, "<mask") ||
-                MatchTagI(svgContent, i, "<pattern") ||
-                MatchTagI(svgContent, i, "<set") ||
-                MatchTagI(svgContent, i, "<script") ||
-                StartsWithI(svgContent, i, "<animate")) {
-                return true;
-            }
-            break;
-        case 'b':
-            if (StartsWithI(svgContent, i, "begin=")) return true;
-            break;
-        case 'r':
-            if (StartsWithI(svgContent, i, "repeatcount=") ||
-                StartsWithI(svgContent, i, "repeatdur=")) {
-                return true;
-            }
-            break;
-        case '@':
-            if (StartsWithI(svgContent, i, "@keyframes")) return true;
-            break;
-        case 'a':
-            if (StartsWithI(svgContent, i, "animation:") ||
-                StartsWithI(svgContent, i, "animation-name")) {
-                return true;
-            }
-            break;
-        default:
-            break;
-        }
-    }
-    return false;
+    // D2D native SVG lacks text/tspan/textPath, filters/masks/patterns/foreignObject,
+    // and has no SMIL/CSS/JS animation support.
+    return ScanSvgFeatures(svgContent, /*includePattern=*/true, /*breakingOnly=*/false);
 }
 
 bool OffscreenWebView2::HasD2dBreakingFeatures(std::string_view svgContent) noexcept {
-    const size_t len = svgContent.size();
-    for (size_t i = 0; i < len; ++i) {
-        if (svgContent[i] == '<') {
-            if (MatchTagI(svgContent, i, "<mask") ||
-                MatchTagI(svgContent, i, "<filter") ||
-                MatchTagI(svgContent, i, "<pattern")) {
-                return true;
-            }
-        }
-    }
-    return false;
+    return ScanSvgFeatures(svgContent, /*includePattern=*/true, /*breakingOnly=*/true);
 }
 
 std::optional<std::string> OffscreenWebView2::TryUnwrapSimplePatternImageSvg(std::string_view svgContent) {

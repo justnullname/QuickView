@@ -1,4 +1,6 @@
 #include "BootPreloader.h"
+#include "OffscreenWebView2.h"
+#include "SupportedExtensions.h"
 #include "DisplayColorInfo.h"
 #include "EditState.h"
 #include "MappedFile.h"
@@ -76,6 +78,20 @@ void BootPreloader::Start(const std::wstring& imagePath) {
         // 1. Establish single-pass MappedFile memory buffer
         data->mmf = std::make_shared<MappedFile>(data->path);
         if (st.stop_requested()) return;
+
+        // Early non-blocking WebView2 prewarm signal for uncompressed SVGs (<1ms on MMF)
+        if (data->mmf && data->mmf->IsValid() && data->mmf->size() > 0 &&
+            QuickView::ExtEqualsIgnoreCase(QuickView::ExtensionOf(data->path), L".svg")) {
+            const uint8_t* raw = data->mmf->data();
+            const size_t rawSz = data->mmf->size();
+            if (!(rawSz >= 2 && raw[0] == 0x1F && raw[1] == 0x8B)) {
+                const std::string_view sv(reinterpret_cast<const char*>(raw), rawSz);
+                if (QuickView::OffscreenWebView2::NeedsFallback(sv) &&
+                    !QuickView::OffscreenWebView2::TryUnwrapSimplePatternImageSvg(sv).has_value()) {
+                    data->isWebViewSvg.store(true, std::memory_order_release);
+                }
+            }
+        }
 
         // 2. Peek Header & Orientation (First try Zero-Copy memory peek from MMF)
         bool peekedFromMem = false;
@@ -207,6 +223,9 @@ void BootPreloader::Start(const std::wstring& imagePath) {
                                 QuickView::ColorPrimaries::SRGB, data->mmf);
 
         if (SUCCEEDED(hr) && frame->IsValid() && !st.stop_requested()) {
+            if (frame->IsWebView()) {
+                data->isWebViewSvg.store(true, std::memory_order_release);
+            }
             if (frame->exifOrientation <= 1 && data->headerInfo.exifOrientation > 1) {
                 frame->exifOrientation = data->headerInfo.exifOrientation;
             }
@@ -327,6 +346,15 @@ bool BootPreloader::IsTitan() const {
         data = m_data;
     }
     return data ? data->isTitan.load(std::memory_order_acquire) : false;
+}
+
+bool BootPreloader::IsWebViewSvg() const {
+    std::shared_ptr<BootPreloadData> data;
+    {
+        std::lock_guard lock(m_mutex);
+        data = m_data;
+    }
+    return data ? data->isWebViewSvg.load(std::memory_order_acquire) : false;
 }
 
 bool BootPreloader::IsFrameReady() const {

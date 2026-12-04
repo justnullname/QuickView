@@ -16,6 +16,7 @@
 #include <dcomp.h>
 #include <wrl/client.h>
 #include <atomic>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -31,7 +32,9 @@ public:
     static constexpr UINT_PTR kRetentionTimerId = 1004;
     static constexpr UINT_PTR kDensitySettleTimerId = 1005;
     static constexpr UINT_PTR kViewportSettleTimerId = 1006;
+    static constexpr UINT_PTR kRevealFallbackTimerId = 1007;
     static constexpr DWORD kViewportSettleMs = 220;
+    static constexpr DWORD kRevealFallbackMs = 1200;
     // Short mask while R/invScale settle. Now covered by static snapshot (Proxy Layer),
     // so we can safely extend this to fully absorb slow WebView2 re-rasterization async desync.
     static constexpr DWORD kDensitySettleMs = 150;
@@ -44,6 +47,8 @@ public:
     static constexpr UINT kProxyStateMessage = WM_APP + 58;
     // CSS committed view presented; main snaps DComp delta to identity.
     static constexpr UINT kReprojectionReadyMessage = WM_APP + 59;
+    // Async initialization or queued navigation failed; main should fall back to static D2D.
+    static constexpr UINT kInitFailedMessage = WM_APP + 57;
     static constexpr float kOverscanFactor = 1.5f;
     static constexpr DWORD kReprojectionReadyTimeoutMs = 500;
 
@@ -65,7 +70,19 @@ public:
     WebContentHost(const WebContentHost&) = delete;
     WebContentHost& operator=(const WebContentHost&) = delete;
 
-    HRESULT EnsureReady(HWND hwnd, IDCompositionDesktopDevice* dcompDevice);
+    // Indicate whether a D2D/bitmap proxy layer is covering the viewport until first paint completes.
+    void SetHasVisualProxy(bool hasProxy) noexcept { hasVisualProxy_ = hasProxy; }
+
+    // Non-blocking async initialization (prewarms Environment + CompositionController
+    // while creating the DComp visual tree synchronously so GetVisual() is valid immediately).
+    HRESULT BeginInitAsync(HWND hwnd, IDCompositionDesktopDevice* dcompDevice);
+
+    // Navigate immediately if ready, or enqueue payload and trigger BeginInitAsync.
+    HRESULT PresentOrQueue(HWND hwnd, IDCompositionDesktopDevice* dcompDevice,
+                           WebContentPayload payload, float initialRasterScale,
+                           UINT maxTextureDim);
+
+    static Microsoft::WRL::ComPtr<ICoreWebView2EnvironmentOptions> CreateLeanEnvironmentOptions();
 
     // Navigate with provisional density; opacity stays 0 until NavigationCompleted
     // AND ApplyOpenRasterScale (avoids residual previous SVG on shared host).
@@ -121,6 +138,7 @@ public:
     void OnRetentionTimer();
     void OnDensitySettleTimer();
     void OnViewportSettleTimer();
+    void OnRevealFallbackTimer();
     float GetOverscanPixelWidth() const { return overscanPixelW_; }
     float GetOverscanPixelHeight() const { return overscanPixelH_; }
 
@@ -137,7 +155,8 @@ public:
 
 private:
     HRESULT CreateVisualTree(IDCompositionDesktopDevice* dcompDevice);
-    HRESULT CreateController();
+    HRESULT StartCreateControllerAsync(uint32_t expectedEpoch);
+    void NotifyInitFailedIfPending();
     HRESULT ApplyLayout();
     // maskFlash: opacity 0 + settle timer unhide (for mid-session R changes).
     HRESULT SetRasterScaleInternal(float rasterScale, bool allowDecrease, bool maskFlash);
@@ -146,6 +165,9 @@ private:
     void KillDensitySettleTimer();
     void ScheduleViewportSettle();
     void KillViewportSettleTimer();
+    void ScheduleRevealFallbackTimer();
+    void KillRevealFallbackTimer();
+    void AdvancePaintHandshake();
     void TryRevealSurface();
     void HideSurface();
     void ResetControllerState();
@@ -177,12 +199,28 @@ private:
     std::atomic<bool> ready_{false};
     std::atomic<bool> failed_{false};
     bool initializing_ = false;
+    uint32_t initEpoch_ = 0;
+    std::shared_ptr<std::atomic<bool>> aliveToken_ = std::make_shared<std::atomic<bool>>(true);
     bool surfaceActive_ = false;
     bool densityMasked_ = false;
     float surfaceOpacity_ = 1.0f;
 
-    // Document gating: shared host must not paint previous SVG while next loads.
+    // Queued presentation while async environment/controller initialization is in flight.
+    bool hasPendingPresentation_ = false;
+    WebContentPayload pendingPayload_{};
+    float pendingInitialRasterScale_ = 1.0f;
+    UINT pendingMaxTexDim_ = 8192;
+    bool hasPendingOpenRaster_ = false;
+    float pendingDisplayZoom_ = 1.0f;
+    UINT pendingOpenTexDim_ = 8192;
+
+    // Document gating: shared host must not paint previous SVG while next loads,
+    // and must not drop the D2D proxy until Blink + Viz have actually painted frame 0.
     bool contentReady_ = false;
+    bool domReady_ = false;
+    bool paintedReady_ = false;
+    bool previewVerified_ = false;
+    bool hasVisualProxy_ = false;
     bool pendingReveal_ = false;
     uint32_t navSerial_ = 0;
     uint32_t pendingNavSerial_ = 0;

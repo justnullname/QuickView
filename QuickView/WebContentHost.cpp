@@ -10,6 +10,7 @@
 #include "WebContentHost.h"
 
 #include <wrl/event.h>
+#include <wrl/implements.h>
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -29,6 +30,92 @@ void SetVisualOpacitySafe(IDCompositionVisual2* visual, float opacity) {
         v3->SetOpacity(opacity);
     }
 }
+
+LPWSTR AllocCoTaskWideString(const wchar_t* s) noexcept {
+    if (!s) return nullptr;
+    const size_t len = wcslen(s);
+    const size_t bytes = (len + 1) * sizeof(wchar_t);
+    auto* buf = static_cast<wchar_t*>(CoTaskMemAlloc(bytes));
+    if (buf) memcpy(buf, s, bytes);
+    return buf;
+}
+
+class LeanEnvironmentOptions final
+    : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
+                          ICoreWebView2EnvironmentOptions,
+                          ICoreWebView2EnvironmentOptions5,
+                          ICoreWebView2EnvironmentOptions6> {
+public:
+    HRESULT STDMETHODCALLTYPE get_AdditionalBrowserArguments(LPWSTR* value) override {
+        if (!value) return E_POINTER;
+        *value = AllocCoTaskWideString(args_.c_str());
+        return *value ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE put_AdditionalBrowserArguments(LPCWSTR value) override {
+        args_ = value ? value : L"";
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_Language(LPWSTR* value) override {
+        if (!value) return E_POINTER;
+        *value = lang_.empty() ? nullptr : AllocCoTaskWideString(lang_.c_str());
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE put_Language(LPCWSTR value) override {
+        lang_ = value ? value : L"";
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_TargetCompatibleBrowserVersion(LPWSTR* value) override {
+        if (!value) return E_POINTER;
+        *value = AllocCoTaskWideString(targetVersion_.c_str());
+        return *value ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE put_TargetCompatibleBrowserVersion(LPCWSTR value) override {
+        targetVersion_ = value ? value : L"";
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_AllowSingleSignOnUsingOSPrimaryAccount(BOOL* allow) override {
+        if (!allow) return E_POINTER;
+        *allow = allowSso_;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE put_AllowSingleSignOnUsingOSPrimaryAccount(BOOL allow) override {
+        allowSso_ = allow;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_EnableTrackingPrevention(BOOL* value) override {
+        if (!value) return E_POINTER;
+        *value = enableTrackingPrevention_;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE put_EnableTrackingPrevention(BOOL value) override {
+        enableTrackingPrevention_ = value;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_AreBrowserExtensionsEnabled(BOOL* value) override {
+        if (!value) return E_POINTER;
+        *value = extensionsEnabled_;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE put_AreBrowserExtensionsEnabled(BOOL value) override {
+        extensionsEnabled_ = value;
+        return S_OK;
+    }
+
+private:
+    std::wstring args_{
+        L"--no-first-run "
+        L"--disable-background-networking "
+        L"--disable-component-update "
+        L"--disable-domain-reliability "
+        L"--disable-sync "
+        L"--disable-default-apps "
+        L"--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter"};
+    std::wstring lang_;
+    std::wstring targetVersion_{L"131.0.2903.40"};
+    BOOL allowSso_ = FALSE;
+    BOOL enableTrackingPrevention_ = FALSE;
+    BOOL extensionsEnabled_ = FALSE;
+};
 
 } // namespace
 
@@ -60,7 +147,10 @@ std::string WebContentHost::BuildComplexSvgHtmlUtf8(std::string_view utf8Svg) {
         "html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;}"
         "svg{width:100% !important;height:100% !important;display:block;}"
         "</style></head><body>";
-    static constexpr std::string_view kTail = "</body></html>";
+    static constexpr std::string_view kTail =
+        "<script>(function(){var w=window,r=w.requestAnimationFrame;"
+        "function n(){if(w.chrome&&w.chrome.webview)w.chrome.webview.postMessage('SvgPainted');}"
+        "if(r){r(function(){r(n);});}else{n();}})();</script></body></html>";
 
     std::string html;
     html.reserve(kHead.size() + utf8Svg.size() + kTail.size());
@@ -200,48 +290,81 @@ void WebContentHost::ApplyDensityCompensation() {
 }
 
 
-HRESULT WebContentHost::CreateController() {
-    if (!environment_ || !hwnd_ || !webviewVisual_) return E_FAIL;
+Microsoft::WRL::ComPtr<ICoreWebView2EnvironmentOptions> WebContentHost::CreateLeanEnvironmentOptions() {
+    auto opts = Make<LeanEnvironmentOptions>();
+    if (!opts) return nullptr;
 
-    failed_ = false;
-    ready_ = false;
+    ComPtr<ICoreWebView2EnvironmentOptions> out;
+    opts.As(&out);
+    return out;
+}
+
+void WebContentHost::NotifyInitFailedIfPending() {
+    const bool hadPending = hasPendingPresentation_;
+    hasPendingPresentation_ = false;
+    hasPendingOpenRaster_ = false;
+    pendingPayload_ = {};
+    if (hadPending && surfaceActive_ && hwnd_ && IsWindow(hwnd_)) {
+        PostMessageW(hwnd_, kInitFailedMessage, 0, 0);
+    }
+}
+
+HRESULT WebContentHost::StartCreateControllerAsync(uint32_t expectedEpoch) {
+    if (!environment_ || !hwnd_ || !webviewVisual_) return E_FAIL;
 
     ComPtr<ICoreWebView2Environment3> env3;
     if (FAILED(environment_->QueryInterface(IID_PPV_ARGS(&env3))) || !env3) {
-        failed_ = true;
-        ready_ = true;
         return E_NOINTERFACE;
     }
 
-    HRESULT hrCreate = env3->CreateCoreWebView2CompositionController(
+    auto alive = aliveToken_;
+    return env3->CreateCoreWebView2CompositionController(
         hwnd_,
         Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
-            [this](HRESULT hrCtrl, ICoreWebView2CompositionController* compCtrl) -> HRESULT {
+            [this, alive, expectedEpoch](HRESULT hrCtrl,
+                                         ICoreWebView2CompositionController* compCtrl) -> HRESULT {
+                if (!alive || !alive->load(std::memory_order_acquire) ||
+                    expectedEpoch != initEpoch_ || !hwnd_ || !IsWindow(hwnd_)) {
+                    return S_OK;
+                }
+
                 if (FAILED(hrCtrl) || !compCtrl) {
+                    ResetControllerState();
+                    initializing_ = false;
                     failed_ = true;
-                    ready_ = true;
+                    ready_ = false;
+                    NotifyInitFailedIfPending();
                     return S_OK;
                 }
 
                 compositionController_ = compCtrl;
 
                 if (FAILED(compositionController_.As(&controller_)) || !controller_) {
+                    ResetControllerState();
+                    initializing_ = false;
                     failed_ = true;
-                    ready_ = true;
+                    ready_ = false;
+                    NotifyInitFailedIfPending();
                     return S_OK;
                 }
 
                 controller_.As(&controller3_);
 
                 if (FAILED(controller_->get_CoreWebView2(&webview_)) || !webview_) {
+                    ResetControllerState();
+                    initializing_ = false;
                     failed_ = true;
-                    ready_ = true;
+                    ready_ = false;
+                    NotifyInitFailedIfPending();
                     return S_OK;
                 }
 
                 if (FAILED(compositionController_->put_RootVisualTarget(webviewVisual_.Get()))) {
+                    ResetControllerState();
+                    initializing_ = false;
                     failed_ = true;
-                    ready_ = true;
+                    ready_ = false;
+                    NotifyInitFailedIfPending();
                     return S_OK;
                 }
 
@@ -291,7 +414,8 @@ HRESULT WebContentHost::CreateController() {
                         kVirtualSvgOrigin, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT))) {
                     if (SUCCEEDED(webview_->add_WebResourceRequested(
                             Callback<ICoreWebView2WebResourceRequestedEventHandler>(
-                                [this](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+                                [this, alive](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+                                    if (!alive || !alive->load(std::memory_order_acquire)) return S_OK;
                                     if (!args || !environment_) return S_OK;
                                     ComPtr<ICoreWebView2WebResourceRequest> req;
                                     if (FAILED(args->get_Request(&req)) || !req) return S_OK;
@@ -324,12 +448,18 @@ HRESULT WebContentHost::CreateController() {
                 }
                 if (SUCCEEDED(webview_->add_WebMessageReceived(
                         Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                            [this](ICoreWebView2* /*sender*/, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                            [this, alive](ICoreWebView2* /*sender*/, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                                if (!alive || !alive->load(std::memory_order_acquire)) return S_OK;
                                 LPWSTR message = nullptr;
                                 if (SUCCEEDED(args->TryGetWebMessageAsString(&message)) && message) {
                                     if (wcscmp(message, L"ReprojectionReady") == 0 && hwnd_) {
                                         // Snap DComp delta first (main handler), then reveal.
                                         PostMessageW(hwnd_, kReprojectionReadyMessage, 0, 0);
+                                    } else if (wcscmp(message, L"SvgPainted") == 0) {
+                                        if (pendingNavSerial_ != 0 && pendingNavSerial_ == navSerial_ && surfaceActive_) {
+                                            paintedReady_ = true;
+                                            AdvancePaintHandshake();
+                                        }
                                     }
                                     CoTaskMemFree(message);
                                 }
@@ -341,8 +471,9 @@ HRESULT WebContentHost::CreateController() {
 
                 if (SUCCEEDED(webview_->add_NavigationCompleted(
                         Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                            [this](ICoreWebView2* /*sender*/,
-                                   ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                            [this, alive](ICoreWebView2* /*sender*/,
+                                          ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                                if (!alive || !alive->load(std::memory_order_acquire)) return S_OK;
                                 BOOL ok = FALSE;
                                 if (args) args->get_IsSuccess(&ok);
                                 if (!ok) return S_OK;
@@ -351,8 +482,9 @@ HRESULT WebContentHost::CreateController() {
                                     return S_OK;
                                 }
                                 if (!surfaceActive_) return S_OK;
-                                contentReady_ = true;
-                                TryRevealSurface();
+                                domReady_ = true;
+                                ScheduleRevealFallbackTimer();
+                                AdvancePaintHandshake();
                                 return S_OK;
                             }).Get(),
                         &navCompletedToken_))) {
@@ -360,66 +492,47 @@ HRESULT WebContentHost::CreateController() {
                 }
 
                 ready_ = true;
+                failed_ = false;
+                initializing_ = false;
+                rasterScale_ = 1.0f;
+                ApplyDensityCompensation();
+
+                if (hasPendingPresentation_ && surfaceActive_) {
+                    WebContentPayload payload = std::move(pendingPayload_);
+                    pendingPayload_ = {};
+                    const float initR = pendingInitialRasterScale_;
+                    const UINT texDim = pendingMaxTexDim_;
+                    const bool applyOpen = hasPendingOpenRaster_;
+                    const float openZoom = pendingDisplayZoom_;
+                    const UINT openTexDim = pendingOpenTexDim_;
+                    hasPendingPresentation_ = false;
+                    hasPendingOpenRaster_ = false;
+
+                    HRESULT hrPres = Present(payload, initR, texDim);
+                    if (SUCCEEDED(hrPres)) {
+                        if (applyOpen) {
+                            ApplyOpenRasterScale(openZoom, openTexDim);
+                        }
+                    } else {
+                        if (hwnd_ && IsWindow(hwnd_)) {
+                            PostMessageW(hwnd_, kInitFailedMessage, 0, 0);
+                        }
+                    }
+                }
                 return S_OK;
             }).Get());
-
-    if (FAILED(hrCreate)) {
-        failed_ = true;
-        return hrCreate;
-    }
-
-    const DWORD startTick = GetTickCount();
-    MSG msg = {};
-    while (!ready_.load()) {
-        if (GetTickCount() - startTick >= kInitTimeoutMs) break;
-        const DWORD wait = MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
-        if (wait == WAIT_OBJECT_0) {
-            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                if (msg.message == WM_QUIT) {
-                    PostQuitMessage(static_cast<int>(msg.wParam));
-                    ready_ = true;
-                    failed_ = true;
-                    break;
-                }
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
-    }
-
-    if (failed_.load() || !controller_ || !webview_ || !scaleTransform_) {
-        ResetControllerState();
-        failed_ = true;
-        ready_ = false;
-        return E_FAIL;
-    }
-
-    ready_ = true;
-    failed_ = false;
-    rasterScale_ = 1.0f;
-    ApplyDensityCompensation();
-    return S_OK;
 }
 
-HRESULT WebContentHost::EnsureReady(HWND hwnd, IDCompositionDesktopDevice* dcompDevice) {
+HRESULT WebContentHost::BeginInitAsync(HWND hwnd, IDCompositionDesktopDevice* dcompDevice) {
     if (!hwnd || !dcompDevice) return E_INVALIDARG;
-    if (IsReady()) return S_OK;
-    if (initializing_) return E_PENDING;
 
-    // Re-entry path (bitmap → WebView again): kill warm-idle teardown first.
-    // CreateController pumps the UI queue; a stale retention WM_TIMER must not
-    // ReleaseRuntime mid-init (classic "can't switch back to WebView SVG" bug).
     hwnd_ = hwnd;
+    dcompDevice_ = dcompDevice;
     KillRetentionTimer();
     KillDensitySettleTimer();
     KillViewportSettleTimer();
     surfaceActive_ = true;
     densityMasked_ = false;
-
-    initializing_ = true;
-    dcompDevice_ = dcompDevice;
-    failed_ = false;
-    ready_ = false;
 
     if (!containerVisual_ || !webviewVisual_ || !scaleTransform_) {
         HRESULT hrTree = CreateVisualTree(dcompDevice);
@@ -430,9 +543,20 @@ HRESULT WebContentHost::EnsureReady(HWND hwnd, IDCompositionDesktopDevice* dcomp
         }
     }
 
+    if (IsReady()) return S_OK;
+    if (initializing_) return S_OK;
+
+    initializing_ = true;
+    failed_ = false;
+    ready_ = false;
+    const uint32_t expectedEpoch = ++initEpoch_;
+
     if (environment_) {
-        HRESULT hrCtrl = CreateController();
-        initializing_ = false;
+        HRESULT hrCtrl = StartCreateControllerAsync(expectedEpoch);
+        if (FAILED(hrCtrl)) {
+            initializing_ = false;
+            failed_ = true;
+        }
         return hrCtrl;
     }
 
@@ -440,16 +564,34 @@ HRESULT WebContentHost::EnsureReady(HWND hwnd, IDCompositionDesktopDevice* dcomp
     SystemInfo::EnsureDirectoryRecursive(userDataFolder);
 
     environment_.Reset();
+    auto options = CreateLeanEnvironmentOptions();
+    auto alive = aliveToken_;
     HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
         nullptr,
         userDataFolder.c_str(),
-        nullptr,
+        options.Get(),
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-            [this](HRESULT hrEnv, ICoreWebView2Environment* env) -> HRESULT {
+            [this, alive, expectedEpoch](HRESULT hrEnv, ICoreWebView2Environment* env) -> HRESULT {
+                if (!alive || !alive->load(std::memory_order_acquire) ||
+                    expectedEpoch != initEpoch_ || !hwnd_ || !IsWindow(hwnd_)) {
+                    return S_OK;
+                }
                 if (FAILED(hrEnv) || !env) {
+                    ResetAllState();
+                    initializing_ = false;
                     failed_ = true;
-                } else {
-                    environment_ = env;
+                    ready_ = false;
+                    NotifyInitFailedIfPending();
+                    return S_OK;
+                }
+                environment_ = env;
+                HRESULT hrCtrl = StartCreateControllerAsync(expectedEpoch);
+                if (FAILED(hrCtrl)) {
+                    ResetAllState();
+                    initializing_ = false;
+                    failed_ = true;
+                    ready_ = false;
+                    NotifyInitFailedIfPending();
                 }
                 return S_OK;
             }).Get());
@@ -459,36 +601,43 @@ HRESULT WebContentHost::EnsureReady(HWND hwnd, IDCompositionDesktopDevice* dcomp
         failed_ = true;
         return hr;
     }
+    return S_OK;
+}
 
-    const DWORD startTick = GetTickCount();
-    MSG msg = {};
-    while (!failed_.load() && !environment_) {
-        if (GetTickCount() - startTick >= kInitTimeoutMs) break;
-        const DWORD wait = MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
-        if (wait == WAIT_OBJECT_0) {
-            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                if (msg.message == WM_QUIT) {
-                    PostQuitMessage(static_cast<int>(msg.wParam));
-                    failed_ = true;
-                    break;
-                }
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
+HRESULT WebContentHost::PresentOrQueue(HWND hwnd, IDCompositionDesktopDevice* dcompDevice,
+                                       WebContentPayload payload, float initialRasterScale,
+                                       UINT maxTextureDim) {
+    if (!hwnd || !dcompDevice) return E_INVALIDARG;
+
+    NotifySurfaceActive();
+    if (IsReady()) {
+        hasPendingPresentation_ = false;
+        hasPendingOpenRaster_ = false;
+        pendingPayload_ = {};
+        return Present(payload, initialRasterScale, maxTextureDim);
     }
 
-    if (failed_.load() || !environment_) {
-        ResetAllState();
-        initializing_ = false;
-        failed_ = true;
-        ready_ = false;
-        return E_FAIL;
-    }
+    pendingPayload_ = std::move(payload);
+    pendingInitialRasterScale_ = initialRasterScale;
+    pendingMaxTexDim_ = maxTextureDim;
+    hasPendingPresentation_ = true;
+    hasPendingOpenRaster_ = false;
 
-    HRESULT hrCtrl = CreateController();
-    initializing_ = false;
-    return hrCtrl;
+    HRESULT hr = BeginInitAsync(hwnd, dcompDevice);
+    if (FAILED(hr)) {
+        hasPendingPresentation_ = false;
+        pendingPayload_ = {};
+        return hr;
+    }
+    // In case BeginInitAsync completed synchronously on a fast path
+    if (IsReady() && hasPendingPresentation_) {
+        WebContentPayload readyPayload = std::move(pendingPayload_);
+        pendingPayload_ = {};
+        hasPendingPresentation_ = false;
+        hasPendingOpenRaster_ = false;
+        return Present(readyPayload, initialRasterScale, maxTextureDim);
+    }
+    return S_OK;
 }
 
 HRESULT WebContentHost::SetRasterScaleInternal(float rasterScale, bool allowDecrease,
@@ -568,6 +717,41 @@ void WebContentHost::HideSurface() {
     ApplyDensityCompensation();
 }
 
+void WebContentHost::ScheduleRevealFallbackTimer() {
+    if (!hwnd_) return;
+    KillRevealFallbackTimer();
+    SetTimer(hwnd_, kRevealFallbackTimerId, kRevealFallbackMs, nullptr);
+}
+
+void WebContentHost::KillRevealFallbackTimer() {
+    if (hwnd_) {
+        KillTimer(hwnd_, kRevealFallbackTimerId);
+    }
+}
+
+void WebContentHost::OnRevealFallbackTimer() {
+    KillRevealFallbackTimer();
+    if (!surfaceActive_) return;
+    domReady_ = true;
+    paintedReady_ = true;
+    previewVerified_ = true;
+    contentReady_ = true;
+    TryRevealSurface();
+}
+
+void WebContentHost::AdvancePaintHandshake() {
+    if (!surfaceActive_ || !domReady_ || !paintedReady_) return;
+    if (hasVisualProxy_ && !previewVerified_) {
+        // When a D2D/bitmap proxy covers the viewport, wait for CapturePreview so Viz
+        // is guaranteed to have committed pixel frame 0 before hiding the proxy.
+        RequestMinimapCapture();
+        return;
+    }
+    KillRevealFallbackTimer();
+    contentReady_ = true;
+    TryRevealSurface();
+}
+
 void WebContentHost::TryRevealSurface() {
     // Need both: open-R applied (pendingReveal_) and document painted (contentReady_).
     if (!surfaceActive_ || !contentReady_ || !pendingReveal_) return;
@@ -576,6 +760,7 @@ void WebContentHost::TryRevealSurface() {
     // identity-at-origin inside a window-sized surface (top-left flash).
     if (reprojectionActive_ && !cssPresented_) return;
 
+    KillRevealFallbackTimer();
     pendingReveal_ = false;
     surfaceOpacity_ = 1.0f;
     if (controller_) {
@@ -587,12 +772,14 @@ void WebContentHost::TryRevealSurface() {
         PostMessageW(hwnd_, kCommitMessage, 0, 0);
         PostMessageW(hwnd_, kProxyStateMessage, 0, 0); // Hide proxy
     }
-    // Capture after content is shown (or at least loaded) for minimap thumb.
-    RequestMinimapCapture();
+    // Capture after content is shown (if not already captured during proxy handshake).
+    if (!previewVerified_ && !minimapCapturePending_) {
+        RequestMinimapCapture();
+    }
 }
 
 void WebContentHost::RequestMinimapCapture() {
-    if (!webview_ || !surfaceActive_ || !contentReady_) return;
+    if (!webview_ || !surfaceActive_ || (!contentReady_ && !(domReady_ && paintedReady_))) return;
     if (minimapCapturePending_) return;
 
     Microsoft::WRL::ComPtr<IStream> stream;
@@ -605,14 +792,24 @@ void WebContentHost::RequestMinimapCapture() {
 
     // CapturePreview uses the live document (filter/foreignObject intact).
     // Works with composition host; independent of DComp opacity.
+    auto alive = aliveToken_;
     HRESULT hr = webview_->CapturePreview(
         COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
         stream.Get(),
         Callback<ICoreWebView2CapturePreviewCompletedHandler>(
-            [this, serial, stream](HRESULT errorCode) -> HRESULT {
+            [this, alive, serial, stream](HRESULT errorCode) -> HRESULT {
+                if (!alive || !alive->load(std::memory_order_acquire)) return S_OK;
                 minimapCapturePending_ = false;
-                if (FAILED(errorCode) || !surfaceActive_) return S_OK;
+                if (!surfaceActive_) return S_OK;
                 if (serial != minimapPreviewSerial_) return S_OK;
+
+                previewVerified_ = true;
+                if (domReady_ && paintedReady_ && !contentReady_) {
+                    contentReady_ = true;
+                    TryRevealSurface();
+                }
+
+                if (FAILED(errorCode)) return S_OK;
 
                 // Rewind for WIC decoder.
                 LARGE_INTEGER zero{};
@@ -627,6 +824,11 @@ void WebContentHost::RequestMinimapCapture() {
 
     if (FAILED(hr)) {
         minimapCapturePending_ = false;
+        previewVerified_ = true;
+        if (domReady_ && paintedReady_ && !contentReady_) {
+            contentReady_ = true;
+            TryRevealSurface();
+        }
     }
 }
 
@@ -643,9 +845,13 @@ HRESULT WebContentHost::Present(const WebContentPayload& payload, float initialR
     NotifySurfaceActive();
     KillDensitySettleTimer();
     KillViewportSettleTimer();
+    KillRevealFallbackTimer();
     ResetOverscanState();
     densityMasked_ = false;
     contentReady_ = false;
+    domReady_ = false;
+    paintedReady_ = false;
+    previewVerified_ = false;
     minimapCapturePending_ = false;
     minimapPreviewStream_.Reset();
     ++minimapPreviewSerial_; // invalidate in-flight captures
@@ -717,7 +923,15 @@ HRESULT WebContentHost::Present(const WebContentPayload& payload, float initialR
 }
 
 HRESULT WebContentHost::ApplyOpenRasterScale(float displayZoom, UINT maxTextureDim) {
-    if (!IsReady()) return E_FAIL;
+    if (!IsReady()) {
+        if (initializing_ && hasPendingPresentation_) {
+            pendingDisplayZoom_ = displayZoom;
+            pendingOpenTexDim_ = maxTextureDim;
+            hasPendingOpenRaster_ = true;
+            return S_OK;
+        }
+        return E_FAIL;
+    }
     if (maxTextureDim >= 256) maxTextureDim_ = maxTextureDim;
 
     float openR = ComputeOpenRasterScale(
@@ -847,10 +1061,18 @@ void WebContentHost::NotifySurfaceActive() {
 
 void WebContentHost::NotifySurfaceInactive(HWND hwnd, size_t webFriendlyFileCount) {
     surfaceActive_ = false;
+    hasPendingPresentation_ = false;
+    hasPendingOpenRaster_ = false;
+    pendingPayload_ = {};
     KillDensitySettleTimer();
     KillViewportSettleTimer();
+    KillRevealFallbackTimer();
     densityMasked_ = false;
     contentReady_ = false;
+    domReady_ = false;
+    paintedReady_ = false;
+    previewVerified_ = false;
+    hasVisualProxy_ = false;
     pendingReveal_ = false;
     minimapCapturePending_ = false;
     minimapPreviewStream_.Reset();
@@ -909,15 +1131,24 @@ void WebContentHost::ResetControllerState() {
     controller_.Reset();
     compositionController_.Reset();
     contentReady_ = false;
+    domReady_ = false;
+    paintedReady_ = false;
+    previewVerified_ = false;
     pendingReveal_ = false;
     pendingNavSerial_ = 0;
 }
 
 void WebContentHost::ResetAllState() {
+    ++initEpoch_;
     KillDensitySettleTimer();
     KillViewportSettleTimer();
+    KillRevealFallbackTimer();
     ResetControllerState();
     environment_.Reset();
+    hasPendingPresentation_ = false;
+    hasPendingOpenRaster_ = false;
+    pendingPayload_ = {};
+    hasVisualProxy_ = false;
 
     if (containerVisual_) {
         containerVisual_->RemoveAllVisuals();
@@ -944,10 +1175,16 @@ void WebContentHost::ResetAllState() {
 }
 
 void WebContentHost::ReleaseRuntime() {
+    ++initEpoch_;
     KillRetentionTimer();
     KillDensitySettleTimer();
     KillViewportSettleTimer();
+    KillRevealFallbackTimer();
     ResetControllerState();
+    hasPendingPresentation_ = false;
+    hasPendingOpenRaster_ = false;
+    pendingPayload_ = {};
+    hasVisualProxy_ = false;
     if (containerVisual_) {
         containerVisual_->RemoveAllVisuals();
     }
@@ -974,9 +1211,14 @@ void WebContentHost::ReleaseRuntime() {
 }
 
 void WebContentHost::Shutdown() {
+    if (aliveToken_) {
+        aliveToken_->store(false, std::memory_order_release);
+    }
+    ++initEpoch_;
     KillRetentionTimer();
     KillDensitySettleTimer();
     KillViewportSettleTimer();
+    KillRevealFallbackTimer();
     ResetAllState();
     failed_ = false;
     initializing_ = false;

@@ -11,6 +11,7 @@
 #include <cmath>
 #include "StringUtils.h"
 #include "SystemInfo.h"
+#include "WebContentHost.h"
 
 using namespace Microsoft::WRL;
 
@@ -312,8 +313,9 @@ HRESULT WebViewThumbService::EnsureController(DWORD timeoutMs) {
         auto* envState = new (std::nothrow) AsyncEnvInitState();
         if (!envState) return E_OUTOFMEMORY;
 
+        auto options = WebContentHost::CreateLeanEnvironmentOptions();
         HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
-            nullptr, folder.c_str(), nullptr,
+            nullptr, folder.c_str(), options.Get(),
             Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
                 [envState](HRESULT errorCode, ICoreWebView2Environment* env) -> HRESULT {
                     envState->hr = errorCode;

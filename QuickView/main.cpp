@@ -2778,7 +2778,7 @@ static float ComputeWebContentFitZoom(HWND hwnd, float contentW, float contentH)
 
 // After AdjustWindowToImage: commit the 150% viewport tile, remount, sync DComp.
 static void SyncWebContentLayerAfterLayout(HWND hwnd) {
-    if (!g_webContentHost || !g_webContentHost->IsReady()) return;
+    if (!g_webContentHost || (!g_webContentHost->IsReady() && !g_webContentHost->IsInitializing())) return;
     auto& res = GetPaneContext(PaneSlot::Primary).resource;
     if (!res || !res.isWebView) return;
 
@@ -3091,6 +3091,8 @@ bool RenderImageToDComp(HWND hwnd, ImageResource& res, [[maybe_unused]] bool isF
     if (res.isWebView) {
         const UINT logicalW = (UINT)std::lround(res.svgW > 0.0f ? res.svgW : 512.0f);
         const UINT logicalH = (UINT)std::lround(res.svgH > 0.0f ? res.svgH : 512.0f);
+        const bool webViewRevealed = g_webContentHost && g_webContentHost->IsSurfaceRevealed();
+        const bool useSvgProxy = !res.bitmap && res.svgDoc && !webViewRevealed;
 
         ID2D1DeviceContext* ctx = g_compEngine->BeginPendingUpdate(
             logicalW, logicalH, false, 0, 0, false,
@@ -3100,6 +3102,15 @@ bool RenderImageToDComp(HWND hwnd, ImageResource& res, [[maybe_unused]] bool isF
             if (res.bitmap) {
                 D2D1_RECT_F destRect = D2D1::RectF(0.0f, 0.0f, (float)logicalW, (float)logicalH);
                 ctx->DrawBitmap(res.bitmap.Get(), &destRect, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            } else if (useSvgProxy) {
+                ComPtr<ID2D1DeviceContext5> ctx5;
+                if (SUCCEEDED(ctx->QueryInterface(IID_PPV_ARGS(&ctx5)))) {
+                    D2D1_MATRIX_3X2_F prevTf{};
+                    ctx5->GetTransform(&prevTf);
+                    ctx5->SetTransform(D2D1::Matrix3x2F::Identity());
+                    ctx5->DrawSvgDocument(res.svgDoc.Get());
+                    ctx5->SetTransform(prevTf);
+                }
             }
         }
         g_compEngine->EndPendingUpdate();
@@ -3116,7 +3127,8 @@ bool RenderImageToDComp(HWND hwnd, ImageResource& res, [[maybe_unused]] bool isF
 
         g_compEngine->SwapLayers();
         g_compEngine->SetWebViewMode(true);
-        g_compEngine->SetWebViewProxyOpacity(0.0f); // Force hide proxy immediately to prevent ghosting
+        // Show D2D proxy immediately while WebView2 initializes/navigates; kCommitMessage hides it atomically.
+        g_compEngine->SetWebViewProxyOpacity(useSvgProxy ? 1.0f : 0.0f);
 
         // Keep layout metrics coherent with other paths (UI overlays, etc.).
         g_lastSurfaceSize = D2D1::SizeF((float)logicalW, (float)logicalH);
@@ -10158,6 +10170,100 @@ static bool CreateSvgDocumentFromMemory(ID2D1DeviceContext* ctxBase, const uint8
     return SUCCEEDED(ctx5->CreateSvgDocument(stream.Get(), vpSize, &outDoc)) && outDoc;
 }
 
+static bool MountWebViewSvgFrame(HWND hwnd, const std::shared_ptr<QuickView::RawImageFrame>& frame, PaneContext& pane) {
+    if (!hwnd || !frame || !frame->IsWebView() || !frame->svg) return false;
+
+    const float svgW = frame->svg->viewBoxW > 0.0f ? frame->svg->viewBoxW : 512.0f;
+    const float svgH = frame->svg->viewBoxH > 0.0f ? frame->svg->viewBoxH : 512.0f;
+
+    if (IsCompareModeActive()) {
+        auto& res = pane.resource;
+        res.Reset();
+        res.isWebView = true;
+        res.svgW = svgW;
+        res.svgH = svgH;
+        pane.currentFrame = frame;
+        return true;
+    }
+
+    if (!g_webContentHost) {
+        g_webContentHost = std::make_unique<QuickView::WebContentHost>();
+    }
+    g_webContentHost->NotifySurfaceActive();
+    if (!g_webContentHost->IsReady()) {
+        g_isLoading = true;
+        SyncDecodeProgressTimer(hwnd);
+        RequestRepaint(PaintLayer::Dynamic);
+    }
+
+    bool mounted = false;
+    if (g_compEngine) {
+        const auto& xml = frame->svg->xmlData;
+
+        // Best-effort D2D SVG document for instant proxy first-paint & minimap/fallback.
+        // Skip when SVG uses features D2D silently drops/renders black (<mask>/<filter>/<pattern>).
+        ComPtr<ID2D1SvgDocument> proxySvgDoc;
+        if (!xml.empty() && g_renderEngine &&
+            !QuickView::OffscreenWebView2::HasD2dBreakingFeatures(
+                std::string_view(reinterpret_cast<const char*>(xml.data()), xml.size()))) {
+            CreateSvgDocumentFromMemory(
+                g_renderEngine->GetDeviceContext(),
+                xml.data(), xml.size(),
+                svgW, svgH, proxySvgDoc);
+        }
+
+        QuickView::WebContentPayload payload;
+        payload.kind = QuickView::WebContentKind::ComplexSvg;
+        payload.intrinsicW = svgW;
+        payload.intrinsicH = svgH;
+        if (!xml.empty()) {
+            payload.utf8Document.assign(reinterpret_cast<const char*>(xml.data()), xml.size());
+        }
+
+        const UINT texLimit = GetSvgSurfaceSizeLimit();
+        const float fitZoom = ComputeWebContentFitZoom(hwnd, svgW, svgH);
+        float initialR = QuickView::WebContentHost::ComputeOpenRasterScale(
+            fitZoom, svgW, svgH, texLimit);
+        RECT rcClient = {};
+        if (GetClientRect(hwnd, &rcClient) && rcClient.right > 0 && rcClient.bottom > 0) {
+            const float cap = QuickView::WebContentHost::ComputeViewportRasterCap(
+                svgW, svgH, static_cast<float>(rcClient.right), static_cast<float>(rcClient.bottom));
+            initialR = (std::min)(initialR, cap);
+        }
+
+        g_webContentHost->SetHasVisualProxy(proxySvgDoc != nullptr);
+        if (SUCCEEDED(g_webContentHost->PresentOrQueue(
+                hwnd, g_compEngine->GetDevice(), std::move(payload), initialR, texLimit)) &&
+            g_webContentHost->GetVisual()) {
+            pane.resource.Reset();
+            pane.resource.isWebView = true;
+            pane.resource.svgW = svgW;
+            pane.resource.svgH = svgH;
+            pane.resource.svgDoc = proxySvgDoc;
+            pane.resource.webViewVisual = g_webContentHost->GetVisual();
+            pane.currentFrame = frame;
+            mounted = true;
+        }
+    }
+
+    if (!mounted && frame->svg && !frame->svg->xmlData.empty()) {
+        auto& res = pane.resource;
+        res.Reset();
+        res.isSvg = true;
+        res.isWebView = false;
+        res.svgW = frame->svg->viewBoxW;
+        res.svgH = frame->svg->viewBoxH;
+        if (CreateSvgDocumentFromMemory(
+                g_renderEngine ? g_renderEngine->GetDeviceContext() : nullptr,
+                frame->svg->xmlData.data(), frame->svg->xmlData.size(),
+                res.svgW, res.svgH, res.svgDoc)) {
+            mounted = true;
+            g_osd.Show(hwnd, AppStrings::g.OSD_SvgStaticFallback, false);
+        }
+    }
+    return mounted;
+}
+
 static HRESULT UploadFrameForSlot(HWND hwnd, PaneSlot slot, const QuickView::RawImageFrame& frame, ID2D1Bitmap** outBitmap, QuickView::DisplayColorState* outUsedState) {
     if (!g_renderEngine || !outBitmap) return E_POINTER;
     CRenderEngine::RenderPipelineOptions opts;
@@ -10273,6 +10379,10 @@ static bool TryPresentBootPreloadedFrame(HWND hwnd, const std::wstring& initialI
         primaryPane.resource.svgW = preloadedFrame->svg->viewBoxW;
         primaryPane.resource.svgH = preloadedFrame->svg->viewBoxH;
         primaryPane.resource.svgDoc = svgDoc;
+    } else if (preloadedFrame->IsWebView()) {
+        if (!MountWebViewSvgFrame(hwnd, preloadedFrame, primaryPane)) {
+            return false;
+        }
     } else {
         ComPtr<ID2D1Bitmap> bootBitmap;
         if (FAILED(g_renderEngine->UploadRawFrameToGPU(*preloadedFrame, &bootBitmap)) || !bootBitmap) {
@@ -10291,7 +10401,9 @@ static bool TryPresentBootPreloadedFrame(HWND hwnd, const std::wstring& initialI
     primaryPane.path = initialImagePath;
     primaryPane.metadata = preloadedMeta;
     primaryPane.metadata.LoaderName = preloadedLoaderName;
-    if (primaryPane.resource.isSvg) {
+    if (primaryPane.resource.isWebView) {
+        primaryPane.metadata.Format = L"SVG (WebView2)";
+    } else if (primaryPane.resource.isSvg) {
         primaryPane.metadata.Format = L"SVG";
     }
     if (primaryPane.metadata.Width == 0) primaryPane.metadata.Width = preloadedFrame->width;
@@ -10329,11 +10441,14 @@ static bool TryPresentBootPreloadedFrame(HWND hwnd, const std::wstring& initialI
     }
     g_deferProgrammaticZoomResizeSync = false;
 
-    // Update DComp Visual using the correct, up-to-date window dimensions
-    RenderImageToDComp(hwnd, primaryPane.resource, false);
-
     RECT rcClient = GetEffectiveClientRect(hwnd);
-    SyncDCompState(hwnd, (float)rcClient.right, (float)rcClient.bottom, false);
+    if (primaryPane.resource.isWebView) {
+        SyncWebContentLayerAfterLayout(hwnd);
+    } else {
+        // Update DComp Visual using the correct, up-to-date window dimensions
+        RenderImageToDComp(hwnd, primaryPane.resource, false);
+        SyncDCompState(hwnd, (float)rcClient.right, (float)rcClient.bottom, false);
+    }
     SyncAnimationPlaybackTimer(hwnd, primaryPane.resource);
     if (g_uiRenderer) {
         g_toolbar.UpdateLayout((float)rcClient.right, (float)rcClient.bottom);
@@ -10373,7 +10488,9 @@ static bool TryPresentBootPreloadedFrame(HWND hwnd, const std::wstring& initialI
     g_needsInitialPresentationReset = false;
     g_isBlurry = false;
     g_imageQualityLevel = 2;
-    g_isLoading = false;
+    const bool waitingWebViewReveal =
+        primaryPane.resource.isWebView && g_webContentHost && !g_webContentHost->IsSurfaceRevealed();
+    g_isLoading = waitingWebViewReveal;
     KillTimer(hwnd, TIMER_ID_STARTUP_SHOW);
 
     if (!IsWindowVisible(hwnd)) {
@@ -11337,6 +11454,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
     RefreshDisplayColorPipeline(hwnd, false);
     if (g_imageEngine) {
         g_imageEngine->SetMaxStandardSurfaceSize(g_compEngine->GetMaxStandardSurfaceSize());
+    }
+    if (hasInitialImage && QuickView::BootPreloader::Instance().IsWebViewSvg()) {
+        if (!g_webContentHost) {
+            g_webContentHost = std::make_unique<QuickView::WebContentHost>();
+        }
+        g_webContentHost->BeginInitAsync(hwnd, g_compEngine->GetDevice());
     }
     // Pure DComp architecture: Surfaces are managed by CompositionEngine
     
@@ -15595,9 +15718,50 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
 
     case QuickView::WebContentHost::kCommitMessage: {
-        // NavigationCompleted + open-R: reveal already applied; flush DComp tree.
-        if (g_compEngine) g_compEngine->Commit();
+        // NavigationCompleted + open-R: reveal already applied; hide proxy & flush DComp atomically.
+        if (g_compEngine) {
+            if (g_webContentHost && g_webContentHost->IsSurfaceRevealed()) {
+                g_compEngine->SetWebViewProxyOpacity(0.0f);
+            }
+            g_compEngine->Commit();
+        }
         if (g_isLoading && g_webContentHost && g_webContentHost->IsSurfaceRevealed()) {
+            g_isLoading = false;
+            SyncDecodeProgressTimer(hwnd);
+            RequestRepaint(PaintLayer::Dynamic);
+        }
+        return 0;
+    }
+
+    case QuickView::WebContentHost::kInitFailedMessage: {
+        auto& primaryPane = GetPaneContext(PaneSlot::Primary);
+        if (primaryPane.resource.isWebView && primaryPane.currentFrame &&
+            primaryPane.currentFrame->svg && !primaryPane.currentFrame->svg->xmlData.empty()) {
+            const auto& xml = primaryPane.currentFrame->svg->xmlData;
+            ComPtr<ID2D1SvgDocument> fallbackDoc = primaryPane.resource.svgDoc;
+            const float svgW = primaryPane.resource.svgW > 0.0f ? primaryPane.resource.svgW : 512.0f;
+            const float svgH = primaryPane.resource.svgH > 0.0f ? primaryPane.resource.svgH : 512.0f;
+            if (!fallbackDoc && g_renderEngine) {
+                CreateSvgDocumentFromMemory(
+                    g_renderEngine->GetDeviceContext(), xml.data(), xml.size(),
+                    svgW, svgH, fallbackDoc);
+            }
+            if (fallbackDoc) {
+                primaryPane.resource.Reset();
+                primaryPane.resource.isSvg = true;
+                primaryPane.resource.isWebView = false;
+                primaryPane.resource.svgW = svgW;
+                primaryPane.resource.svgH = svgH;
+                primaryPane.resource.svgDoc = fallbackDoc;
+                primaryPane.metadata.Format = L"SVG";
+                RenderImageToDComp(hwnd, primaryPane.resource, false);
+                RECT rc = GetEffectiveClientRect(hwnd);
+                SyncDCompState(hwnd, (float)rc.right, (float)rc.bottom, false);
+                if (g_compEngine) g_compEngine->Commit();
+                g_osd.Show(hwnd, AppStrings::g.OSD_SvgStaticFallback, false);
+            }
+        }
+        if (g_isLoading) {
             g_isLoading = false;
             SyncDecodeProgressTimer(hwnd);
             RequestRepaint(PaintLayer::Dynamic);
@@ -16164,6 +16328,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (wParam == QuickView::WebContentHost::kViewportSettleTimerId) {
             if (g_webContentHost) {
                 g_webContentHost->OnViewportSettleTimer();
+            }
+            return 0;
+        }
+
+        if (wParam == QuickView::WebContentHost::kRevealFallbackTimerId) {
+            if (g_webContentHost) {
+                g_webContentHost->OnRevealFallbackTimer();
             }
             return 0;
         }
@@ -20577,94 +20748,7 @@ void ProcessEngineEvents(HWND hwnd) {
                      }
                      
                 } else if (evt.rawFrame->IsWebView()) {
-                     if (IsCompareModeActive()) {
-                         auto& res = GetPaneContext(PaneSlot::Primary).resource;
-                         res.Reset();
-                         res.isWebView = true;
-                         res.svgW = (evt.rawFrame->svg && evt.rawFrame->svg->viewBoxW > 0.0f)
-                             ? evt.rawFrame->svg->viewBoxW : 512.0f;
-                         res.svgH = (evt.rawFrame->svg && evt.rawFrame->svg->viewBoxH > 0.0f)
-                             ? evt.rawFrame->svg->viewBoxH : 512.0f;
-                         GetPaneContext(PaneSlot::Primary).currentFrame = evt.rawFrame;
-                         resourceReady = true;
-                     } else {
-                         // === WebContentHost DComp path (complex SVG) ===
-                         if (!g_webContentHost) {
-                             g_webContentHost = std::make_unique<QuickView::WebContentHost>();
-                         }
-                         // Must mark active BEFORE EnsureReady: init pumps messages and a
-                         // queued retention WM_TIMER would otherwise ReleaseRuntime mid-create.
-                         g_webContentHost->NotifySurfaceActive();
-                         if (!g_webContentHost->IsReady()) {
-                             g_isLoading = true;
-                             SyncDecodeProgressTimer(hwnd);
-                             RequestRepaint(PaintLayer::Dynamic);
-                         }
-                         if (g_compEngine &&
-                             SUCCEEDED(g_webContentHost->EnsureReady(hwnd, g_compEngine->GetDevice())) &&
-                             g_webContentHost->IsReady()) {
-
-                             QuickView::WebContentPayload payload;
-                             payload.kind = QuickView::WebContentKind::ComplexSvg;
-                             payload.intrinsicW = evt.rawFrame->svg->viewBoxW > 0.0f
-                                 ? evt.rawFrame->svg->viewBoxW : 512.0f;
-                             payload.intrinsicH = evt.rawFrame->svg->viewBoxH > 0.0f
-                                 ? evt.rawFrame->svg->viewBoxH : 512.0f;
-                             const auto& xml = evt.rawFrame->svg->xmlData;
-                             if (!xml.empty()) {
-                                 payload.utf8Document.assign(
-                                     reinterpret_cast<const char*>(xml.data()), xml.size());
-                             }
-
-                             const UINT texLimit = GetSvgSurfaceSizeLimit();
-                             // Provisional R=1; overscan Bounds/CSS armed on first SyncDCompState
-                             // while the surface is still hidden.
-                             if (SUCCEEDED(g_webContentHost->Present(payload, 1.0f, texLimit)) &&
-                                 g_webContentHost->GetVisual()) {
-                                 GetPaneContext(PaneSlot::Primary).resource.Reset();
-                                 GetPaneContext(PaneSlot::Primary).resource.isWebView = true;
-                                 GetPaneContext(PaneSlot::Primary).resource.svgW =
-                                     evt.rawFrame->svg->viewBoxW;
-                                 GetPaneContext(PaneSlot::Primary).resource.svgH =
-                                     evt.rawFrame->svg->viewBoxH;
-                                 GetPaneContext(PaneSlot::Primary).resource.webViewVisual =
-                                     g_webContentHost->GetVisual();
-                                 GetPaneContext(PaneSlot::Primary).currentFrame = evt.rawFrame;
-
-                                 // Best-effort D2D SVG document for minimap/UI overlays.
-                                 // Skip when SVG uses features D2D silently drops/renders black (<mask>/<filter>/<pattern>).
-                                 if (!xml.empty() && g_renderEngine &&
-                                     !QuickView::OffscreenWebView2::HasD2dBreakingFeatures(
-                                         std::string_view(reinterpret_cast<const char*>(xml.data()), xml.size()))) {
-                                     CreateSvgDocumentFromMemory(
-                                         g_renderEngine->GetDeviceContext(),
-                                         xml.data(), xml.size(),
-                                         GetPaneContext(PaneSlot::Primary).resource.svgW,
-                                         GetPaneContext(PaneSlot::Primary).resource.svgH,
-                                         GetPaneContext(PaneSlot::Primary).resource.svgDoc);
-                                 }
-                                 resourceReady = true;
-                             }
-                         }
-                         if (!resourceReady && evt.rawFrame->svg && !evt.rawFrame->svg->xmlData.empty()) {
-                             // Present/EnsureReady failed: demote this file to static D2D. Do not latch the host.
-                             auto& res = GetPaneContext(PaneSlot::Primary).resource;
-                             res.Reset();
-                             res.isSvg = true;
-                             res.isWebView = false;
-                             res.svgW = evt.rawFrame->svg->viewBoxW;
-                             res.svgH = evt.rawFrame->svg->viewBoxH;
-                             if (CreateSvgDocumentFromMemory(g_renderEngine ? g_renderEngine->GetDeviceContext() : nullptr,
-                                                             evt.rawFrame->svg->xmlData.data(),
-                                                             evt.rawFrame->svg->xmlData.size(),
-                                                             res.svgW,
-                                                             res.svgH,
-                                                             res.svgDoc)) {
-                                 resourceReady = true;
-                                 g_osd.Show(hwnd, AppStrings::g.OSD_SvgStaticFallback, false);
-                             }
-                         }
-                     }
+                     resourceReady = MountWebViewSvgFrame(hwnd, evt.rawFrame, GetPaneContext(PaneSlot::Primary));
                 } else {
                     // === Bitmap Path ===
                     CRenderEngine::RenderPipelineOptions paneOpts;

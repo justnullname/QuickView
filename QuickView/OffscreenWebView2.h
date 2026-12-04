@@ -16,7 +16,8 @@ namespace QuickView {
 
 class OffscreenWebView2 {
 public:
-    // True when SVG uses features D2D native SVG cannot render reliably.
+    // True when SVG uses features D2D native SVG cannot render reliably
+    // (filters, masks, patterns, foreignObject, text/tspan/textPath, SMIL/CSS animations, scripts).
     static bool NeedsFallback(std::string_view svgContent) noexcept;
     // True when D2D native SVG silently drops features and renders garbled/black output (<mask>, <filter>, <pattern>).
     static bool HasD2dBreakingFeatures(std::string_view svgContent) noexcept;

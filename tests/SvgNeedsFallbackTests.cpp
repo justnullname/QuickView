@@ -31,7 +31,49 @@ TEST(SvgNeedsFallback, ExistingComplexTagsStillRoute) {
 
 TEST(SvgNeedsFallback, SettingsWordIsNotSetTag) {
     EXPECT_FALSE(OffscreenWebView2::NeedsFallback(
-        "<svg><text>settings</text></svg>"));
+        "<svg><desc>settings</desc><title>set</title></svg>"));
+}
+
+TEST(SvgNeedsFallback, TextElementsRouteToWebView) {
+    // Issue #326: Direct2D ID2D1SvgDocument silently drops <text>, <tspan>, <textPath>.
+    EXPECT_TRUE(OffscreenWebView2::NeedsFallback(
+        "<svg><rect width='100' height='100'/><text x='10' y='20'>Hello</text></svg>"));
+    EXPECT_TRUE(OffscreenWebView2::NeedsFallback(
+        "<svg><TEXT x='10' y='20'>UPPER</TEXT></svg>"));
+    EXPECT_TRUE(OffscreenWebView2::NeedsFallback(
+        "<svg><tspan dx='5'>span</tspan></svg>"));
+    EXPECT_TRUE(OffscreenWebView2::NeedsFallback(
+        "<svg><defs><path id='p' d='M0,0 L100,0'/></defs><textPath href='#p'>curve</textPath></svg>"));
+    // Non-text tags sharing prefix should NOT trigger <text>
+    EXPECT_FALSE(OffscreenWebView2::NeedsFallback(
+        "<svg><rect id='texture_1'/><desc>text-label</desc></svg>"));
+    // <text> alone is not D2D-breaking (allows graceful static fallback if WebView2 fails)
+    EXPECT_FALSE(OffscreenWebView2::HasD2dBreakingFeatures(
+        "<svg><rect width='100' height='100'/><text x='10' y='20'>Hello</text></svg>"));
+}
+
+TEST(SvgNeedsFallback, TextContentAndCommentsDoNotFalsePositive) {
+    // Issue #325 secondary defect: trigger substrings in text nodes, comments, or data attributes
+    // must not force static SVGs onto WebView2.
+    EXPECT_FALSE(OffscreenWebView2::NeedsFallback(
+        "<svg><desc>animation: spin 1s; animation-name: foo; @keyframes x {}</desc>"
+        "<title>begin=0s repeatCount=indefinite repeatDur=1s</title>"
+        "<!-- <filter/><mask/><pattern/><script/><text>hi</text> -->"
+        "<rect id='animation:1' data-info='begin=0s' style='my-animation: none' width='10' height='10'/></svg>"));
+    EXPECT_FALSE(OffscreenWebView2::NeedsFallback(
+        "<svg><style>/* @keyframes fake { } animation: none; */ .a { fill: #fff; }</style>"
+        "<circle cx='5' cy='5' r='3'/></svg>"));
+    EXPECT_FALSE(OffscreenWebView2::HasD2dBreakingFeatures(
+        "<svg><!-- <filter/><mask/><pattern/> --><desc>filter mask pattern</desc><circle r='5'/></svg>"));
+}
+
+TEST(SvgNeedsFallback, InlineStyleAndSmilAttributesStillRoute) {
+    EXPECT_TRUE(OffscreenWebView2::NeedsFallback(
+        "<svg><rect style='fill: red; animation: pulse 2s infinite'/></svg>"));
+    EXPECT_TRUE(OffscreenWebView2::NeedsFallback(
+        "<svg><rect style=\"animation-name: slide\"/></svg>"));
+    EXPECT_TRUE(OffscreenWebView2::NeedsFallback(
+        "<svg><rect begin='0s' repeatCount='indefinite'/></svg>"));
 }
 
 TEST(SvgNeedsFallback, PatternTagRoutesToWebView) {
@@ -51,7 +93,7 @@ TEST(SvgNeedsFallback, PatternTagRoutesToWebView) {
 
 TEST(SvgNeedsFallback, PatternWordNotTagDoesNotRoute) {
     EXPECT_FALSE(OffscreenWebView2::NeedsFallback(
-        "<svg><rect id='pattern_1'/><text>patternUnits</text></svg>"));
+        "<svg><rect id='pattern_1'/><desc>patternUnits</desc></svg>"));
 }
 
 TEST(SvgNeedsFallback, HasD2dBreakingFeaturesMatchesMaskFilterPattern) {
