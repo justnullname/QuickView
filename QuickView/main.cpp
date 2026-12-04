@@ -1940,6 +1940,7 @@ FireAndForget UpdateHistogramAsync(HWND hwnd, std::wstring path);
 FireAndForget UpdateCompareLeftHistogramAsync(HWND hwnd, std::wstring path);
 void RefreshImageDisplay(HWND hwnd);
 void ReloadCurrentImage(HWND hwnd);
+void ReloadModifiedImageFromDisk(HWND hwnd, const std::wstring& targetPath);
 void Navigate(HWND hwnd, int direction);
 void NavigateEdge(HWND hwnd, bool toLast);
 void NavigateSiblingFolder(HWND hwnd, bool next);
@@ -5377,7 +5378,6 @@ bool SaveCurrentImage(bool saveAs) {
         GetPaneContext(PaneSlot::Primary).metadata.ExifOrientation = 1;
         GetPaneContext(PaneSlot::Primary).view.ExifOrientation = 1;
         GetPaneContext(PaneSlot::Primary).editState.OriginalFilePath = targetPath; // Update logic if SaveAs changed it
-        GetPaneContext(PaneSlot::Primary).path = targetPath;
 
         std::vector<TransformType> reverse;
         for (auto it = pending.rbegin(); it != pending.rend(); ++it) {
@@ -5392,15 +5392,8 @@ bool SaveCurrentImage(bool saveAs) {
             g_undoManager.PushTransform(targetPath, reverse, false);
         }
         
-        // [Fix] Invalidate Cache & Refresh File Info
-        // This prevents showing the old (unrotated) image if navigating away and back.
-        if (g_imageEngine) {
-             g_imageEngine->InvalidateCache(targetPath);
-        }
-        // Force refresh of file navigator to pick up new file size/date
-        GetPaneContext(PaneSlot::Primary).navigator.Refresh();
-        
-        ReloadCurrentImage(GetActiveWindow());
+        // Invalidate stale cache/metadata and reload modified file cleanly from disk
+        ReloadModifiedImageFromDisk(GetActiveWindow(), targetPath);
         return true;
     } else {
         MessageBoxW(nullptr, AppStrings::g.Message_SaveErrorContent, AppStrings::g.Message_SaveErrorTitle, MB_ICONERROR);
@@ -6929,8 +6922,7 @@ void DiscardChanges() {
     
     // Restore to original file path if we had one
     if (!originalPath.empty()) {
-        primaryPane.path = originalPath;
-        ReloadCurrentImage(GetActiveWindow());
+        ReloadModifiedImageFromDisk(GetActiveWindow(), originalPath);
     }
 }
 bool IsImageModified() {
@@ -8508,6 +8500,34 @@ void ReloadCurrentImage(HWND hwnd) {
     // [v4.1] Reload: Skip OSD (to preserve Rotate/Flip messages)
     LoadImageAsync(hwnd, path.c_str(), false);
     // Note: AdjustWindowToImage is called inside LoadImageAsync upon success
+}
+
+void ReloadModifiedImageFromDisk(HWND hwnd, const std::wstring& targetPath) {
+    auto& primaryPane = GetPaneContext(PaneSlot::Primary);
+    std::wstring loadPath = targetPath;
+    if (loadPath.empty()) {
+        loadPath = primaryPane.editState.IsDirty ? primaryPane.editState.TempFilePath : primaryPane.path;
+    }
+    if (loadPath.empty()) return;
+
+    // Clear all stale visual, surface, and metadata state before reloading a modified file
+    // so same-path overwrites never merge pre-edit dimensions, histograms, or EXIF back in.
+    primaryPane.resource.Reset();
+    primaryPane.currentFrame.reset();
+    primaryPane.metadata = {};
+    g_lastSurfaceSize = { 0.0f, 0.0f };
+    AppContext::GetInstance().Minimaps[0].ResetLayout();
+    AppContext::GetInstance().Minimaps[1].ResetLayout();
+
+    if (g_imageEngine) {
+        g_imageEngine->InvalidateCache(loadPath);
+    }
+
+    if (!primaryPane.path.empty() && _wcsicmp(primaryPane.path.c_str(), loadPath.c_str()) == 0) {
+        primaryPane.navigator.Refresh();
+    }
+
+    LoadImageAsync(hwnd, loadPath.c_str(), false);
 }
 
 // [Cross-Monitor] Calculate Union Rect of all monitors
@@ -11904,7 +11924,38 @@ static inline bool IsInTopHotspot(POINT pt, float winW, float winH) {
     return (pt.y >= 0 && pt.y <= maxY && pt.x >= cx - halfW && pt.x <= cx + halfW);
 }
 
+static inline int HitTestPrimaryCropHandle(HWND hwnd, POINT pt, bool includeCenter) {
+    if (!g_cropState.IsActive) return -1;
+    ImageDisplayMetrics metrics{};
+    if (!GetPrimaryImageDisplayMetrics(hwnd, metrics)) return -1;
+
+    const float sLeft = (std::min)(g_cropState.CropLeft, g_cropState.CropRight) * metrics.totalScale + metrics.imgDrawX;
+    const float sTop = (std::min)(g_cropState.CropTop, g_cropState.CropBottom) * metrics.totalScale + metrics.imgDrawY;
+    const float sRight = (std::max)(g_cropState.CropLeft, g_cropState.CropRight) * metrics.totalScale + metrics.imgDrawX;
+    const float sBottom = (std::max)(g_cropState.CropTop, g_cropState.CropBottom) * metrics.totalScale + metrics.imgDrawY;
+    if (sRight - sLeft <= 2.0f || sBottom - sTop <= 2.0f) return -1;
+
+    const float cw = (sRight - sLeft) / 3.0f;
+    const float ch = (sBottom - sTop) / 3.0f;
+    const float hTol = 10.0f * g_uiScale;
+    auto hitPt = [pt, hTol](float hx, float hy) {
+        return (std::abs(pt.x - hx) <= hTol && std::abs(pt.y - hy) <= hTol);
+    };
+
+    if (hitPt(sLeft, sTop)) return 0;                // TopLeft
+    if (hitPt(sRight, sTop)) return 1;               // TopRight
+    if (hitPt(sLeft, sBottom)) return 2;             // BottomLeft
+    if (hitPt(sRight, sBottom)) return 3;            // BottomRight
+    if (hitPt(sLeft + cw * 1.5f, sTop)) return 5;    // Top
+    if (hitPt(sLeft + cw * 1.5f, sBottom)) return 6; // Bottom
+    if (hitPt(sLeft, sTop + ch * 1.5f)) return 7;    // Left
+    if (hitPt(sRight, sTop + ch * 1.5f)) return 8;   // Right
+    if (includeCenter && pt.x >= sLeft && pt.x <= sRight && pt.y >= sTop && pt.y <= sBottom) return 4; // Center Move
+    return -1;
+}
+
 static inline int HitTestEdgeNavZone(HWND hwnd, POINT pt, float winW, float winH) {
+    if (g_cropState.IsActive) return 0;
     if (g_imagePath.empty() || !g_config.EdgeNavClick || g_config.ClickNavZone != 0 || winW <= 50.0f || winH <= 100.0f) return 0;
     if (g_gallery.IsVisible() && g_gallery.GetMode() == GalleryMode::FullGrid) return 0;
     if (IsCompareModeActive()) {
@@ -16488,6 +16539,20 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (hit != HTCLIENT) return hit;
         
         POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
+
+        // Prioritize crop handles over window edge resize borders when handles lie near window edges
+        if (g_cropState.IsActive &&
+            !QuickView::ExportPanel::GetInstance().IsVisible() &&
+            !g_settingsOverlay.IsVisible() &&
+            !g_helpOverlay.IsVisible() &&
+            !AppContext::GetInstance().Dialog.IsVisible) {
+            POINT ptClient = pt;
+            ScreenToClient(hwnd, &ptClient);
+            if (HitTestPrimaryCropHandle(hwnd, ptClient, false) != -1) {
+                return HTCLIENT;
+            }
+        }
+
         RECT rc; GetWindowRect(hwnd, &rc);
         int border = 8; 
         // int captionHeight = 32;  // Custom title bar height
@@ -17188,7 +17253,7 @@ case WM_DESTROY: {
 
           if (GetPaneContext(PaneSlot::Primary).view.IsDragging) {
               g_currentCursor = LoadCursor(nullptr, IDC_SIZEALL);
-          } else if (!g_imagePath.empty() && g_config.EdgeNavClick && g_config.ClickNavZone == 0 && g_config.NavIndicator != 2 && (!g_gallery.IsVisible() || (g_gallery.GetMode() != GalleryMode::FullGrid && !hasGallery)) && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && !AppContext::GetInstance().Dialog.IsVisible) {
+          } else if (!g_cropState.IsActive && !g_imagePath.empty() && g_config.EdgeNavClick && g_config.ClickNavZone == 0 && g_config.NavIndicator != 2 && (!g_gallery.IsVisible() || (g_gallery.GetMode() != GalleryMode::FullGrid && !hasGallery)) && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && !AppContext::GetInstance().Dialog.IsVisible) {
               bool hoverEdge = false;
               if (IsCompareModeActive()) {
                   if (!g_config.DisableEdgeNavInCompare) hoverEdge = AppContext::GetInstance().CompareCtrl->HitTestEdgeNav(hwnd, pt);
@@ -20874,8 +20939,9 @@ void ProcessEngineEvents(HWND hwnd) {
                 const auto& prevMeta = GetPaneContext(PaneSlot::Primary).metadata;
                 const bool isSameImageMeta = (prevMeta.OwnerImageId == evt.imageId && evt.imageId != 0);
                 if (isSameImageMeta) {
-                    // 1. Dimensions: Decoder knows best, but protect full dimensions from smaller previews.
-                    bool acceptDimUpdate = (finalMetadata.Width >= prevMeta.Width && finalMetadata.Width > 16);
+                    // 1. Dimensions: Trust full unscaled frames unconditionally; only protect full dimensions from smaller previews/scaled frames.
+                    const bool isFullUnscaled = (!isPreview && !evt.isScaled && finalMetadata.Width > 0 && finalMetadata.Height > 0);
+                    bool acceptDimUpdate = isFullUnscaled || (finalMetadata.Width >= prevMeta.Width && finalMetadata.Width > 16);
                     if ((GetPaneContext(PaneSlot::Primary).resource.isSvg || GetPaneContext(PaneSlot::Primary).resource.isWebView) && finalMetadata.Width > 0) acceptDimUpdate = true;
                     if (!acceptDimUpdate && prevMeta.Width > 0 && prevMeta.Height > 0) {
                         finalMetadata.Width = prevMeta.Width;

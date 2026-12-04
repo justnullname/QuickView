@@ -36,6 +36,7 @@ extern void NavigateSiblingFolder(HWND hwnd, bool next);
 extern void RequestRepaint(QuickView::PaintLayer layer);
 extern void DiscardChanges();
 extern void ReloadCurrentImage(HWND hwnd);
+extern void ReloadModifiedImageFromDisk(HWND hwnd, const std::wstring& targetPath);
 extern void ReleaseImageResources();
 extern HCURSOR g_currentCursor;
 extern void AdjustWindowForOverlay(HWND hwnd, bool isClosed);
@@ -1345,8 +1346,7 @@ void ExportPanel::OnExportDone(bool success, const std::wstring &errorMsg,
     }
 
     if (!savePath.empty()) {
-      primaryPane.path = savePath;
-      ::ReloadCurrentImage(m_hwnd);
+      ::ReloadModifiedImageFromDisk(m_hwnd, savePath);
     }
     ::RequestRepaint(PaintLayer::All);
     ExecutePendingAction();
