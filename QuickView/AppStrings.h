@@ -922,6 +922,9 @@ namespace AppStrings {
         const wchar_t* Settings_Label_CustomizeToolbar = nullptr;
         const wchar_t* Settings_Tooltip_CustomizeToolbar = nullptr;
         const wchar_t* Settings_Option_ModeAnimation = nullptr;
+        const wchar_t* Settings_Label_CustomizeContextMenu = nullptr;
+        const wchar_t* Settings_Tooltip_CustomizeContextMenu = nullptr;
+        const wchar_t* Settings_Label_HiddenItems = nullptr;
 
     };
 

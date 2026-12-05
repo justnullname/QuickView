@@ -5,6 +5,8 @@
 
 #include <windows.h>
 #include <string>
+#include "ContextMenuConfig.h"
+#include "GeekIconLibrary.h"
 
 // ============================================================
 // Command IDs (WM_COMMAND wParam)
@@ -129,5 +131,14 @@ enum ContextMenuCommand : UINT {
 /// <param name="isCompareMode">Whether compare mode is active</param>
 /// <param name="isAnimated">Whether current image is animated</param>
 void ShowContextMenu(HWND hwnd, POINT pt, bool hasImage, bool needsExtensionFix, bool isWindowLocked, bool showInfoPanel, bool infoPanelExpanded, bool alwaysOnTop, bool renderRaw, bool isRawFile, bool isFullscreen, bool isCrossMonitor, bool isCompareMode, bool isAnimated, bool isPixelArtMode, int cmsMode, bool enableSoftProofing, const std::wstring& softProofProfilePath, bool isBookMode = false);
+
+struct ContextMenuItemDisplay {
+    GeekIcons::IconGlyph icon = nullptr;
+    const wchar_t* label = nullptr;
+    bool isSubmenu = false;
+    bool isDanger = false;
+};
+
+ContextMenuItemDisplay GetContextMenuItemDisplay(QuickView::ContextMenuItemId id) noexcept;
 
 void ShowGalleryContextMenu(HWND hwnd, POINT pt, size_t multiSelectCount = 0, bool hasGroups = false);

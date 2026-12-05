@@ -807,7 +807,10 @@ static constexpr char kBlob_EN[] =
     /* Settings_Button_IndexerRescanForModel */ "Model changed · Click to re-index\0"
     /* Settings_Label_CustomizeToolbar */ "Customize Toolbar\0"
     /* Settings_Tooltip_CustomizeToolbar */ "Click to show/hide, drag to reorder. Priority decreases left to right; lower-priority buttons hide first on narrow windows.\0"
-    /* Settings_Option_ModeAnimation */ "Animation\0";
+    /* Settings_Option_ModeAnimation */ "Animation\0"
+    /* Settings_Label_CustomizeContextMenu */ "Customize Context Menu\0"
+    /* Settings_Tooltip_CustomizeContextMenu */ "Click to show/hide, drag to reorder. Hiding all top actions collapses the top bar.\0"
+    /* Settings_Label_HiddenItems */ "Hidden\0";
 static constexpr char kBlob_CN[] =
     /* CurrentLocale */ "zh-cn\0"
     /* OSD_NoImage */ "没有加载图片\0"
@@ -1605,7 +1608,10 @@ static constexpr char kBlob_CN[] =
     /* Settings_Button_IndexerRescanForModel */ "模型已变更 · 点击重新索引\0"
     /* Settings_Label_CustomizeToolbar */ "自定义工具栏\0"
     /* Settings_Tooltip_CustomizeToolbar */ "点击切换显隐，拖动调整顺序。优先级从左到右依次递减，自适应宽度时会优先隐藏低优先级按钮。\0"
-    /* Settings_Option_ModeAnimation */ "动画\0";
+    /* Settings_Option_ModeAnimation */ "动画\0"
+    /* Settings_Label_CustomizeContextMenu */ "自定义右键菜单\0"
+    /* Settings_Tooltip_CustomizeContextMenu */ "点击切换显隐，拖动调整顺序。顶部快捷操作全部隐藏时自动收起。\0"
+    /* Settings_Label_HiddenItems */ "已隐藏\0";
 static constexpr char kBlob_TW[] =
     /* CurrentLocale */ "zh-tw\0"
     /* OSD_NoImage */ "沒有載入圖片\0"
@@ -2403,7 +2409,10 @@ static constexpr char kBlob_TW[] =
     /* Settings_Button_IndexerRescanForModel */ "模型已變更 · 點擊重新索引\0"
     /* Settings_Label_CustomizeToolbar */ "自訂工具列\0"
     /* Settings_Tooltip_CustomizeToolbar */ "點擊切換顯示/隱藏，拖曳調整順序。優先順序由左至右遞減，視窗較窄時會優先隱藏低優先順序按鈕。\0"
-    /* Settings_Option_ModeAnimation */ "動畫\0";
+    /* Settings_Option_ModeAnimation */ "動畫\0"
+    /* Settings_Label_CustomizeContextMenu */ "自訂右鍵選單\0"
+    /* Settings_Tooltip_CustomizeContextMenu */ "點擊切換顯示/隱藏，拖曳調整順序。頂部快捷操作全部隱藏時自動收合。\0"
+    /* Settings_Label_HiddenItems */ "已隱藏\0";
 static constexpr char kBlob_JA[] =
     /* CurrentLocale */ "ja-jp\0"
     /* OSD_NoImage */ "画像が読み込まれていません\0"
@@ -3201,7 +3210,10 @@ static constexpr char kBlob_JA[] =
     /* Settings_Button_IndexerRescanForModel */ "モデル変更済 · 再インデックス\0"
     /* Settings_Label_CustomizeToolbar */ "ツールバーをカスタマイズ\0"
     /* Settings_Tooltip_CustomizeToolbar */ "クリックで表示/非表示、ドラッグで並び替え。優先度は左から右へ低くなり、狭いウィンドウでは低優先度から非表示になります。\0"
-    /* Settings_Option_ModeAnimation */ "アニメーション\0";
+    /* Settings_Option_ModeAnimation */ "アニメーション\0"
+    /* Settings_Label_CustomizeContextMenu */ "コンテキストメニューをカスタマイズ\0"
+    /* Settings_Tooltip_CustomizeContextMenu */ "クリックで表示/非表示、ドラッグで並び替え。上部アクションをすべて非表示にするとバーを折りたたみます。\0"
+    /* Settings_Label_HiddenItems */ "非表示\0";
 static constexpr char kBlob_RU[] =
     /* CurrentLocale */ "ru-ru\0"
     /* OSD_NoImage */ "Изображение не загружено\0"
@@ -3999,7 +4011,10 @@ static constexpr char kBlob_RU[] =
     /* Settings_Button_IndexerRescanForModel */ "Модель изменена · Переиндексировать\0"
     /* Settings_Label_CustomizeToolbar */ "Настройка панели инструментов\0"
     /* Settings_Tooltip_CustomizeToolbar */ "Нажмите для скрытия/показа, перетащите для порядка. Приоритет убывает слева направо; при узком окне сначала скрываются правые кнопки.\0"
-    /* Settings_Option_ModeAnimation */ "Анимация\0";
+    /* Settings_Option_ModeAnimation */ "Анимация\0"
+    /* Settings_Label_CustomizeContextMenu */ "Настройка контекстного меню\0"
+    /* Settings_Tooltip_CustomizeContextMenu */ "Нажмите для скрытия/показа, перетащите для порядка. Скрытие всех верхних кнопок свернет панель.\0"
+    /* Settings_Label_HiddenItems */ "Скрытые\0";
 static constexpr char kBlob_DE[] =
     /* CurrentLocale */ "de-de\0"
     /* OSD_NoImage */ "Kein Bild geladen\0"
@@ -4797,7 +4812,10 @@ static constexpr char kBlob_DE[] =
     /* Settings_Button_IndexerRescanForModel */ "Modell geändert · Neu indexieren\0"
     /* Settings_Label_CustomizeToolbar */ "Symbolleiste anpassen\0"
     /* Settings_Tooltip_CustomizeToolbar */ "Klicken zum Ein-/Ausblenden, Ziehen zum Sortieren. Priorität nimmt von links nach rechts ab; bei schmalem Fenster werden rechte Schaltflächen zuerst ausgeblendet.\0"
-    /* Settings_Option_ModeAnimation */ "Animation\0";
+    /* Settings_Option_ModeAnimation */ "Animation\0"
+    /* Settings_Label_CustomizeContextMenu */ "Kontextmenü anpassen\0"
+    /* Settings_Tooltip_CustomizeContextMenu */ "Klicken zum Ein-/Ausblenden, Ziehen zum Sortieren. Werden alle oberen Aktionen ausgeblendet, klappt die Leiste ein.\0"
+    /* Settings_Label_HiddenItems */ "Ausgeblendet\0";
 static constexpr char kBlob_ES[] =
     /* CurrentLocale */ "es-es\0"
     /* OSD_NoImage */ "No hay imagen cargada\0"
@@ -5595,7 +5613,10 @@ static constexpr char kBlob_ES[] =
     /* Settings_Button_IndexerRescanForModel */ "Modelo cambiado · Reindexar\0"
     /* Settings_Label_CustomizeToolbar */ "Personalizar barra de herramientas\0"
     /* Settings_Tooltip_CustomizeToolbar */ "Clic para mostrar/ocultar, arrastrar para reordenar. La prioridad disminuye de izquierda a derecha; en ventanas estrechas se ocultan primero los botones de menor prioridad.\0"
-    /* Settings_Option_ModeAnimation */ "Animación\0";
+    /* Settings_Option_ModeAnimation */ "Animación\0"
+    /* Settings_Label_CustomizeContextMenu */ "Personalizar menú contextual\0"
+    /* Settings_Tooltip_CustomizeContextMenu */ "Clic para mostrar/ocultar, arrastrar para reordenar. Ocultar todas las acciones superiores contrae la barra.\0"
+    /* Settings_Label_HiddenItems */ "Ocultos\0";
 static constexpr char kBlob_FR[] =
     /* CurrentLocale */ "fr-fr\0"
     /* OSD_NoImage */ "No image loaded\0"
@@ -6393,7 +6414,10 @@ static constexpr char kBlob_FR[] =
     /* Settings_Button_IndexerRescanForModel */ "Modèle modifié · Réindexer\0"
     /* Settings_Label_CustomizeToolbar */ "Personnaliser la barre d'outils\0"
     /* Settings_Tooltip_CustomizeToolbar */ "Cliquez pour afficher/masquer, glissez pour réorganiser. La priorité diminue de gauche à droite ; sur fenêtre étroite, les boutons de droite sont masqués en premier.\0"
-    /* Settings_Option_ModeAnimation */ "Animation\0";
+    /* Settings_Option_ModeAnimation */ "Animation\0"
+    /* Settings_Label_CustomizeContextMenu */ "Personnaliser le menu contextuel\0"
+    /* Settings_Tooltip_CustomizeContextMenu */ "Cliquez pour afficher/masquer, glissez pour réorganiser. Masquer toutes les actions supérieures replie la barre.\0"
+    /* Settings_Label_HiddenItems */ "Masqués\0";
 
 struct PackedLangBlob {
     const char* data;

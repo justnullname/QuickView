@@ -13,6 +13,7 @@
 #include <d2d1.h>
 #include "ImageTypes.h"
 #include "ToolbarConfig.h"
+#include "ContextMenuConfig.h"
 
 // EditQuality enum definition moved to LosslessTransform.h
 
@@ -1800,6 +1801,7 @@ struct AppConfig {
     int InfoPanelScale = 0; // 0=Global, 1=100%, 2=125%, 3=150%, 4=175%, 5=200%
     std::wstring InfoPanelLiteSeparator = L" \u00b7 ";
     QuickView::ToolbarLayoutConfig ToolbarLayouts{};
+    QuickView::ContextMenuLayoutConfig ContextMenuLayout{};
     
     // --- File Association & Registry Maintenance ---
     std::wstring LastRegisteredVersion;

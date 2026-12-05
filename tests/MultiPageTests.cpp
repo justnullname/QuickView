@@ -15,6 +15,7 @@
 #include "MiniTiff.h"
 #include "ToolbarVisibility.h"
 #include "ToolbarConfig.h"
+#include "ContextMenuConfig.h"
 #include <wincodec.h>
 #include <filesystem>
 #include <cstdio>
@@ -367,4 +368,93 @@ TEST(ToolbarConfigTest, MoveAndCompositeZoomAnchor) {
     EXPECT_TRUE(crop.MoveAndSetHidden(ToolbarMode::Crop, applyIdx, 0, false));
     EXPECT_EQ(crop.order[0], static_cast<uint8_t>(ToolbarButtonID::CropApply));
     EXPECT_FALSE(crop.MoveAndSetHidden(ToolbarMode::Crop, 0, crop.count, true));
+}
+
+TEST(ContextMenuConfigTest, CrossZoneDragAndTopBarCollapse) {
+    using namespace QuickView;
+    ContextMenuLayoutConfig cfg;
+    EXPECT_TRUE(cfg.IsDefault());
+    EXPECT_EQ(cfg.topCount, 4);
+    EXPECT_TRUE(cfg.SerializeItems().empty());
+
+    // Promote CopyPixels (body single-command item) into full top bar at slot 0:
+    // old 4th item (Delete) overflows into body[0], topCount remains 4
+    uint8_t copyIdx = 0;
+    for (uint8_t i = 0; i < cfg.items.count; ++i) {
+        if (cfg.items.order[i] == static_cast<uint8_t>(ContextMenuItemId::CopyPixels)) {
+            copyIdx = i;
+            break;
+        }
+    }
+    EXPECT_TRUE(cfg.Move(copyIdx, 0, true, false));
+    EXPECT_EQ(cfg.topCount, 4);
+    EXPECT_EQ(cfg.items.order[0], static_cast<uint8_t>(ContextMenuItemId::CopyPixels));
+    EXPECT_EQ(cfg.items.order[4], static_cast<uint8_t>(ContextMenuItemId::Delete));
+
+    // Submenu (Transform) cannot be dragged into top bar
+    uint8_t transformIdx = 0;
+    for (uint8_t i = 0; i < cfg.items.count; ++i) {
+        if (cfg.items.order[i] == static_cast<uint8_t>(ContextMenuItemId::Transform)) {
+            transformIdx = i;
+            break;
+        }
+    }
+    EXPECT_FALSE(cfg.Move(transformIdx, 0, true, false));
+    EXPECT_EQ(cfg.items.order[0], static_cast<uint8_t>(ContextMenuItemId::CopyPixels));
+
+    // Demote top[0] into body visible list: topCount drops to 3
+    EXPECT_TRUE(cfg.Move(0, 5, false, false));
+    EXPECT_EQ(cfg.topCount, 3);
+
+    // Clicking remaining 3 top items hides them and collapses top bar to 0
+    EXPECT_TRUE(cfg.ToggleAt(0));
+    EXPECT_TRUE(cfg.ToggleAt(0));
+    EXPECT_TRUE(cfg.ToggleAt(0));
+    EXPECT_EQ(cfg.topCount, 0);
+
+    // Roundtrip serialization preserves topCount and order/hidden mask
+    const std::wstring saved = cfg.SerializeItems();
+    EXPECT_FALSE(saved.empty());
+    ContextMenuLayoutConfig restored;
+    restored.Deserialize(cfg.topCount, saved);
+    EXPECT_EQ(restored.topCount, 0);
+    EXPECT_EQ(restored.items.hiddenMask, cfg.items.hiddenMask);
+    EXPECT_EQ(restored.items.count, cfg.items.count);
+}
+
+TEST(ContextMenuConfigTest, SettingsProtectedAndForwardCompatItems) {
+    using namespace QuickView;
+    ContextMenuLayoutConfig cfg;
+
+    // Locate Settings (required) and verify it cannot be hidden
+    uint8_t settingsIdx = 0;
+    for (uint8_t i = 0; i < cfg.items.count; ++i) {
+        if (cfg.items.order[i] == static_cast<uint8_t>(ContextMenuItemId::Settings)) {
+            settingsIdx = i;
+            break;
+        }
+    }
+    EXPECT_FALSE(cfg.ToggleAt(settingsIdx));
+    EXPECT_FALSE(cfg.Move(settingsIdx, cfg.items.count, false, true));
+    // Reordering Settings into top bar while visible is allowed, and still cannot be hidden there
+    EXPECT_TRUE(cfg.Move(settingsIdx, 0, true, false));
+    EXPECT_EQ(cfg.items.order[0], static_cast<uint8_t>(ContextMenuItemId::Settings));
+    EXPECT_FALSE(cfg.ToggleAt(0));
+
+    // Forward compatibility: partial CSV auto-appends missing items as visible and rejects hiding Settings
+    ContextMenuLayoutConfig partial;
+    const std::wstring csv = L"-" + std::to_wstring(static_cast<int>(ContextMenuItemId::Settings)) +
+                             L",-" + std::to_wstring(static_cast<int>(ContextMenuItemId::Print)) +
+                             L"," + std::to_wstring(static_cast<int>(ContextMenuItemId::Transform)) +
+                             L"," + std::to_wstring(static_cast<int>(ContextMenuItemId::SaveAs));
+    partial.Deserialize(3, csv);
+    EXPECT_EQ(partial.items.count, GetDefaultContextMenuItemOrder().size());
+    EXPECT_FALSE(partial.items.IsHiddenId(static_cast<uint8_t>(ContextMenuItemId::Settings)));
+    EXPECT_TRUE(partial.items.IsHiddenId(static_cast<uint8_t>(ContextMenuItemId::Print)));
+    EXPECT_FALSE(partial.items.IsHiddenId(static_cast<uint8_t>(ContextMenuItemId::SaveAs)));
+    EXPECT_FALSE(partial.items.IsHiddenId(static_cast<uint8_t>(ContextMenuItemId::CopyPixels)));
+    // Submenu (Transform) must be demoted out of the top slice by ClampTopInvariant
+    for (uint8_t i = 0; i < partial.topCount; ++i) {
+        EXPECT_TRUE(CanBeContextTopAction(static_cast<ContextMenuItemId>(partial.items.order[i])));
+    }
 }

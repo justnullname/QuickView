@@ -36,6 +36,7 @@
 #pragma comment(lib, "windowscodecs.lib")
 #include <dwmapi.h> // Required for DwmSetWindowAttribute
 #include "Toolbar.h" // [Fix] Required for g_toolbar extern
+#include "ContextMenu.h"
 
 // Global Accessor from main.cpp
 extern ImageEngine* g_pImageEngine;
@@ -3205,6 +3206,18 @@ void SettingsOverlay::BuildVisualsTab(SettingsTab& tabVisuals) {
         SettingsItem itemTbEditor;
         itemTbEditor.type = OptionType::ToolbarEditor;
         tabVisuals.items.push_back(std::move(itemTbEditor));
+
+        SettingsItem itemMenuCust;
+        itemMenuCust.label = AppStrings::g.Settings_Label_CustomizeContextMenu;
+        itemMenuCust.tooltipText = AppStrings::g.Settings_Tooltip_CustomizeContextMenu;
+        itemMenuCust.buttonText = std::wstring(stripShortcut(AppStrings::g.Context_Edit));
+        // [NEW-Badge] Added in v6.74.0 (Customizable context menu modal editor)
+        itemMenuCust.isNewOption = true;
+        itemMenuCust.type = OptionType::ActionButton;
+        itemMenuCust.onChange = [](SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
+            if (overlay) overlay->OpenMenuEditor();
+        };
+        tabVisuals.items.push_back(std::move(itemMenuCust));
     }
     
     // Exif Panel Mode (Syncs to Runtime ShowInfoPanel)
@@ -6642,6 +6655,7 @@ void SettingsOverlay::BuildMenu() {
     m_comboScrollOffset = 0;
     CloseGestureDropdown();
     m_pActiveSlider = nullptr;
+    CloseMenuEditor();
     m_pActiveToolbarEditor = nullptr;
     m_tbDragIdx = -1;
     m_tbDropIdx = -1;
@@ -6785,6 +6799,7 @@ void SettingsOverlay::SwitchTab(int delta) {
         ClearGestureEditState();
     }
     m_pActiveSlider = nullptr;
+    CloseMenuEditor();
     m_pActiveToolbarEditor = nullptr;
     m_tbDragIdx = -1;
     m_tbDropIdx = -1;
@@ -6885,6 +6900,7 @@ void SettingsOverlay::SetVisible(bool visible) {
     m_comboScrollOffset = 0;
     CloseGestureDropdown();
     m_pActiveSlider = nullptr;
+    CloseMenuEditor();
     m_pActiveToolbarEditor = nullptr;
     m_tbDragIdx = -1;
     m_tbDropIdx = -1;
@@ -6981,6 +6997,11 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
     if (g_config.EnableAmbientDimmer) {
         D2D1_RECT_F dimmerRect = D2D1::RectF(0, 0, m_windowWidth, m_windowHeight);
         pRT->FillRectangle(dimmerRect, m_brushBg.Get()); // 0.4 Alpha Black
+    }
+
+    if (m_visible && m_menuEditorActive) {
+        RenderMenuEditorModal(pRT);
+        return;
     }
 
     // 2. Calculate HUD Panel Position (Centered)
@@ -9196,6 +9217,7 @@ bool SettingsOverlay::OnMouseWheel(float delta) {
     
     // Fallback to Settings Scroll
     if (!m_visible) return false;
+    if (m_menuEditorActive) return OnMenuEditorMouseWheel(delta);
 
     // Gesture dropdown scrolling
     if (m_activeGestureDropdown.gestureIndex >= 0) {
@@ -9696,6 +9718,12 @@ void SettingsOverlay::HandleItemKeyboardActivation(SettingsItem& item, WPARAM ke
 
 bool SettingsOverlay::OnKeyDown(WPARAM key) {
     if (!m_visible) return false;
+    if (m_menuEditorActive) {
+        if (key == VK_ESCAPE) {
+            CloseMenuEditor();
+        }
+        return true;
+    }
 
     // 0. Modal Update Toast / Hotkey Capture
     if (m_showUpdateToast || m_capturingHotkey) {
@@ -9979,6 +10007,7 @@ void SettingsOverlay::OnVScroll(WPARAM wParam, [[maybe_unused]] LPARAM lParam) {
 
 SettingsAction SettingsOverlay::OnMButtonDown(float x, float y) {
     if (!m_visible) return SettingsAction::None;
+    if (m_menuEditorActive) return SettingsAction::None;
     const float s = m_uiScale;
     float contentX = m_hudX + SIDEBAR_WIDTH * s;
     float contentRight = m_hudX + HUD_WIDTH * s;
@@ -10150,6 +10179,7 @@ SettingsAction SettingsOverlay::OnMouseMove(float x, float y) {
     }
 
     if (!m_visible) return SettingsAction::None;
+    if (m_menuEditorActive) return OnMenuEditorMouseMove(x, y);
 
     m_lastMouseX = x;
     m_lastMouseY = y;
@@ -10612,6 +10642,7 @@ SettingsAction SettingsOverlay::OnLButtonDown(float x, float y) {
     }
 
     if (!m_visible) return SettingsAction::None;
+    if (m_menuEditorActive) return OnMenuEditorLButtonDown(x, y);
 
     // Active Gesture Dropdown Processing (Exclusive Modal Priority)
     if (m_activeGestureDropdown.gestureIndex >= 0) {
@@ -11431,6 +11462,7 @@ SettingsAction SettingsOverlay::OnLButtonDown(float x, float y) {
 }
 
 SettingsAction SettingsOverlay::OnLButtonUp([[maybe_unused]] float x, [[maybe_unused]] float y) {
+    if (m_menuEditorActive) return OnMenuEditorLButtonUp();
     if (m_pActiveToolbarEditor && m_tbDragIdx >= 0) {
         const auto mode = static_cast<QuickView::ToolbarMode>(
             std::clamp(m_toolbarEditorMode, 0, static_cast<int>(QuickView::kToolbarModeCount) - 1));
@@ -11950,5 +11982,508 @@ void SettingsOverlay::DrawGestureDropdown(ID2D1DeviceContext* pRT) {
     DrawDropdownPopup(pRT, dropRect, static_cast<int>(m_activeGestureDropdown.options.size()),
                       m_activeGestureDropdown.selectedIdx, m_gestureDropdownHoverIdx, m_gestureDropdownScrollOffset,
                       getLabel, &m_activeGestureDropdown, isHeader);
+}
+
+// ============================================================
+// Lightweight 1:1 Centered Context Menu Modal Customizer
+// ============================================================
+namespace {
+struct MenuEditorLayout {
+    D2D1_RECT_F card{};
+    D2D1_RECT_F actionBar{};
+    D2D1_RECT_F listView{};
+    D2D1_RECT_F btnReset{};
+    D2D1_RECT_F btnDone{};
+    float cellW = 0.0f;
+    float rowH = 0.0f;
+    float divH = 0.0f;
+    float totalListH = 0.0f;
+    float maxScroll = 0.0f;
+    uint8_t topCount = 0;
+    uint8_t visItems = 0;
+    bool hasHiddenItems = false;
+};
+
+MenuEditorLayout ComputeMenuEditorLayout(float winW, float winH, float s,
+                                         const QuickView::ContextMenuLayoutConfig& cfg) noexcept {
+    MenuEditorLayout L{};
+    const float cardW = 290.0f * s;
+    const float pad = 8.0f * s;
+    const float actionH = 62.0f * s;
+    const float actionGap = 8.0f * s;
+    const float footerH = 42.0f * s;
+    L.rowH = 32.0f * s;
+    L.divH = 22.0f * s;
+
+    const uint8_t itemCount = cfg.items.count;
+    L.visItems = cfg.items.VisibleCount();
+    L.topCount = (cfg.topCount <= L.visItems) ? cfg.topCount : L.visItems;
+    L.hasHiddenItems = (L.visItems < itemCount);
+    const uint8_t bodyCount = (itemCount >= L.topCount) ? static_cast<uint8_t>(itemCount - L.topCount) : 0;
+    L.totalListH = bodyCount * L.rowH + (L.hasHiddenItems ? L.divH : 0.0f);
+
+    const float fixedH = pad + actionH + actionGap + footerH + pad;
+    const float maxCardH = (std::max)(fixedH + L.rowH * 4.0f, (std::min)(winH - 48.0f * s, 580.0f * s));
+    const float listH = (std::min)(L.totalListH, (std::max)(L.rowH * 3.0f, maxCardH - fixedH));
+    const float cardH = fixedH + listH;
+    const float cx = (std::max)(8.0f * s, (winW - cardW) * 0.5f);
+    const float cy = (std::max)(8.0f * s, (winH - cardH) * 0.5f);
+
+    L.card = D2D1::RectF(cx, cy, cx + cardW, cy + cardH);
+    L.actionBar = D2D1::RectF(cx + pad, cy + pad, cx + cardW - pad, cy + pad + actionH);
+    L.cellW = (L.topCount > 0) ? ((L.actionBar.right - L.actionBar.left) / static_cast<float>(L.topCount)) : 0.0f;
+    L.listView = D2D1::RectF(cx + pad, L.actionBar.bottom + actionGap, cx + cardW - pad, L.actionBar.bottom + actionGap + listH);
+    L.maxScroll = (std::max)(0.0f, L.totalListH - listH);
+
+    const float footTop = L.listView.bottom + 8.0f * s;
+    const float btnH = 28.0f * s;
+    const float btnGap = 8.0f * s;
+    const float btnW = (cardW - pad * 2.0f - btnGap) * 0.5f;
+    L.btnReset = D2D1::RectF(cx + pad, footTop, cx + pad + btnW, footTop + btnH);
+    L.btnDone = D2D1::RectF(L.btnReset.right + btnGap, footTop, cx + cardW - pad, footTop + btnH);
+    return L;
+}
+
+bool PtInRectF(const D2D1_RECT_F& r, float x, float y) noexcept {
+    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+}
+} // namespace
+
+void SettingsOverlay::OpenMenuEditor() noexcept {
+    m_pActiveCombo = nullptr;
+    CloseGestureDropdown();
+    if (m_pFocusedSlider) CommitInput();
+    m_menuEditorActive = true;
+    m_menuDropToTop = false;
+    m_menuHoverZone = 0;
+    m_menuEditorScroll = 0.0f;
+    m_tbHoverIdx = -1;
+    m_tbDragIdx = -1;
+    m_tbDropIdx = -1;
+    m_tbDragging = false;
+}
+
+void SettingsOverlay::CloseMenuEditor() noexcept {
+    m_menuEditorActive = false;
+    m_menuDropToTop = false;
+    m_menuHoverZone = 0;
+    m_tbDragIdx = -1;
+    m_tbDropIdx = -1;
+    m_tbDragging = false;
+    m_tbHoverIdx = -1;
+}
+
+void SettingsOverlay::RenderMenuEditorModal(ID2D1DeviceContext* pRT) {
+    const float s = m_uiScale;
+    const auto palette = GetSettingsThemePalette();
+    const auto& cfg = g_config.ContextMenuLayout;
+    const MenuEditorLayout L = ComputeMenuEditorLayout(m_windowWidth, m_windowHeight, s, cfg);
+    m_menuEditorScroll = std::clamp(m_menuEditorScroll, 0.0f, L.maxScroll);
+
+    const float radius = 8.0f * s;
+    const D2D1_ROUNDED_RECT cardRR = D2D1::RoundedRect(L.card, radius, radius);
+    const float masterOpacity = g_config.GlassModalsOpacity / 100.0f;
+
+    // Card surface: exact parity with Settings content area (GlassModalsOpacity + GeekGlassToppings)
+    if (m_bgCmdList) {
+        m_geekGlass.InitializeResources(pRT);
+        auto gc = QuickView::UI::GeekGlass::GetGlobalThemeConfig();
+        gc.panelBounds = L.card;
+        gc.cornerRadius = radius;
+        gc.blurStandardDeviation *= s;
+        gc.shadowOpacity = g_config.GlassShadowOpacity;
+        gc.pBackgroundCommandList = m_bgCmdList;
+        gc.backgroundTransform = m_bgTransform;
+        m_geekGlass.DrawGeekGlassPanel(pRT, gc);
+
+        ComPtr<ID2D1SolidColorBrush> fillBrush;
+        const bool isLight = (gc.theme == QuickView::UI::GeekGlass::ThemeMode::Light);
+        const D2D1_COLOR_F fc = isLight ? D2D1::ColorF(0.95f, 0.95f, 0.97f, 1.0f) : D2D1::ColorF(0.08f, 0.08f, 0.10f, 1.0f);
+        pRT->CreateSolidColorBrush(fc, &fillBrush);
+        if (fillBrush) {
+            fillBrush->SetOpacity(gc.opacity);
+            pRT->FillRoundedRectangle(cardRR, fillBrush.Get());
+        }
+    }
+    {
+        D2D1_COLOR_F solidPanelColor = palette.panelBg;
+        solidPanelColor.a = 1.0f;
+        ComPtr<ID2D1SolidColorBrush> brushFiller;
+        pRT->CreateSolidColorBrush(solidPanelColor, &brushFiller);
+        if (brushFiller) {
+            brushFiller->SetOpacity(masterOpacity);
+            pRT->FillRoundedRectangle(cardRR, brushFiller.Get());
+        }
+    }
+    if (g_config.EnableGeekGlass) {
+        auto gc = QuickView::UI::GeekGlass::GetGlobalThemeConfig();
+        gc.panelBounds = L.card;
+        gc.cornerRadius = radius;
+        gc.strokeWeight = 0.0f;
+        m_geekGlass.DrawGeekGlassToppings(pRT, gc);
+    }
+    pRT->DrawRoundedRectangle(cardRR, m_brushBorder.Get(), 1.0f * s);
+
+    // 1. Top Action Row (0..4 dynamic quick-action cells; accepts drops from vertical list)
+    {
+        const bool topAcceptDrop = (m_tbDragging && m_menuDropToTop && m_tbDropIdx >= 0);
+        const bool topRejectDrop = (m_tbDragging && !m_menuDropToTop && m_tbDropIdx < 0);
+        ID2D1SolidColorBrush* barBorder = topRejectDrop ? m_brushError.Get()
+                                        : ((topAcceptDrop && L.topCount == 0) ? m_brushAccent.Get() : m_brushBorder.Get());
+        const float barStroke = (topRejectDrop || (topAcceptDrop && L.topCount == 0)) ? 1.5f * s : 1.0f * s;
+        pRT->FillRoundedRectangle(D2D1::RoundedRect(L.actionBar, 6.0f * s, 6.0f * s), m_brushControlBg.Get());
+        pRT->DrawRoundedRectangle(D2D1::RoundedRect(L.actionBar, 6.0f * s, 6.0f * s), barBorder, barStroke);
+
+        if (L.topCount == 0) {
+            // Empty top drop target indicator (+)
+            const float cx = (L.actionBar.left + L.actionBar.right) * 0.5f;
+            const float cy = (L.actionBar.top + L.actionBar.bottom) * 0.5f;
+            const float arm = 7.0f * s;
+            ID2D1SolidColorBrush* pb = topAcceptDrop ? m_brushAccent.Get() : m_brushTextDim.Get();
+            pRT->DrawLine(D2D1::Point2F(cx - arm, cy), D2D1::Point2F(cx + arm, cy), pb, 1.5f * s);
+            pRT->DrawLine(D2D1::Point2F(cx, cy - arm), D2D1::Point2F(cx, cy + arm), pb, 1.5f * s);
+        } else {
+            const float icoSz = 18.0f * s;
+            for (uint8_t i = 0; i < L.topCount; ++i) {
+                const float x0 = L.actionBar.left + i * L.cellW;
+                const D2D1_RECT_F cell = D2D1::RectF(x0, L.actionBar.top, x0 + L.cellW, L.actionBar.bottom);
+                if (i > 0) {
+                    pRT->DrawLine(D2D1::Point2F(x0, cell.top + 8.0f * s), D2D1::Point2F(x0, cell.bottom - 8.0f * s),
+                                  m_brushBorder.Get(), 0.8f * s);
+                }
+                const bool dragged = (m_tbDragging && m_tbDragIdx == static_cast<int>(i));
+                const bool hovered = (!m_tbDragging && m_menuHoverZone == 1 && m_tbHoverIdx == static_cast<int>(i));
+                if (hovered) {
+                    D2D1_RECT_F hr = D2D1::RectF(cell.left + 2.0f * s, cell.top + 2.0f * s, cell.right - 2.0f * s, cell.bottom - 2.0f * s);
+                    pRT->FillRoundedRectangle(D2D1::RoundedRect(hr, 5.0f * s, 5.0f * s), m_brushBorder.Get());
+                }
+
+                const auto id = static_cast<QuickView::ContextMenuItemId>(cfg.items.order[i]);
+                const auto disp = GetContextMenuItemDisplay(id);
+                ID2D1SolidColorBrush* icoBrush = disp.isDanger ? m_brushError.Get() : m_brushAccent.Get();
+                ID2D1SolidColorBrush* txtBrush = m_brushText.Get();
+                const float op = dragged ? 0.28f : 1.0f;
+
+                if (disp.icon && icoBrush) {
+                    const float prevOp = icoBrush->GetOpacity();
+                    icoBrush->SetOpacity(op);
+                    const float cx = (cell.left + cell.right) * 0.5f;
+                    const D2D1_RECT_F ir = D2D1::RectF(cx - icoSz * 0.5f, cell.top + 9.0f * s, cx + icoSz * 0.5f, cell.top + 9.0f * s + icoSz);
+                    QuickView::UI::GeekIconRenderer::DrawVectorIcon(pRT, *disp.icon, ir, icoBrush);
+                    icoBrush->SetOpacity(prevOp);
+                }
+                if (disp.label && m_textFormatBadge && txtBrush) {
+                    const float prevOp = txtBrush->GetOpacity();
+                    txtBrush->SetOpacity(op);
+                    const wchar_t* tab = wcschr(disp.label, L'\t');
+                    const UINT32 len = tab ? static_cast<UINT32>(tab - disp.label) : static_cast<UINT32>(wcslen(disp.label));
+                    m_textFormatBadge->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    m_textFormatBadge->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    D2D1_RECT_F lr = D2D1::RectF(cell.left + 2.0f * s, cell.top + 31.0f * s, cell.right - 2.0f * s, cell.bottom - 4.0f * s);
+                    pRT->DrawText(disp.label, len, m_textFormatBadge.Get(), lr, txtBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    txtBrush->SetOpacity(prevOp);
+                }
+                if (QuickView::IsContextMenuItemRequired(id)) {
+                    const float lsz = 9.0f * s;
+                    QuickView::UI::GeekIconRenderer::DrawVectorIcon(
+                        pRT, GeekIcons::LockVector, D2D1::RectF(cell.right - lsz - 4.0f * s, cell.top + 4.0f * s, cell.right - 4.0f * s, cell.top + 4.0f * s + lsz), m_brushTextDim.Get());
+                }
+            }
+
+            // Top bar drag insertion caret
+            if (topAcceptDrop) {
+                const float rawX = L.actionBar.left + static_cast<float>(m_tbDropIdx) * L.cellW;
+                const float lx = std::clamp(rawX, L.actionBar.left + 1.5f * s, L.actionBar.right - 1.5f * s);
+                pRT->FillRectangle(D2D1::RectF(lx - 1.5f * s, L.actionBar.top + 4.0f * s, lx + 1.5f * s, L.actionBar.bottom - 4.0f * s),
+                                   m_brushAccent.Get());
+            }
+        }
+    }
+
+    // 2. Scrollable Body List (1D vertical rows [topCount .. count-1] + Hidden divider)
+    {
+        const uint8_t itemCount = cfg.items.count;
+        pRT->PushAxisAlignedClip(L.listView, D2D1_ANTIALIAS_MODE_ALIASED);
+
+        const float icoSz = 15.0f * s;
+        float y = L.listView.top - m_menuEditorScroll;
+        for (uint8_t i = L.topCount; i < itemCount; ++i) {
+            if (L.hasHiddenItems && i == L.visItems) {
+                if (y + L.divH >= L.listView.top && y <= L.listView.bottom) {
+                    const float cy = y + L.divH * 0.5f;
+                    const wchar_t* hidLbl = AppStrings::g.Settings_Label_HiddenItems ? AppStrings::g.Settings_Label_HiddenItems : L"Hidden";
+                    const float labelW = 68.0f * s;
+                    const float midX = (L.listView.left + L.listView.right) * 0.5f;
+                    pRT->DrawLine(D2D1::Point2F(L.listView.left + 6.0f * s, cy), D2D1::Point2F(midX - labelW * 0.5f, cy), m_brushBorder.Get(), 1.0f * s);
+                    pRT->DrawLine(D2D1::Point2F(midX + labelW * 0.5f, cy), D2D1::Point2F(L.listView.right - 6.0f * s, cy), m_brushBorder.Get(), 1.0f * s);
+                    if (m_textFormatBadge) {
+                        m_textFormatBadge->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                        m_textFormatBadge->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                        pRT->DrawText(hidLbl, static_cast<UINT32>(wcslen(hidLbl)), m_textFormatBadge.Get(),
+                                      D2D1::RectF(midX - labelW * 0.5f, y, midX + labelW * 0.5f, y + L.divH), m_brushTextDim.Get());
+                    }
+                }
+                y += L.divH;
+            }
+
+            if (y + L.rowH >= L.listView.top && y <= L.listView.bottom) {
+                const D2D1_RECT_F rowR = D2D1::RectF(L.listView.left, y, L.listView.right, y + L.rowH);
+                const bool hidden = (i >= L.visItems);
+                const bool dragged = (m_tbDragging && m_tbDragIdx == static_cast<int>(i));
+                const bool hovered = (!m_tbDragging && m_menuHoverZone == 2 && m_tbHoverIdx == static_cast<int>(i));
+                if (hovered) {
+                    pRT->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(rowR.left + 2.0f * s, rowR.top + 1.0f * s, rowR.right - 2.0f * s, rowR.bottom - 1.0f * s), 5.0f * s, 5.0f * s),
+                                              m_brushControlBg.Get());
+                }
+
+                const auto id = static_cast<QuickView::ContextMenuItemId>(cfg.items.order[i]);
+                const auto disp = GetContextMenuItemDisplay(id);
+                const bool required = QuickView::IsContextMenuItemRequired(id);
+                ID2D1SolidColorBrush* br = hidden ? m_brushTextDim.Get() : (disp.isDanger ? m_brushError.Get() : m_brushText.Get());
+                const float op = dragged ? 0.28f : (hidden ? 0.42f : 1.0f);
+                const float prevOp = br->GetOpacity();
+                br->SetOpacity(op);
+
+                if (disp.icon) {
+                    const float iy = y + (L.rowH - icoSz) * 0.5f;
+                    QuickView::UI::GeekIconRenderer::DrawVectorIcon(
+                        pRT, *disp.icon, D2D1::RectF(rowR.left + 10.0f * s, iy, rowR.left + 10.0f * s + icoSz, iy + icoSz), br);
+                }
+                if (disp.label && m_textFormatItem) {
+                    const wchar_t* tab = wcschr(disp.label, L'\t');
+                    const UINT32 len = tab ? static_cast<UINT32>(tab - disp.label) : static_cast<UINT32>(wcslen(disp.label));
+                    m_textFormatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    m_textFormatItem->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    D2D1_RECT_F tr = D2D1::RectF(rowR.left + 34.0f * s, rowR.top, rowR.right - 26.0f * s, rowR.bottom);
+                    pRT->DrawText(disp.label, len, m_textFormatItem.Get(), tr, br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+                if (required) {
+                    const float lsz = 11.0f * s;
+                    const float ly = y + (L.rowH - lsz) * 0.5f;
+                    QuickView::UI::GeekIconRenderer::DrawVectorIcon(
+                        pRT, GeekIcons::LockVector, D2D1::RectF(rowR.right - 20.0f * s, ly, rowR.right - 20.0f * s + lsz, ly + lsz), m_brushTextDim.Get());
+                } else if (disp.isSubmenu) {
+                    const float csz = 8.0f * s;
+                    const float cy = y + (L.rowH - csz) * 0.5f;
+                    QuickView::UI::GeekIconRenderer::DrawVectorIcon(
+                        pRT, GeekIcons::ChevronVector, D2D1::RectF(rowR.right - 16.0f * s, cy, rowR.right - 16.0f * s + csz, cy + csz), m_brushTextDim.Get());
+                }
+                br->SetOpacity(prevOp);
+            }
+            y += L.rowH;
+        }
+
+        // Body drag insertion line (O(1) Y calculation, clamped to clip bounds so top/bottom lines stay full width)
+        if (m_tbDragging && !m_menuDropToTop && m_tbDropIdx >= 0) {
+            const int bodyVis = static_cast<int>(L.visItems) - static_cast<int>(L.topCount);
+            float lineY = L.listView.top - m_menuEditorScroll;
+            if (!m_tbDropHidden) {
+                lineY += static_cast<float>(m_tbDropIdx - static_cast<int>(L.topCount)) * L.rowH;
+            } else {
+                lineY += static_cast<float>(bodyVis) * L.rowH + (L.hasHiddenItems ? L.divH : 0.0f) +
+                         static_cast<float>(m_tbDropIdx - static_cast<int>(L.visItems)) * L.rowH;
+            }
+            if (lineY >= L.listView.top - 2.0f * s && lineY <= L.listView.bottom + 2.0f * s) {
+                lineY = std::clamp(lineY, L.listView.top + 1.5f * s, L.listView.bottom - 1.5f * s);
+                pRT->FillRectangle(D2D1::RectF(L.listView.left + 4.0f * s, lineY - 1.5f * s, L.listView.right - 4.0f * s, lineY + 1.5f * s),
+                                   m_brushAccent.Get());
+            }
+        }
+        pRT->PopAxisAlignedClip();
+
+        // Subtle scroll chevrons when clipped
+        if (L.maxScroll > 0.5f) {
+            const float asz = 9.0f * s;
+            const float mx = (L.listView.left + L.listView.right) * 0.5f;
+            if (m_menuEditorScroll > 1.0f) {
+                QuickView::UI::GeekIconRenderer::DrawVectorIcon(
+                    pRT, GeekIcons::ChevronVector, D2D1::RectF(mx - asz * 0.5f, L.listView.top - 6.0f * s, mx + asz * 0.5f, L.listView.top - 6.0f * s + asz), m_brushAccent.Get(), 270.0f);
+            }
+            if (m_menuEditorScroll < L.maxScroll - 1.0f) {
+                QuickView::UI::GeekIconRenderer::DrawVectorIcon(
+                    pRT, GeekIcons::ChevronVector, D2D1::RectF(mx - asz * 0.5f, L.listView.bottom - 2.0f * s, mx + asz * 0.5f, L.listView.bottom - 2.0f * s + asz), m_brushAccent.Get(), 90.0f);
+            }
+        }
+    }
+
+    // 3. Footer buttons (Reset Defaults | Done)
+    {
+        using namespace QuickView::UI;
+        pRT->DrawLine(D2D1::Point2F(L.card.left + 8.0f * s, L.listView.bottom + 3.0f * s),
+                      D2D1::Point2F(L.card.right - 8.0f * s, L.listView.bottom + 3.0f * s), m_brushBorder.Get(), 1.0f * s);
+        const bool isDef = cfg.IsDefault();
+        const wchar_t* resetTxt = AppStrings::g.Settings_Action_ResetGlass ? AppStrings::g.Settings_Action_ResetGlass : L"Reset Defaults";
+        const wchar_t* doneTxt = AppStrings::g.Settings_Action_Done ? AppStrings::g.Settings_Action_Done : L"Done";
+        GeekWidgets::DrawPillButton(pRT, L.btnReset, resetTxt, ButtonStyle::Secondary,
+            isDef ? ButtonState::Disabled : (m_menuHoverZone == 3 ? ButtonState::Hovered : ButtonState::Normal),
+            m_textFormatItem.Get(), s, ToWidgetPalette(palette));
+        GeekWidgets::DrawPillButton(pRT, L.btnDone, doneTxt, ButtonStyle::Primary,
+            (m_menuHoverZone == 4 ? ButtonState::Hovered : ButtonState::Normal),
+            m_textFormatItem.Get(), s, ToWidgetPalette(palette));
+    }
+}
+
+bool SettingsOverlay::OnMenuEditorMouseWheel(float delta) {
+    const auto L = ComputeMenuEditorLayout(m_windowWidth, m_windowHeight, m_uiScale, g_config.ContextMenuLayout);
+    if (L.maxScroll > 0.0f) {
+        m_menuEditorScroll = std::clamp(m_menuEditorScroll - delta * 36.0f * m_uiScale, 0.0f, L.maxScroll);
+        if (m_tbDragging && m_tbDragIdx >= 0) {
+            OnMenuEditorMouseMove(m_lastMouseX, m_lastMouseY);
+        }
+    }
+    return true;
+}
+
+SettingsAction SettingsOverlay::OnMenuEditorMouseMove(float x, float y) {
+    m_lastMouseX = x;
+    m_lastMouseY = y;
+    const auto& cfg = g_config.ContextMenuLayout;
+    const auto L = ComputeMenuEditorLayout(m_windowWidth, m_windowHeight, m_uiScale, cfg);
+
+    if (m_tbDragIdx >= 0) {
+        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+            m_tbDragIdx = -1;
+            m_tbDropIdx = -1;
+            m_tbDragging = false;
+            m_menuDropToTop = false;
+            return SettingsAction::RepaintStatic;
+        }
+        const float dx = x - m_tbDragStartX;
+        const float dy = y - m_tbDragStartY;
+        if (!m_tbDragging && (dx * dx + dy * dy) >= (16.0f * m_uiScale * m_uiScale)) {
+            m_tbDragging = true;
+        }
+        if (m_tbDragging && m_tbDragIdx < static_cast<int>(cfg.items.count)) {
+            const auto dragId = static_cast<QuickView::ContextMenuItemId>(cfg.items.order[m_tbDragIdx]);
+            const int topN = static_cast<int>(L.topCount);
+            const int visN = static_cast<int>(L.visItems);
+            const int totalN = static_cast<int>(cfg.items.count);
+
+            if (y <= L.actionBar.bottom + 4.0f * m_uiScale) {
+                if (QuickView::CanBeContextTopAction(dragId)) {
+                    m_menuDropToTop = true;
+                    m_tbDropHidden = false;
+                    if (topN == 0 || L.cellW <= 0.0f) {
+                        m_tbDropIdx = 0;
+                    } else {
+                        const int maxSlot = (m_tbDragIdx < topN || topN < static_cast<int>(QuickView::kMaxContextTopActions))
+                                                ? topN
+                                                : static_cast<int>(QuickView::kMaxContextTopActions - 1);
+                        m_tbDropIdx = std::clamp(static_cast<int>(std::floor((x - L.actionBar.left) / L.cellW + 0.5f)), 0, maxSlot);
+                    }
+                } else {
+                    m_menuDropToTop = false;
+                    m_tbDropIdx = -1;
+                }
+            } else {
+                m_menuDropToTop = false;
+                const int bodyVis = visN - topN;
+                const int bodyCount = totalN - topN;
+                const float relY = (y - L.listView.top) + m_menuEditorScroll;
+                if (!L.hasHiddenItems) {
+                    const int slot = std::clamp(static_cast<int>(std::floor(relY / L.rowH + 0.5f)), 0, bodyCount);
+                    m_tbDropIdx = topN + slot;
+                    m_tbDropHidden = false;
+                } else {
+                    const float visH = static_cast<float>(bodyVis) * L.rowH;
+                    if (relY <= visH + L.divH * 0.5f) {
+                        const int slot = std::clamp(static_cast<int>(std::floor(relY / L.rowH + 0.5f)), 0, bodyVis);
+                        m_tbDropIdx = topN + slot;
+                        m_tbDropHidden = false;
+                    } else {
+                        const int hSlot = std::clamp(static_cast<int>(std::floor((relY - visH - L.divH) / L.rowH + 0.5f)), 0, totalN - visN);
+                        m_tbDropIdx = visN + hSlot;
+                        m_tbDropHidden = true;
+                    }
+                }
+            }
+        }
+        return SettingsAction::RepaintStatic;
+    }
+
+    const uint8_t prevZone = m_menuHoverZone;
+    const int prevIdx = m_tbHoverIdx;
+    m_menuHoverZone = 0;
+    m_tbHoverIdx = -1;
+
+    if (PtInRectF(L.actionBar, x, y) && L.topCount > 0 && L.cellW > 0.0f) {
+        m_menuHoverZone = 1;
+        m_tbHoverIdx = std::clamp(static_cast<int>((x - L.actionBar.left) / L.cellW), 0, static_cast<int>(L.topCount) - 1);
+    } else if (PtInRectF(L.listView, x, y)) {
+        const float relY = (y - L.listView.top) + m_menuEditorScroll;
+        const int bodyVis = static_cast<int>(L.visItems) - static_cast<int>(L.topCount);
+        const float visH = static_cast<float>(bodyVis) * L.rowH;
+        int idx = -1;
+        if (!L.hasHiddenItems) {
+            idx = static_cast<int>(L.topCount) + static_cast<int>(relY / L.rowH);
+        } else if (relY < visH) {
+            idx = static_cast<int>(L.topCount) + static_cast<int>(relY / L.rowH);
+        } else if (relY >= visH + L.divH) {
+            idx = static_cast<int>(L.visItems) + static_cast<int>((relY - visH - L.divH) / L.rowH);
+        }
+        if (idx >= static_cast<int>(L.topCount) && idx < static_cast<int>(cfg.items.count)) {
+            m_menuHoverZone = 2;
+            m_tbHoverIdx = idx;
+        }
+    } else if (PtInRectF(L.btnReset, x, y) && !cfg.IsDefault()) {
+        m_menuHoverZone = 3;
+    } else if (PtInRectF(L.btnDone, x, y)) {
+        m_menuHoverZone = 4;
+    }
+
+    if (m_menuHoverZone != 0) {
+        g_currentCursor = ::LoadCursor(NULL, IDC_HAND);
+    }
+    return (m_menuHoverZone != prevZone || m_tbHoverIdx != prevIdx) ? SettingsAction::RepaintStatic : SettingsAction::None;
+}
+
+SettingsAction SettingsOverlay::OnMenuEditorLButtonDown(float x, float y) {
+    OnMenuEditorMouseMove(x, y);
+    const auto L = ComputeMenuEditorLayout(m_windowWidth, m_windowHeight, m_uiScale, g_config.ContextMenuLayout);
+
+    if (!PtInRectF(L.card, x, y)) {
+        CloseMenuEditor();
+        return SettingsAction::RepaintStatic;
+    }
+    if (m_menuHoverZone == 3) {
+        g_config.ContextMenuLayout.ResetAll();
+        m_menuEditorScroll = 0.0f;
+        SaveConfig();
+        return SettingsAction::RepaintStatic;
+    }
+    if (m_menuHoverZone == 4) {
+        CloseMenuEditor();
+        return SettingsAction::RepaintStatic;
+    }
+    if ((m_menuHoverZone == 1 || m_menuHoverZone == 2) && m_tbHoverIdx >= 0) {
+        m_tbDragIdx = m_tbHoverIdx;
+        m_tbDropIdx = m_tbHoverIdx;
+        m_menuDropToTop = (m_menuHoverZone == 1);
+        m_tbDragging = false;
+        m_tbDragStartX = x;
+        m_tbDragStartY = y;
+    }
+    return SettingsAction::RepaintStatic;
+}
+
+SettingsAction SettingsOverlay::OnMenuEditorLButtonUp() {
+    if (m_tbDragIdx >= 0) {
+        auto& cfg = g_config.ContextMenuLayout;
+        bool changed = false;
+        if (!m_tbDragging) {
+            changed = cfg.ToggleAt(static_cast<uint8_t>(m_tbDragIdx));
+        } else if (m_tbDropIdx >= 0) {
+            changed = cfg.Move(static_cast<uint8_t>(m_tbDragIdx), static_cast<uint8_t>(m_tbDropIdx),
+                               m_menuDropToTop, m_tbDropHidden);
+        }
+        m_tbDragIdx = -1;
+        m_tbDropIdx = -1;
+        m_tbDragging = false;
+        m_menuDropToTop = false;
+        if (changed) {
+            SaveConfig();
+        }
+    }
+    return SettingsAction::RepaintStatic;
 }
 

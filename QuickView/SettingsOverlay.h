@@ -157,7 +157,7 @@ public:
     void OnVScroll(WPARAM wParam, LPARAM lParam);
 
     bool IsInputFocused() const { return m_pFocusedSlider != nullptr; }
-    bool HasActiveDropdown() const { return m_pActiveCombo != nullptr || m_activeGestureDropdown.gestureIndex >= 0; }
+    bool HasActiveDropdown() const { return m_pActiveCombo != nullptr || m_activeGestureDropdown.gestureIndex >= 0 || m_menuEditorActive; }
     void CommitInput();
     void CancelInput();
 
@@ -461,5 +461,19 @@ private:
     float m_tbDragStartY = 0.0f;
     SettingsItem* m_pActiveToolbarEditor = nullptr;
     D2D1_RECT_F m_tbDividerRect = {};
+
+    // Context Menu Modal Customizer state (shares drag fields with Toolbar Customizer)
+    bool m_menuEditorActive = false;
+    bool m_menuDropToTop = false;
+    uint8_t m_menuHoverZone = 0; // 0=none, 1=actions, 2=items, 3=reset, 4=done
+    float m_menuEditorScroll = 0.0f;
+
+    void OpenMenuEditor() noexcept;
+    void CloseMenuEditor() noexcept;
+    void RenderMenuEditorModal(ID2D1DeviceContext* pRT);
+    bool OnMenuEditorMouseWheel(float delta);
+    SettingsAction OnMenuEditorMouseMove(float x, float y);
+    SettingsAction OnMenuEditorLButtonDown(float x, float y);
+    SettingsAction OnMenuEditorLButtonUp();
 };
 

@@ -6148,6 +6148,8 @@ void FlushConfigSnapshotToDiskLocked(
         swprintf_s(key, L"ToolbarLayout%u", static_cast<unsigned>(m));
         sec.AddString(key, cfg.ToolbarLayouts.modes[m].Serialize(static_cast<QuickView::ToolbarMode>(m)));
     }
+    sec.AddInt(L"ContextMenuTopCount", cfg.ContextMenuLayout.topCount);
+    sec.AddString(L"ContextMenuItems", cfg.ContextMenuLayout.SerializeItems());
     sec.Flush(L"Controls", pIni);
 
     // [Image]
@@ -6631,6 +6633,9 @@ void LoadConfig() {
         std::wstring val = ReadIniString(ini, L"Controls", key, L"", 256);
         g_config.ToolbarLayouts.modes[m].Deserialize(static_cast<QuickView::ToolbarMode>(m), val);
     }
+    g_config.ContextMenuLayout.Deserialize(
+        ReadIniInt(ini, L"Controls", L"ContextMenuTopCount", QuickView::kMaxContextTopActions),
+        ReadIniString(ini, L"Controls", L"ContextMenuItems", L"", 256));
 
     // Legacy migrations & derived constraints
     int navLoopValue = ReadIniInt(ini, L"General", L"NavLoopMode", -1);
