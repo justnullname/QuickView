@@ -141,22 +141,28 @@ inline void ComputeBarcodeBadgeLayout(
 
 bool WriteTextToClipboardRaw(HWND hwnd, std::wstring_view text) noexcept {
     if (text.empty() || !OpenClipboard(hwnd)) return false;
-    EmptyClipboard();
-    const size_t bytes = (text.size() + 1u) * sizeof(wchar_t);
-    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (hMem) {
-        void* dst = GlobalLock(hMem);
-        if (dst) {
-            std::memcpy(dst, text.data(), text.size() * sizeof(wchar_t));
-            static_cast<wchar_t*>(dst)[text.size()] = L'\0';
-            GlobalUnlock(hMem);
-            SetClipboardData(CF_UNICODETEXT, hMem);
-        } else {
-            GlobalFree(hMem);
+    bool ok = false;
+    if (EmptyClipboard()) {
+        const size_t bytes = (text.size() + 1u) * sizeof(wchar_t);
+        HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (hMem) {
+            void* dst = GlobalLock(hMem);
+            if (dst) {
+                std::memcpy(dst, text.data(), text.size() * sizeof(wchar_t));
+                static_cast<wchar_t*>(dst)[text.size()] = L'\0';
+                GlobalUnlock(hMem);
+                if (SetClipboardData(CF_UNICODETEXT, hMem) != nullptr) {
+                    ok = true; // Ownership transferred to clipboard
+                } else {
+                    GlobalFree(hMem);
+                }
+            } else {
+                GlobalFree(hMem);
+            }
         }
     }
     CloseClipboard();
-    return true;
+    return ok;
 }
 
 } // namespace
@@ -170,38 +176,82 @@ void OcrOverlay::SetUIScale(float scale) {
     m_uiScale = std::clamp(scale, 0.75f, 4.0f);
 }
 
+QV_OCR_UI_COLD void OcrOverlay::DiscardDeviceResources() noexcept {
+    m_brushLineFill.Reset();
+    m_brushLineHover.Reset();
+    m_brushLineBorder.Reset();
+    m_brushSelection.Reset();
+    m_brushAccent.Reset();
+    m_brushBadgeBg.Reset();
+    m_brushBadgeFg.Reset();
+    m_brushBadgeShadow.Reset();
+    m_brushTooltipBg.Reset();
+    m_brushTooltipText.Reset();
+    m_brushTooltipBorder.Reset();
+    m_dashedStroke.Reset();
+    m_roundStroke.Reset();
+    m_lastDevice.Reset();
+    m_paletteInitialized = false;
+}
+
 QV_OCR_UI_COLD void OcrOverlay::CreateDeviceResources(ID2D1DeviceContext* dc) {
     if (!dc) return;
+    ComPtr<ID2D1Device> curDevice;
+    dc->GetDevice(&curDevice);
+    if (curDevice && m_lastDevice.Get() != curDevice.Get()) {
+        DiscardDeviceResources();
+        m_lastDevice = curDevice;
+    }
 
     const auto& tp = QuickView::UI::Theme::GetThemePalette();
-    const D2D1_COLOR_F lineFill = D2D1::ColorF(tp.accentFill.r, tp.accentFill.g, tp.accentFill.b, tp.isLight ? 0.07f : 0.11f);
-    const D2D1_COLOR_F lineHover = D2D1::ColorF(tp.accentFill.r, tp.accentFill.g, tp.accentFill.b, tp.isLight ? 0.15f : 0.22f);
-    const D2D1_COLOR_F lineBorder = D2D1::ColorF(tp.accentFill.r, tp.accentFill.g, tp.accentFill.b, tp.isLight ? 0.30f : 0.38f);
-    const D2D1_COLOR_F selFill = D2D1::ColorF(tp.accentFill.r, tp.accentFill.g, tp.accentFill.b, tp.isLight ? 0.34f : 0.42f);
+    auto colorDiffers = [](const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) noexcept {
+        return a.r != b.r || a.g != b.g || a.b != b.b || a.a != b.a;
+    };
+    const bool allBrushesReady =
+        m_brushLineFill && m_brushLineHover && m_brushLineBorder &&
+        m_brushSelection && m_brushAccent && m_brushBadgeBg &&
+        m_brushBadgeFg && m_brushBadgeShadow && m_brushTooltipBg &&
+        m_brushTooltipText && m_brushTooltipBorder;
+    const bool paletteDirty =
+        !m_paletteInitialized || !allBrushesReady ||
+        m_cachedIsLight != tp.isLight ||
+        colorDiffers(m_cachedAccentFill, tp.accentFill) ||
+        colorDiffers(m_cachedTooltipBg, tp.tooltipBg);
 
-    struct BrushSpec {
-        ComPtr<ID2D1SolidColorBrush>* slot;
-        D2D1_COLOR_F color;
-    };
-    const BrushSpec specs[11] = {
-        { &m_brushLineFill, lineFill },
-        { &m_brushLineHover, lineHover },
-        { &m_brushLineBorder, lineBorder },
-        { &m_brushSelection, selFill },
-        { &m_brushAccent, tp.accentText },
-        { &m_brushBadgeBg, tp.accentFill },
-        { &m_brushBadgeFg, tp.onAccentText },
-        { &m_brushBadgeShadow, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.28f) },
-        { &m_brushTooltipBg, tp.tooltipBg },
-        { &m_brushTooltipText, tp.text },
-        { &m_brushTooltipBorder, tp.border },
-    };
-    for (const auto& sp : specs) {
-        if (!*sp.slot) {
-            dc->CreateSolidColorBrush(sp.color, sp.slot->GetAddressOf());
-        } else {
-            (*sp.slot)->SetColor(sp.color);
+    if (paletteDirty) {
+        const D2D1_COLOR_F lineFill = D2D1::ColorF(tp.accentFill.r, tp.accentFill.g, tp.accentFill.b, tp.isLight ? 0.07f : 0.11f);
+        const D2D1_COLOR_F lineHover = D2D1::ColorF(tp.accentFill.r, tp.accentFill.g, tp.accentFill.b, tp.isLight ? 0.15f : 0.22f);
+        const D2D1_COLOR_F lineBorder = D2D1::ColorF(tp.accentFill.r, tp.accentFill.g, tp.accentFill.b, tp.isLight ? 0.30f : 0.38f);
+        const D2D1_COLOR_F selFill = D2D1::ColorF(tp.accentFill.r, tp.accentFill.g, tp.accentFill.b, tp.isLight ? 0.34f : 0.42f);
+
+        struct BrushSpec {
+            ComPtr<ID2D1SolidColorBrush>* slot;
+            D2D1_COLOR_F color;
+        };
+        const BrushSpec specs[11] = {
+            { &m_brushLineFill, lineFill },
+            { &m_brushLineHover, lineHover },
+            { &m_brushLineBorder, lineBorder },
+            { &m_brushSelection, selFill },
+            { &m_brushAccent, tp.accentText },
+            { &m_brushBadgeBg, tp.accentFill },
+            { &m_brushBadgeFg, tp.onAccentText },
+            { &m_brushBadgeShadow, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.28f) },
+            { &m_brushTooltipBg, tp.tooltipBg },
+            { &m_brushTooltipText, tp.text },
+            { &m_brushTooltipBorder, tp.border },
+        };
+        for (const auto& sp : specs) {
+            if (!*sp.slot) {
+                dc->CreateSolidColorBrush(sp.color, sp.slot->GetAddressOf());
+            } else {
+                (*sp.slot)->SetColor(sp.color);
+            }
         }
+        m_cachedIsLight = tp.isLight;
+        m_cachedAccentFill = tp.accentFill;
+        m_cachedTooltipBg = tp.tooltipBg;
+        m_paletteInitialized = true;
     }
 
     if (!m_dwriteFactory) {
@@ -519,13 +569,36 @@ QV_OCR_UI_COLD bool OcrOverlay::IsSafeHttpUrl(std::wstring_view text) noexcept {
     }
     const std::wstring_view trimmed = TrimWideAsciiWs(text);
     if (trimmed.empty()) return false;
+    for (wchar_t ch : trimmed) {
+        if (ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n' ||
+            ch == L'"' || ch == L'\\' || ch == L'<' || ch == L'>' ||
+            ch == L'|' || ch == L'^' || ch == L'`') {
+            return false;
+        }
+    }
+    size_t schemeLen = 0;
     if (StartsWithCaseInsensitiveWide(trimmed, L"https://")) {
-        return trimmed.size() > 8u;
+        schemeLen = 8u;
+    } else if (StartsWithCaseInsensitiveWide(trimmed, L"http://")) {
+        schemeLen = 7u;
+    } else {
+        return false;
     }
-    if (StartsWithCaseInsensitiveWide(trimmed, L"http://")) {
-        return trimmed.size() > 7u;
-    }
-    return false;
+    if (trimmed.size() <= schemeLen) return false;
+
+    // Require a valid non-empty host authority (reject https:///..., https://@..., https://.foo)
+    const std::wstring_view rest = trimmed.substr(schemeLen);
+    const wchar_t first = rest.front();
+    const bool validHostStart =
+        (first >= L'A' && first <= L'Z') ||
+        (first >= L'a' && first <= L'z') ||
+        (first >= L'0' && first <= L'9') ||
+        first == L'[' || first >= 0x80;
+    if (!validHostStart) return false;
+    const size_t authEnd = rest.find_first_of(L"/?#");
+    const std::wstring_view authority = (authEnd == std::wstring_view::npos) ? rest : rest.substr(0, authEnd);
+    if (authority.empty() || authority.find(L'@') != std::wstring_view::npos) return false;
+    return true;
 }
 
 QV_OCR_UI_COLD int OcrOverlay::HitTestBarcodeScreenSpace(float screenX, float screenY, const OcrViewportMetrics& vp) const {
@@ -727,6 +800,10 @@ void OcrOverlay::ShowOsd(const wchar_t* text) const noexcept {
 QV_OCR_UI_COLD void OcrOverlay::Render(ID2D1DeviceContext* dc, const OcrViewportMetrics& vp) {
     if (!dc || m_state == OcrOverlayState::Hidden || !vp.valid) return;
     CreateDeviceResources(dc);
+    if (!m_brushLineFill || !m_brushLineHover || !m_brushLineBorder ||
+        !m_brushSelection || !m_brushAccent || !m_brushBadgeBg || !m_brushBadgeFg) {
+        return;
+    }
 
     // 1. Image-space cached overlay rendering (zero per-frame text layout)
     if (m_state == OcrOverlayState::Active && !m_cachedLineRects.empty()) {
@@ -941,6 +1018,10 @@ QV_OCR_UI_COLD bool OcrOverlay::OnMouseMove(float screenX, float screenY, const 
             m_hoverLineIdx = nextLineIdx;
             NotifyRepaint();
         }
+    } else if (m_hoverBarcodeIdx != -1 || m_hoverLineIdx != -1) {
+        m_hoverBarcodeIdx = -1;
+        m_hoverLineIdx = -1;
+        NotifyRepaint();
     }
     return false;
 }
@@ -995,10 +1076,13 @@ QV_OCR_UI_COLD bool OcrOverlay::OnLButtonDown(float screenX, float screenY, cons
 
         if (m_clickStreak >= 3 && pos.lineIdx >= 0 && static_cast<size_t>(pos.lineIdx) < m_doc.lines.size()) {
             const auto& line = m_doc.lines[pos.lineIdx];
-            if (line.tokenCount > 0) {
+            if (line.tokenCount > 0 && line.tokenStart < m_doc.tokens.size()) {
                 const int firstTok = static_cast<int>(line.tokenStart);
-                const int lastTok = static_cast<int>(line.tokenStart + line.tokenCount - 1);
-                const int lastLen = static_cast<int>(m_doc.tokens[lastTok].text.size());
+                const size_t lastTokIdx = (std::min)(
+                    static_cast<size_t>(line.tokenStart) + static_cast<size_t>(line.tokenCount) - 1u,
+                    m_doc.tokens.size() - 1u);
+                const int lastTok = static_cast<int>(lastTokIdx);
+                const int lastLen = static_cast<int>(m_doc.tokens[lastTokIdx].text.size());
                 SetStreamSelection({ pos.lineIdx, firstTok, 0 }, { pos.lineIdx, lastTok, lastLen });
             }
             NotifyRepaint();
@@ -1024,6 +1108,9 @@ QV_OCR_UI_COLD bool OcrOverlay::OnLButtonDown(float screenX, float screenY, cons
 
 QV_OCR_UI_COLD bool OcrOverlay::OnLButtonDblClk(float screenX, float screenY, const OcrViewportMetrics& vp) {
     if (m_state != OcrOverlayState::Active || !vp.valid) return false;
+    if (HitTestBarcodeScreenSpace(screenX, screenY, vp) >= 0) {
+        return true;
+    }
 
     float ix = 0.0f, iy = 0.0f;
     ScreenToImg(screenX, screenY, vp, ix, iy);

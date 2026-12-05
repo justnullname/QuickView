@@ -20,8 +20,6 @@
 /// <summary>
 /// Current edit state for non-destructive editing
 /// </summary>
-#include <vector>
-#include "LosslessTransform.h"
 
 extern HCURSOR g_currentCursor;
 
@@ -232,7 +230,7 @@ struct EditState {
         Quality = EditQuality::Lossless;
         PendingTransforms.clear();
         HasCrop = false;
-        CropLeft = CropTop = CropRight = CropBottom = 0.0f;
+        CropLeft = CropTop = CropRight = CropBottom = 0;
     }
     
     /// <summary>
@@ -1923,7 +1921,7 @@ struct CropState {
     int CropBottom = 0;
     
     // UI Interaction states
-    int ActiveHandle = -1; // -1: None, 0: TopLeft, 1: TopRight, 2: BottomLeft, 3: BottomRight, 4: Center (Move)
+    int ActiveHandle = -1; // -1: None, 0: TopLeft, 1: TopRight, 2: BottomLeft, 3: BottomRight, 4: Center (Move), 5: Top, 6: Bottom, 7: Left, 8: Right
     POINT DragStartMousePos = { 0, 0 };
     int DragStartCropLeft = 0;
     int DragStartCropTop = 0;

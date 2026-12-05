@@ -63,10 +63,10 @@ bool IsSafeInlineUri(LPCWSTR uri) noexcept {
 
 void PumpUntil(const std::atomic<bool>& done, const std::atomic<uint32_t>& currentSerial,
                uint32_t expectedSerial, DWORD timeoutMs, HANDLE abortEvent) {
-    const DWORD start = GetTickCount();
+    const ULONGLONG start = GetTickCount64();
     MSG msg = {};
     while (!done.load(std::memory_order_acquire)) {
-        if (GetTickCount() - start >= timeoutMs) break;
+        if (GetTickCount64() - start >= timeoutMs) break;
         if (currentSerial.load(std::memory_order_acquire) != expectedSerial) break;
         if (abortEvent && WaitForSingleObject(abortEvent, 0) == WAIT_OBJECT_0) break;
 
@@ -404,12 +404,15 @@ HRESULT WebViewThumbService::EnsureController(DWORD timeoutMs) {
                 Callback<ICoreWebView2WebResourceRequestedEventHandler>(
                     [this](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
                         if (!args || !environment_) return S_OK;
+                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT resCtx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                        args->get_ResourceContext(&resCtx);
                         ComPtr<ICoreWebView2WebResourceRequest> req;
                         if (FAILED(args->get_Request(&req)) || !req) return S_OK;
                         LPWSTR uri = nullptr;
                         if (SUCCEEDED(req->get_Uri(&uri)) && uri) {
-                            const bool isVirtualSvg = (_wcsnicmp(
-                                uri, kVirtualSvgUrlPrefix, wcslen(kVirtualSvgUrlPrefix)) == 0);
+                            const bool isVirtualSvg =
+                                (resCtx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) &&
+                                (_wcsnicmp(uri, kVirtualSvgUrlPrefix, wcslen(kVirtualSvgUrlPrefix)) == 0);
                             const bool allowed = isVirtualSvg || IsSafeInlineUri(uri);
                             CoTaskMemFree(uri);
                             if (isVirtualSvg) {
@@ -419,6 +422,14 @@ HRESULT WebViewThumbService::EnsureController(DWORD timeoutMs) {
                                     : reinterpret_cast<const BYTE*>(pendingHtmlUtf8_.data());
                                 stream.Attach(SHCreateMemStream(
                                     dataPtr, static_cast<UINT>(pendingHtmlUtf8_.size())));
+                                if (!stream) {
+                                    ComPtr<ICoreWebView2WebResourceResponse> errResp;
+                                    if (SUCCEEDED(environment_->CreateWebResourceResponse(
+                                            nullptr, 500, L"Internal Server Error", L"", &errResp)) && errResp) {
+                                        args->put_Response(errResp.Get());
+                                    }
+                                    return S_OK;
+                                }
                                 ComPtr<ICoreWebView2WebResourceResponse> okResp;
                                 if (SUCCEEDED(environment_->CreateWebResourceResponse(
                                         stream.Get(), 200, L"OK",
@@ -546,13 +557,15 @@ HRESULT WebViewThumbService::RunJobOnSta(WebViewThumbJob& job, DWORD timeoutMs) 
     if (job.utf8Xml.empty()) return E_INVALIDARG;
     if (job.abandoned.load(std::memory_order_acquire)) return E_ABORT;
 
-    const DWORD startTick = GetTickCount();
+    const ULONGLONG startTick = GetTickCount64();
     HRESULT hr = EnsureController(timeoutMs);
     if (FAILED(hr)) return hr;
     if (job.abandoned.load(std::memory_order_acquire)) return E_ABORT;
 
-    const DWORD elapsed = GetTickCount() - startTick;
-    const DWORD remTimeout = (elapsed < timeoutMs) ? (timeoutMs - elapsed) : 1000u;
+    const ULONGLONG elapsed = GetTickCount64() - startTick;
+    const DWORD remTimeout = (elapsed < timeoutMs)
+        ? static_cast<DWORD>(timeoutMs - elapsed)
+        : 1000u;
 
     const float safeW = job.viewBoxW > 0.0f ? job.viewBoxW : 512.0f;
     const float safeH = job.viewBoxH > 0.0f ? job.viewBoxH : 512.0f;
@@ -681,27 +694,48 @@ HRESULT WebViewThumbService::RasterizeSvgToThumb(const std::vector<uint8_t>& utf
 
     HANDLE waitHandles[2]{ job->doneEvent, nullptr };
     {
-        std::lock_guard<std::mutex> lock(staStateMtx_);
+        std::unique_lock<std::mutex> lock(staStateMtx_);
         if (staStopRequested_) {
             delete job;
             return E_ABORT;
         }
         if (!staRunning_) {
+            // Detach/move out finished STA thread and join outside lock so Shutdown() is never blocked
+            std::thread oldThread;
             if (staThread_.joinable()) {
-                staThread_.join();
+                oldThread = std::move(staThread_);
             }
-            if (!staJobEvent_) staJobEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            if (!staAbortEvent_) staAbortEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            if (!staJobEvent_ || !staAbortEvent_) {
-                delete job;
-                return E_OUTOFMEMORY;
+            if (oldThread.joinable()) {
+                lock.unlock();
+                oldThread.join();
+                lock.lock();
+                if (staStopRequested_) {
+                    delete job;
+                    return E_ABORT;
+                }
             }
-            ResetEvent(staJobEvent_);
-            ResetEvent(staAbortEvent_);
-            staRunning_ = true;
-            staThread_ = std::thread(&WebViewThumbService::StaWorkerLoop, this);
+            if (!staRunning_) {
+                if (!staJobEvent_) staJobEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+                if (!staAbortEvent_) staAbortEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+                if (!staJobEvent_ || !staAbortEvent_) {
+                    delete job;
+                    return E_OUTOFMEMORY;
+                }
+                ResetEvent(staJobEvent_);
+                ResetEvent(staAbortEvent_);
+                staRunning_ = true;
+                staThread_ = std::thread(&WebViewThumbService::StaWorkerLoop, this);
+            }
         }
         waitHandles[1] = staAbortEvent_;
+        if (staPendingJob_) {
+            WebViewThumbJob* stale = staPendingJob_;
+            staPendingJob_ = nullptr;
+            stale->abandoned.store(true, std::memory_order_release);
+            stale->hr = E_ABORT;
+            if (stale->doneEvent) SetEvent(stale->doneEvent);
+            stale->Release();
+        }
         staPendingJob_ = job;
         SetEvent(staJobEvent_);
     }

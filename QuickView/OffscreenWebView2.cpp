@@ -83,37 +83,127 @@ size_t FindTagI(std::string_view hay, size_t from, std::string_view lowerTagWith
 }
 
 // Extracts attribute value from inside an element's attribute slice (e.g. " x=\"0\" width=\"10\"").
-// lowerAttrName must be lowercase ASCII.
+// lowerAttrName must be lowercase ASCII. Skips quoted values via find(quote) to avoid rescanning large payloads.
 std::optional<std::string_view> ExtractAttrValI(std::string_view attrs,
                                                 std::string_view lowerAttrName) noexcept {
-    size_t pos = 0;
-    while (pos + lowerAttrName.size() < attrs.size()) {
-        const size_t found = FindI(attrs, pos, lowerAttrName);
-        if (found == std::string_view::npos) return std::nullopt;
-        const bool atBoundary = (found == 0) || IsAsciiWS(static_cast<unsigned char>(attrs[found - 1]));
-        size_t cur = found + lowerAttrName.size();
-        if (!atBoundary) {
-            pos = found + 1;
+    const size_t n = attrs.size();
+    size_t cur = 0;
+    while (cur < n) {
+        while (cur < n && IsAsciiWS(static_cast<unsigned char>(attrs[cur]))) ++cur;
+        if (cur >= n || attrs[cur] == '/' || attrs[cur] == '>') break;
+
+        const size_t nameStart = cur;
+        while (cur < n && !IsAsciiWS(static_cast<unsigned char>(attrs[cur])) &&
+               attrs[cur] != '=' && attrs[cur] != '/' && attrs[cur] != '>') {
+            ++cur;
+        }
+        const std::string_view name = attrs.substr(nameStart, cur - nameStart);
+        if (name.empty()) {
+            ++cur;
             continue;
         }
-        while (cur < attrs.size() && IsAsciiWS(static_cast<unsigned char>(attrs[cur]))) ++cur;
-        if (cur >= attrs.size() || attrs[cur] != '=') {
-            pos = found + 1;
+
+        while (cur < n && IsAsciiWS(static_cast<unsigned char>(attrs[cur]))) ++cur;
+        if (cur >= n || attrs[cur] != '=') {
             continue;
         }
         ++cur;
-        while (cur < attrs.size() && IsAsciiWS(static_cast<unsigned char>(attrs[cur]))) ++cur;
-        if (cur >= attrs.size()) return std::nullopt;
+        while (cur < n && IsAsciiWS(static_cast<unsigned char>(attrs[cur]))) ++cur;
+        if (cur >= n) return std::nullopt;
+
         const char q = attrs[cur];
         if (q == '"' || q == '\'') {
             const size_t valStart = cur + 1;
             const size_t valEnd = attrs.find(q, valStart);
             if (valEnd == std::string_view::npos) return std::nullopt;
-            return attrs.substr(valStart, valEnd - valStart);
+            if (EqualsI(name, lowerAttrName)) {
+                return attrs.substr(valStart, valEnd - valStart);
+            }
+            cur = valEnd + 1;
+        } else {
+            const size_t valStart = cur;
+            while (cur < n && !IsAsciiWS(static_cast<unsigned char>(attrs[cur])) &&
+                   attrs[cur] != '/' && attrs[cur] != '>') {
+                ++cur;
+            }
+            if (EqualsI(name, lowerAttrName)) {
+                return attrs.substr(valStart, cur - valStart);
+            }
         }
-        pos = cur;
     }
     return std::nullopt;
+}
+
+// Finds the exact byte offset of an attribute name (followed by '=') respecting lexical boundaries and quoted values.
+size_t FindAttrNamePosI(std::string_view attrs, std::string_view lowerAttrName) noexcept {
+    const size_t n = attrs.size();
+    size_t cur = 0;
+    while (cur < n) {
+        while (cur < n && IsAsciiWS(static_cast<unsigned char>(attrs[cur]))) ++cur;
+        if (cur >= n || attrs[cur] == '/' || attrs[cur] == '>') break;
+
+        const size_t nameStart = cur;
+        while (cur < n && !IsAsciiWS(static_cast<unsigned char>(attrs[cur])) &&
+               attrs[cur] != '=' && attrs[cur] != '/' && attrs[cur] != '>') {
+            ++cur;
+        }
+        const std::string_view name = attrs.substr(nameStart, cur - nameStart);
+        if (name.empty()) {
+            ++cur;
+            continue;
+        }
+
+        while (cur < n && IsAsciiWS(static_cast<unsigned char>(attrs[cur]))) ++cur;
+        if (cur >= n || attrs[cur] != '=') {
+            continue;
+        }
+        if (EqualsI(name, lowerAttrName)) {
+            return nameStart;
+        }
+        ++cur;
+        while (cur < n && IsAsciiWS(static_cast<unsigned char>(attrs[cur]))) ++cur;
+        if (cur >= n) break;
+
+        const char q = attrs[cur];
+        if (q == '"' || q == '\'') {
+            const size_t valEnd = attrs.find(q, cur + 1);
+            if (valEnd == std::string_view::npos) break;
+            cur = valEnd + 1;
+        } else {
+            while (cur < n && !IsAsciiWS(static_cast<unsigned char>(attrs[cur])) &&
+                   attrs[cur] != '/' && attrs[cur] != '>') {
+                ++cur;
+            }
+        }
+    }
+    return std::string_view::npos;
+}
+
+size_t FindCloseTagByLocalNameI(std::string_view hay, size_t from,
+                                std::string_view lowerLocalName) noexcept {
+    const size_t n = hay.size();
+    size_t pos = from;
+    while (pos + 2 < n) {
+        const size_t lt = hay.find("</", pos);
+        if (lt == std::string_view::npos) return std::string_view::npos;
+        size_t cur = lt + 2;
+        while (cur < n && IsAsciiWS(static_cast<unsigned char>(hay[cur]))) ++cur;
+        const size_t nameStart = cur;
+        while (cur < n && !IsAsciiWS(static_cast<unsigned char>(hay[cur])) &&
+               hay[cur] != '>' && hay[cur] != '/') {
+            ++cur;
+        }
+        const std::string_view name = hay.substr(nameStart, cur - nameStart);
+        const size_t colon = name.rfind(':');
+        const std::string_view local =
+            (colon != std::string_view::npos) ? name.substr(colon + 1) : name;
+        if (EqualsI(local, lowerLocalName) &&
+            (cur == n || hay[cur] == '>' || IsAsciiWS(static_cast<unsigned char>(hay[cur])))) {
+            return lt;
+        }
+        pos = lt + 2;
+    }
+    return std::string_view::npos;
 }
 
 // Parses optional numeric attribute (allows optional "px" suffix). Returns false if present but invalid.
@@ -370,7 +460,7 @@ bool ScanSvgFeatures(std::string_view svg, bool includePattern, bool breakingOnl
         if (!foundTagEnd) break;
 
         if (isStyleTag && !selfClosing) {
-            const size_t closeStyle = FindTagI(svg, cur, "</style");
+            const size_t closeStyle = FindCloseTagByLocalNameI(svg, cur, "style");
             const size_t styleEnd = (closeStyle != std::string_view::npos) ? closeStyle : n;
             if (!breakingOnly) {
                 const std::string_view styleBody = svg.substr(cur, styleEnd - cur);
@@ -546,7 +636,29 @@ std::optional<std::string> OffscreenWebView2::TryUnwrapSimplePatternImageSvg(std
     const size_t rectAttrEnd = rectSelfClosing ? (rectOpenEnd - 1) : rectOpenEnd;
     const std::string_view rectAttrs = svgContent.substr(rectStart + 5, rectAttrEnd - (rectStart + 5));
     if (FindI(rectAttrs, 0, "transform") != std::string_view::npos ||
-        FindI(rectAttrs, 0, "clip-path") != std::string_view::npos) {
+        FindI(rectAttrs, 0, "clip-path") != std::string_view::npos ||
+        ExtractAttrValI(rectAttrs, "style").has_value() ||
+        ExtractAttrValI(rectAttrs, "class").has_value()) {
+        return std::nullopt;
+    }
+    auto isNonOpaqueAttr = [&](std::string_view attrName) noexcept -> bool {
+        auto val = ExtractAttrValI(rectAttrs, attrName);
+        if (!val.has_value()) return false;
+        std::string_view v = TrimWS(*val);
+        if (v.empty()) return true;
+        bool isPercent = false;
+        if (v.back() == '%') {
+            isPercent = true;
+            v.remove_suffix(1);
+            v = TrimWS(v);
+        }
+        double num = 0.0;
+        const auto res = std::from_chars(v.data(), v.data() + v.size(), num);
+        if (res.ec != std::errc{} || res.ptr != v.data() + v.size()) return true;
+        const double normalized = isPercent ? (num / 100.0) : num;
+        return std::abs(normalized - 1.0) > 1e-4;
+    };
+    if (isNonOpaqueAttr("opacity") || isNonOpaqueAttr("fill-opacity")) {
         return std::nullopt;
     }
     if (auto strokeVal = ExtractAttrValI(rectAttrs, "stroke")) {
@@ -574,10 +686,17 @@ std::optional<std::string> OffscreenWebView2::TryUnwrapSimplePatternImageSvg(std
 
     const double effW = (hasPatW && patW > 0.0) ? patW : (hasImgW ? imgW : 0.0);
     const double effH = (hasPatH && patH > 0.0) ? patH : (hasImgH ? imgH : 0.0);
-    if (!hasRectW || !hasRectH || rectW <= 0.0 || rectH <= 0.0 || effW <= 0.0 || effH <= 0.0) {
+    if (!hasRectW || !hasRectH || !hasImgW || !hasImgH ||
+        rectW <= 0.0 || rectH <= 0.0 || effW <= 0.0 || effH <= 0.0) {
         return std::nullopt;
     }
-    if (hasPatW && hasImgW && (std::abs(imgW - patW) > 1.0 || std::abs(imgH - patH) > 1.0)) {
+    if (std::abs(patX) > 1e-4 || std::abs(patY) > 1e-4) {
+        return std::nullopt;
+    }
+    if (hasPatW && hasImgW && std::abs(imgW - patW) > 1.0) {
+        return std::nullopt;
+    }
+    if (hasPatH && hasImgH && std::abs(imgH - patH) > 1.0) {
         return std::nullopt;
     }
     if (std::abs(rectW - effW) > 1.0 || std::abs(rectH - effH) > 1.0 ||
@@ -590,7 +709,7 @@ std::optional<std::string> OffscreenWebView2::TryUnwrapSimplePatternImageSvg(std
     replacementImg.reserve(imgAttrs.size() + 16);
     replacementImg.append("<image");
     if (hasBareHref) {
-        const size_t hrefPos = FindI(imgAttrs, 0, "href");
+        const size_t hrefPos = FindAttrNamePosI(imgAttrs, "href");
         if (hrefPos != std::string_view::npos) {
             replacementImg.append(imgAttrs.substr(0, hrefPos));
             replacementImg.append("xlink:href");

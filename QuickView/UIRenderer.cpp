@@ -120,6 +120,30 @@ static bool PointInRect(float x, float y, const D2D1_RECT_F& rect) {
     return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
 }
 
+static void DrawFallbackGlassBorder(
+    ID2D1DeviceContext* dc,
+    ID2D1SolidColorBrush* reusableBrush,
+    const D2D1_ROUNDED_RECT& roundedRect,
+    float uiScale,
+    float opacity = 1.0f) {
+    if (!dc || !reusableBrush || !g_config.GlassShowBorders) return;
+    const float strokeW = g_config.GetVectorStrokeWeight() * uiScale;
+    if (strokeW <= 0.0f) return;
+
+    const bool isLight = IsLightThemeActive();
+    const D2D1_COLOR_F borderColor = isLight
+        ? D2D1::ColorF(0.12f, 0.16f, 0.24f, 0.24f)
+        : D2D1::ColorF(0.78f, 0.84f, 0.96f, 0.22f);
+
+    const D2D1_COLOR_F prevColor = reusableBrush->GetColor();
+    const float prevOpacity = reusableBrush->GetOpacity();
+    reusableBrush->SetColor(borderColor);
+    reusableBrush->SetOpacity(opacity);
+    dc->DrawRoundedRectangle(roundedRect, reusableBrush, strokeW);
+    reusableBrush->SetColor(prevColor);
+    reusableBrush->SetOpacity(prevOpacity);
+}
+
 namespace {
 inline void ApplyStarAccent(IDWriteTextLayout* layout, std::wstring_view text, ID2D1Brush* accentBrush) {
     if (!layout || !accentBrush) return;
@@ -1589,21 +1613,10 @@ void UIRenderer::DrawOSD(ID2D1DeviceContext* dc, HWND hwnd) {
                 }
             }
 
-            if (!glassDrawn) {
-                dc->FillRoundedRectangle(D2D1::RoundedRect(r, pillRadius, pillRadius), bgBrush.Get());
-                if (g_config.GlassShowBorders) {
-                    const float strokeW = g_config.GetVectorStrokeWeight() * s;
-                    if (strokeW > 0.0f) {
-                        const bool isLight = IsLightThemeActive();
-                        const D2D1_COLOR_F borderColor = isLight
-                            ? D2D1::ColorF(0.12f, 0.16f, 0.24f, 0.24f)
-                            : D2D1::ColorF(0.78f, 0.84f, 0.96f, 0.22f);
-                        ComPtr<ID2D1SolidColorBrush> borderBrush;
-                        if (SUCCEEDED(dc->CreateSolidColorBrush(borderColor, &borderBrush)) && borderBrush) {
-                            dc->DrawRoundedRectangle(D2D1::RoundedRect(r, pillRadius, pillRadius), borderBrush.Get(), strokeW);
-                        }
-                    }
-                }
+            if (!glassDrawn && bgBrush) {
+                const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r, pillRadius, pillRadius);
+                dc->FillRoundedRectangle(rr, bgBrush.Get());
+                DrawFallbackGlassBorder(dc, bgBrush.Get(), rr, s, m_osdOpacity);
             }
             dc->DrawTextLayout(D2D1::Point2F(r.left + padH, r.top + padV), layout.Get(), textBrush.Get());
         };
@@ -1708,21 +1721,10 @@ void UIRenderer::DrawOSD(ID2D1DeviceContext* dc, HWND hwnd) {
         }
     }
 
-    if (!glassDrawnMain) {
-        dc->FillRoundedRectangle(D2D1::RoundedRect(bgRect, pillRadius, pillRadius), bgBrush.Get());
-        if (g_config.GlassShowBorders) {
-            const float strokeW = g_config.GetVectorStrokeWeight() * s;
-            if (strokeW > 0.0f) {
-                const bool isLight = IsLightThemeActive();
-                const D2D1_COLOR_F borderColor = isLight
-                    ? D2D1::ColorF(0.12f, 0.16f, 0.24f, 0.24f)
-                    : D2D1::ColorF(0.78f, 0.84f, 0.96f, 0.22f);
-                ComPtr<ID2D1SolidColorBrush> borderBrush;
-                if (SUCCEEDED(dc->CreateSolidColorBrush(borderColor, &borderBrush)) && borderBrush) {
-                    dc->DrawRoundedRectangle(D2D1::RoundedRect(bgRect, pillRadius, pillRadius), borderBrush.Get(), strokeW);
-                }
-            }
-        }
+    if (!glassDrawnMain && bgBrush) {
+        const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(bgRect, pillRadius, pillRadius);
+        dc->FillRoundedRectangle(rr, bgBrush.Get());
+        DrawFallbackGlassBorder(dc, bgBrush.Get(), rr, s, m_osdOpacity);
     }
     
     if (textLayout && textBrush) {
@@ -2217,19 +2219,10 @@ void UIRenderer::DrawWindowControls(ID2D1DeviceContext* dc, HWND hwnd) {
         float masterOpacity = g_config.GlassPanelsOpacity / 100.0f;
         D2D1_COLOR_F fallbackBg = isLight ? D2D1::ColorF(0.95f, 0.95f, 0.97f, masterOpacity) : D2D1::ColorF(0.08f, 0.08f, 0.10f, masterOpacity);
         dc->CreateSolidColorBrush(fallbackBg, &bgBrush);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(capsuleRect, cornerRadius, cornerRadius), bgBrush.Get());
-
-        if (g_config.GlassShowBorders) {
-            const float strokeW = g_config.GetVectorStrokeWeight() * s;
-            if (strokeW > 0.0f) {
-                ComPtr<ID2D1SolidColorBrush> borderBrush;
-                const D2D1_COLOR_F borderColor = isLight
-                    ? D2D1::ColorF(0.12f, 0.16f, 0.24f, 0.24f)
-                    : D2D1::ColorF(0.78f, 0.84f, 0.96f, 0.22f);
-                if (SUCCEEDED(dc->CreateSolidColorBrush(borderColor, &borderBrush)) && borderBrush) {
-                    dc->DrawRoundedRectangle(D2D1::RoundedRect(capsuleRect, cornerRadius, cornerRadius), borderBrush.Get(), strokeW);
-                }
-            }
+        if (bgBrush) {
+            const D2D1_ROUNDED_RECT capsuleRR = D2D1::RoundedRect(capsuleRect, cornerRadius, cornerRadius);
+            dc->FillRoundedRectangle(capsuleRR, bgBrush.Get());
+            DrawFallbackGlassBorder(dc, bgBrush.Get(), capsuleRR, s);
         }
     }
     

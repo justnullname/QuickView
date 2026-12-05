@@ -90,6 +90,58 @@ inline uint64_t ComputeFastFileHash(const wchar_t* filePath, uint64_t fileSize) 
     return (out == 0) ? 1ULL : out;
 }
 
+// Byte-for-byte streaming verification for L0 exact-match candidates (invoked only on
+// matching fastHash + fileSize pairs, so zero overhead on non-duplicate paths).
+inline bool AreFilesByteIdentical(const wchar_t* pathA, const wchar_t* pathB, uint64_t expectedSize) noexcept {
+    if (!pathA || !pathB || pathA[0] == L'\0' || pathB[0] == L'\0' || expectedSize == 0) return false;
+
+    auto openRead = [](const wchar_t* p) noexcept -> HANDLE {
+        return CreateFileW(
+            p, GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    };
+
+    HANDLE hA = openRead(pathA);
+    if (hA == INVALID_HANDLE_VALUE) return false;
+    HANDLE hB = openRead(pathB);
+    if (hB == INVALID_HANDLE_VALUE) {
+        CloseHandle(hA);
+        return false;
+    }
+
+    struct HandleGuard {
+        HANDLE a, b;
+        ~HandleGuard() noexcept {
+            if (a != INVALID_HANDLE_VALUE) CloseHandle(a);
+            if (b != INVALID_HANDLE_VALUE) CloseHandle(b);
+        }
+    } guard{ hA, hB };
+
+    LARGE_INTEGER szA{}, szB{};
+    if (!GetFileSizeEx(hA, &szA) || !GetFileSizeEx(hB, &szB)) return false;
+    if (szA.QuadPart <= 0 || szA.QuadPart != szB.QuadPart ||
+        static_cast<uint64_t>(szA.QuadPart) != expectedSize) {
+        return false;
+    }
+
+    constexpr DWORD kChunk = 32768u;
+    uint8_t bufA[kChunk];
+    uint8_t bufB[kChunk];
+    uint64_t remaining = expectedSize;
+    while (remaining > 0) {
+        const DWORD toRead = (remaining < kChunk) ? static_cast<DWORD>(remaining) : kChunk;
+        DWORD gotA = 0, gotB = 0;
+        if (!ReadFile(hA, bufA, toRead, &gotA, nullptr) || !ReadFile(hB, bufB, toRead, &gotB, nullptr)) {
+            return false;
+        }
+        if (gotA != toRead || gotB != toRead) return false;
+        if (std::memcmp(bufA, bufB, toRead) != 0) return false;
+        remaining -= toRead;
+    }
+    return true;
+}
+
 // Compute grayscale luma standard deviation on a subsampled grid to detect flat/solid images.
 inline float ComputeGrayStdDev(const uint8_t* bgra, uint32_t w, uint32_t h, uint32_t stride) noexcept {
     if (!bgra || w == 0 || h == 0 || stride < w * 4) return 0.0f;
@@ -150,13 +202,16 @@ inline void Compute256BitHash(
     }
 
     // 2. Separable 2D DCT (top-left 12x12 -> 128 low-frequency coefficients excluding DC)
-    static constexpr float kPi = 3.14159265358979323846f;
-    float cosTable[12][32]{};
-    for (int k = 0; k < 12; ++k) {
-        for (int n = 0; n < 32; ++n) {
-            cosTable[k][n] = std::cos((kPi / 32.0f) * (static_cast<float>(n) + 0.5f) * static_cast<float>(k));
+    static const auto cosTable = []() noexcept {
+        constexpr float kPi = 3.14159265358979323846f;
+        std::array<std::array<float, 32>, 12> table{};
+        for (int k = 0; k < 12; ++k) {
+            for (int n = 0; n < 32; ++n) {
+                table[k][n] = std::cos((kPi / 32.0f) * (static_cast<float>(n) + 0.5f) * static_cast<float>(k));
+            }
         }
-    }
+        return table;
+    }();
 
     float tmp[32][12]{};
     for (int y = 0; y < 32; ++y) {
@@ -377,7 +432,7 @@ inline float CosineFp16(const uint16_t* a, const uint16_t* b, size_t dim) noexce
         nb += vb * vb;
     }
     const float denom = std::sqrt(na * nb);
-    if (denom <= 1e-8f) return 0.0f;
+    if (!(denom > 1e-8f) || !std::isfinite(dot) || !std::isfinite(denom)) return 0.0f;
     return std::clamp(dot / denom, -1.0f, 1.0f);
 }
 

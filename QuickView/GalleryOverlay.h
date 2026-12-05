@@ -4,6 +4,7 @@
 #include "GeekIconRenderer.h"
 #include "ThumbnailManager.h"
 #include "pch.h"
+#include <atomic>
 #include <mutex>
 
 
@@ -289,7 +290,6 @@ private:
   uint32_t GetGroupTotalCount(uint32_t groupId) const;
   bool IsGroupHead(int realIdx) const;
   void ToggleGroupCollapse(uint32_t groupId);
-  D2D1_RECT_F GetGroupCollapseHitRect(const D2D1_RECT_F& cellRect, float scale) const;
   int GetDetailColumnCount(float availWidth, float scale) const;
 
   struct DetailCardLayout {
@@ -330,11 +330,14 @@ private:
     bool entropyReady = false;
     bool entropyQueued = false;
   };
-  mutable std::mutex m_detailMetaMutex;
-  mutable std::vector<DetailMetaEntry> m_detailMetaCache;
+  struct DetailMetaState {
+    std::mutex mutex;
+    std::vector<DetailMetaEntry> cache;
+    std::atomic<bool> shuttingDown{ false };
+  };
+  mutable std::shared_ptr<DetailMetaState> m_detailMetaState = std::make_shared<DetailMetaState>();
   DetailMetaEntry GetOrQueueDetailMeta(int index, const std::wstring& path, ImageID imgId, bool wantEntropy) const;
   bool IsDetailViewActive() const;
-  D2D1_RECT_F GetCheckboxHitRect(const D2D1_RECT_F& cellRect, float scale) const;
   void ToggleMultiSelect(int index, bool shiftRange);
 
   // D2D Resources

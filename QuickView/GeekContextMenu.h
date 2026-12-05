@@ -6,7 +6,7 @@
 //   - WS_POPUP + WS_EX_NOREDIRECTIONBITMAP (required for DWM system backdrop)
 //   - DirectComposition surface for premultiplied content over Mica/Acrylic
 //   - DWMWA_SYSTEMBACKDROP_TYPE on Win11; SWCA acrylic fallback on Win10
-//   - SW_SHOWNOACTIVATE + SetCapture focus chain (never steals app activation)
+//   - SW_SHOW + SetCapture focus chain with dismiss grace window
 //   - Cascading submenu via child popup windows
 // ============================================================
 
@@ -111,6 +111,7 @@ struct GeekMenuItem {
 
     // Runtime layout (set by CalculateLayout)
     D2D1_RECT_F hitRect = {};
+    mutable float cachedShortcutWidth = -1.0f;
 
     // --- Convenience Constructors ---
     static GeekMenuItem Normal(UINT id, const wchar_t* text, GeekIcons::IconGlyph icon = nullptr,
@@ -219,7 +220,6 @@ private:
     void ArmDismissGrace();
 
     // Animation
-    void StartAnimation();
     void TickAnimation();
 
     // --- Data ---
@@ -279,6 +279,7 @@ private:
     POINT m_originPt = {};
     int m_targetX = 0;
     int m_targetY = 0;
+    int m_lastAnimOffsetY = 0;
 
     // Dismiss grace: ignore activate/capture churn for the first frames after open
     std::chrono::steady_clock::time_point m_suppressDismissUntil{};
@@ -317,7 +318,6 @@ private:
     static constexpr float MIN_LABEL_W  = 48.0f;
 
     static constexpr UINT_PTR TIMER_ANIM  = 1;
-    static constexpr UINT_PTR TIMER_HOVER = 2;
     static constexpr UINT_PTR TIMER_FOCUS = 3;
     static constexpr float ANIM_MS = 120.0f;
     static constexpr int DISMISS_GRACE_MS = 200;

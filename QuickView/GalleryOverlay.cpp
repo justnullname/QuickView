@@ -110,7 +110,11 @@ static std::wstring FormatTailEllipsisPath(
 
 GalleryOverlay::GalleryOverlay() {}
 
-GalleryOverlay::~GalleryOverlay() {}
+GalleryOverlay::~GalleryOverlay() {
+    if (m_detailMetaState) {
+        m_detailMetaState->shuttingDown.store(true, std::memory_order_release);
+    }
+}
 
 float GalleryOverlay::TwoColumnMinClientWidth(float uiScale) {
     const float s = uiScale > 0.0f ? uiScale : 1.0f;
@@ -308,6 +312,9 @@ void GalleryOverlay::RemoveCustomIndices(const std::vector<int>& indices) {
         if (!removeMask[i]) kept.push_back(std::move(m_customItems[i]));
     }
     m_customItems = std::move(kept);
+    std::erase_if(m_collapsedGroups, [this](uint32_t gid) {
+        return GetGroupTotalCount(gid) < 2u;
+    });
     m_multiSelected.clear();
     m_savedMultiSelectPaths.clear();
     m_multiAnchor = -1;
@@ -473,12 +480,6 @@ void GalleryOverlay::ExpandAllGroups() {
     RequestRepaint(QuickView::PaintLayer::Gallery);
 }
 
-D2D1_RECT_F GalleryOverlay::GetGroupCollapseHitRect(const D2D1_RECT_F& cellRect, float scale) const {
-    const float w = 78.0f * scale;
-    const float h = 24.0f * scale;
-    return D2D1::RectF(cellRect.right - w - 2.0f * scale, cellRect.top + 2.0f * scale, cellRect.right - 2.0f * scale, cellRect.top + 2.0f * scale + h);
-}
-
 int GalleryOverlay::GetDetailColumnCount(float availWidth, float scale) const {
     const uint32_t mask = g_config.GalleryDetailColumnsMask & 0x3Fu;
     const int bitCount = std::popcount(mask);
@@ -486,15 +487,6 @@ int GalleryOverlay::GetDetailColumnCount(float availWidth, float scale) const {
     if (bitCount >= 5) minColW = 480.0f * scale;
     else if (bitCount >= 3) minColW = 400.0f * scale;
     return std::clamp(static_cast<int>(availWidth / (minColW + 1e-5f)), 1, 4);
-}
-
-D2D1_RECT_F GalleryOverlay::GetCheckboxHitRect(const D2D1_RECT_F& cellRect, float scale) const {
-    if (IsDetailViewActive()) {
-        return D2D1::RectF(cellRect.left, cellRect.top, cellRect.left + 32.0f * scale, cellRect.bottom);
-    }
-    const float sz = 30.0f * scale;
-    const float pad = 2.0f * scale;
-    return D2D1::RectF(cellRect.left + pad, cellRect.top + pad, cellRect.left + pad + sz, cellRect.top + pad + sz);
 }
 
 GalleryOverlay::DetailCardLayout GalleryOverlay::ComputeDetailCardLayout(const D2D1_RECT_F& cellRect, int realIdx, float scale) const {
@@ -588,10 +580,29 @@ void GalleryOverlay::ToggleMultiSelect(int index, bool shiftRange) {
         m_multiSelected.resize(total, 0);
     }
     if (shiftRange && m_multiAnchor >= 0 && m_multiAnchor < (int)total) {
-        const int lo = (std::min)(m_multiAnchor, index);
-        const int hi = (std::max)(m_multiAnchor, index);
-        for (int k = lo; k <= hi; ++k) {
-            m_multiSelected[static_cast<size_t>(k)] = 1;
+        if (m_customMode) {
+            const int visA = RealToVisibleIndex(m_multiAnchor);
+            const int visB = RealToVisibleIndex(index);
+            if (visA >= 0 && visB >= 0 && !m_visibleIndices.empty()) {
+                const int loV = (std::min)(visA, visB);
+                const int hiV = (std::min)((std::max)(visA, visB), static_cast<int>(m_visibleIndices.size()) - 1);
+                for (int v = loV; v <= hiV; ++v) {
+                    const int ri = m_visibleIndices[static_cast<size_t>(v)];
+                    if (ri >= 0 && ri < (int)total) {
+                        m_multiSelected[static_cast<size_t>(ri)] = 1;
+                    }
+                }
+            } else {
+                // Anchor was hidden (e.g. collapsed group); fall back to selecting clicked item and resetting anchor
+                m_multiSelected[static_cast<size_t>(index)] = 1;
+                m_multiAnchor = index;
+            }
+        } else {
+            const int lo = (std::min)(m_multiAnchor, index);
+            const int hi = (std::max)(m_multiAnchor, index);
+            for (int k = lo; k <= hi; ++k) {
+                m_multiSelected[static_cast<size_t>(k)] = 1;
+            }
         }
     } else {
         m_multiSelected[static_cast<size_t>(index)] = m_multiSelected[static_cast<size_t>(index)] ? 0 : 1;
@@ -699,18 +710,20 @@ GalleryOverlay::DetailMetaEntry GalleryOverlay::GetOrQueueDetailMeta(
     bool workerNeedDim = false;
     bool workerNeedEntropy = false;
 
+    const auto state = m_detailMetaState;
+    if (!state) return result;
     {
-        std::lock_guard<std::mutex> lock(m_detailMetaMutex);
+        std::lock_guard<std::mutex> lock(state->mutex);
         DetailMetaEntry* found = nullptr;
-        for (auto& e : m_detailMetaCache) {
+        for (auto& e : state->cache) {
             if (_wcsicmp(e.path.c_str(), path.c_str()) == 0) {
                 found = &e;
                 break;
             }
         }
         if (!found) {
-            if (m_detailMetaCache.size() > 1024) {
-                m_detailMetaCache.erase(m_detailMetaCache.begin(), m_detailMetaCache.begin() + 256);
+            if (state->cache.size() > 1024) {
+                state->cache.erase(state->cache.begin(), state->cache.begin() + 256);
             }
             DetailMetaEntry entry;
             entry.path = path;
@@ -735,8 +748,8 @@ GalleryOverlay::DetailMetaEntry GalleryOverlay::GetOrQueueDetailMeta(
                 }
             }
             entry.basicReady = true;
-            m_detailMetaCache.push_back(std::move(entry));
-            found = &m_detailMetaCache.back();
+            state->cache.push_back(std::move(entry));
+            found = &state->cache.back();
         }
 
         if (!found->dimReady && m_pThumbMgr) {
@@ -758,14 +771,16 @@ GalleryOverlay::DetailMetaEntry GalleryOverlay::GetOrQueueDetailMeta(
         result = *found;
     }
 
-    if (needWorker) {
-        QuickView::RunDetached([this, path, workerNeedDim, workerNeedEntropy]() {
+    if (needWorker && !state->shuttingDown.load(std::memory_order_acquire)) {
+        QuickView::PostThreadPool([state, path, workerNeedDim, workerNeedEntropy]() {
+            if (state->shuttingDown.load(std::memory_order_acquire)) return;
             uint32_t w = 0, h = 0;
             double ent = 0.0;
             const bool ok = ComputeWicDimAndEntropy(path, workerNeedDim, workerNeedEntropy, w, h, ent);
+            if (state->shuttingDown.load(std::memory_order_acquire)) return;
             {
-                std::lock_guard<std::mutex> lock(m_detailMetaMutex);
-                for (auto& e : m_detailMetaCache) {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                for (auto& e : state->cache) {
                     if (_wcsicmp(e.path.c_str(), path.c_str()) == 0) {
                         e.entropyQueued = false;
                         if (ok && workerNeedDim && w > 0 && h > 0) {
@@ -781,7 +796,7 @@ GalleryOverlay::DetailMetaEntry GalleryOverlay::GetOrQueueDetailMeta(
                     }
                 }
             }
-            if (ok) {
+            if (ok && !state->shuttingDown.load(std::memory_order_acquire)) {
                 RequestRepaint(QuickView::PaintLayer::Gallery);
                 if (g_mainHwnd) ::PostMessageW(g_mainHwnd, WM_APP + 4, 0, 0);
             }
@@ -952,8 +967,10 @@ void GalleryOverlay::Close(bool keepSelection) {
         m_visibleTotalRows = 0;
         m_layoutDirty = true;
         m_multiAnchor = -1;
-        std::lock_guard<std::mutex> lock(m_detailMetaMutex);
-        m_detailMetaCache.clear();
+        if (m_detailMetaState) {
+            std::lock_guard<std::mutex> lock(m_detailMetaState->mutex);
+            m_detailMetaState->cache.clear();
+        }
     }
     if (m_pThumbMgr) m_pThumbMgr->ClearQueue();
     
@@ -2568,28 +2585,67 @@ bool GalleryOverlay::OnKeyDown(UINT key) {
             }
             return true;
             
-        case VK_LEFT:
+        case VK_LEFT: {
             if (m_isPinned && m_mode == GalleryMode::Filmstrip) return false;
-            m_selectedIndex = std::max(0, m_selectedIndex - 1);
+            const int visCount = static_cast<int>(GetVisibleItemCount());
+            if (visCount <= 0) return true;
+            int curVis = RealToVisibleIndex(m_selectedIndex);
+            if (curVis < 0) curVis = 0;
+            const int nextVis = (std::max)(0, curVis - 1);
+            m_selectedIndex = VisibleToRealIndex(nextVis);
             EnsureVisible(m_selectedIndex, m_lastSize, true);
             break;
-        case VK_RIGHT:
+        }
+        case VK_RIGHT: {
             if (m_isPinned && m_mode == GalleryMode::Filmstrip) return false;
-            m_selectedIndex = std::min((int)GetItemCount() - 1, m_selectedIndex + 1);
+            const int visCount = static_cast<int>(GetVisibleItemCount());
+            if (visCount <= 0) return true;
+            int curVis = RealToVisibleIndex(m_selectedIndex);
+            if (curVis < 0) curVis = 0;
+            const int nextVis = (std::min)(visCount - 1, curVis + 1);
+            m_selectedIndex = VisibleToRealIndex(nextVis);
             EnsureVisible(m_selectedIndex, m_lastSize, true);
             break;
+        }
         case VK_UP:
-            if (m_mode == GalleryMode::FullGrid) {
-                m_selectedIndex = std::max(0, m_selectedIndex - m_cols);
-                break;
+        case VK_DOWN: {
+            if (m_mode != GalleryMode::FullGrid) return false;
+            const int visCount = static_cast<int>(GetVisibleItemCount());
+            if (visCount <= 0) return true;
+            int curVis = RealToVisibleIndex(m_selectedIndex);
+            if (curVis < 0) curVis = 0;
+
+            const float scale = g_uiScale > 0.0f ? g_uiScale : 1.0f;
+            const float availWidth = (std::max)(1.0f, m_lastSize.width - PADDING * scale * 2.0f);
+            const int cols = IsDetailViewActive()
+                ? GetDetailColumnCount(availWidth, scale)
+                : (std::max)(1, m_cols);
+            EnsureVisibleGridLayout(cols);
+
+            const int dir = (key == VK_UP) ? -1 : 1;
+            int nextVis = curVis;
+            if (curVis < static_cast<int>(m_visibleGridPos.size())) {
+                const int curCol = m_visibleGridPos[static_cast<size_t>(curVis)].col;
+                const int targetRow = m_visibleGridPos[static_cast<size_t>(curVis)].row + dir;
+                if (targetRow >= 0 && targetRow < m_visibleTotalRows) {
+                    int bestDist = 0x7fffffff;
+                    for (int v = 0; v < visCount && v < static_cast<int>(m_visibleGridPos.size()); ++v) {
+                        if (m_visibleGridPos[static_cast<size_t>(v)].row == targetRow) {
+                            const int dist = std::abs(m_visibleGridPos[static_cast<size_t>(v)].col - curCol);
+                            if (dist < bestDist) {
+                                bestDist = dist;
+                                nextVis = v;
+                            }
+                        }
+                    }
+                }
+            } else {
+                nextVis = std::clamp(curVis + dir * cols, 0, visCount - 1);
             }
-            return false;
-        case VK_DOWN:
-            if (m_mode == GalleryMode::FullGrid) {
-                m_selectedIndex = std::min((int)GetItemCount() - 1, m_selectedIndex + m_cols);
-                break;
-            }
-            return false;
+            m_selectedIndex = VisibleToRealIndex(nextVis);
+            EnsureVisible(m_selectedIndex, m_lastSize, true);
+            break;
+        }
 
         default:
             return false;

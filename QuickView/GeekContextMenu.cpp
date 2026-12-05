@@ -196,6 +196,7 @@ void GeekContextMenu::ShowMenu(HWND parent, int sx, int sy,
     // Prime first frame before the window is visible to avoid a transparent flash.
     menu->m_animT = g_config.GlassUIAnimations ? 0.0f : 1.0f;
     menu->m_animating = g_config.GlassUIAnimations;
+    menu->m_lastAnimOffsetY = g_config.GlassUIAnimations ? 10 : 0;
     if (menu->m_animating) menu->m_animStart = std::chrono::steady_clock::now();
     menu->RenderAndUI();
 
@@ -264,6 +265,7 @@ void GeekContextMenu::ShowSubmenuPopup(HWND parent, int sx, int sy,
 
     sub->m_animT = g_config.GlassUIAnimations ? 0.0f : 1.0f;
     sub->m_animating = g_config.GlassUIAnimations;
+    sub->m_lastAnimOffsetY = g_config.GlassUIAnimations ? 10 : 0;
     if (sub->m_animating) sub->m_animStart = std::chrono::steady_clock::now();
     sub->RenderAndUI();
 
@@ -351,8 +353,7 @@ LRESULT GeekContextMenu::HandleMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 1;
 
     case WM_NCACTIVATE:
-        // Keep DWM backdrop composition alive even while the menu stays inactive
-        // (SW_SHOWNOACTIVATE). Forcing TRUE avoids the "dead/flat" mica look.
+        // Keep DWM backdrop composition active (avoid the inactive/flat Mica look).
         return DefWindowProcW(hwnd, msg, TRUE, lp);
 
     case WM_MOUSEMOVE: {
@@ -385,8 +386,7 @@ LRESULT GeekContextMenu::HandleMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_ACTIVATE:
-        // Menus are created with WS_EX_NOACTIVATE + SW_SHOWNOACTIVATE, so this
-        // should rarely fire. Still guard with the grace window.
+        // Dismiss when activation leaves the menu chain, guarded by the grace window.
         if (LOWORD(wp) == WA_INACTIVE) {
             if (ShouldSuppressDismiss()) return 0;
             HWND target = reinterpret_cast<HWND>(lp);
@@ -892,24 +892,28 @@ void GeekContextMenu::RenderItem(const GeekMenuItem& item, int index) {
                                ? (contentRight - 14.0f)
                                : contentRight;
 
-        if (item.shortcut && item.shortcut[0] != L'\0' && m_shortcutFont && m_dwFactory) {
+        if (item.shortcut && item.shortcut[0] != L'\0' && m_shortcutFont) {
             const float maxShortcutW = (std::max)(0.0f, labelRight - contentLeft - MIN_LABEL_W - SHORTCUT_GAP);
             if (maxShortcutW > 0.0f) {
-                ComPtr<IDWriteTextLayout> scLayout;
                 const UINT32 scLen = static_cast<UINT32>(wcslen(item.shortcut));
-                if (SUCCEEDED(m_dwFactory->CreateTextLayout(
-                        item.shortcut, scLen, m_shortcutFont.Get(), maxShortcutW, rh, &scLayout)) && scLayout) {
-                    DWRITE_TEXT_METRICS metrics{};
-                    float actualScW = maxShortcutW;
-                    if (SUCCEEDED(scLayout->GetMetrics(&metrics))) {
-                        actualScW = (std::min)(maxShortcutW, std::ceil(metrics.widthIncludingTrailingWhitespace));
+                if (item.cachedShortcutWidth < 0.0f && m_dwFactory) {
+                    ComPtr<IDWriteTextLayout> scLayout;
+                    if (SUCCEEDED(m_dwFactory->CreateTextLayout(
+                            item.shortcut, scLen, m_shortcutFont.Get(), maxShortcutW, rh, &scLayout)) && scLayout) {
+                        DWRITE_TEXT_METRICS metrics{};
+                        if (SUCCEEDED(scLayout->GetMetrics(&metrics))) {
+                            item.cachedShortcutWidth = std::ceil(metrics.widthIncludingTrailingWhitespace);
+                        } else {
+                            item.cachedShortcutWidth = maxShortcutW;
+                        }
                     }
+                }
+                if (item.cachedShortcutWidth >= 0.0f) {
+                    const float actualScW = (std::min)(maxShortcutW, item.cachedShortcutWidth);
                     ID2D1SolidColorBrush* scBrush = item.isEnabled ? m_dimBrush.Get() : m_disabledBrush.Get();
-                    m_d2dContext->DrawTextLayout(
-                        D2D1::Point2F(labelRight - maxShortcutW, r.top),
-                        scLayout.Get(),
-                        scBrush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    const D2D1_RECT_F scRect = D2D1::RectF(labelRight - maxShortcutW, r.top, labelRight, r.bottom);
+                    m_d2dContext->DrawText(
+                        item.shortcut, scLen, m_shortcutFont.Get(), scRect, scBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     labelRight = (std::max)(contentLeft, labelRight - actualScW - SHORTCUT_GAP);
                 }
             }
@@ -1143,19 +1147,6 @@ bool GeekContextMenu::ShouldSuppressDismiss() const {
 // ============================================================
 // Animation
 // ============================================================
-void GeekContextMenu::StartAnimation() {
-    if (!g_config.GlassUIAnimations) {
-        m_animating = false;
-        m_animT = 1.0f;
-        RenderAndUI();
-        return;
-    }
-    m_animating = true;
-    m_animT = 0.0f;
-    m_animStart = std::chrono::steady_clock::now();
-    SetTimer(m_hwnd, TIMER_ANIM, 16, nullptr);
-}
-
 void GeekContextMenu::TickAnimation() {
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - m_animStart).count();
@@ -1187,10 +1178,14 @@ void GeekContextMenu::RenderAndUI() {
         easeT = 1.0f - std::pow(1.0f - m_animT, 3.0f);
     }
 
-    // Slide-up without activating.
-    int offsetY = static_cast<int>(10.0f * (1.0f - easeT));
-    SetWindowPos(m_hwnd, nullptr, m_targetX, m_targetY + offsetY, 0, 0,
-                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOOWNERZORDER);
+    // Slide-up without activating: only invoke SetWindowPos when offset actually changes
+    // (during entrance animation and on the final settle frame).
+    int offsetY = m_animating ? static_cast<int>(10.0f * (1.0f - easeT)) : 0;
+    if (offsetY != m_lastAnimOffsetY) {
+        m_lastAnimOffsetY = offsetY;
+        SetWindowPos(m_hwnd, nullptr, m_targetX, m_targetY + offsetY, 0, 0,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOOWNERZORDER);
+    }
 
     if (m_dcompVisual) {
         ComPtr<IDCompositionVisual3> v3;

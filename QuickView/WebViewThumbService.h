@@ -38,12 +38,18 @@ struct WebViewThumbJob {
     std::atomic<bool> abandoned{false};
     HANDLE doneEvent = nullptr;
 
+    ~WebViewThumbJob() noexcept {
+        if (doneEvent) {
+            CloseHandle(doneEvent);
+            doneEvent = nullptr;
+        }
+    }
+
     void AddRef() noexcept {
         refs.fetch_add(1, std::memory_order_relaxed);
     }
     void Release() noexcept {
         if (refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-            if (doneEvent) CloseHandle(doneEvent);
             delete this;
         }
     }

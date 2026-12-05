@@ -301,6 +301,10 @@ public:
     // in-flight verification thread (call after changing pairing settings).
     void ResetPairVerificationCache();
 
+    // [RAW+JPEG Pairing] Publish the current g_config pairing policy into a
+    // thread-safe snapshot so background scan threads never read g_config.PairRawExtensions unsafely.
+    static void SyncPairPolicyFromConfig();
+
     // [RAW+JPEG Pairing] Capture-time reader for everything easyexif (JPEG
     // only) cannot parse: RAW via LibRaw, HEIF etc. via WIC. Injected at
     // startup because the unit-test binary links FileNavigator without

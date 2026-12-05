@@ -1731,7 +1731,8 @@ void HeavyLanePool::PerformDecode(int workerId, const JobInfo& job, std::stop_to
                     const bool hasNativeRegionDecoder =
                         (isJpeg && !isProgressiveJpeg) ||
                         isWebp ||
-                        (isJxl && m_isProgressiveJXL);
+                        (isJxl && m_isProgressiveJXL) ||
+                        hasPluginTileRegion;
                     const bool canFallbackToROI =
                         isJpeg || isWebp || (isJxl && m_isProgressiveJXL) || hasPluginTileRegion;
 
@@ -2309,6 +2310,9 @@ void HeavyLanePool::WaitForTileJobs() {
 }
 
 bool HeavyLanePool::ShouldWarmupMasterBacking() const {
+    if (m_titanHasPluginTileRegion.load(std::memory_order_acquire)) {
+        return false;
+    }
     return QuickView::ShouldWarmupMasterBackingForTitan(
         m_titanSrcW,
         m_titanSrcH,

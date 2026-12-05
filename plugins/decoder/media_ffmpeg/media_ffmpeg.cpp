@@ -43,7 +43,7 @@ extern "C" {
 #include <vector>
 
 #ifndef QVX_PLUGIN_VERSION_STR
-#define QVX_PLUGIN_VERSION_STR "0.1.1"
+#error "QVX_PLUGIN_VERSION_STR must be injected by CMake from manifest.json"
 #endif
 
 namespace {
@@ -522,7 +522,16 @@ bool DecodeAnnexBWithFfmpeg(
     bool& outUsedHw
 ) noexcept {
     outUsedHw = false;
+    if (!data || size == 0 ||
+        size > static_cast<size_t>((std::numeric_limits<int>::max)() - AV_INPUT_BUFFER_PADDING_SIZE) ||
+        !outSwFrame) {
+        return false;
+    }
     const AVCodecID codecId = (fmt == heif_compression_AVC) ? AV_CODEC_ID_H264 : AV_CODEC_ID_HEVC;
+    // Avoid invalidating the codec pool on every frame when D3D11VA is unavailable
+    if (tryHwAccel && !GetOrCreateD3D11DeviceCtx()) {
+        tryHwAccel = false;
+    }
     const unsigned hwCores = std::thread::hardware_concurrency();
     const int threads = tl_isGridTileDecode
         ? 1
@@ -615,16 +624,21 @@ heif_error ConvertAvFrameToHeifImage(const AVFrame* frame, heif_image** outImg) 
     }
     int dstYStride = 0;
     uint8_t* dstY = heif_image_get_plane(img, heif_channel_Y, &dstYStride);
+    if (!dstY || !frame->data[0]) {
+        heif_image_release(img);
+        return kErr;
+    }
     const size_t yRowBytes = static_cast<size_t>(w) * bytesPerSample;
     if (pf == AV_PIX_FMT_P010LE) {
         for (int y = 0; y < h; ++y) {
             ShiftRight6Row16(
-                reinterpret_cast<const uint16_t*>(frame->data[0] + y * frame->linesize[0]),
-                reinterpret_cast<uint16_t*>(dstY + y * dstYStride), w);
+                reinterpret_cast<const uint16_t*>(frame->data[0] + static_cast<ptrdiff_t>(y) * frame->linesize[0]),
+                reinterpret_cast<uint16_t*>(dstY + static_cast<ptrdiff_t>(y) * dstYStride), w);
         }
     } else {
         for (int y = 0; y < h; ++y) {
-            std::memcpy(dstY + y * dstYStride, frame->data[0] + y * frame->linesize[0], yRowBytes);
+            std::memcpy(dstY + static_cast<ptrdiff_t>(y) * dstYStride,
+                        frame->data[0] + static_cast<ptrdiff_t>(y) * frame->linesize[0], yRowBytes);
         }
     }
 
@@ -640,27 +654,34 @@ heif_error ConvertAvFrameToHeifImage(const AVFrame* frame, heif_image** outImg) 
         int dstCbStride = 0, dstCrStride = 0;
         uint8_t* dstCb = heif_image_get_plane(img, heif_channel_Cb, &dstCbStride);
         uint8_t* dstCr = heif_image_get_plane(img, heif_channel_Cr, &dstCrStride);
+        if (!dstCb || !dstCr || !frame->data[1] || (!isSemiPlanar && !frame->data[2])) {
+            heif_image_release(img);
+            return kErr;
+        }
 
         if (isSemiPlanar) {
             if (pf == AV_PIX_FMT_NV12) {
                 for (int y = 0; y < chromaH; ++y) {
                     DeinterleaveNv12Row8(
-                        frame->data[1] + y * frame->linesize[1],
-                        dstCb + y * dstCbStride, dstCr + y * dstCrStride, chromaW);
+                        frame->data[1] + static_cast<ptrdiff_t>(y) * frame->linesize[1],
+                        dstCb + static_cast<ptrdiff_t>(y) * dstCbStride,
+                        dstCr + static_cast<ptrdiff_t>(y) * dstCrStride, chromaW);
                 }
             } else { // P010LE
                 for (int y = 0; y < chromaH; ++y) {
                     DeinterleaveP010Row16(
-                        reinterpret_cast<const uint16_t*>(frame->data[1] + y * frame->linesize[1]),
-                        reinterpret_cast<uint16_t*>(dstCb + y * dstCbStride),
-                        reinterpret_cast<uint16_t*>(dstCr + y * dstCrStride), chromaW);
+                        reinterpret_cast<const uint16_t*>(frame->data[1] + static_cast<ptrdiff_t>(y) * frame->linesize[1]),
+                        reinterpret_cast<uint16_t*>(dstCb + static_cast<ptrdiff_t>(y) * dstCbStride),
+                        reinterpret_cast<uint16_t*>(dstCr + static_cast<ptrdiff_t>(y) * dstCrStride), chromaW);
                 }
             }
         } else {
             const size_t cRowBytes = static_cast<size_t>(chromaW) * bytesPerSample;
             for (int y = 0; y < chromaH; ++y) {
-                std::memcpy(dstCb + y * dstCbStride, frame->data[1] + y * frame->linesize[1], cRowBytes);
-                std::memcpy(dstCr + y * dstCrStride, frame->data[2] + y * frame->linesize[2], cRowBytes);
+                std::memcpy(dstCb + static_cast<ptrdiff_t>(y) * dstCbStride,
+                            frame->data[1] + static_cast<ptrdiff_t>(y) * frame->linesize[1], cRowBytes);
+                std::memcpy(dstCr + static_cast<ptrdiff_t>(y) * dstCrStride,
+                            frame->data[2] + static_cast<ptrdiff_t>(y) * frame->linesize[2], cRowBytes);
             }
         }
     }
@@ -730,6 +751,10 @@ heif_error FfPlug_DecodeNextImage2(
     AVFrame* swFrame = av_frame_alloc();
     if (!swFrame) return kErr;
 
+    const size_t payloadSize = dec->annexB.size();
+    // FFmpeg SIMD bitstream readers require AV_INPUT_BUFFER_PADDING_SIZE zeroed trailing bytes.
+    dec->annexB.resize(payloadSize + AV_INPUT_BUFFER_PADDING_SIZE, 0);
+
     // D3D11VA is strictly opt-in (mode 2) and restricted to single-frame non-tiled stills;
     // tiles, thumbnails, and default Auto/SIMD modes run pure CPU SIMD with zero GPU overhead.
     const bool wantHw = tl_allowSingleFrameHw && (g_hwAccelMode.load(std::memory_order_acquire) == 2);
@@ -737,11 +762,11 @@ heif_error FfPlug_DecodeNextImage2(
     bool ok = false;
 
     if (wantHw) {
-        ok = DecodeAnnexBWithFfmpeg(dec->format, dec->annexB.data(), dec->annexB.size(),
+        ok = DecodeAnnexBWithFfmpeg(dec->format, dec->annexB.data(), payloadSize,
                                     dec->numThreads, /*tryHwAccel=*/true, swFrame, usedHw);
     }
     if (!ok) {
-        ok = DecodeAnnexBWithFfmpeg(dec->format, dec->annexB.data(), dec->annexB.size(),
+        ok = DecodeAnnexBWithFfmpeg(dec->format, dec->annexB.data(), payloadSize,
                                     dec->numThreads, /*tryHwAccel=*/false, swFrame, usedHw);
     }
 
@@ -849,7 +874,13 @@ bool ApplyScaledAlphaPlane(
                     for (uint32_t x = 0; x < dstW; ++x) px[x * 4 + 3] = static_cast<uint16_t>(static_cast<uint32_t>(aRow[x]) * 257u);
                 } else {
                     const uint16_t* a16 = reinterpret_cast<const uint16_t*>(aRow);
-                    for (uint32_t x = 0; x < dstW; ++x) px[x * 4 + 3] = static_cast<uint16_t>(a16[x] << shiftUp16);
+                    const int repShift = (shiftUp16 > 0 && aBpp > shiftUp16) ? (aBpp - shiftUp16) : 16;
+                    for (uint32_t x = 0; x < dstW; ++x) {
+                        const uint32_t v = a16[x];
+                        px[x * 4 + 3] = (shiftUp16 > 0)
+                            ? static_cast<uint16_t>((v << shiftUp16) | (repShift < 16 ? (v >> repShift) : 0u))
+                            : static_cast<uint16_t>(v);
+                    }
                 }
             } else {
                 uint8_t* px = dstPixels + static_cast<size_t>(y) * dstStride;
@@ -952,6 +983,7 @@ bool ConvertHeifImageRect(
         baseData[2] = heif_image_get_plane_readonly(img, heif_channel_Cr, &srcLinesize[2]);
     }
     if (!baseData[0]) return false;
+    if (cs == heif_colorspace_YCbCr && (!baseData[1] || !baseData[2])) return false;
 
     const AVPixelFormat dstFmt = dstIsRgba16U ? AV_PIX_FMT_RGBA64LE : AV_PIX_FMT_BGRA;
     const bool is1to1Y = (cropH == static_cast<int>(dstH));
@@ -1677,16 +1709,48 @@ int32_t Dec_DecodePage(
                         tw = std::max(1u, static_cast<uint32_t>(std::lround(rawTw * s)));
                         th = std::max(1u, static_cast<uint32_t>(std::lround(rawTh * s)));
                     }
-                    const uint32_t stride = (tw * 4u + 63u) & ~63u;
-                    if (uint8_t* buf = g_host->alloc_buffer(g_host->host_ctx, static_cast<size_t>(stride) * th, 64)) {
-                        if (ConvertHeifImageFull(thumbImg, buf, tw, th, stride, false,
-                                                 d->nclxMatrix, d->fullRange, d->IsHdrTransfer(), false)) {
-                            heif_image_release(thumbImg);
-                            heif_image_handle_release(thumbHandle);
-                            FinalizeDecoderFrame(d, buf, tw, th, stride, QVX_PIXFMT_BGRA8888, out_frame);
-                            return QVX_OK;
+                    // Query the thumbnail's own color profile instead of inheriting primary HDR/BT.2020 metadata
+                    int thumbMatrix = heif_matrix_coefficients_ITU_R_BT_601_6;
+                    bool thumbFullRange = true;
+                    bool thumbIsHdr = false;
+                    QVX_ColorPrimaries thumbPrimaries = QVX_PRIMARIES_SRGB;
+                    QVX_TransferFn thumbTransfer = QVX_TRANSFER_SRGB;
+                    const int thumbBitDepth = std::max(8, heif_image_handle_get_luma_bits_per_pixel(thumbHandle));
+                    heif_color_profile_nclx* tNclx = nullptr;
+                    if (heif_image_handle_get_nclx_color_profile(thumbHandle, &tNclx).code == heif_error_Ok && tNclx) {
+                        thumbMatrix = static_cast<int>(tNclx->matrix_coefficients);
+                        thumbFullRange = (tNclx->full_range_flag != 0);
+                        if (tNclx->transfer_characteristics == heif_transfer_characteristic_ITU_R_BT_2100_0_PQ) {
+                            thumbTransfer = QVX_TRANSFER_PQ;
+                            thumbIsHdr = true;
+                        } else if (tNclx->transfer_characteristics == heif_transfer_characteristic_ITU_R_BT_2100_0_HLG) {
+                            thumbTransfer = QVX_TRANSFER_HLG;
+                            thumbIsHdr = true;
                         }
-                        g_host->free_buffer(g_host->host_ctx, buf);
+                        if (tNclx->color_primaries == heif_color_primaries_ITU_R_BT_2020_2_and_2100_0) {
+                            thumbPrimaries = QVX_PRIMARIES_REC2020;
+                        } else if (tNclx->color_primaries == heif_color_primaries_SMPTE_EG_432_1 ||
+                                   tNclx->color_primaries == heif_color_primaries_SMPTE_RP_431_2) {
+                            thumbPrimaries = QVX_PRIMARIES_DISPLAY_P3;
+                        }
+                        heif_nclx_color_profile_free(tNclx);
+                    }
+                    const uint64_t stride64 = (static_cast<uint64_t>(tw) * 4u + 63u) & ~63ULL;
+                    if (stride64 <= static_cast<uint64_t>((std::numeric_limits<int>::max)())) {
+                        const uint32_t stride = static_cast<uint32_t>(stride64);
+                        if (uint8_t* buf = g_host->alloc_buffer(g_host->host_ctx, static_cast<size_t>(stride) * th, 64)) {
+                            if (ConvertHeifImageFull(thumbImg, buf, tw, th, stride, false,
+                                                     thumbMatrix, thumbFullRange, thumbIsHdr, false)) {
+                                heif_image_release(thumbImg);
+                                heif_image_handle_release(thumbHandle);
+                                FinalizeDecoderFrame(d, buf, tw, th, stride, QVX_PIXFMT_BGRA8888, out_frame);
+                                out_frame->color_primaries = thumbPrimaries;
+                                out_frame->transfer_fn = thumbTransfer;
+                                out_frame->nominal_bit_depth = static_cast<uint8_t>(std::clamp(thumbBitDepth, 8, 16));
+                                return QVX_OK;
+                            }
+                            g_host->free_buffer(g_host->host_ctx, buf);
+                        }
                     }
                     heif_image_release(thumbImg);
                 }
@@ -1751,9 +1815,17 @@ int32_t Dec_DecodePage(
 
     const bool isHdrTransfer = d->IsHdrTransfer();
     const bool emitRgba16U = !isThumb && d->bitDepth > 8 && (isHdrTransfer || preferHdr);
-    const uint32_t bpp = emitRgba16U ? 8u : 4u;
-    const uint32_t dstStride = (dstW * bpp + 63u) & ~63u;
-    uint8_t* dstBuf = g_host->alloc_buffer(g_host->host_ctx, static_cast<size_t>(dstStride) * dstH, 64);
+    const uint64_t bpp = emitRgba16U ? 8u : 4u;
+    const uint64_t dstStride64 = (static_cast<uint64_t>(dstW) * bpp + 63u) & ~63ULL;
+    const uint64_t totalBytes64 = dstStride64 * static_cast<uint64_t>(dstH);
+    if (dstStride64 == 0 ||
+        dstStride64 > static_cast<uint64_t>((std::numeric_limits<int>::max)()) ||
+        totalBytes64 > 2ULL * 1024ULL * 1024ULL * 1024ULL) {
+        heif_image_release(img);
+        return QVX_E_OUTOFMEMORY;
+    }
+    const uint32_t dstStride = static_cast<uint32_t>(dstStride64);
+    uint8_t* dstBuf = g_host->alloc_buffer(g_host->host_ctx, static_cast<size_t>(totalBytes64), 64);
     if (!dstBuf) {
         heif_image_release(img);
         return QVX_E_OUTOFMEMORY;
@@ -1803,6 +1875,11 @@ int32_t Dec_DecodeRegion(
         return QVX_E_NOTIMPL;
     }
 
+    if (!std::isfinite(norm_rect[0]) || !std::isfinite(norm_rect[1]) ||
+        !std::isfinite(norm_rect[2]) || !std::isfinite(norm_rect[3])) {
+        return QVX_E_INVALIDARG;
+    }
+
     const float nL = std::clamp(norm_rect[0], 0.0f, 0.999f);
     const float nT = std::clamp(norm_rect[1], 0.0f, 0.999f);
     const float nR = std::clamp(norm_rect[2], nL + 0.0005f, 1.0f);
@@ -1811,10 +1888,12 @@ int32_t Dec_DecodeRegion(
     const uint32_t outW = std::clamp(dst_width, 16u, kMaxRasterAxis);
     const uint32_t outH = std::clamp(dst_height, 16u, kMaxRasterAxis);
 
-    const int64_t roiX0 = static_cast<int64_t>(std::floor(nL * d->origWidth));
-    const int64_t roiY0 = static_cast<int64_t>(std::floor(nT * d->origHeight));
-    const int64_t roiX1 = std::max(roiX0 + 1, static_cast<int64_t>(std::ceil(nR * d->origWidth)));
-    const int64_t roiY1 = std::max(roiY0 + 1, static_cast<int64_t>(std::ceil(nB * d->origHeight)));
+    const int64_t origW = static_cast<int64_t>(d->origWidth);
+    const int64_t origH = static_cast<int64_t>(d->origHeight);
+    const int64_t roiX0 = std::clamp(static_cast<int64_t>(std::floor(nL * origW)), int64_t{ 0 }, std::max<int64_t>(0, origW - 1));
+    const int64_t roiY0 = std::clamp(static_cast<int64_t>(std::floor(nT * origH)), int64_t{ 0 }, std::max<int64_t>(0, origH - 1));
+    const int64_t roiX1 = std::clamp(std::max(roiX0 + 1, static_cast<int64_t>(std::ceil(nR * origW))), roiX0 + 1, origW);
+    const int64_t roiY1 = std::clamp(std::max(roiY0 + 1, static_cast<int64_t>(std::ceil(nB * origH))), roiY0 + 1, origH);
 
     // Keep 10-bit PQ/HLG HDR consistent with full-frame decode to prevent brightness shifts on zoom.
     const bool emitRgba16U = (d->bitDepth > 8) && d->IsHdrTransfer();

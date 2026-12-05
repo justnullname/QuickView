@@ -261,7 +261,7 @@ private:
     void DrawSegment(ID2D1DeviceContext *pRT, const D2D1_RECT_F &rect,
                      int selectedIdx, const std::vector<std::wstring_view> &options,
                      bool isDisabled = false, const float* customColorRGB = nullptr);
-    void DrawComboBox(ID2D1DeviceContext* pRT, const D2D1_RECT_F& rect, int selectedIdx, const std::vector<std::wstring_view>& options, bool isOpen);
+    void DrawComboBox(ID2D1DeviceContext* pRT, const D2D1_RECT_F& rect, int selectedIdx, const std::vector<std::wstring_view>& options, bool isOpen, bool isDisabled = false);
     void DrawComboDropdown(ID2D1DeviceContext* pRT); 
     D2D1_RECT_F GetComboDropdownRect(const SettingsItem* item) const;
     void RenderUpdateToast(ID2D1DeviceContext* pRT, float hudX, float hudY, float hudW, float hudH);
@@ -391,6 +391,7 @@ private:
 
     // Geek Glass properties
     QuickView::UI::GeekGlass::GeekGlassEngine m_geekGlass;
+    QuickView::UI::GeekGlass::GeekGlassEngine m_menuEditorGlass;
     ID2D1CommandList* m_bgCmdList = nullptr;
     D2D1_MATRIX_3X2_F m_bgTransform = D2D1::Matrix3x2F::Identity();
     int m_borderStrokeOption = 0; // [UX Fix] 3-state border options (0=None, 1=Fine, 2=Standard)

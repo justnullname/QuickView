@@ -257,9 +257,9 @@ inline std::vector<DetectedQrCode> DetectQrCodesBgra(
     if (detail::IsQrCancelled(cancel)) return results;
 
     // Pass 2: QR-only max(R,G,B) luminance suppresses colored annotation boxes touching quiet zones;
-    // optionally run 2x upsample on compact/strip images containing tiny QR codes.
+    // skip when Pass 1 already detected barcodes/QR codes to avoid redundant full-frame work.
     const uint64_t pixelCount = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
-    if (pixelCount <= 4096ULL * 4096ULL) {
+    if (results.empty() && pixelCount <= 4096ULL * 4096ULL) {
         ZXing::ReaderOptions qrOnlyOpts = primaryOpts;
         qrOnlyOpts.setFormats(ZXing::BarcodeFormat::QRCode | ZXing::BarcodeFormat::MicroQRCode);
 
@@ -282,7 +282,7 @@ inline std::vector<DetectedQrCode> DetectQrCodesBgra(
                 static_cast<int>(width * 2u),
                 static_cast<int>(height * 2u),
                 ZXing::ImageFormat::Lum);
-            ZXing::ReaderOptions upsampleOpts = primaryOpts;
+            ZXing::ReaderOptions upsampleOpts = qrOnlyOpts;
             upsampleOpts.setTryDownscale(false);
             detail::CollectBarcodesFromView(viewMax2x, upsampleOpts, cancel, results);
         }

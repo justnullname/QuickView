@@ -57,6 +57,7 @@ void GeekGlassEngine::ReleaseResources() {
     m_borderBrush.Reset();
     m_bevelBrush.Reset();
     m_baseTintBrush.Reset();
+    m_grainBrush.Reset();
     m_noiseBitmap.Reset();
     m_shadowClipGeometry.Reset();
     m_shadowLayer.Reset();
@@ -104,6 +105,18 @@ void GeekGlassEngine::CreateOrUpdateBrushes(ID2D1RenderTarget* pRT, const GeekGl
           D2D1::Point2F(config.panelBounds.left, config.panelBounds.top));
       m_bevelBrush->SetEndPoint(
           D2D1::Point2F(config.panelBounds.right, config.panelBounds.bottom));
+
+      // Keep brush opacities synchronized when config.opacity changes without a full rebuild
+      float masterOpacity = config.opacity;
+      float tintAlpha = masterOpacity * config.tintAlpha;
+      float bevelOpacity = 0.5f + (masterOpacity * 0.5f);
+      float specularAlpha = config.specularOpacity * (0.4f + masterOpacity * 0.6f);
+      if (m_baseTintBrush) m_baseTintBrush->SetOpacity(tintAlpha);
+      if (m_bevelBrush) m_bevelBrush->SetOpacity(bevelOpacity);
+      if (m_diagonalBrush) m_diagonalBrush->SetOpacity(specularAlpha);
+      if (!m_grainBrush) {
+          pRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_grainBrush);
+      }
 
       m_currentBounds = config.panelBounds;
       return; 
@@ -178,6 +191,9 @@ void GeekGlassEngine::CreateOrUpdateBrushes(ID2D1RenderTarget* pRT, const GeekGl
     if (m_baseTintBrush) m_baseTintBrush->SetOpacity(tintAlpha);
     if (m_bevelBrush) m_bevelBrush->SetOpacity(bevelOpacity);
     if (m_diagonalBrush) m_diagonalBrush->SetOpacity(specularAlpha);
+    if (!m_grainBrush) {
+        pRT->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &m_grainBrush);
+    }
 
     // 4. [Geek Scheme] Gradient Border Brush (135-degree logic in glass mode; uniform crisp border in solid mode)
     D2D1_GRADIENT_STOP borderStops[3];
@@ -251,11 +267,13 @@ void GeekGlassEngine::CreateOrUpdateBrushes(ID2D1RenderTarget* pRT, const GeekGl
             factory->CreateRectangleGeometry(D2D1::RectF(-m, -m, width + m, height + m), &outerRect);
             
             m_shadowClipGeometry.Reset();
-            ID2D1Geometry* geometries[] = { outerRect.Get(), roundedGeom.Get() };
-            // Use ALTERNATE fill mode: Huge Rect XOR Rounded Rect = Hollow Rect
-            ComPtr<ID2D1GeometryGroup> group;
-            if (SUCCEEDED(factory->CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, geometries, 2, &group))) {
-                m_shadowClipGeometry = group;
+            if (outerRect && roundedGeom) {
+                ID2D1Geometry* geometries[] = { outerRect.Get(), roundedGeom.Get() };
+                // Use ALTERNATE fill mode: Huge Rect XOR Rounded Rect = Hollow Rect
+                ComPtr<ID2D1GeometryGroup> group;
+                if (SUCCEEDED(factory->CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, geometries, 2, &group))) {
+                    m_shadowClipGeometry = group;
+                }
             }
           }
         }
@@ -274,10 +292,6 @@ void GeekGlassEngine::DrawGeekGlassPanel(ID2D1RenderTarget* pRT, const GeekGlass
     pRT->QueryInterface(IID_PPV_ARGS(&pContext));
 
     D2D1_ROUNDED_RECT roundedRect = D2D1::RoundedRect(config.panelBounds, config.cornerRadius, config.cornerRadius);
-    ComPtr<ID2D1Factory> factory;
-    pRT->GetFactory(&factory);
-    ComPtr<ID2D1RoundedRectangleGeometry> roundedGeometry;
-    factory->CreateRoundedRectangleGeometry(&roundedRect, &roundedGeometry);
 
     // 0. Update Brushes and Shadow Mask first to ensure coordinate parity
     CreateOrUpdateBrushes(pRT, config);
@@ -409,9 +423,10 @@ void GeekGlassEngine::DrawGeekGlassPanel(ID2D1RenderTarget* pRT, const GeekGlass
         }
 
         // Nano-Grain (Micro-Texture)
-        ComPtr<ID2D1SolidColorBrush> grain;
-        pRT->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.012f * config.opacity), &grain);
-        pRT->FillRoundedRectangle(roundedRect, grain.Get());
+        if (m_grainBrush) {
+            m_grainBrush->SetOpacity(0.012f * config.opacity);
+            pRT->FillRoundedRectangle(roundedRect, m_grainBrush.Get());
+        }
     } else if (config.track == RenderTrack::TrackB_DWM) {
         // Track B: system DWM backdrop (Mica / Mica Alt / Acrylic) supplies the blur.
         // Only paint a light tint film so the backdrop remains visible. Never use the
@@ -419,9 +434,10 @@ void GeekGlassEngine::DrawGeekGlassPanel(ID2D1RenderTarget* pRT, const GeekGlass
         if (m_baseTintBrush) {
             pRT->FillRoundedRectangle(roundedRect, m_baseTintBrush.Get());
         }
-        ComPtr<ID2D1SolidColorBrush> grain;
-        pRT->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.012f * config.opacity), &grain);
-        if (grain) pRT->FillRoundedRectangle(roundedRect, grain.Get());
+        if (m_grainBrush) {
+            m_grainBrush->SetOpacity(0.012f * config.opacity);
+            pRT->FillRoundedRectangle(roundedRect, m_grainBrush.Get());
+        }
     } else {
         // [Flicker Fallback] Track A without a background capture — raise tint so the
         // unblurred host content does not flash through the panel.

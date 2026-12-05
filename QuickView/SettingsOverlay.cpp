@@ -2246,6 +2246,7 @@ void SettingsOverlay::BuildGeneralTab(SettingsTab& tabGeneral) {
         }
         // Force resource recreation to apply new font size
         overlay->m_brushBg.Reset();
+        overlay->m_menuEditorGlass.ReleaseResources();
         overlay->m_pluginsProbeValid = false;
         
         // Defer rebuild to avoid destroying the active item while executing its callback (Use-After-Free fix)
@@ -3854,7 +3855,7 @@ void SettingsOverlay::BuildImageTab(SettingsTab& tabImage) {
         itemPairExts.pStrVal = &g_config.PairRawExtensions;
         itemPairExts.isDisabled = !g_config.PairRawJpeg;
         itemPairExts.tagCloudNoLimit = true;
-        itemPairExts.tagCloudNoSort = true;
+        itemPairExts.tagCloudNoSort = (g_config.PairRawMultiMatch != 1);
         itemPairExts.tagCloudIgnoreCase = false;
         static constexpr std::wstring_view kPairExtOptions[] = {
             L".jpg", L".jpeg", L".heic", L".heif", L".hif",
@@ -3906,12 +3907,13 @@ void SettingsOverlay::BuildImageTab(SettingsTab& tabImage) {
         itemPairMulti.tooltipText = AppStrings::g.Settings_Tooltip_PairRawMultiMatch;
         itemPairMulti.isNewOption = true;
         itemPairMulti.isDisabled = !g_config.PairRawJpeg;
-        itemPairMulti.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
+        itemPairMulti.onChange = [](SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
             extern void SaveConfig();
             extern HWND g_mainHwnd;
             extern void ApplyPairRawJpegSetting(HWND hwnd);
             SaveConfig();
             ApplyPairRawJpegSetting(g_mainHwnd);
+            if (overlay) overlay->RequestRebuild();
         };
         tabImage.items.push_back(std::move(itemPairMulti));
     }
@@ -6261,6 +6263,7 @@ void SettingsOverlay::BuildAdvancedTab(SettingsTab& tabAdvanced) {
                 QuickView::PluginHost::Instance().SetLanguage(QuickView::WideToUtf8(AppStrings::g.CurrentLocale));
             }
             overlay->m_brushBg.Reset();
+            overlay->m_menuEditorGlass.ReleaseResources();
             overlay->m_pluginsProbeValid = false;
             g_runtime.SyncFrom(g_config);
             ApplyWindowTheme(overlay->m_hwnd);
@@ -6318,7 +6321,10 @@ void SettingsOverlay::BuildAdvancedTab(SettingsTab& tabAdvanced) {
          QuickView::PluginHost::Instance().ResetToDefaults();
          QuickView::AI::AiActionManager::Instance().ResetToDefaults();
          extern void SaveConfig();
+         extern HWND g_mainHwnd;
+         extern void ApplyPairRawJpegSetting(HWND hwnd);
          SaveConfig();
+         ApplyPairRawJpegSetting(g_mainHwnd);
          
          // 3. Sync Runtime, Theme Palette, Language & DWM Window State
          g_runtime.SyncFrom(g_config);
@@ -6724,11 +6730,6 @@ void SettingsOverlay::BuildMenu() {
     CancelSliderInputState();
     m_pActiveCombo = nullptr;
     m_comboHoverIdx = -1;
-    m_pActiveToolbarEditor = nullptr;
-    m_tbDragIdx = -1;
-    m_tbDropIdx = -1;
-    m_tbDragging = false;
-    m_tbHoverIdx = -1;
     m_comboScrollOffset = 0;
     CloseGestureDropdown();
     m_pActiveSlider = nullptr;
@@ -6860,11 +6861,6 @@ void SettingsOverlay::SwitchTab(int delta) {
     ResetHotkeyCapture(false);
     m_pActiveCombo = nullptr;
     m_comboHoverIdx = -1;
-    m_pActiveToolbarEditor = nullptr;
-    m_tbDragIdx = -1;
-    m_tbDropIdx = -1;
-    m_tbDragging = false;
-    m_tbHoverIdx = -1;
     m_comboScrollOffset = 0;
     CloseGestureDropdown();
     if (m_editingGestureHasConflict) {
@@ -7952,27 +7948,58 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
 
                 if (!item.label.empty() && tagCloudVisible) {
                     D2D1_RECT_F headerRect = D2D1::RectF(rowContentX, contentY, rowContentX + rowContentW, contentY + headerH);
+                    const float prevLabelOp = m_brushTextDim ? m_brushTextDim->GetOpacity() : 1.0f;
+                    if (item.isDisabled && m_brushTextDim) m_brushTextDim->SetOpacity(prevLabelOp * 0.50f);
                     pRT->DrawText(item.label.c_str(), (UINT32)item.label.length(), m_textFormatItem.Get(), headerRect, m_brushTextDim.Get());
-                    if (item.isNewOption) {
-                        float textW = 0.0f;
-                        if (m_dwriteFactory && m_textFormatItem) {
-                            ComPtr<IDWriteTextLayout> layout;
-                            if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
-                                item.label.c_str(), (UINT32)item.label.length(), m_textFormatItem.Get(), rowContentW, headerH, &layout))) {
-                                DWRITE_TEXT_METRICS tm{};
-                                if (SUCCEEDED(layout->GetMetrics(&tm))) {
-                                    textW = tm.widthIncludingTrailingWhitespace;
-                                }
+                    if (item.isDisabled && m_brushTextDim) m_brushTextDim->SetOpacity(prevLabelOp);
+
+                    float textW = 0.0f;
+                    const bool hasTooltip = (item.tooltipText != nullptr && item.tooltipText[0] != L'\0');
+                    if ((item.isNewOption || hasTooltip) && m_dwriteFactory && m_textFormatItem) {
+                        ComPtr<IDWriteTextLayout> layout;
+                        if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                            item.label.c_str(), (UINT32)item.label.length(), m_textFormatItem.Get(), rowContentW, headerH, &layout))) {
+                            DWRITE_TEXT_METRICS tm{};
+                            if (SUCCEEDED(layout->GetMetrics(&tm))) {
+                                textW = tm.widthIncludingTrailingWhitespace;
                             }
                         }
-                        if (textW <= 0.0f) textW = static_cast<float>(item.label.length()) * 8.0f * s;
+                    }
+                    if ((item.isNewOption || hasTooltip) && textW <= 0.0f) {
+                        textW = static_cast<float>(item.label.length()) * 8.0f * s;
+                    }
+
+                    float cursorX = rowContentX + textW + 6.0f * s;
+                    if (item.isNewOption) {
                         const float badgeW = 24.0f * s;
                         const float badgeHNew = 11.0f * s;
                         const float maxBadgeX = rowContentX + rowContentW - badgeW;
-                        const float badgeX = std::min(rowContentX + textW + 6.0f * s, maxBadgeX);
+                        const float badgeX = std::min(cursorX, maxBadgeX);
                         const float badgeY = contentY + (headerH - badgeHNew) * 0.5f;
                         DrawNewBadge(pRT, badgeX, badgeY, s);
+                        cursorX = badgeX + badgeW + 6.0f * s;
                     }
+                    if (hasTooltip) {
+                        const float iconSize = 20.0f * s;
+                        const float maxIconX = rowContentX + rowContentW - iconSize;
+                        const float iconX = std::min(cursorX, maxIconX);
+                        const float iconY = contentY + (headerH - iconSize) * 0.5f;
+                        item.tooltipIconRect = D2D1::RectF(iconX, iconY, iconX + iconSize, iconY + iconSize);
+
+                        const bool isHover = (&item == m_pHoverTooltipItem);
+                        ID2D1SolidColorBrush* iconBrush = isHover ? m_brushText.Get() : m_brushTextDim.Get();
+                        if (iconBrush) {
+                            const float iside = iconSize * 0.66f;
+                            const float icx = (item.tooltipIconRect.left + item.tooltipIconRect.right) * 0.5f;
+                            const float icy = (item.tooltipIconRect.top + item.tooltipIconRect.bottom) * 0.5f;
+                            const D2D1_RECT_F infoIconRect = D2D1::RectF(icx - iside * 0.5f, icy - iside * 0.5f, icx + iside * 0.5f, icy + iside * 0.5f);
+                            QuickView::UI::GeekIconRenderer::DrawVectorIcon(pRT, *Icons::Info, infoIconRect, iconBrush);
+                        }
+                    } else {
+                        item.tooltipIconRect = {};
+                    }
+                } else {
+                    item.tooltipIconRect = {};
                 }
 
                 item.optionRects.clear();
@@ -7994,17 +8021,41 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
                         pillTextRect.left += dotReserve * 0.75f;
                     }
 
+                    const float disabledScale = item.isDisabled ? 0.42f : 1.0f;
                     if (pill.isActive) {
+                        const float prevAccOp = m_brushAccent ? m_brushAccent->GetOpacity() : 1.0f;
+                        const float prevOnOp = m_brushOnAccent ? m_brushOnAccent->GetOpacity() : 1.0f;
+                        if (item.isDisabled) {
+                            if (m_brushAccent) m_brushAccent->SetOpacity(prevAccOp * disabledScale);
+                            if (m_brushOnAccent) m_brushOnAccent->SetOpacity(prevOnOp * disabledScale);
+                        }
                         pRT->FillRoundedRectangle(rr, m_brushAccent.Get());
                         m_textFormatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                         m_textFormatItem->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                         pRT->DrawText(pill.displayText.c_str(), (UINT32)pill.displayText.length(), m_textFormatItem.Get(), pillTextRect, m_brushOnAccent.Get());
+                        if (item.isDisabled) {
+                            if (m_brushAccent) m_brushAccent->SetOpacity(prevAccOp);
+                            if (m_brushOnAccent) m_brushOnAccent->SetOpacity(prevOnOp);
+                        }
                     } else {
+                        const float prevBgOp = m_brushControlBg ? m_brushControlBg->GetOpacity() : 1.0f;
+                        const float prevBdOp = m_brushBorder ? m_brushBorder->GetOpacity() : 1.0f;
+                        const float prevDimOp = m_brushTextDim ? m_brushTextDim->GetOpacity() : 1.0f;
+                        if (item.isDisabled) {
+                            if (m_brushControlBg) m_brushControlBg->SetOpacity(prevBgOp * disabledScale);
+                            if (m_brushBorder) m_brushBorder->SetOpacity(prevBdOp * disabledScale);
+                            if (m_brushTextDim) m_brushTextDim->SetOpacity(prevDimOp * disabledScale);
+                        }
                         pRT->FillRoundedRectangle(rr, m_brushControlBg.Get());
                         pRT->DrawRoundedRectangle(rr, m_brushBorder.Get(), 1.0f * s);
                         m_textFormatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                         m_textFormatItem->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                         pRT->DrawText(pill.displayText.c_str(), (UINT32)pill.displayText.length(), m_textFormatItem.Get(), pillTextRect, m_brushTextDim.Get());
+                        if (item.isDisabled) {
+                            if (m_brushControlBg) m_brushControlBg->SetOpacity(prevBgOp);
+                            if (m_brushBorder) m_brushBorder->SetOpacity(prevBdOp);
+                            if (m_brushTextDim) m_brushTextDim->SetOpacity(prevDimOp);
+                        }
                     }
 
                     if (item.tagStatusFn != nullptr && pi < item.options.size()) {
@@ -8139,24 +8190,26 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
 
                         if (const auto glyph = Toolbar::GetButtonIcon(id)) {
                             ID2D1SolidColorBrush* brush = hidden ? m_brushTextDim.Get() : m_brushText.Get();
-                            const float prevOp = brush->GetOpacity();
-                            if (beingDragged) {
-                                brush->SetOpacity(0.30f);
-                            } else if (hidden) {
-                                brush->SetOpacity(0.45f);
-                            }
+                            if (brush) {
+                                const float prevOp = brush->GetOpacity();
+                                if (beingDragged) {
+                                    brush->SetOpacity(0.30f);
+                                } else if (hidden) {
+                                    brush->SetOpacity(0.45f);
+                                }
 
-                            const D2D1_RECT_F iconR = D2D1::RectF(r.left + iconPad, r.top + iconPad, r.right - iconPad, r.bottom - iconPad);
-                            if (id == ToolbarButtonID::RotateL) {
-                                D2D1::Matrix3x2F origTx;
-                                pRT->GetTransform(&origTx);
-                                pRT->SetTransform(D2D1::Matrix3x2F::Scale(-1.0f, 1.0f, D2D1::Point2F((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f)) * origTx);
-                                QuickView::UI::GeekIconRenderer::DrawVectorIcon(pRT, *glyph, iconR, brush);
-                                pRT->SetTransform(origTx);
-                            } else {
-                                QuickView::UI::GeekIconRenderer::DrawVectorIcon(pRT, *glyph, iconR, brush);
+                                const D2D1_RECT_F iconR = D2D1::RectF(r.left + iconPad, r.top + iconPad, r.right - iconPad, r.bottom - iconPad);
+                                if (id == ToolbarButtonID::RotateL) {
+                                    D2D1::Matrix3x2F origTx;
+                                    pRT->GetTransform(&origTx);
+                                    pRT->SetTransform(D2D1::Matrix3x2F::Scale(-1.0f, 1.0f, D2D1::Point2F((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f)) * origTx);
+                                    QuickView::UI::GeekIconRenderer::DrawVectorIcon(pRT, *glyph, iconR, brush);
+                                    pRT->SetTransform(origTx);
+                                } else {
+                                    QuickView::UI::GeekIconRenderer::DrawVectorIcon(pRT, *glyph, iconR, brush);
+                                }
+                                brush->SetOpacity(prevOp);
                             }
-                            brush->SetOpacity(prevOp);
                         }
 
                         // Subtle accent dot on required buttons
@@ -8174,7 +8227,7 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
                         if (!isDefault) {
                             QuickView::UI::GeekWidgets::DrawResetButton(
                                 pRT, resetRect, hovered && !m_tbDragging, m_textFormatItem.Get(), s, ToWidgetPalette(palette));
-                        } else if (m_textFormatItem) {
+                        } else if (m_textFormatItem && m_brushTextDim) {
                             m_textFormatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                             m_textFormatItem->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                             const float prevOp = m_brushTextDim->GetOpacity();
@@ -8877,7 +8930,7 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
                   bool isOpen = (m_pActiveCombo == &item);
                   DrawComboBox(pRT, comboRect,
                                (item.pIntVal ? *item.pIntVal : 0), item.options,
-                               isOpen);
+                               isOpen, item.isDisabled);
                   if (isFocused) {
                       float cbR = (comboRect.bottom - comboRect.top) * 0.5f;
                       pRT->DrawRoundedRectangle(D2D1::RoundedRect(comboRect, cbR, cbR), m_brushAccent.Get(), 1.5f * s);
@@ -10981,6 +11034,7 @@ SettingsAction SettingsOverlay::OnLButtonDown(float x, float y) {
 
         // ComboBox Open
         if (m_pHoverItem->type == OptionType::ComboBox) {
+             if (m_pHoverItem->isDisabled) return SettingsAction::RepaintStatic;
              if (m_pActiveCombo == m_pHoverItem) {
                  m_pActiveCombo = nullptr;
                  m_comboHoverIdx = -1;
@@ -11300,7 +11354,7 @@ SettingsAction SettingsOverlay::OnLButtonDown(float x, float y) {
                     } else if (col == 3) {
                         int selOptionIdx = 0;
                         const MouseTrigger curTrig = static_cast<MouseTrigger>(r.trigger);
-                        const bool isChinese = (g_config.Language == 2 || g_config.Language == 3);
+                        const bool isChinese = (AppStrings::g.CurrentLocale && wcsncmp(AppStrings::g.CurrentLocale, L"zh", 2) == 0);
 
                         // Always place None at the top
                         if (r.action == static_cast<int>(MouseActionTarget::None)) {
@@ -11809,15 +11863,15 @@ void SettingsOverlay::DrawDropdownPopup(
     pRT->PopAxisAlignedClip();
 }
 
-void SettingsOverlay::DrawComboBox(ID2D1DeviceContext* pRT, const D2D1_RECT_F& rect, [[maybe_unused]] int selectedIdx, const std::vector<std::wstring_view>& options, bool isOpen) {
+void SettingsOverlay::DrawComboBox(ID2D1DeviceContext* pRT, const D2D1_RECT_F& rect, [[maybe_unused]] int selectedIdx, const std::vector<std::wstring_view>& options, bool isOpen, bool isDisabled) {
     std::wstring_view text = L"";
     if (selectedIdx >= 0 && selectedIdx < (int)options.size()) {
         text = options[selectedIdx];
     }
     const auto palette = GetSettingsThemePalette();
-    bool isHover = (m_lastMouseX >= rect.left && m_lastMouseX <= rect.right && m_lastMouseY >= rect.top && m_lastMouseY <= rect.bottom);
+    bool isHover = !isDisabled && (m_lastMouseX >= rect.left && m_lastMouseX <= rect.right && m_lastMouseY >= rect.top && m_lastMouseY <= rect.bottom);
     QuickView::UI::GeekWidgets::DrawPillComboBox(
-        pRT, rect, text, isOpen, isHover, false, m_textFormatItem.Get(), m_uiScale, ToWidgetPalette(palette), m_dwriteFactory.Get());
+        pRT, rect, text, isOpen, isHover, isDisabled, m_textFormatItem.Get(), m_uiScale, ToWidgetPalette(palette), m_dwriteFactory.Get());
 }
 
 D2D1_RECT_F SettingsOverlay::GetComboDropdownRect(const SettingsItem* item) const {
@@ -12161,9 +12215,12 @@ void SettingsOverlay::RenderMenuEditorModal(ID2D1DeviceContext* pRT) {
     const D2D1_ROUNDED_RECT cardRR = D2D1::RoundedRect(L.card, radius, radius);
     const float masterOpacity = g_config.GlassModalsOpacity / 100.0f;
 
-    // Card surface: exact parity with Settings content area (GlassModalsOpacity + GeekGlassToppings)
+    // Card surface: dedicated GeekGlassEngine instance prevents per-frame shadow/brush ping-pong
+    // with the main Settings panel; initialize device tracking whenever either panel or toppings draw.
+    if (m_bgCmdList || g_config.EnableGeekGlass) {
+        m_menuEditorGlass.InitializeResources(pRT);
+    }
     if (m_bgCmdList) {
-        m_geekGlass.InitializeResources(pRT);
         auto gc = QuickView::UI::GeekGlass::GetGlobalThemeConfig();
         gc.panelBounds = L.card;
         gc.cornerRadius = radius;
@@ -12171,33 +12228,34 @@ void SettingsOverlay::RenderMenuEditorModal(ID2D1DeviceContext* pRT) {
         gc.shadowOpacity = g_config.GlassShadowOpacity;
         gc.pBackgroundCommandList = m_bgCmdList;
         gc.backgroundTransform = m_bgTransform;
-        m_geekGlass.DrawGeekGlassPanel(pRT, gc);
-
-        ComPtr<ID2D1SolidColorBrush> fillBrush;
-        const bool isLight = (gc.theme == QuickView::UI::GeekGlass::ThemeMode::Light);
-        const D2D1_COLOR_F fc = isLight ? D2D1::ColorF(0.95f, 0.95f, 0.97f, 1.0f) : D2D1::ColorF(0.08f, 0.08f, 0.10f, 1.0f);
-        pRT->CreateSolidColorBrush(fc, &fillBrush);
-        if (fillBrush) {
-            fillBrush->SetOpacity(gc.opacity);
-            pRT->FillRoundedRectangle(cardRR, fillBrush.Get());
-        }
+        m_menuEditorGlass.DrawGeekGlassPanel(pRT, gc);
     }
-    {
+    if (m_brushBg) {
+        const D2D1_COLOR_F prevColor = m_brushBg->GetColor();
+        const float prevOpacity = m_brushBg->GetOpacity();
+        if (m_bgCmdList) {
+            // Match main Settings panel dual-layer density using reusable brush (zero per-frame allocations)
+            const auto gc = QuickView::UI::GeekGlass::GetGlobalThemeConfig();
+            const bool isLight = (gc.theme == QuickView::UI::GeekGlass::ThemeMode::Light);
+            const D2D1_COLOR_F fc = isLight ? D2D1::ColorF(0.95f, 0.95f, 0.97f, 1.0f) : D2D1::ColorF(0.08f, 0.08f, 0.10f, 1.0f);
+            m_brushBg->SetColor(fc);
+            m_brushBg->SetOpacity(gc.opacity);
+            pRT->FillRoundedRectangle(cardRR, m_brushBg.Get());
+        }
         D2D1_COLOR_F solidPanelColor = palette.panelBg;
         solidPanelColor.a = 1.0f;
-        ComPtr<ID2D1SolidColorBrush> brushFiller;
-        pRT->CreateSolidColorBrush(solidPanelColor, &brushFiller);
-        if (brushFiller) {
-            brushFiller->SetOpacity(masterOpacity);
-            pRT->FillRoundedRectangle(cardRR, brushFiller.Get());
-        }
+        m_brushBg->SetColor(solidPanelColor);
+        m_brushBg->SetOpacity(masterOpacity);
+        pRT->FillRoundedRectangle(cardRR, m_brushBg.Get());
+        m_brushBg->SetColor(prevColor);
+        m_brushBg->SetOpacity(prevOpacity);
     }
     if (g_config.EnableGeekGlass) {
         auto gc = QuickView::UI::GeekGlass::GetGlobalThemeConfig();
         gc.panelBounds = L.card;
         gc.cornerRadius = radius;
         gc.strokeWeight = 0.0f;
-        m_geekGlass.DrawGeekGlassToppings(pRT, gc);
+        m_menuEditorGlass.DrawGeekGlassToppings(pRT, gc);
     }
     pRT->DrawRoundedRectangle(cardRR, m_brushBorder.Get(), 1.0f * s);
 
@@ -12318,15 +12376,15 @@ void SettingsOverlay::RenderMenuEditorModal(ID2D1DeviceContext* pRT) {
                 const bool required = QuickView::IsContextMenuItemRequired(id);
                 ID2D1SolidColorBrush* br = hidden ? m_brushTextDim.Get() : (disp.isDanger ? m_brushError.Get() : m_brushText.Get());
                 const float op = dragged ? 0.28f : (hidden ? 0.42f : 1.0f);
-                const float prevOp = br->GetOpacity();
-                br->SetOpacity(op);
+                const float prevOp = br ? br->GetOpacity() : 1.0f;
+                if (br) br->SetOpacity(op);
 
-                if (disp.icon) {
+                if (br && disp.icon) {
                     const float iy = y + (L.rowH - icoSz) * 0.5f;
                     QuickView::UI::GeekIconRenderer::DrawVectorIcon(
                         pRT, *disp.icon, D2D1::RectF(rowR.left + 10.0f * s, iy, rowR.left + 10.0f * s + icoSz, iy + icoSz), br);
                 }
-                if (disp.label && m_textFormatItem) {
+                if (br && disp.label && m_textFormatItem) {
                     const wchar_t* tab = wcschr(disp.label, L'\t');
                     const UINT32 len = tab ? static_cast<UINT32>(tab - disp.label) : static_cast<UINT32>(wcslen(disp.label));
                     m_textFormatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -12345,7 +12403,7 @@ void SettingsOverlay::RenderMenuEditorModal(ID2D1DeviceContext* pRT) {
                     QuickView::UI::GeekIconRenderer::DrawVectorIcon(
                         pRT, GeekIcons::ChevronVector, D2D1::RectF(rowR.right - 16.0f * s, cy, rowR.right - 16.0f * s + csz, cy + csz), m_brushTextDim.Get());
                 }
-                br->SetOpacity(prevOp);
+                if (br) br->SetOpacity(prevOp);
             }
             y += L.rowH;
         }
@@ -12469,8 +12527,14 @@ SettingsAction SettingsOverlay::OnMenuEditorMouseMove(float x, float y) {
                         m_tbDropHidden = false;
                     } else {
                         const int hSlot = std::clamp(static_cast<int>(std::floor((relY - visH - L.divH) / L.rowH + 0.5f)), 0, totalN - visN);
-                        m_tbDropIdx = visN + hSlot;
-                        m_tbDropHidden = true;
+                        int dropIdx = visN + hSlot;
+                        bool dropHidden = true;
+                        if (QuickView::IsContextMenuItemRequired(dragId) || (m_tbDragIdx < visN && visN <= 1)) {
+                            dropHidden = false;
+                            dropIdx = visN;
+                        }
+                        m_tbDropIdx = dropIdx;
+                        m_tbDropHidden = dropHidden;
                     }
                 }
             }

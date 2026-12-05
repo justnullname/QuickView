@@ -694,9 +694,7 @@ bool ShouldIncludeExtInContextMenu(std::wstring_view ext, bool isSelectedInAssoc
         IsDocumentExtension(ext)) {
         return isSelectedInAssoc;
     }
-    return IsAssociableExtension(ext) ||
-           SameExtNormalized(ext, L".cbz") ||
-           SameExtNormalized(ext, L".cbr");
+    return IsAssociableExtension(ext);
 }
 
 std::wstring BuildDefaultAppsSettingsUri(bool isWin11, bool isPackaged, std::wstring_view aumid) {

@@ -338,7 +338,7 @@ inline void AppendCommaSeparatedExts(std::wstring& out, std::span<const std::wst
 }
 } // namespace detail
 
-// Safe recommended preset: standard + web/modern formats (20 formats, excludes .zip/.rar)
+// Safe recommended preset: standard + web/modern formats (22 formats, excludes .zip/.rar)
 inline std::wstring GetRecommendedAssocExtensionsString() {
     std::wstring result;
     result.reserve(160);
@@ -347,7 +347,7 @@ inline std::wstring GetRecommendedAssocExtensionsString() {
     return result;
 }
 
-// All image, RAW & comic archive formats (90 formats: 88 images/RAW + .cbz/.cbr, excludes .zip/.rar)
+// All image, RAW & comic archive formats (95 formats: 93 images/RAW + .cbz/.cbr, excludes .zip/.rar)
 inline std::wstring GetAllImagesAssocExtensionsString() {
     std::wstring result;
     result.reserve(540);
@@ -389,8 +389,11 @@ inline std::wstring GetSupportedExtensionsFilter(
         L"Documents, Comics & Archives",
     };
 
-    // Deduplicate plugin-provided extensions against built-in ALL_ASSOCIABLE_EXTENSIONS
+    // Deduplicate plugin-provided extensions against built-in ALL_ASSOCIABLE_EXTENSIONS.
+    // Store {offset, length} pairs while growing extraNormalizedBuf, then materialize views after growth ends.
     std::wstring extraNormalizedBuf;
+    struct ExtraSlice { size_t offset; size_t len; };
+    std::array<ExtraSlice, 32> extraSlices{};
     std::array<std::wstring_view, 32> extraUnique{};
     size_t extraCount = 0;
     if (!extraPluginExtensions.empty()) {
@@ -402,12 +405,16 @@ inline std::wstring GetSupportedExtensionsFilter(
             if (IsAssociableExtension(pe)) continue;
             bool dup = false;
             for (size_t k = 0; k < extraCount; ++k) {
-                if (ExtEqualsIgnoreCase(extraUnique[k], pe)) { dup = true; break; }
+                const std::wstring_view existing(extraNormalizedBuf.data() + extraSlices[k].offset, extraSlices[k].len);
+                if (ExtEqualsIgnoreCase(existing, pe)) { dup = true; break; }
             }
-            if (dup || extraCount >= extraUnique.size()) continue;
+            if (dup || extraCount >= extraSlices.size()) continue;
             const size_t start = extraNormalizedBuf.size();
             for (wchar_t c : pe) extraNormalizedBuf.push_back(ToLowerAscii(c));
-            extraUnique[extraCount++] = std::wstring_view(extraNormalizedBuf.data() + start, pe.size());
+            extraSlices[extraCount++] = { start, pe.size() };
+        }
+        for (size_t k = 0; k < extraCount; ++k) {
+            extraUnique[k] = std::wstring_view(extraNormalizedBuf.data() + extraSlices[k].offset, extraSlices[k].len);
         }
     }
 

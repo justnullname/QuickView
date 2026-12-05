@@ -17,6 +17,7 @@
 //   3. ASCII EPSI (%%BeginPreview: w h depth lines): 1/2/4/8-bit grayscale rasterizer
 
 #include "ImageTypes.h"
+#include <winerror.h>
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -111,22 +112,35 @@ inline bool TryFindXmpJpegRange(const uint8_t* data, size_t size,
     static constexpr char kCloseXmp[] = "</xmpGImg:image>";
     static constexpr char kOpenXap[]  = "<xapGImg:image>";
     static constexpr char kCloseXap[] = "</xapGImg:image>";
+    constexpr size_t kOpenLen = sizeof(kOpenXmp) - 1;
+    constexpr size_t kCloseLen = sizeof(kCloseXmp) - 1;
+    constexpr size_t kMaxBase64Bytes = 4u * 1024u * 1024u;
 
-    auto tryPair = [&](const char* openTag, size_t openLen, const char* closeTag, size_t closeLen) noexcept -> bool {
-        const size_t openPos = FindTagInRange(data, scanStart, scanEnd, openTag, openLen);
-        if (openPos == SIZE_MAX) return false;
-        const size_t bodyStart = openPos + openLen;
-        constexpr size_t kMaxBase64Bytes = 4u * 1024u * 1024u;
-        const size_t closeLimit = (std::min<size_t>)(size, bodyStart + kMaxBase64Bytes);
-        const size_t closePos = FindTagInRange(data, bodyStart, closeLimit, closeTag, closeLen);
-        if (closePos == SIZE_MAX || closePos <= bodyStart + 16u) return false;
-        outOffset = bodyStart;
-        outLength = closePos - bodyStart;
-        return true;
-    };
-
-    if (tryPair(kOpenXmp, sizeof(kOpenXmp) - 1, kCloseXmp, sizeof(kCloseXmp) - 1)) return true;
-    if (tryPair(kOpenXap, sizeof(kOpenXap) - 1, kCloseXap, sizeof(kCloseXap) - 1)) return true;
+    if (!data || scanStart >= scanEnd || (scanEnd - scanStart) < kOpenLen) return false;
+    // Single-pass '<' anchor scan for both <xmpGImg:image> and <xapGImg:image>
+    size_t pos = scanStart;
+    while (pos + kOpenLen <= scanEnd) {
+        const void* hit = std::memchr(data + pos, '<', (scanEnd - pos) - kOpenLen + 1);
+        if (!hit) return false;
+        const size_t idx = static_cast<size_t>(static_cast<const uint8_t*>(hit) - data);
+        const char* closeTag = nullptr;
+        if (std::memcmp(data + idx, kOpenXmp, kOpenLen) == 0) {
+            closeTag = kCloseXmp;
+        } else if (std::memcmp(data + idx, kOpenXap, kOpenLen) == 0) {
+            closeTag = kCloseXap;
+        }
+        if (closeTag) {
+            const size_t bodyStart = idx + kOpenLen;
+            const size_t closeLimit = (std::min<size_t>)(size, bodyStart + kMaxBase64Bytes);
+            const size_t closePos = FindTagInRange(data, bodyStart, closeLimit, closeTag, kCloseLen);
+            if (closePos != SIZE_MAX && closePos > bodyStart + 16u) {
+                outOffset = bodyStart;
+                outLength = closePos - bodyStart;
+                return true;
+            }
+        }
+        pos = idx + 1;
+    }
     return false;
 }
 
@@ -166,50 +180,20 @@ inline int8_t Base64Value(uint8_t c) noexcept {
     return IsBinaryDosEps(data, size) || IsAsciiEps(data, size);
 }
 
-// Extract embedded preview descriptor (zero-copy). Returns true if a preview is found.
-[[nodiscard]] inline bool ExtractPreview(const uint8_t* data, size_t size, ExtractedPreview& out) noexcept {
-    out = ExtractedPreview{};
+// Non-recursive extraction for text PostScript sections (XMP JPEG & ASCII EPSI).
+[[nodiscard]] inline bool ExtractTextEpsPreview(const uint8_t* data, size_t size, ExtractedPreview& out) noexcept {
     if (!data || size < 16) return false;
 
-    // 1. Binary DOS EPS (most common: Photoshop / Illustrator / CorelDRAW)
-    if (IsBinaryDosEps(data, size)) {
-        const uint32_t wmfOffset  = detail::ReadLE32(data + 12);
-        const uint32_t wmfLength  = detail::ReadLE32(data + 16);
-        const uint32_t tiffOffset = detail::ReadLE32(data + 20);
-        const uint32_t tiffLength = detail::ReadLE32(data + 24);
-
-        // Prefer embedded TIFF preview (higher color fidelity than legacy WMF)
-        if (tiffLength >= 8 && tiffOffset >= 30 && tiffOffset <= size && tiffLength <= size - tiffOffset) {
-            if (detail::IsTiffMagic(data + tiffOffset, tiffLength)) {
-                out.kind = PreviewKind::Tiff;
-                out.offset = tiffOffset;
-                out.length = tiffLength;
-                return true;
-            }
-        }
-        // Fallback to embedded WMF preview
-        if (wmfLength >= 18 && wmfOffset >= 30 && wmfOffset <= size && wmfLength <= size - wmfOffset) {
-            out.kind = PreviewKind::Wmf;
-            out.offset = wmfOffset;
-            out.length = wmfLength;
-            return true;
-        }
-        // Binary DOS EPS may still contain an XMP JPEG or EPSI preview inside its PostScript section
-        const uint32_t psOffset = detail::ReadLE32(data + 4);
-        const uint32_t psLength = detail::ReadLE32(data + 8);
-        if (psLength >= 32 && psOffset >= 30 && psOffset <= size && psLength <= size - psOffset) {
-            ExtractedPreview sub;
-            if (ExtractPreview(data + psOffset, psLength, sub) &&
-                (sub.kind == PreviewKind::XmpJpeg || sub.kind == PreviewKind::Epsi)) {
-                sub.offset += psOffset;
-                out = sub;
-                return true;
-            }
-        }
-        return false;
+    // Tolerate optional leading UTF-8 BOM or DOS Ctrl-D (0x04) prefix before PostScript header
+    size_t hdrOff = 0;
+    if (size >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF) {
+        hdrOff = 3;
+    } else if (data[0] == 0x04) {
+        hdrOff = 1;
     }
+    if (size - hdrOff < 16 || data[hdrOff] != '%' || data[hdrOff + 1] != '!') return false;
 
-    // 2. Adobe Illustrator / Photoshop XMP Base64 JPEG thumbnail (<xmpGImg:image> / <xapGImg:image>)
+    // 1. Adobe Illustrator / Photoshop XMP Base64 JPEG thumbnail (<xmpGImg:image> / <xapGImg:image>)
     // Scan first 4 MB (covers standard Illustrator header/XMP blocks) and last 512 KB (trailer XMP).
     {
         size_t xmpOff = 0, xmpLen = 0;
@@ -221,7 +205,8 @@ inline int8_t Base64Value(uint8_t c) noexcept {
             return true;
         }
         if (size > headScan) {
-            const size_t tailStart = (size > 512u * 1024u) ? (size - 512u * 1024u) : headScan;
+            const size_t tailCandidate = (size > 512u * 1024u) ? (size - 512u * 1024u) : headScan;
+            const size_t tailStart = (std::max<size_t>)(headScan > 16u ? headScan - 16u : 0u, tailCandidate);
             if (detail::TryFindXmpJpegRange(data, size, tailStart, size, xmpOff, xmpLen)) {
                 out.kind = PreviewKind::XmpJpeg;
                 out.offset = xmpOff;
@@ -231,10 +216,7 @@ inline int8_t Base64Value(uint8_t c) noexcept {
         }
     }
 
-    // 3. ASCII EPSI (%%BeginPreview: width height depth lines)
-    static constexpr char kPsPrefix[] = "%!PS-Adobe";
-    if (std::memcmp(data, kPsPrefix, 10) != 0) return false;
-
+    // 2. ASCII EPSI (%%BeginPreview: width height depth lines)
     static constexpr char kBeginTag[] = "%%BeginPreview:";
     constexpr size_t kBeginTagLen = sizeof(kBeginTag) - 1;
     const size_t scanLimit = (std::min<size_t>)(size, 65536u);
@@ -269,6 +251,51 @@ inline int8_t Base64Value(uint8_t c) noexcept {
         }
     }
     return false;
+}
+
+// Extract embedded preview descriptor (zero-copy). Returns true if a preview is found.
+[[nodiscard]] inline bool ExtractPreview(const uint8_t* data, size_t size, ExtractedPreview& out) noexcept {
+    out = ExtractedPreview{};
+    if (!data || size < 16) return false;
+
+    // 1. Binary DOS EPS (most common: Photoshop / Illustrator / CorelDRAW)
+    if (IsBinaryDosEps(data, size)) {
+        const uint32_t wmfOffset  = detail::ReadLE32(data + 12);
+        const uint32_t wmfLength  = detail::ReadLE32(data + 16);
+        const uint32_t tiffOffset = detail::ReadLE32(data + 20);
+        const uint32_t tiffLength = detail::ReadLE32(data + 24);
+
+        // Prefer embedded TIFF preview (higher color fidelity than legacy WMF)
+        if (tiffLength >= 8 && tiffOffset >= 30 && tiffOffset <= size && tiffLength <= size - tiffOffset) {
+            if (detail::IsTiffMagic(data + tiffOffset, tiffLength)) {
+                out.kind = PreviewKind::Tiff;
+                out.offset = tiffOffset;
+                out.length = tiffLength;
+                return true;
+            }
+        }
+        // Fallback to embedded WMF preview
+        if (wmfLength >= 18 && wmfOffset >= 30 && wmfOffset <= size && wmfLength <= size - wmfOffset) {
+            out.kind = PreviewKind::Wmf;
+            out.offset = wmfOffset;
+            out.length = wmfLength;
+            return true;
+        }
+        // Binary DOS EPS may still contain an XMP JPEG or EPSI preview inside its PostScript section
+        const uint32_t psOffset = detail::ReadLE32(data + 4);
+        const uint32_t psLength = detail::ReadLE32(data + 8);
+        if (psLength >= 32 && psOffset >= 30 && psOffset <= size && psLength <= size - psOffset) {
+            ExtractedPreview sub;
+            if (ExtractTextEpsPreview(data + psOffset, psLength, sub)) {
+                sub.offset += psOffset;
+                out = sub;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    return ExtractTextEpsPreview(data, size, out);
 }
 
 // Decode Base64 JPEG payload from <xmpGImg:image>, stripping whitespace and XML entities (e.g. &#xA;).
@@ -344,7 +371,10 @@ inline HRESULT DecodeEpsiToFrame(const uint8_t* data, size_t size,
     // Each EPSI scanline is padded to a whole number of bytes (per Adobe EPSI spec).
     const uint32_t bytesPerRow = (w * depth + 7u) / 8u;
     const uint8_t* p = data + preview.offset;
-    const uint8_t* end = data + size;
+    const size_t scanLen = (preview.length > 0 && preview.length <= size - preview.offset)
+        ? preview.length
+        : (size - preview.offset);
+    const uint8_t* end = p + scanLen;
 
     auto readNextHexByte = [&]() noexcept -> int {
         int hi = -1;

@@ -24,7 +24,7 @@
 #include <cstring>
 
 #ifndef QVX_PLUGIN_VERSION_STR
-#define QVX_PLUGIN_VERSION_STR "0.1.0"
+#error "QVX_PLUGIN_VERSION_STR must be injected by CMake from manifest.json"
 #endif
 
 namespace {
@@ -225,24 +225,52 @@ void FillPixmapBackground(fz_pixmap* pix, ThemeBgBgra bg) noexcept {
 // Windows System Font Loader Callbacks (replaces ~40MB bundled Noto/CJK fonts)
 // ============================================================================
 
-const char* GetWindowsFontsDirUtf8() noexcept {
-    static char s_dir[MAX_PATH * 3]{};
-    static std::atomic<bool> s_init{false};
-    if (!s_init.load(std::memory_order_acquire)) {
+struct WindowsFontsDirCache {
+    char    utf8[MAX_PATH * 3]{};
+    wchar_t wide[MAX_PATH]{};
+};
+
+const WindowsFontsDirCache& GetWindowsFontsDirCache() noexcept {
+    static const WindowsFontsDirCache s_cache = []() noexcept {
+        WindowsFontsDirCache c{};
         wchar_t winDir[MAX_PATH]{};
         const UINT len = GetWindowsDirectoryW(winDir, MAX_PATH);
         if (len > 0 && len < MAX_PATH - 8) {
-            wchar_t fontsW[MAX_PATH]{};
-            std::memcpy(fontsW, winDir, len * sizeof(wchar_t));
+            std::memcpy(c.wide, winDir, len * sizeof(wchar_t));
             const wchar_t kSuffix[] = L"\\Fonts";
-            std::memcpy(fontsW + len, kSuffix, sizeof(kSuffix));
-            WideCharToMultiByte(CP_UTF8, 0, fontsW, -1, s_dir, static_cast<int>(sizeof(s_dir)), nullptr, nullptr);
+            std::memcpy(c.wide + len, kSuffix, sizeof(kSuffix));
+            WideCharToMultiByte(CP_UTF8, 0, c.wide, -1, c.utf8, static_cast<int>(sizeof(c.utf8)), nullptr, nullptr);
         } else {
-            CopyAsciiStr(s_dir, sizeof(s_dir), "C:\\Windows\\Fonts");
+            const wchar_t kFallbackW[] = L"C:\\Windows\\Fonts";
+            std::memcpy(c.wide, kFallbackW, sizeof(kFallbackW));
+            CopyAsciiStr(c.utf8, sizeof(c.utf8), "C:\\Windows\\Fonts");
         }
-        s_init.store(true, std::memory_order_release);
+        return c;
+    }();
+    return s_cache;
+}
+
+const char* GetWindowsFontsDirUtf8() noexcept {
+    return GetWindowsFontsDirCache().utf8;
+}
+
+bool DoesWinFontFileExist(const char* asciiFileName) noexcept {
+    if (!asciiFileName || asciiFileName[0] == '\0') return false;
+    const wchar_t* fontsDirW = GetWindowsFontsDirCache().wide;
+    wchar_t fullW[MAX_PATH * 2]{};
+    size_t pos = 0;
+    while (fontsDirW[pos] != L'\0' && pos + 2 < std::size(fullW)) {
+        fullW[pos] = fontsDirW[pos];
+        ++pos;
     }
-    return s_dir;
+    if (pos + 2 >= std::size(fullW)) return false;
+    fullW[pos++] = L'\\';
+    for (const char* p = asciiFileName; *p != '\0' && pos + 1 < std::size(fullW); ++p) {
+        fullW[pos++] = static_cast<wchar_t>(static_cast<unsigned char>(*p));
+    }
+    fullW[pos] = L'\0';
+    const DWORD attrs = GetFileAttributesW(fullW);
+    return (attrs != INVALID_FILE_ATTRIBUTES) && ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0);
 }
 
 bool ContainsIgnoreCaseAscii(const char* haystack, const char* needle) noexcept {
@@ -265,13 +293,11 @@ bool ContainsIgnoreCaseAscii(const char* haystack, const char* needle) noexcept 
 
 fz_font* TryLoadWinFontFile(fz_context* ctx, const char* fileName, int ttcIndex = 0) {
     if (!ctx || !fileName || fileName[0] == '\0') return nullptr;
+    if (!DoesWinFontFileExist(fileName)) return nullptr;
     char fullPath[MAX_PATH * 4]{};
     std::snprintf(fullPath, sizeof(fullPath), "%s\\%s", GetWindowsFontsDirUtf8(), fileName);
-    const DWORD attrs = GetFileAttributesA(fullPath);
-    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
-        return nullptr;
-    }
     fz_font* font = nullptr;
+    fz_var(font);
     fz_try(ctx) {
         font = fz_new_font_from_file(ctx, nullptr, fullPath, ttcIndex, 0);
     }
@@ -291,11 +317,18 @@ fz_font* TryLoadFirstWinFont(fz_context* ctx, const char* const* candidates, siz
 }
 
 fz_font* WinLoadSystemCjkFont(fz_context* ctx, const char* /*name*/, int ros, int serif) {
-    // Respect explicit user-selected CJK font or generic sans/serif preference
+    // Respect explicit user-selected CJK font only when its script matches the requested ROS,
+    // so Hangul/Japanese fallback is never hijacked by a GB-only font.
     const int32_t pref = g_fontFamily.load(std::memory_order_acquire);
     if (pref >= 200) {
-        if (const CuratedFontEntry* entry = FindCuratedFontById(pref)) {
-            if (fz_font* f = TryLoadWinFontFile(ctx, entry->regularFile, 0)) return f;
+        const bool rosMatchesPref =
+            (pref >= 201 && pref <= 209 && ros == FZ_ADOBE_GB) ||
+            (pref >= 211 && pref <= 219 && ros == FZ_ADOBE_CNS) ||
+            (pref >= 221 && pref <= 229 && ros == FZ_ADOBE_JAPAN);
+        if (rosMatchesPref) {
+            if (const CuratedFontEntry* entry = FindCuratedFontById(pref)) {
+                if (fz_font* f = TryLoadWinFontFile(ctx, entry->regularFile, 0)) return f;
+            }
         }
     } else if (pref == 1) {
         serif = 0;
@@ -379,6 +412,15 @@ fz_font* WinLoadSystemFallbackFont(fz_context* ctx, int script, int language, in
     if (script == UCDN_SCRIPT_HAN || script == UCDN_SCRIPT_HIRAGANA ||
         script == UCDN_SCRIPT_KATAKANA || script == UCDN_SCRIPT_BOPOMOFO ||
         script == UCDN_SCRIPT_HANGUL) {
+        // When Han text lacks explicit xml:lang (common in EPUB/PDF), honor explicit user CJK font choice first
+        if (script == UCDN_SCRIPT_HAN && language == FZ_LANG_UNSET) {
+            const int32_t pref = g_fontFamily.load(std::memory_order_acquire);
+            if (pref >= 200) {
+                if (const CuratedFontEntry* entry = FindCuratedFontById(pref)) {
+                    if (fz_font* f = TryLoadWinFontFile(ctx, entry->regularFile, 0)) return f;
+                }
+            }
+        }
         int ros = FZ_ADOBE_GB;
         if (language == FZ_LANG_zh_Hant) ros = FZ_ADOBE_CNS;
         else if (language == FZ_LANG_ja || script == UCDN_SCRIPT_HIRAGANA || script == UCDN_SCRIPT_KATAKANA) ros = FZ_ADOBE_JAPAN;
@@ -388,16 +430,17 @@ fz_font* WinLoadSystemFallbackFont(fz_context* ctx, int script, int language, in
     if (script == UCDN_SCRIPT_COMMON || script == UCDN_SCRIPT_INHERITED) {
         if (fz_font* sym = TryLoadWinFontFile(ctx, "seguisym.ttf", 0)) return sym;
     }
-    const int32_t pref = g_fontFamily.load(std::memory_order_acquire);
-    if (pref >= 200) {
-        if (const CuratedFontEntry* entry = FindCuratedFontById(pref)) {
-            if (fz_font* f = TryLoadWinFontFile(ctx, entry->regularFile, 0)) return f;
-        }
+    if (fz_font* sys = WinLoadSystemFont(ctx, nullptr, bold, italic, 0)) {
+        return sys;
     }
-    if (fz_font* cjkFallback = TryLoadWinFontFile(ctx, serif ? "simsun.ttc" : "msyh.ttc", 0)) {
-        return cjkFallback;
-    }
-    return WinLoadSystemFont(ctx, nullptr, bold, italic, 0);
+    return TryLoadWinFontFile(ctx, serif ? "simsun.ttc" : "msyh.ttc", 0);
+}
+
+bool IsValidPageBounds(const fz_rect& r) noexcept {
+    if (fz_is_empty_rect(r) || fz_is_infinite_rect(r)) return false;
+    return std::isfinite(r.x0) && std::isfinite(r.y0) &&
+           std::isfinite(r.x1) && std::isfinite(r.y1) &&
+           (r.x1 > r.x0) && (r.y1 > r.y0);
 }
 
 struct MuPdfDocument {
@@ -618,6 +661,7 @@ int32_t Dec_GetPageInfo(
     fz_rect bounds = fz_empty_rect;
     bool ok = false;
 
+    fz_var(page);
     fz_try(ctx) {
         page = fz_load_page(ctx, handle->doc, static_cast<int>(clampedIdx));
         bounds = fz_bound_page(ctx, page);
@@ -629,7 +673,7 @@ int32_t Dec_GetPageInfo(
     fz_catch(ctx) {
         ok = false;
     }
-    if (!ok) return QVX_E_FAIL;
+    if (!ok || !IsValidPageBounds(bounds)) return QVX_E_FAIL;
 
     const float pwPt = std::max(1.0f, bounds.x1 - bounds.x0);
     const float phPt = std::max(1.0f, bounds.y1 - bounds.y0);
@@ -679,9 +723,15 @@ int32_t Dec_DecodePage(
     fz_rect bounds = fz_empty_rect;
     bool ok = false;
 
+    fz_var(page);
+    fz_var(pix);
+    fz_var(dev);
     fz_try(ctx) {
         page = fz_load_page(ctx, handle->doc, static_cast<int>(clampedIdx));
         bounds = fz_bound_page(ctx, page);
+        if (!IsValidPageBounds(bounds)) {
+            fz_throw(ctx, FZ_ERROR_GENERIC, "Invalid page bounds");
+        }
         const float pwPt = std::max(1.0f, bounds.x1 - bounds.x0);
         const float phPt = std::max(1.0f, bounds.y1 - bounds.y0);
         const float maxPt = std::max(pwPt, phPt);
@@ -753,6 +803,11 @@ int32_t Dec_DecodeRegion(
         return QVX_E_ABORT;
     }
 
+    if (!std::isfinite(norm_rect[0]) || !std::isfinite(norm_rect[1]) ||
+        !std::isfinite(norm_rect[2]) || !std::isfinite(norm_rect[3])) {
+        return QVX_E_INVALIDARG;
+    }
+
     const float nL = std::clamp(norm_rect[0], 0.0f, 0.999f);
     const float nT = std::clamp(norm_rect[1], 0.0f, 0.999f);
     const float nR = std::clamp(norm_rect[2], nL + 0.0005f, 1.0f);
@@ -773,9 +828,15 @@ int32_t Dec_DecodeRegion(
     fz_rect bounds = fz_empty_rect;
     bool ok = false;
 
+    fz_var(page);
+    fz_var(pix);
+    fz_var(dev);
     fz_try(ctx) {
         page = fz_load_page(ctx, handle->doc, static_cast<int>(clampedIdx));
         bounds = fz_bound_page(ctx, page);
+        if (!IsValidPageBounds(bounds)) {
+            fz_throw(ctx, FZ_ERROR_GENERIC, "Invalid page bounds");
+        }
         const float pwPt = std::max(1.0f, bounds.x1 - bounds.x0);
         const float phPt = std::max(1.0f, bounds.y1 - bounds.y0);
 
@@ -864,12 +925,8 @@ void RebuildFontOptions(bool zh) noexcept {
     g_fontOptions[n++] = { 2, zh ? "\xE8\xA1\xAC\xE7\xBA\xBF\xE4\xBD\x93 (Serif)" : "Serif (System)" };
     g_fontOptions[n++] = { 3, zh ? "\xE7\xAD\x89\xE5\xAE\xBD\xE5\xAD\x97\xE4\xBD\x93 (Monospace)" : "Monospace (System)" };
 
-    const char* fontsDir = GetWindowsFontsDirUtf8();
     for (const auto& entry : kCuratedFonts) {
-        char fullPath[MAX_PATH * 4]{};
-        std::snprintf(fullPath, sizeof(fullPath), "%s\\%s", fontsDir, entry.regularFile);
-        const DWORD attrs = GetFileAttributesA(fullPath);
-        if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        if (DoesWinFontFileExist(entry.regularFile)) {
             g_fontOptions[n++] = { entry.id, zh ? entry.labelZh : entry.labelEn };
         }
     }

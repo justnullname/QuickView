@@ -227,6 +227,7 @@ private:
     ComPtr<ID2D1SolidColorBrush> m_brushWork;
     
     ComPtr<IDWriteTextFormat> m_textFormatUI;
+    ComPtr<IDWriteTextFormat> m_textFormatTooltip;
     ComPtr<IDWriteFactory> m_dwriteFactory; // Need factory to create format
     
     // Geek Glass properties

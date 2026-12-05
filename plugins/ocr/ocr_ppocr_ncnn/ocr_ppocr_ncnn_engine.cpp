@@ -39,14 +39,11 @@ namespace {
 
 using namespace QuickView::OcrNcnn;
 
-struct OcrNcnnContextImpl;
-
 std::mutex g_globalMutex;
 bool g_gpuInitialized = false;
 uint32_t g_liveContextCount = 0;
 QVX_HostServices g_hostServices{};
 bool g_hasHostServices = false;
-std::vector<OcrNcnnContextImpl*> g_activeContexts;
 
 // Runtime parameters (atomic / mutex protected)
 std::atomic<bool> g_useGpu{ true };
@@ -404,8 +401,6 @@ struct CatalogEntry {
     uint64_t sizeBytes = 0;
     bool isInstalled = false;
     bool isBuiltin = false;
-    QVX_AnalyzerPresetInfo abiPreset{};
-    QVX_AssetDesc abiAsset{};
 };
 
 std::mutex g_catalogMutex;
@@ -416,35 +411,6 @@ bool IsBuiltinRecStem(std::string_view stem) {
         if (stem == t.recStem || stem == t.detStem) return true;
     }
     return false;
-}
-
-void RebuildAbiPointersLocked() {
-    for (auto& e : g_catalog) {
-        e->abiPreset = {};
-        e->abiPreset.struct_size = sizeof(QVX_AnalyzerPresetInfo);
-        e->abiPreset.preset_id = e->meta.packId.c_str();
-        e->abiPreset.display_name = e->meta.displayName.c_str();
-        e->abiPreset.description = e->meta.description.c_str();
-        e->abiPreset.required_asset_id = e->assetId.empty() ? nullptr : e->assetId.c_str();
-        e->abiPreset.is_installed = e->isInstalled;
-        e->abiPreset.asset_size_bytes = e->sizeBytes;
-        e->abiPreset.asset_download_url = e->downloadUrl.empty() ? nullptr : e->downloadUrl.c_str();
-        e->abiPreset.asset_sha256 = nullptr;
-
-        if (!e->assetId.empty()) {
-            e->abiAsset = {};
-            e->abiAsset.struct_size = sizeof(QVX_AssetDesc);
-            e->abiAsset.asset_id = e->assetId.c_str();
-            e->abiAsset.display_name = e->meta.displayName.c_str();
-            e->abiAsset.description = e->meta.description.c_str();
-            e->abiAsset.extract_subdir = "models";
-            e->abiAsset.download_url = e->downloadUrl.c_str();
-            e->abiAsset.sha256 = "";
-            e->abiAsset.file_size_bytes = e->sizeBytes;
-            e->abiAsset.is_installed = e->isInstalled;
-            e->abiAsset.is_required = false;
-        }
-    }
 }
 
 void RefreshCatalogLocked() {
@@ -608,8 +574,6 @@ void RefreshCatalogLocked() {
             FindClose(hSub);
         }
     }
-
-    RebuildAbiPointersLocked();
 }
 
 // ----------------------------------------------------------------------------
@@ -648,15 +612,9 @@ struct OcrNcnnContextImpl {
     OcrNcnnContextImpl() {
         std::lock_guard<std::mutex> lock(g_globalMutex);
         ++g_liveContextCount;
-        g_activeContexts.push_back(this);
     }
 
     ~OcrNcnnContextImpl() {
-        {
-            std::lock_guard<std::mutex> lock(g_globalMutex);
-            auto it = std::find(g_activeContexts.begin(), g_activeContexts.end(), this);
-            if (it != g_activeContexts.end()) g_activeContexts.erase(it);
-        }
         nets.detNet.clear();
         nets.recNet.clear();
         PersistPipelineCacheIfGrown();
@@ -944,10 +902,36 @@ uint32_t OcrNcnn_GetPresetCount(void) {
 }
 
 const QVX_AnalyzerPresetInfo* OcrNcnn_GetPresetInfo(uint32_t index) {
+    struct ThreadLocalPresetCopy {
+        std::string packId;
+        std::string displayName;
+        std::string description;
+        std::string assetId;
+        std::string downloadUrl;
+        QVX_AnalyzerPresetInfo abi{};
+    };
+    thread_local ThreadLocalPresetCopy tl;
+
     std::lock_guard<std::mutex> lock(g_catalogMutex);
     if (g_catalog.empty()) RefreshCatalogLocked();
     if (index >= g_catalog.size()) return nullptr;
-    return &g_catalog[index]->abiPreset;
+    const CatalogEntry& e = *g_catalog[index];
+    tl.packId = e.meta.packId;
+    tl.displayName = e.meta.displayName;
+    tl.description = e.meta.description;
+    tl.assetId = e.assetId;
+    tl.downloadUrl = e.downloadUrl;
+    tl.abi = {};
+    tl.abi.struct_size = sizeof(QVX_AnalyzerPresetInfo);
+    tl.abi.preset_id = tl.packId.c_str();
+    tl.abi.display_name = tl.displayName.c_str();
+    tl.abi.description = tl.description.c_str();
+    tl.abi.required_asset_id = tl.assetId.empty() ? nullptr : tl.assetId.c_str();
+    tl.abi.is_installed = e.isInstalled;
+    tl.abi.asset_size_bytes = e.sizeBytes;
+    tl.abi.asset_download_url = tl.downloadUrl.empty() ? nullptr : tl.downloadUrl.c_str();
+    tl.abi.asset_sha256 = nullptr;
+    return &tl.abi;
 }
 
 uint32_t OcrNcnn_GetAssetCount(void) {
@@ -962,12 +946,38 @@ uint32_t OcrNcnn_GetAssetCount(void) {
 }
 
 const QVX_AssetDesc* OcrNcnn_GetAssetDesc(uint32_t index) {
+    struct ThreadLocalAssetCopy {
+        std::string assetId;
+        std::string displayName;
+        std::string description;
+        std::string downloadUrl;
+        QVX_AssetDesc abi{};
+    };
+    thread_local ThreadLocalAssetCopy tl;
+
     std::lock_guard<std::mutex> lock(g_catalogMutex);
     if (g_catalog.empty()) RefreshCatalogLocked();
     uint32_t cur = 0;
     for (const auto& e : g_catalog) {
         if (!e->assetId.empty()) {
-            if (cur == index) return &e->abiAsset;
+            if (cur == index) {
+                tl.assetId = e->assetId;
+                tl.displayName = e->meta.displayName;
+                tl.description = e->meta.description;
+                tl.downloadUrl = e->downloadUrl;
+                tl.abi = {};
+                tl.abi.struct_size = sizeof(QVX_AssetDesc);
+                tl.abi.asset_id = tl.assetId.c_str();
+                tl.abi.display_name = tl.displayName.c_str();
+                tl.abi.description = tl.description.c_str();
+                tl.abi.extract_subdir = "models";
+                tl.abi.download_url = tl.downloadUrl.c_str();
+                tl.abi.sha256 = "";
+                tl.abi.file_size_bytes = e->sizeBytes;
+                tl.abi.is_installed = e->isInstalled;
+                tl.abi.is_required = false;
+                return &tl.abi;
+            }
             ++cur;
         }
     }
@@ -1066,7 +1076,10 @@ int32_t OcrNcnn_Analyze(
     QVX_AnalyzerResult* out_result)
 {
     if (!ctx || !input || !out_result || !input->pixels ||
-        input->width == 0 || input->height == 0 || input->stride < input->width * 4u) {
+        input->struct_size < sizeof(QVX_AnalyzerInput) ||
+        out_result->struct_size < sizeof(QVX_AnalyzerResult) ||
+        input->width == 0 || input->height == 0 ||
+        static_cast<uint64_t>(input->stride) < static_cast<uint64_t>(input->width) * 4u) {
         return QVX_E_INVALIDARG;
     }
     if (IsCancelled(input->cancel)) return QVX_E_ABORT;
@@ -1246,7 +1259,8 @@ int32_t OcrNcnn_Analyze(
         if (boxW < 2.0f || boxH < 2.0f) continue;
 
         ncnn::Mat inRec;
-        if (boxH > boxW * 1.5f && boxH >= 24.0f) {
+        const bool isVertical = (boxH > boxW * 1.5f && boxH >= 24.0f);
+        if (isVertical) {
             // Vertical text box: rotate 90 deg CCW so text reads horizontally for the recognizer
             const int ix0 = std::clamp(static_cast<int>(std::floor(box.x0)), 0, static_cast<int>(fullW) - 1);
             const int iy0 = std::clamp(static_cast<int>(std::floor(box.y0)), 0, static_cast<int>(fullH) - 1);
@@ -1285,16 +1299,31 @@ int32_t OcrNcnn_Analyze(
         ncnn::Extractor ex = impl->nets.recNet.create_extractor();
         ex.input(recInName, inRec);
         ncnn::Mat recOut;
-        if (ex.extract(recOutName, recOut) != 0 || recOut.empty()) continue;
+        if (ex.extract(recOutName, recOut) != 0 || recOut.empty() || recOut.elemsize != sizeof(float)) continue;
 
         const QVX_NormQuad lineQuad = makeQuad(box.x0, box.y0, box.x1, box.y1);
         const int dimW = recOut.w;
         const int dimH = (recOut.h > 1) ? recOut.h : recOut.c;
+        std::vector<float> packedRec;
+        const float* recPtr = static_cast<const float*>(recOut.data);
+        if (recOut.dims >= 3 && recOut.h == 1 && recOut.c > 1 &&
+            recOut.cstep != static_cast<size_t>(recOut.w)) {
+            // Strip per-channel cstep padding so DecodeCtcLine reads contiguous rows
+            packedRec.resize(static_cast<size_t>(dimH) * static_cast<size_t>(dimW));
+            for (int cIdx = 0; cIdx < dimH; ++cIdx) {
+                std::memcpy(packedRec.data() + static_cast<size_t>(cIdx) * static_cast<size_t>(dimW),
+                            recOut.channel(cIdx),
+                            static_cast<size_t>(dimW) * sizeof(float));
+            }
+            recPtr = packedRec.data();
+        }
+        const float spanStart = isVertical ? lineQuad.min_y : lineQuad.min_x;
+        const float spanEnd   = isVertical ? lineQuad.max_y : lineQuad.max_x;
         const DecodedLine decoded = DecodeCtcLine(
-            static_cast<const float*>(recOut.data),
+            recPtr,
             dimW, dimH,
             impl->nets.dict,
-            lineQuad.min_x, lineQuad.max_x);
+            spanStart, spanEnd);
         if (decoded.utf8.empty()) continue;
 
         const uint32_t tokStart = static_cast<uint32_t>(store->tokens.size());
@@ -1302,12 +1331,22 @@ int32_t OcrNcnn_Analyze(
             const uint32_t off = static_cast<uint32_t>(store->utf8Pool.size());
             store->utf8Pool.append(t.utf8);
             QVX_AnalyzerToken qt{};
-            qt.quad.x[0] = t.x0Norm; qt.quad.y[0] = lineQuad.min_y;
-            qt.quad.x[1] = t.x1Norm; qt.quad.y[1] = lineQuad.min_y;
-            qt.quad.x[2] = t.x1Norm; qt.quad.y[2] = lineQuad.max_y;
-            qt.quad.x[3] = t.x0Norm; qt.quad.y[3] = lineQuad.max_y;
-            qt.quad.min_x = t.x0Norm; qt.quad.min_y = lineQuad.min_y;
-            qt.quad.max_x = t.x1Norm; qt.quad.max_y = lineQuad.max_y;
+            if (isVertical) {
+                // Vertical text rotated 90 deg CCW maps decoded horizontal span back to vertical Y axis
+                qt.quad.x[0] = lineQuad.min_x; qt.quad.y[0] = t.x0Norm;
+                qt.quad.x[1] = lineQuad.max_x; qt.quad.y[1] = t.x0Norm;
+                qt.quad.x[2] = lineQuad.max_x; qt.quad.y[2] = t.x1Norm;
+                qt.quad.x[3] = lineQuad.min_x; qt.quad.y[3] = t.x1Norm;
+                qt.quad.min_x = lineQuad.min_x; qt.quad.min_y = t.x0Norm;
+                qt.quad.max_x = lineQuad.max_x; qt.quad.max_y = t.x1Norm;
+            } else {
+                qt.quad.x[0] = t.x0Norm; qt.quad.y[0] = lineQuad.min_y;
+                qt.quad.x[1] = t.x1Norm; qt.quad.y[1] = lineQuad.min_y;
+                qt.quad.x[2] = t.x1Norm; qt.quad.y[2] = lineQuad.max_y;
+                qt.quad.x[3] = t.x0Norm; qt.quad.y[3] = lineQuad.max_y;
+                qt.quad.min_x = t.x0Norm; qt.quad.min_y = lineQuad.min_y;
+                qt.quad.max_x = t.x1Norm; qt.quad.max_y = lineQuad.max_y;
+            }
             qt.utf8_offset = off;
             qt.utf8_len = static_cast<uint32_t>(t.utf8.size());
             qt.confidence = t.confidence;

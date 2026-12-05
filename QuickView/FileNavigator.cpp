@@ -208,28 +208,55 @@ struct ExplorerFolderView {
     }
 };
 
-static const FileNavigator::RawPairPolicy& CurrentPairPolicy() {
-    thread_local bool s_init = false;
-    thread_local std::wstring s_cachedCsv;
-    thread_local int s_cachedVerify = -1;
-    thread_local int s_cachedMulti = -1;
-    thread_local FileNavigator::RawPairPolicy s_cachedPolicy;
+struct PairPolicyStore {
+    std::mutex mutex;
+    std::atomic<uint64_t> version{ 0 };
+    FileNavigator::RawPairPolicy policy = FileNavigator::RawPairPolicy::Default();
+};
 
-    if (!s_init ||
-        s_cachedVerify != g_config.PairRawVerifyMode ||
-        s_cachedMulti != g_config.PairRawMultiMatch ||
-        s_cachedCsv != g_config.PairRawExtensions) {
-        s_cachedCsv = g_config.PairRawExtensions;
-        s_cachedVerify = g_config.PairRawVerifyMode;
-        s_cachedMulti = g_config.PairRawMultiMatch;
-        s_cachedPolicy = FileNavigator::RawPairPolicy::FromConfig(
-            s_cachedCsv, s_cachedVerify, s_cachedMulti);
-        s_init = true;
-    }
-    return s_cachedPolicy;
+// Immortal construct-on-first-use singleton: immune to static destruction order.
+static PairPolicyStore& GetPairPolicyStore() noexcept {
+    static PairPolicyStore* s_store = new PairPolicyStore();
+    return *s_store;
 }
 
-// Single-syscall directory lookup for a paired rendered sibling matching a RAW file
+void FileNavigator::SyncPairPolicyFromConfig() {
+    auto compiled = FileNavigator::RawPairPolicy::FromConfig(
+        g_config.PairRawExtensions, g_config.PairRawVerifyMode, g_config.PairRawMultiMatch);
+    auto& store = GetPairPolicyStore();
+    {
+        std::lock_guard<std::mutex> lock(store.mutex);
+        store.policy = std::move(compiled);
+        store.version.fetch_add(1, std::memory_order_release);
+    }
+}
+
+static const FileNavigator::RawPairPolicy& CurrentPairPolicy() {
+    auto& store = GetPairPolicyStore();
+    if (store.version.load(std::memory_order_acquire) == 0) {
+        // Lazy init on first call before LoadConfig/SyncPairPolicyFromConfig (e.g. unit tests)
+        std::lock_guard<std::mutex> lock(store.mutex);
+        if (store.version.load(std::memory_order_relaxed) == 0) {
+            store.policy = FileNavigator::RawPairPolicy::FromConfig(
+                g_config.PairRawExtensions, g_config.PairRawVerifyMode, g_config.PairRawMultiMatch);
+            store.version.store(1, std::memory_order_release);
+        }
+    }
+
+    thread_local uint64_t s_localVer = 0;
+    thread_local FileNavigator::RawPairPolicy s_localPolicy;
+
+    const uint64_t curVer = store.version.load(std::memory_order_acquire);
+    if (s_localVer != curVer) {
+        std::lock_guard<std::mutex> lock(store.mutex);
+        s_localPolicy = store.policy;
+        s_localVer = store.version.load(std::memory_order_relaxed);
+    }
+    return s_localPolicy;
+}
+
+// Single-syscall directory lookup for a paired rendered sibling matching a RAW file.
+// Verifies rawCount == 1 in the same pass so behavior matches ApplyRawJpegPairing identically.
 static std::wstring UniqueRenderedSibling(const std::wstring& rawPath,
                                           const FileNavigator::RawPairPolicy& policy) {
     if (policy.Empty() || !QuickView::IsRawPath(rawPath)) return {};
@@ -253,36 +280,45 @@ static std::wstring UniqueRenderedSibling(const std::wstring& rawPath,
 
     std::wstring bestPath;
     int bestPriority = (std::numeric_limits<int>::max)();
-    int count = 0;
+    int rawCount = 0;
+    int renderedCount = 0;
     do {
         if (ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
         const std::wstring_view fname(ffd.cFileName);
         const std::wstring_view ext = QuickView::ExtensionOf(fname);
-        if (!policy.MatchesRendered(ext)) continue;
+        const bool isRaw = QuickView::IsRawExtension(ext);
+        const bool isRendered = !isRaw && policy.MatchesRendered(ext);
+        if (!isRaw && !isRendered) continue;
 
         // Verify exact stem match to guard against 8.3 short-name matches
         const size_t stemLen = fname.size() - ext.size();
         if (stemLen != targetStem.size() || _wcsnicmp(fname.data(), targetStem.data(), stemLen) != 0) continue;
 
-        ++count;
-        if (policy.multiMatchMode == FileNavigator::PairMultiMatchMode::StrictSingle) {
-            if (count > 1) break;
-            bestPath = dirPrefix;
-            bestPath.append(fname);
+        if (isRaw) {
+            ++rawCount;
+            if (rawCount > 1) break;
         } else {
-            const int prio = policy.PriorityOf(ext);
-            std::wstring cand = dirPrefix;
-            cand.append(fname);
-            if (bestPath.empty() || prio < bestPriority ||
-                (prio == bestPriority && _wcsicmp(cand.c_str(), bestPath.c_str()) < 0)) {
-                bestPriority = prio;
-                bestPath = std::move(cand);
+            ++renderedCount;
+            if (policy.multiMatchMode == FileNavigator::PairMultiMatchMode::StrictSingle) {
+                if (renderedCount > 1) break;
+                bestPath = dirPrefix;
+                bestPath.append(fname);
+            } else {
+                const int prio = policy.PriorityOf(ext);
+                std::wstring cand = dirPrefix;
+                cand.append(fname);
+                if (bestPath.empty() || prio < bestPriority ||
+                    (prio == bestPriority && _wcsicmp(cand.c_str(), bestPath.c_str()) < 0)) {
+                    bestPriority = prio;
+                    bestPath = std::move(cand);
+                }
             }
         }
     } while (FindNextFileW(hFind, &ffd));
     FindClose(hFind);
 
-    if (policy.multiMatchMode == FileNavigator::PairMultiMatchMode::StrictSingle && count != 1) {
+    if (rawCount != 1) return {};
+    if (policy.multiMatchMode == FileNavigator::PairMultiMatchMode::StrictSingle && renderedCount != 1) {
         return {};
     }
     return bestPath;
@@ -635,6 +671,7 @@ void FileNavigator::Initialize(const std::wstring& currentPath, HWND hwnd, bool 
     // only; archives are never paired)
     m_pairedRaws.clear();
     if (g_config.PairRawJpeg && !m_archive) {
+        SyncPairPolicyFromConfig();
         std::unordered_set<ImageID> skip;
         {
             std::lock_guard<std::mutex> lock(m_verifyMutex);
@@ -1080,7 +1117,13 @@ std::wstring FileNavigator::PeekNext() const {
                     if (it == m_explorerPathCache.end()) return L"";
                     if (g_config.PairRawJpeg) {
                         const std::wstring rendered = UniqueRenderedSibling(it->second, CurrentPairPolicy());
-                        if (!rendered.empty()) return rendered;
+                        if (!rendered.empty()) {
+                            const ImageID rid = ComputePathHash(rendered);
+                            std::lock_guard<std::mutex> lock(m_verifyMutex);
+                            if (m_verifyUnpaired.find(rid) == m_verifyUnpaired.end()) {
+                                return rendered;
+                            }
+                        }
                     }
                     return it->second;
                 }
@@ -1109,7 +1152,13 @@ std::wstring FileNavigator::PeekPrevious() const {
                     if (it == m_explorerPathCache.end()) return L"";
                     if (g_config.PairRawJpeg) {
                         const std::wstring rendered = UniqueRenderedSibling(it->second, CurrentPairPolicy());
-                        if (!rendered.empty()) return rendered;
+                        if (!rendered.empty()) {
+                            const ImageID rid = ComputePathHash(rendered);
+                            std::lock_guard<std::mutex> lock(m_verifyMutex);
+                            if (m_verifyUnpaired.find(rid) == m_verifyUnpaired.end()) {
+                                return rendered;
+                            }
+                        }
                     }
                     return it->second;
                 }
@@ -1853,6 +1902,7 @@ bool FileNavigator::EnterBookModeWithPages(const std::wstring& hostPath, std::ve
 
     EnsureMaterialized();
     StopDirectoryWatcher();
+    StopPairVerification();
 
     m_savedFolderFiles = m_files;
     m_savedFolderSizes = m_sizes;
@@ -2036,6 +2086,7 @@ void FileNavigator::ApplyPendingScanResult() {
     }
 
     if (!hasScanResult) return;
+    if (m_bookModeActive || m_archive) return;
 
     // Cache current path BEFORE swap for index reconciliation
     std::wstring currentPath = CurrentVisiblePath();
@@ -2121,6 +2172,14 @@ int64_t FileNavigator::ParseExifDateTime(const std::string& exifDateTime) {
 
 namespace {
 
+constexpr uint16_t ReadBe16(const uint8_t* p) noexcept {
+    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
+}
+
+constexpr uint16_t ReadLe16(const uint8_t* p) noexcept {
+    return static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
+}
+
 constexpr uint32_t ReadBe32(const uint8_t* p) noexcept {
     return (static_cast<uint32_t>(p[0]) << 24) |
            (static_cast<uint32_t>(p[1]) << 16) |
@@ -2139,62 +2198,134 @@ constexpr uint32_t ReadLe32(const uint8_t* p) noexcept {
            (static_cast<uint32_t>(p[3]) << 24);
 }
 
-int64_t PickBestExifDate(const easyexif::EXIFInfo& info) {
-    if (int64_t t = FileNavigator::ParseExifDateTime(info.DateTimeOriginal); t != 0) return t;
-    if (int64_t t = FileNavigator::ParseExifDateTime(info.DateTimeDigitized); t != 0) return t;
-    return FileNavigator::ParseExifDateTime(info.DateTime);
+constexpr uint16_t ReadTiff16(const uint8_t* p, bool littleEndian) noexcept {
+    return littleEndian ? ReadLe16(p) : ReadBe16(p);
 }
 
-// Parse either an "Exif\0\0" + TIFF segment or a raw TIFF ("II*"/"MM*") block.
+constexpr uint32_t ReadTiff32(const uint8_t* p, bool littleEndian) noexcept {
+    return littleEndian ? ReadLe32(p) : ReadBe32(p);
+}
+
+int64_t ParseExifDateSpan(std::span<const uint8_t> raw) {
+    // Trim leading/trailing NUL and ASCII whitespace
+    size_t b = 0;
+    size_t e = raw.size();
+    while (b < e && (raw[b] == 0 || raw[b] == ' ' || raw[b] == '\t' || raw[b] == '\r' || raw[b] == '\n')) ++b;
+    while (e > b && (raw[e - 1] == 0 || raw[e - 1] == ' ' || raw[e - 1] == '\t' || raw[e - 1] == '\r' || raw[e - 1] == '\n')) --e;
+    if (e - b < 19) return 0;
+    return FileNavigator::ParseExifDateTime(std::string(reinterpret_cast<const char*>(raw.data() + b), 19));
+}
+
+// Zero-copy, overflow-safe TIFF/EXIF capture-time parser (replaces easyexif on untrusted container payloads).
+// Accepts either "Exif\0\0" + TIFF or a raw TIFF ("II*"/"MM*") block.
 int64_t ParseTiffOrExifCaptureTime(std::span<const uint8_t> payload) {
     if (payload.size() < 8) return 0;
-
-    easyexif::EXIFInfo info;
     if (payload.size() >= 14 && std::memcmp(payload.data(), "Exif\0\0", 6) == 0) {
-        if (info.parseFromEXIFSegment(payload.data(), static_cast<unsigned>(payload.size())) == PARSE_EXIF_SUCCESS) {
-            return PickBestExifDate(info);
-        }
+        payload = payload.subspan(6);
+    }
+    if (payload.size() < 8) return 0;
+
+    bool littleEndian = false;
+    if (payload[0] == 'I' && payload[1] == 'I' && payload[2] == 0x2A && payload[3] == 0x00) {
+        littleEndian = true;
+    } else if (payload[0] == 'M' && payload[1] == 'M' && payload[2] == 0x00 && payload[3] == 0x2A) {
+        littleEndian = false;
+    } else {
         return 0;
     }
 
-    const bool isTiff =
-        (payload[0] == 'I' && payload[1] == 'I' && payload[2] == 0x2A && payload[3] == 0x00) ||
-        (payload[0] == 'M' && payload[1] == 'M' && payload[2] == 0x00 && payload[3] == 0x2A);
-    if (!isTiff) return 0;
+    const uint32_t ifd0Off = ReadTiff32(payload.data() + 4, littleEndian);
+    if (ifd0Off < 8 || static_cast<size_t>(ifd0Off) + 2 > payload.size()) return 0;
 
-    // Prepend 6-byte "Exif\0\0" header expected by easyexif::parseFromEXIFSegment.
-    static constexpr size_t kMaxPayload = 2u * 1024u * 1024u;
-    if (payload.size() > kMaxPayload) return 0;
-
-    uint8_t stackBuf[65536];
-    if (payload.size() + 6 <= sizeof(stackBuf)) {
-        std::memcpy(stackBuf, "Exif\0\0", 6);
-        std::memcpy(stackBuf + 6, payload.data(), payload.size());
-        if (info.parseFromEXIFSegment(stackBuf, static_cast<unsigned>(payload.size() + 6)) == PARSE_EXIF_SUCCESS) {
-            return PickBestExifDate(info);
+    auto readAsciiTag = [&](const uint8_t* entry) -> int64_t {
+        const uint16_t type = ReadTiff16(entry + 2, littleEndian);
+        const uint32_t count = ReadTiff32(entry + 4, littleEndian);
+        if (type != 2 || count < 19 || count > 256) return 0;
+        const uint32_t valOff = ReadTiff32(entry + 8, littleEndian);
+        if (static_cast<size_t>(valOff) > payload.size() ||
+            static_cast<size_t>(count) > payload.size() - static_cast<size_t>(valOff)) {
+            return 0;
         }
-        return 0;
+        return ParseExifDateSpan(payload.subspan(valOff, count));
+    };
+
+    int64_t dtOriginal = 0;
+    int64_t dtDigitized = 0;
+    int64_t dtModify = 0;
+    uint32_t exifIfdOff = 0;
+
+    const uint16_t ifd0Count = ReadTiff16(payload.data() + ifd0Off, littleEndian);
+    const size_t ifd0EntriesOff = static_cast<size_t>(ifd0Off) + 2;
+    const size_t maxIfd0Entries = (std::min<size_t>)(ifd0Count, 1024u);
+    for (size_t i = 0; i < maxIfd0Entries; ++i) {
+        const size_t eOff = ifd0EntriesOff + i * 12u;
+        if (eOff > payload.size() || payload.size() - eOff < 12u) break;
+        const uint8_t* entry = payload.data() + eOff;
+        const uint16_t tag = ReadTiff16(entry, littleEndian);
+        if (tag == 0x8769) { // ExifIFDPointer
+            const uint16_t type = ReadTiff16(entry + 2, littleEndian);
+            const uint32_t count = ReadTiff32(entry + 4, littleEndian);
+            if ((type == 4 || type == 13) && count >= 1) {
+                exifIfdOff = ReadTiff32(entry + 8, littleEndian);
+            }
+        } else if (tag == 0x0132 && dtModify == 0) { // DateTime
+            dtModify = readAsciiTag(entry);
+        }
     }
 
-    std::vector<uint8_t> heapBuf(payload.size() + 6);
-    std::memcpy(heapBuf.data(), "Exif\0\0", 6);
-    std::memcpy(heapBuf.data() + 6, payload.data(), payload.size());
-    if (info.parseFromEXIFSegment(heapBuf.data(), static_cast<unsigned>(heapBuf.size())) == PARSE_EXIF_SUCCESS) {
-        return PickBestExifDate(info);
+    if (exifIfdOff >= 8 && static_cast<size_t>(exifIfdOff) + 2 <= payload.size()) {
+        const uint16_t exifCount = ReadTiff16(payload.data() + exifIfdOff, littleEndian);
+        const size_t exifEntriesOff = static_cast<size_t>(exifIfdOff) + 2;
+        const size_t maxExifEntries = (std::min<size_t>)(exifCount, 1024u);
+        for (size_t i = 0; i < maxExifEntries; ++i) {
+            const size_t eOff = exifEntriesOff + i * 12u;
+            if (eOff > payload.size() || payload.size() - eOff < 12u) break;
+            const uint8_t* entry = payload.data() + eOff;
+            const uint16_t tag = ReadTiff16(entry, littleEndian);
+            if (tag == 0x9003 && dtOriginal == 0) {
+                dtOriginal = readAsciiTag(entry);
+                if (dtOriginal != 0) return dtOriginal;
+            } else if (tag == 0x9004 && dtDigitized == 0) {
+                dtDigitized = readAsciiTag(entry);
+            }
+        }
     }
-    return 0;
+
+    if (dtOriginal != 0) return dtOriginal;
+    if (dtDigitized != 0) return dtDigitized;
+    return dtModify;
 }
 
 // Parse ISOBMFF/JXL Exif item payload: [4-byte big-endian tiffOffset][optional prefix][TIFF].
 int64_t ParseIsoExifCaptureTime(std::span<const uint8_t> payload) {
     if (payload.size() < 12) return 0;
     const uint32_t tiffOff = ReadBe32(payload.data());
-    const size_t start = 4u + static_cast<size_t>(tiffOff);
-    if (start < payload.size()) {
+    if (static_cast<size_t>(tiffOff) < payload.size() - 4u) {
+        const size_t start = 4u + static_cast<size_t>(tiffOff);
         if (int64_t t = ParseTiffOrExifCaptureTime(payload.subspan(start)); t != 0) return t;
     }
     // Fallback: some encoders omit the 4-byte offset and store raw Exif/TIFF directly.
     return ParseTiffOrExifCaptureTime(payload);
+}
+
+int64_t ParseUtcDateTime(std::string_view dt19) {
+    if (dt19.size() < 19) return 0;
+    int y = 0, mo = 0, d = 0, h = 0, mi = 0, se = 0;
+    if (sscanf_s(std::string(dt19.substr(0, 19)).c_str(), "%d:%d:%d %d:%d:%d", &y, &mo, &d, &h, &mi, &se) != 6) {
+        return 0;
+    }
+    if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 || mi < 0 || mi > 59 || se < 0 || se > 60) {
+        return 0;
+    }
+    std::tm t = {};
+    t.tm_year = y - 1900;
+    t.tm_mon = mo - 1;
+    t.tm_mday = d;
+    t.tm_hour = h;
+    t.tm_min = mi;
+    t.tm_sec = se;
+    const time_t tt = _mkgmtime(&t);
+    return tt <= 0 ? 0 : static_cast<int64_t>(tt);
 }
 
 // Lightweight regex-free XMP date extractor for DateTimeOriginal / DateCreated / CreateDate.
@@ -2233,6 +2364,14 @@ int64_t ParseXmpCaptureTime(std::string_view xmp) {
                 }
             }
 
+            // Trim leading/trailing ASCII whitespace inside element or attribute value
+            while (!val.empty() && (val.front() == ' ' || val.front() == '\t' || val.front() == '\r' || val.front() == '\n')) {
+                val.remove_prefix(1);
+            }
+            while (!val.empty() && (val.back() == ' ' || val.back() == '\t' || val.back() == '\r' || val.back() == '\n')) {
+                val.remove_suffix(1);
+            }
+
             if (val.size() >= 19) {
                 std::string candidate(val.substr(0, 19));
                 // Convert ISO-8601 "YYYY-MM-DDTHH:MM:SS" to EXIF "YYYY:MM:DD HH:MM:SS"
@@ -2241,13 +2380,51 @@ int64_t ParseXmpCaptureTime(std::string_view xmp) {
                     candidate[7] = ':';
                     candidate[10] = ' ';
                 }
-                if (int64_t t = FileNavigator::ParseExifDateTime(candidate); t != 0) {
+                // If suffix explicitly ends with UTC 'Z' (e.g. "2026-07-09T06:30:45Z" or ".123Z"),
+                // interpret as UTC epoch so it matches local-time mktime from camera RAW EXIF.
+                const bool isUtcZ = (val.back() == 'Z' || val.back() == 'z');
+                const int64_t t = isUtcZ
+                    ? ParseUtcDateTime(candidate)
+                    : FileNavigator::ParseExifDateTime(candidate);
+                if (t != 0) {
                     return t;
                 }
             }
         }
     }
     return 0;
+}
+
+int64_t ParseJpegCaptureTimeBytes(std::span<const uint8_t> bytes) {
+    if (bytes.size() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8) return 0;
+    static constexpr std::string_view kXmpHdr("http://ns.adobe.com/xap/1.0/\0", 29);
+
+    int64_t xmpTime = 0;
+    size_t pos = 2;
+    while (pos + 2 <= bytes.size()) {
+        if (bytes[pos] != 0xFF) break;
+        while (pos < bytes.size() && bytes[pos] == 0xFF) ++pos;
+        if (pos >= bytes.size()) break;
+        const uint8_t marker = bytes[pos++];
+        if (marker == 0xD9 || marker == 0xDA) break; // EOI or SOS
+        if (marker == 0x00 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+        if (pos + 2 > bytes.size()) break;
+        const uint16_t segLen = ReadBe16(bytes.data() + pos);
+        if (segLen < 2 || static_cast<size_t>(segLen) > bytes.size() - pos) break;
+        const std::span<const uint8_t> payload = bytes.subspan(pos + 2, static_cast<size_t>(segLen - 2));
+        if (marker == 0xE1) {
+            if (payload.size() >= 14 && std::memcmp(payload.data(), "Exif\0\0", 6) == 0) {
+                if (int64_t t = ParseTiffOrExifCaptureTime(payload); t != 0) return t;
+            } else if (xmpTime == 0 && payload.size() > kXmpHdr.size() &&
+                       std::memcmp(payload.data(), kXmpHdr.data(), kXmpHdr.size()) == 0) {
+                xmpTime = ParseXmpCaptureTime(std::string_view(
+                    reinterpret_cast<const char*>(payload.data() + kXmpHdr.size()),
+                    payload.size() - kXmpHdr.size()));
+            }
+        }
+        pos += static_cast<size_t>(segLen);
+    }
+    return xmpTime;
 }
 
 int64_t ParseWebpCaptureTimeBytes(std::span<const uint8_t> bytes) {
@@ -2260,14 +2437,16 @@ int64_t ParseWebpCaptureTimeBytes(std::span<const uint8_t> bytes) {
         const uint8_t* hdr = bytes.data() + pos;
         const uint32_t chunkSize = ReadLe32(hdr + 4);
         pos += 8;
-        if (chunkSize > bytes.size() - pos) break;
+        if (static_cast<size_t>(chunkSize) > bytes.size() - pos) break;
         const std::span<const uint8_t> payload = bytes.subspan(pos, chunkSize);
         if (std::memcmp(hdr, "EXIF", 4) == 0) {
             if (int64_t t = ParseTiffOrExifCaptureTime(payload); t != 0) return t;
         } else if (xmpTime == 0 && std::memcmp(hdr, "XMP ", 4) == 0) {
             xmpTime = ParseXmpCaptureTime(std::string_view(reinterpret_cast<const char*>(payload.data()), payload.size()));
         }
-        pos += chunkSize + (chunkSize & 1u);
+        const size_t step = static_cast<size_t>(chunkSize) + static_cast<size_t>(chunkSize & 1u);
+        if (step > bytes.size() - pos) break;
+        pos += step;
     }
     return xmpTime;
 }
@@ -2282,7 +2461,7 @@ int64_t ParsePngCaptureTimeBytes(std::span<const uint8_t> bytes) {
         const uint32_t len = ReadBe32(bytes.data() + pos);
         const uint8_t* type = bytes.data() + pos + 4;
         pos += 8;
-        if (len > bytes.size() - pos || bytes.size() - pos - len < 4) break;
+        if (static_cast<size_t>(len) > bytes.size() - pos || bytes.size() - pos - static_cast<size_t>(len) < 4u) break;
         const std::span<const uint8_t> payload = bytes.subspan(pos, len);
         if (std::memcmp(type, "eXIf", 4) == 0) {
             if (int64_t t = ParseTiffOrExifCaptureTime(payload); t != 0) return t;
@@ -2305,7 +2484,7 @@ int64_t ParsePngCaptureTimeBytes(std::span<const uint8_t> bytes) {
         } else if (std::memcmp(type, "IEND", 4) == 0) {
             break;
         }
-        pos += len + 4; // skip CRC
+        pos += static_cast<size_t>(len) + 4u; // skip CRC
     }
     return xmpTime;
 }
@@ -2315,13 +2494,15 @@ int64_t ParseIsobmffCaptureTimeBytes(std::span<const uint8_t> bytes) {
     while (pos + 8 <= bytes.size()) {
         uint64_t boxSize = ReadBe32(bytes.data() + pos);
         const uint8_t* type = bytes.data() + pos + 4;
+        uint64_t hdrLen = 8;
         if (boxSize == 1) {
             if (pos + 16 > bytes.size()) break;
             boxSize = ReadBe64(bytes.data() + pos + 8);
+            hdrLen = 16;
         } else if (boxSize == 0) {
             boxSize = bytes.size() - pos;
         }
-        if (boxSize < 8 || boxSize > bytes.size() - pos) break;
+        if (boxSize < hdrLen || boxSize > bytes.size() - pos) break;
 
         if (std::memcmp(type, "meta", 4) == 0) {
             const std::span<const uint8_t> metaBox = bytes.subspan(pos, static_cast<size_t>(boxSize));
@@ -2415,6 +2596,144 @@ bool ReadFileSpanAt(FILE* fp, uint64_t offset, uint64_t length, std::vector<uint
     return fread(out.data(), 1, out.size(), fp) == out.size();
 }
 
+// Streaming JPEG APP1 (EXIF/XMP) scanner: does not require EOI in the first 64KB
+// and handles large APP1/ICC segments preceding EXIF cleanly.
+int64_t ReadJpegCaptureTimeStreaming(FILE* fp) {
+    uint8_t soi[2];
+    if (fread(soi, 1, 2, fp) != 2 || soi[0] != 0xFF || soi[1] != 0xD8) return 0;
+    static constexpr std::string_view kXmpHdr("http://ns.adobe.com/xap/1.0/\0", 29);
+
+    int64_t xmpTime = 0;
+    std::vector<uint8_t> buf;
+    for (int segs = 0; segs < 512; ++segs) {
+        int b = fgetc(fp);
+        if (b != 0xFF) break;
+        while (b == 0xFF) b = fgetc(fp);
+        if (b == EOF) break;
+        const uint8_t marker = static_cast<uint8_t>(b);
+        if (marker == 0xD9 || marker == 0xDA) break; // EOI or SOS
+        if (marker == 0x00 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+
+        uint8_t lenBytes[2];
+        if (fread(lenBytes, 1, 2, fp) != 2) break;
+        const uint16_t segLen = ReadBe16(lenBytes);
+        if (segLen < 2) break;
+        const size_t payloadLen = static_cast<size_t>(segLen - 2);
+
+        if (marker == 0xE1 && payloadLen >= 14) {
+            buf.resize(payloadLen);
+            if (fread(buf.data(), 1, payloadLen, fp) != payloadLen) break;
+            if (std::memcmp(buf.data(), "Exif\0\0", 6) == 0) {
+                if (int64_t t = ParseTiffOrExifCaptureTime(buf); t != 0) return t;
+            } else if (xmpTime == 0 && payloadLen > kXmpHdr.size() &&
+                       std::memcmp(buf.data(), kXmpHdr.data(), kXmpHdr.size()) == 0) {
+                xmpTime = ParseXmpCaptureTime(std::string_view(
+                    reinterpret_cast<const char*>(buf.data() + kXmpHdr.size()),
+                    payloadLen - kXmpHdr.size()));
+            }
+        } else {
+            if (_fseeki64(fp, static_cast<__int64>(payloadLen), SEEK_CUR) != 0) break;
+        }
+    }
+    return xmpTime;
+}
+
+// Streaming TIFF scanner: seeks directly to IFD0 and ExifIFD anywhere in the file
+// (supports EOF IFDs common in Lightroom/Photoshop/libtiff exports > 64KB).
+int64_t ReadTiffCaptureTimeStreaming(FILE* fp) {
+    _fseeki64(fp, 0, SEEK_END);
+    const __int64 fileSizeSigned = _ftelli64(fp);
+    if (fileSizeSigned < 16) return 0;
+    const uint64_t fileSize = static_cast<uint64_t>(fileSizeSigned);
+    _fseeki64(fp, 0, SEEK_SET);
+
+    uint8_t hdr[8];
+    if (fread(hdr, 1, 8, fp) != 8) return 0;
+    bool littleEndian = false;
+    if (hdr[0] == 'I' && hdr[1] == 'I' && hdr[2] == 0x2A && hdr[3] == 0x00) {
+        littleEndian = true;
+    } else if (hdr[0] == 'M' && hdr[1] == 'M' && hdr[2] == 0x00 && hdr[3] == 0x2A) {
+        littleEndian = false;
+    } else {
+        return 0;
+    }
+
+    const uint64_t ifd0Off = ReadTiff32(hdr + 4, littleEndian);
+    if (ifd0Off < 8 || ifd0Off + 2 > fileSize) return 0;
+
+    auto readAsciiAt = [&](uint64_t off, uint32_t count) -> int64_t {
+        if (count < 19 || count > 256 || off > fileSize || count > fileSize - off) return 0;
+        uint8_t tmp[256];
+        if (_fseeki64(fp, static_cast<__int64>(off), SEEK_SET) != 0) return 0;
+        if (fread(tmp, 1, count, fp) != count) return 0;
+        return ParseExifDateSpan(std::span<const uint8_t>(tmp, count));
+    };
+
+    auto readIfdEntries = [&](uint64_t ifdOff, std::vector<uint8_t>& outEntries) -> size_t {
+        if (ifdOff < 8 || ifdOff + 2 > fileSize) return 0;
+        if (_fseeki64(fp, static_cast<__int64>(ifdOff), SEEK_SET) != 0) return 0;
+        uint8_t cntBytes[2];
+        if (fread(cntBytes, 1, 2, fp) != 2) return 0;
+        const size_t count = (std::min<size_t>)(ReadTiff16(cntBytes, littleEndian), 1024u);
+        const uint64_t byteLen = static_cast<uint64_t>(count) * 12u;
+        if (byteLen == 0 || byteLen > fileSize - (ifdOff + 2)) return 0;
+        outEntries.resize(static_cast<size_t>(byteLen));
+        if (fread(outEntries.data(), 1, outEntries.size(), fp) != outEntries.size()) return 0;
+        return count;
+    };
+
+    std::vector<uint8_t> ifdBuf;
+    const size_t ifd0Count = readIfdEntries(ifd0Off, ifdBuf);
+    if (ifd0Count == 0) return 0;
+
+    uint64_t exifIfdOff = 0;
+    uint64_t dtModifyOff = 0;
+    uint32_t dtModifyCnt = 0;
+    for (size_t i = 0; i < ifd0Count; ++i) {
+        const uint8_t* entry = ifdBuf.data() + i * 12u;
+        const uint16_t tag = ReadTiff16(entry, littleEndian);
+        const uint16_t type = ReadTiff16(entry + 2, littleEndian);
+        const uint32_t cnt = ReadTiff32(entry + 4, littleEndian);
+        if (tag == 0x8769 && (type == 4 || type == 13) && cnt >= 1) {
+            exifIfdOff = ReadTiff32(entry + 8, littleEndian);
+        } else if (tag == 0x0132 && type == 2 && cnt >= 19 && dtModifyOff == 0) {
+            dtModifyOff = ReadTiff32(entry + 8, littleEndian);
+            dtModifyCnt = cnt;
+        }
+    }
+
+    if (exifIfdOff >= 8) {
+        const size_t exifCount = readIfdEntries(exifIfdOff, ifdBuf);
+        uint64_t origOff = 0, digiOff = 0;
+        uint32_t origCnt = 0, digiCnt = 0;
+        for (size_t i = 0; i < exifCount; ++i) {
+            const uint8_t* entry = ifdBuf.data() + i * 12u;
+            const uint16_t tag = ReadTiff16(entry, littleEndian);
+            const uint16_t type = ReadTiff16(entry + 2, littleEndian);
+            const uint32_t cnt = ReadTiff32(entry + 4, littleEndian);
+            if (type != 2 || cnt < 19) continue;
+            if (tag == 0x9003 && origOff == 0) {
+                origOff = ReadTiff32(entry + 8, littleEndian);
+                origCnt = cnt;
+            } else if (tag == 0x9004 && digiOff == 0) {
+                digiOff = ReadTiff32(entry + 8, littleEndian);
+                digiCnt = cnt;
+            }
+        }
+        if (origOff != 0) {
+            if (int64_t t = readAsciiAt(origOff, origCnt); t != 0) return t;
+        }
+        if (digiOff != 0) {
+            if (int64_t t = readAsciiAt(digiOff, digiCnt); t != 0) return t;
+        }
+    }
+
+    if (dtModifyOff != 0) {
+        return readAsciiAt(dtModifyOff, dtModifyCnt);
+    }
+    return 0;
+}
+
 // Streaming RIFF chunk scanner for WebP: skips VP8/VP8L pixel payloads with O(1) seek.
 int64_t ReadWebpCaptureTimeStreaming(FILE* fp) {
     uint8_t hdr[12];
@@ -2504,13 +2823,15 @@ int64_t ReadIsobmffCaptureTimeStreaming(FILE* fp) {
         if (_fseeki64(fp, static_cast<__int64>(pos), SEEK_SET) != 0) break;
         if (fread(hdr, 1, 8, fp) != 8) break;
         uint64_t boxSize = ReadBe32(hdr);
+        uint64_t hdrLen = 8;
         if (boxSize == 1) {
             if (fread(hdr + 8, 1, 8, fp) != 8) break;
             boxSize = ReadBe64(hdr + 8);
+            hdrLen = 16;
         } else if (boxSize == 0) {
             boxSize = fileSize - pos;
         }
-        if (boxSize < 8 || boxSize > fileSize - pos) break;
+        if (boxSize < hdrLen || boxSize > fileSize - pos) break;
 
         if (std::memcmp(hdr + 4, "meta", 4) == 0) {
             std::vector<uint8_t> metaBox;
@@ -2586,19 +2907,26 @@ int64_t ReadJxlCaptureTimeStreaming(FILE* fp) {
         const uint64_t payloadLen = boxSize - hdrLen;
         const bool isExif = (std::memcmp(hdr + 4, "Exif", 4) == 0);
         const bool isXml = (!isExif && xmpTime == 0 && std::memcmp(hdr + 4, "xml ", 4) == 0);
-        const bool isBrob = (!isExif && !isXml && std::memcmp(hdr + 4, "brob", 4) == 0);
-        if ((isExif || isXml || isBrob) && ReadFileSpanAt(fp, pos + hdrLen, payloadLen, buf)) {
-            if (isExif) {
-                if (int64_t t = ParseIsoExifCaptureTime(buf); t != 0) return t;
-            } else if (isXml) {
-                xmpTime = ParseXmpCaptureTime(std::string_view(
-                    reinterpret_cast<const char*>(buf.data()), buf.size()));
-            } else if (buf.size() > 4) {
-                const bool brobExif = (std::memcmp(buf.data(), "Exif", 4) == 0);
-                const bool brobXml = (!brobExif && xmpTime == 0 && std::memcmp(buf.data(), "xml ", 4) == 0);
-                if (brobExif || brobXml) {
-                    const auto decomp = QuickView::Rating::DecompressBrotliBounded(
-                        std::span<const uint8_t>(buf.data() + 4, buf.size() - 4));
+        const bool isBrob = (!isExif && !isXml && std::memcmp(hdr + 4, "brob", 4) == 0 && payloadLen > 4);
+        if (isExif || isXml) {
+            if (ReadFileSpanAt(fp, pos + hdrLen, payloadLen, buf)) {
+                if (isExif) {
+                    if (int64_t t = ParseIsoExifCaptureTime(buf); t != 0) return t;
+                } else {
+                    xmpTime = ParseXmpCaptureTime(std::string_view(
+                        reinterpret_cast<const char*>(buf.data()), buf.size()));
+                }
+            }
+        } else if (isBrob) {
+            // Peek the 4-byte real box type before reading potentially large brob payloads (e.g. jumb/IPTC)
+            uint8_t realType[4];
+            if (_fseeki64(fp, static_cast<__int64>(pos + hdrLen), SEEK_SET) == 0 &&
+                fread(realType, 1, 4, fp) == 4) {
+                const bool brobExif = (std::memcmp(realType, "Exif", 4) == 0);
+                const bool brobXml = (!brobExif && xmpTime == 0 && std::memcmp(realType, "xml ", 4) == 0);
+                if ((brobExif || brobXml) &&
+                    ReadFileSpanAt(fp, pos + hdrLen + 4, payloadLen - 4, buf)) {
+                    const auto decomp = QuickView::Rating::DecompressBrotliBounded(buf);
                     if (!decomp.empty()) {
                         if (brobExif) {
                             if (int64_t t = ParseIsoExifCaptureTime(decomp); t != 0) return t;
@@ -2625,11 +2953,7 @@ int64_t FileNavigator::ExtractCaptureTimeFromBytes(std::wstring_view ext,
         QuickView::ExtEqualsIgnoreCase(ext, L".jpeg") ||
         QuickView::ExtEqualsIgnoreCase(ext, L".jpe") ||
         QuickView::ExtEqualsIgnoreCase(ext, L".jfif")) {
-        easyexif::EXIFInfo info;
-        if (info.parseFrom(bytes.data(), static_cast<unsigned>(bytes.size())) == PARSE_EXIF_SUCCESS) {
-            return PickBestExifDate(info);
-        }
-        return 0;
+        return ParseJpegCaptureTimeBytes(bytes);
     }
     if (QuickView::ExtEqualsIgnoreCase(ext, L".webp")) {
         return ParseWebpCaptureTimeBytes(bytes);
@@ -2654,8 +2978,8 @@ int64_t FileNavigator::ExtractCaptureTimeFromBytes(std::wstring_view ext,
 }
 
 // [RAW+JPEG Pairing] Fast, WIC-free capture time reader for rendered formats.
-// Uses streaming container chunk/box seeks so metadata at EOF (common in WebP
-// and HEIF) is found in sub-millisecond time without decoding pixels.
+// Uses streaming container chunk/box seeks so metadata at EOF (common in WebP,
+// TIFF, and HEIF) is found in sub-millisecond time without decoding pixels.
 static int64_t ReadRenderedCaptureTime(const std::wstring& path) {
     FILE* fp = nullptr;
     _wfopen_s(&fp, path.c_str(), L"rb");
@@ -2686,15 +3010,11 @@ static int64_t ReadRenderedCaptureTime(const std::wstring& path) {
         QuickView::ExtEqualsIgnoreCase(ext, L".jpeg") ||
         QuickView::ExtEqualsIgnoreCase(ext, L".jpe") ||
         QuickView::ExtEqualsIgnoreCase(ext, L".jfif")) {
-        uint8_t buf[65536];
-        const size_t bytes = fread(buf, 1, sizeof(buf), fp);
-        return FileNavigator::ExtractCaptureTimeFromBytes(ext, { buf, bytes });
+        return ReadJpegCaptureTimeStreaming(fp);
     }
     if (QuickView::ExtEqualsIgnoreCase(ext, L".tif") ||
         QuickView::ExtEqualsIgnoreCase(ext, L".tiff")) {
-        uint8_t stackBuf[65536];
-        const size_t bytes = fread(stackBuf, 1, sizeof(stackBuf), fp);
-        return FileNavigator::ExtractCaptureTimeFromBytes(ext, { stackBuf, bytes });
+        return ReadTiffCaptureTimeStreaming(fp);
     }
     return 0;
 }
@@ -2780,6 +3100,21 @@ void FileNavigator::StartPairVerification() {
                 tRendered = fallbackReader(item.renderedPath.c_str());
             }
 
+            if (token->cancelled.load(std::memory_order_acquire)) return;
+
+            // Short-circuit when rendered capture time is unavailable:
+            // Relaxed never fails (keep pair without opening RAW via LibRaw),
+            // Strict always fails (split pair without opening RAW via LibRaw).
+            if (tRendered == 0) {
+                checkedIds.push_back(item.renderedId);
+                if (policy.verifyMode == PairVerifyMode::Strict) {
+                    newUnpairedIds.push_back(item.renderedId);
+                    localUnpaired.insert(item.renderedId);
+                    anyUnpaired = true;
+                }
+                continue;
+            }
+
             // RAW side: always the fallback reader (LibRaw branch)
             const int64_t tRaw = fallbackReader ? fallbackReader(item.rawPath.c_str()) : 0;
 
@@ -2809,6 +3144,16 @@ void FileNavigator::StartPairVerification() {
             int sortOrder = g_runtime.SortOrder;
             bool sortDesc = g_runtime.SortDescending;
             if (sortOrder == 0) {
+                struct ScopedStaCom {
+                    bool owned = false;
+                    ScopedStaCom() noexcept {
+                        owned = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+                    }
+                    ~ScopedStaCom() noexcept {
+                        if (owned) CoUninitialize();
+                    }
+                } comGuard;
+
                 int mapped = 1;
                 bool mappedDesc = sortDesc;
                 if (ResolveExplorerSortColumn(watchedDir, mapped, mappedDesc)) {
@@ -3014,7 +3359,8 @@ FileNavigator::RawPairPolicy FileNavigator::RawPairPolicy::FromConfig(std::wstri
 bool FileNavigator::RawPairPolicy::MatchesRendered(std::wstring_view ext) const {
     if (ext.empty() || QuickView::IsRawExtension(ext)) return false;
     if (matchAnyImage) {
-        return QuickView::IsPlaylistImageExtension(ext);
+        return QuickView::IsPlaylistImageExtension(ext) ||
+               QuickView::PluginHost::Instance().IsPluginImageExtension(ext);
     }
     for (const auto& allowed : extensions) {
         if (QuickView::ExtEqualsIgnoreCase(ext, allowed)) return true;
@@ -3029,7 +3375,8 @@ int FileNavigator::RawPairPolicy::PriorityOf(std::wstring_view ext) const {
             return static_cast<int>(i);
         }
     }
-    if (matchAnyImage && QuickView::IsPlaylistImageExtension(ext)) {
+    if (matchAnyImage && (QuickView::IsPlaylistImageExtension(ext) ||
+                          QuickView::PluginHost::Instance().IsPluginImageExtension(ext))) {
         static constexpr std::array<std::wstring_view, 11> kFallbackOrder = {
             L".jpg", L".jpeg", L".heic", L".heif", L".hif",
             L".webp", L".avif", L".jxl", L".png", L".tif", L".tiff"
@@ -3177,6 +3524,14 @@ void FileNavigator::ApplyRawJpegPairing(std::vector<SortEntry>& entries,
                         rawIdx = static_cast<int>(c.entryIdx);
                     } else {
                         ++renderedCount;
+                        // In PickByPriority mode, skip previously verification-failed rendered candidates
+                        // so the next highest-priority matching preview can be paired instead.
+                        if (policy.multiMatchMode == PairMultiMatchMode::PickByPriority && skipRendered) {
+                            const ImageID candId = ComputePathHash(entries[c.entryIdx].p);
+                            if (skipRendered->find(candId) != skipRendered->end()) {
+                                continue;
+                            }
+                        }
                         if (renderedIdx < 0 || c.prio < bestRenderedPrio ||
                             (c.prio == bestRenderedPrio &&
                              _wcsicmp(entries[c.entryIdx].p.c_str(), entries[renderedIdx].p.c_str()) < 0)) {

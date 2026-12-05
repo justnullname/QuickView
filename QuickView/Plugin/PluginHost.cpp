@@ -1722,10 +1722,12 @@ bool PluginHost::UninstallPlugin(const std::string& pluginId) {
         }
     }
 
+    ClearDecoderCache(pluginId);
     RetirePluginLocked(pluginId);
     if (auto* st = FindConfigStateLocked(pluginId)) st->enabled = false;
     if (m_activeUpscalerPluginId == pluginId) m_activeUpscalerPluginId.clear();
     if (m_activeOcrPluginId == pluginId) m_activeOcrPluginId.clear();
+    if (m_activeIndexerPluginId == pluginId) m_activeIndexerPluginId.clear();
 
     RemoveDirectoryTreeBestEffort(pluginDir);
 
@@ -1782,6 +1784,8 @@ void PluginHost::ResetToDefaults() {
     m_srAutoTriggerMaxSourceMp.store(1.0f, std::memory_order_relaxed);
     m_srAutoTriggerMaxWidth.store(1080u, std::memory_order_relaxed);
     m_srAutoTriggerMaxHeight.store(1080u, std::memory_order_relaxed);
+    ClearDecoderCache();
+    RefreshDecoderShortCircuitFlagsLocked();
 }
 
 void PluginHost::LoadConfig(const wchar_t* iniPath) {

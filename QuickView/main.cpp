@@ -6634,6 +6634,7 @@ void LoadConfig() {
         g_config.*(f.ptr) = ReadIniString(ini, f.sec, f.key, f.defVal, f.maxChars);
     }
     g_config.PairRawExtensions = FileNavigator::RawPairPolicy::NormalizeExtensionsCsv(g_config.PairRawExtensions);
+    FileNavigator::SyncPairPolicyFromConfig();
     for (size_t m = 0; m < QuickView::kToolbarModeCount; ++m) {
         wchar_t key[24];
         swprintf_s(key, L"ToolbarLayout%u", static_cast<unsigned>(m));
@@ -16942,6 +16943,7 @@ case WM_DESTROY: {
             }
             g_thumbMgr.Shutdown();
             DismissOcrOverlay(hwnd);
+            QuickView::UI::OcrOverlay::Instance().DiscardDeviceResources();
             QuickView::Ocr::OcrManager::Instance().Shutdown();
             QuickView::PluginHost::Instance().SetInProcThumbLookupCallback(nullptr, nullptr);
             QuickView::PluginHost::Instance().SetDecoderConfigChangedCallback(nullptr, nullptr);
@@ -24137,6 +24139,7 @@ static void RefreshCurrentPairIndicators(HWND hwnd) {
 // [RAW+JPEG Pairing] The Settings toggle flipped: re-apply pairing to the open
 // folder right away and refresh the indicators. Called from SettingsOverlay.
 void ApplyPairRawJpegSetting(HWND hwnd) {
+    FileNavigator::SyncPairPolicyFromConfig();
     if (!g_config.PairRawJpeg) {
         // With pairing off no pair-view exists; drop stale tracking so a later
         // navigation onto a former pair member cannot re-assert ForceRawDecode.
@@ -24146,6 +24149,11 @@ void ApplyPairRawJpegSetting(HWND hwnd) {
     auto& nav = GetPaneContext(PaneSlot::Primary).navigator;
     nav.ResetPairVerificationCache();
     nav.RescanDirectory();
+    if (!g_pairViewRenderedPath.empty() &&
+        !nav.HasPairedRaw(FileNavigator::PathToImageID(g_pairViewRenderedPath))) {
+        g_pairViewRawPath.clear();
+        g_pairViewRenderedPath.clear();
+    }
     RefreshCurrentPairIndicators(hwnd);
 }
 

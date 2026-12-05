@@ -488,6 +488,44 @@ TEST(RawJpegPairingTest, ExtractCaptureTimeFromWebpAndPngContainers) {
         png.insert(png.end(), { 0, 0, 0, 0 }); // dummy CRC
         EXPECT_EQ(FileNavigator::ExtractCaptureTimeFromBytes(L".png", png), expected);
     }
+
+    // 5. Truncated JPEG (no EOI marker in buffer) with APP1 Exif
+    {
+        std::vector<uint8_t> jpg = { 0xFF, 0xD8, 0xFF, 0xE1 };
+        const uint16_t segLen = static_cast<uint16_t>(2 + 6 + tiff.size());
+        jpg.push_back(static_cast<uint8_t>((segLen >> 8) & 0xFF));
+        jpg.push_back(static_cast<uint8_t>(segLen & 0xFF));
+        jpg.insert(jpg.end(), { 'E', 'x', 'i', 'f', 0x00, 0x00 });
+        jpg.insert(jpg.end(), tiff.begin(), tiff.end());
+        jpg.insert(jpg.end(), { 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x02, 0x03, 0x04 }); // SOS without EOI
+        EXPECT_EQ(FileNavigator::ExtractCaptureTimeFromBytes(L".jpg", jpg), expected);
+    }
+
+    // 6. Malformed TIFF with zero-length ASCII tag must not crash (returns 0 safely)
+    {
+        std::vector<uint8_t> badTiff = {
+            'I', 'I', 42, 0, 8, 0, 0, 0,
+            1, 0, 0x32, 0x01, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        };
+        EXPECT_EQ(FileNavigator::ExtractCaptureTimeFromBytes(L".tif", badTiff), 0);
+    }
+
+    // 7. PickByPriority falls back to next matching preview when top-priority preview is blacklisted
+    {
+        std::vector<FileNavigator::SortEntry> entries = {
+            MakeEntry(L"C:\\p\\IMG_001.jpg"),
+            MakeEntry(L"C:\\p\\IMG_001.webp"),
+            MakeEntry(L"C:\\p\\IMG_001.cr3"),
+        };
+        std::unordered_set<ImageID> skip = { ComputePathHash(L"C:\\p\\IMG_001.jpg") };
+        std::unordered_map<ImageID, FileNavigator::PairedRaw> paired;
+        const auto policy = FileNavigator::RawPairPolicy::FromConfig(
+            L".jpg,.webp", 0, static_cast<int>(FileNavigator::PairMultiMatchMode::PickByPriority));
+        FileNavigator::ApplyRawJpegPairing(entries, paired, &skip, policy);
+        ASSERT_EQ(entries.size(), 2u);
+        ASSERT_EQ(paired.size(), 1u);
+        EXPECT_TRUE(paired.count(ComputePathHash(L"C:\\p\\IMG_001.webp")) == 1);
+    }
 }
 
 // Integration: pairing through FileNavigator::Initialize on a real directory

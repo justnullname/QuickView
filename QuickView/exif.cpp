@@ -318,7 +318,8 @@ IFEntry parseIFEntry_temp(const unsigned char *buf, const unsigned offs,
       }
       // and cut zero byte at the end, since we don't want that in the
       // std::string
-      if (result.val_string()[result.val_string().length() - 1] == '\0') {
+      if (!result.val_string().empty() &&
+          result.val_string()[result.val_string().length() - 1] == '\0') {
         result.val_string().resize(result.val_string().length() - 1);
       }
       break;
@@ -477,7 +478,10 @@ int easyexif::EXIFInfo::parseFromEXIFSegment(const unsigned char *buf,
     return PARSE_EXIF_ERROR_CORRUPT;
   offs += 2;
   unsigned first_ifd_offset = parse_value<uint32_t>(buf + offs, alignIntel);
-  offs += first_ifd_offset - 4;
+  if (first_ifd_offset < 8 || first_ifd_offset > len - tiff_header_start) {
+    return PARSE_EXIF_ERROR_CORRUPT;
+  }
+  offs = tiff_header_start + first_ifd_offset;
   if (offs >= len) return PARSE_EXIF_ERROR_CORRUPT;
 
   // Now parsing the first Image File Directory (IFD0, for the main image).
@@ -486,9 +490,10 @@ int easyexif::EXIFInfo::parseFromEXIFSegment(const unsigned char *buf,
   // entries in the section. The last 4 bytes of the IFD contain an offset
   // to the next IFD, which means this IFD must contain exactly 6 + 12 * num
   // bytes of data.
-  if (offs + 2 > len) return PARSE_EXIF_ERROR_CORRUPT;
+  if (len - offs < 2) return PARSE_EXIF_ERROR_CORRUPT;
   int num_entries = parse_value<uint16_t>(buf + offs, alignIntel);
-  if (offs + 6 + 12 * num_entries > len) return PARSE_EXIF_ERROR_CORRUPT;
+  const size_t ifd0_bytes = 6u + 12u * static_cast<size_t>(num_entries);
+  if (ifd0_bytes > static_cast<size_t>(len - offs)) return PARSE_EXIF_ERROR_CORRUPT;
   offs += 2;
   unsigned exif_sub_ifd_offset = len;
   unsigned gps_sub_ifd_offset = len;
@@ -541,12 +546,16 @@ int easyexif::EXIFInfo::parseFromEXIFSegment(const unsigned char *buf,
 
       case 0x8825:
         // GPS IFS offset
-        gps_sub_ifd_offset = tiff_header_start + result.data();
+        if (result.data() <= len - tiff_header_start) {
+          gps_sub_ifd_offset = tiff_header_start + result.data();
+        }
         break;
 
       case 0x8769:
         // EXIF SubIFD offset
-        exif_sub_ifd_offset = tiff_header_start + result.data();
+        if (result.data() <= len - tiff_header_start) {
+          exif_sub_ifd_offset = tiff_header_start + result.data();
+        }
         break;
     }
   }
@@ -555,10 +564,11 @@ int easyexif::EXIFInfo::parseFromEXIFSegment(const unsigned char *buf,
   // there. Note that it's possible that the EXIF SubIFD doesn't exist.
   // The EXIF SubIFD contains most of the interesting information that a
   // typical user might want.
-  if (exif_sub_ifd_offset + 4 <= len) {
+  if (exif_sub_ifd_offset < len && len - exif_sub_ifd_offset >= 4) {
     offs = exif_sub_ifd_offset;
     int num_sub_entries = parse_value<uint16_t>(buf + offs, alignIntel);
-    if (offs + 6 + 12 * num_sub_entries > len) return PARSE_EXIF_ERROR_CORRUPT;
+    const size_t sub_bytes = 6u + 12u * static_cast<size_t>(num_sub_entries);
+    if (sub_bytes > static_cast<size_t>(len - offs)) return PARSE_EXIF_ERROR_CORRUPT;
     offs += 2;
     while (--num_sub_entries >= 0) {
       IFEntry result =
@@ -733,10 +743,11 @@ int easyexif::EXIFInfo::parseFromEXIFSegment(const unsigned char *buf,
 
   // Jump to the GPS SubIFD if it exists and parse all the information
   // there. Note that it's possible that the GPS SubIFD doesn't exist.
-  if (gps_sub_ifd_offset + 4 <= len) {
+  if (gps_sub_ifd_offset < len && len - gps_sub_ifd_offset >= 4) {
     offs = gps_sub_ifd_offset;
     int num_sub_entries = parse_value<uint16_t>(buf + offs, alignIntel);
-    if (offs + 6 + 12 * num_sub_entries > len) return PARSE_EXIF_ERROR_CORRUPT;
+    const size_t gps_bytes = 6u + 12u * static_cast<size_t>(num_sub_entries);
+    if (gps_bytes > static_cast<size_t>(len - offs)) return PARSE_EXIF_ERROR_CORRUPT;
     offs += 2;
     while (--num_sub_entries >= 0) {
       unsigned short tag, format;

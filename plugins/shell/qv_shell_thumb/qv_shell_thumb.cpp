@@ -53,6 +53,7 @@ QVX_HostServices g_host{};
 SRWLOCK g_stateLock = SRWLOCK_INIT;
 QVX_InProcThumbLookupFn g_inProcLookup = nullptr;
 void* g_inProcLookupUserData = nullptr;
+std::atomic<bool> g_hasInProcLookup{false};
 
 // Dynamic parameters (reflection-driven UI)
 std::atomic<bool> g_grpModern{true};
@@ -349,33 +350,36 @@ uint64_t ReadMaxFileBytesLimit() noexcept {
 }
 
 [[nodiscard]] bool IsProcessIsolatedOrLowIL() noexcept {
-    HANDLE hToken = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken)) {
-        return false;
-    }
-    DWORD isAppContainer = 0;
-    DWORD cb = sizeof(isAppContainer);
-    if (GetTokenInformation(hToken, TokenIsAppContainer, &isAppContainer, cb, &cb) && isAppContainer != 0) {
-        CloseHandle(hToken);
-        return true;
-    }
-    BYTE buf[256]{};
-    DWORD cbNeed = 0;
-    if (GetTokenInformation(hToken, TokenIntegrityLevel, buf, sizeof(buf), &cbNeed)) {
-        const auto* pTil = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(buf);
-        if (pTil && pTil->Label.Sid) {
-            const PUCHAR subCount = GetSidSubAuthorityCount(pTil->Label.Sid);
-            if (subCount && *subCount > 0) {
-                const DWORD rid = *GetSidSubAuthority(pTil->Label.Sid, static_cast<DWORD>(*subCount - 1));
-                if (rid < SECURITY_MANDATORY_MEDIUM_RID) {
-                    CloseHandle(hToken);
-                    return true;
+    static const bool s_cached = []() noexcept -> bool {
+        HANDLE hToken = nullptr;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken)) {
+            return false;
+        }
+        DWORD isAppContainer = 0;
+        DWORD cb = sizeof(isAppContainer);
+        if (GetTokenInformation(hToken, TokenIsAppContainer, &isAppContainer, cb, &cb) && isAppContainer != 0) {
+            CloseHandle(hToken);
+            return true;
+        }
+        BYTE buf[256]{};
+        DWORD cbNeed = 0;
+        if (GetTokenInformation(hToken, TokenIntegrityLevel, buf, sizeof(buf), &cbNeed)) {
+            const auto* pTil = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(buf);
+            if (pTil && pTil->Label.Sid) {
+                const PUCHAR subCount = GetSidSubAuthorityCount(pTil->Label.Sid);
+                if (subCount && *subCount > 0) {
+                    const DWORD rid = *GetSidSubAuthority(pTil->Label.Sid, static_cast<DWORD>(*subCount - 1));
+                    if (rid < SECURITY_MANDATORY_MEDIUM_RID) {
+                        CloseHandle(hToken);
+                        return true;
+                    }
                 }
             }
         }
-    }
-    CloseHandle(hToken);
-    return false;
+        CloseHandle(hToken);
+        return false;
+    }();
+    return s_cached;
 }
 
 bool PipeWriteExact(HANDLE hPipe, HANDLE hIoEvent, const void* data, DWORD totalBytes, DWORD deadlineTick) noexcept {
@@ -444,11 +448,14 @@ bool HasSvgExtension(const wchar_t* path) noexcept {
 }
 
 [[nodiscard]] bool IsDllHostProcess() noexcept {
-    wchar_t exePath[MAX_PATH * 2]{};
-    const DWORD len = GetModuleFileNameW(nullptr, exePath, static_cast<DWORD>(_countof(exePath)));
-    if (len == 0 || len >= _countof(exePath)) return false;
-    const wchar_t* fname = PathFindFileNameW(exePath);
-    return fname && EqualsIgnoreCaseAscii(fname, L"dllhost.exe");
+    static const bool s_cached = []() noexcept -> bool {
+        wchar_t exePath[MAX_PATH * 2]{};
+        const DWORD len = GetModuleFileNameW(nullptr, exePath, static_cast<DWORD>(_countof(exePath)));
+        if (len == 0 || len >= _countof(exePath)) return false;
+        const wchar_t* fname = PathFindFileNameW(exePath);
+        return fname && EqualsIgnoreCaseAscii(fname, L"dllhost.exe");
+    }();
+    return s_cached;
 }
 
 HANDLE ConnectOrLaunchWorkerPipe(DWORD deadlineTick) noexcept {
@@ -492,7 +499,12 @@ HANDLE ConnectOrLaunchWorkerPipe(DWORD deadlineTick) noexcept {
         }
 
         // Low-IL / AppContainer hosts must never spawn a degraded worker onto the shared pipe.
+        // Fail fast after a short bounded grace window so Explorer thumbnail threads never stall for seconds.
         if (isIsolated) {
+            static constexpr DWORD kIsolatedMaxWaitMs = 180u;
+            if (static_cast<DWORD>(GetTickCount() - (deadlineTick - (IsDllHostProcess() ? 7000u : 4500u))) >= kIsolatedMaxWaitMs) {
+                return INVALID_HANDLE_VALUE;
+            }
             Sleep(30);
             continue;
         }
@@ -506,9 +518,11 @@ HANDLE ConnectOrLaunchWorkerPipe(DWORD deadlineTick) noexcept {
         }
         const bool ownsMutex = (mutexWait == WAIT_OBJECT_0 || mutexWait == WAIT_ABANDONED);
 
+        bool launchFailed = false;
         hPipe = tryOpen();
         if (hPipe == INVALID_HANDLE_VALUE && ownsMutex && GetLastError() == ERROR_FILE_NOT_FOUND) {
             wchar_t exePath[MAX_PATH * 2]{};
+            bool launched = false;
             if (ResolveHostExePath(nullptr, exePath, _countof(exePath))) {
                 wchar_t cmdLine[MAX_PATH * 3]{};
                 CopyWideSafe(cmdLine, _countof(cmdLine), L"\"");
@@ -533,21 +547,26 @@ HANDLE ConnectOrLaunchWorkerPipe(DWORD deadlineTick) noexcept {
                         &pi)) {
                     CloseHandle(pi.hThread);
                     CloseHandle(pi.hProcess);
+                    launched = true;
                 }
             }
 
-            const DWORD waitDeadline = GetTickCount() + 2000u;
-            while (static_cast<int32_t>(waitDeadline - GetTickCount()) > 0 &&
-                   static_cast<int32_t>(deadlineTick - GetTickCount()) > 0) {
-                if (WaitNamedPipeW(pipeName, 120)) {
-                    hPipe = tryOpen();
-                    if (hPipe != INVALID_HANDLE_VALUE) break;
-                } else if (GetLastError() == ERROR_PIPE_BUSY) {
-                    WaitNamedPipeW(pipeName, 120);
-                    hPipe = tryOpen();
-                    if (hPipe != INVALID_HANDLE_VALUE) break;
-                } else {
-                    Sleep(30);
+            if (!launched) {
+                launchFailed = true;
+            } else {
+                const DWORD waitDeadline = GetTickCount() + 2000u;
+                while (static_cast<int32_t>(waitDeadline - GetTickCount()) > 0 &&
+                       static_cast<int32_t>(deadlineTick - GetTickCount()) > 0) {
+                    if (WaitNamedPipeW(pipeName, 120)) {
+                        hPipe = tryOpen();
+                        if (hPipe != INVALID_HANDLE_VALUE) break;
+                    } else if (GetLastError() == ERROR_PIPE_BUSY) {
+                        WaitNamedPipeW(pipeName, 120);
+                        hPipe = tryOpen();
+                        if (hPipe != INVALID_HANDLE_VALUE) break;
+                    } else {
+                        Sleep(30);
+                    }
                 }
             }
         }
@@ -557,6 +576,7 @@ HANDLE ConnectOrLaunchWorkerPipe(DWORD deadlineTick) noexcept {
             CloseHandle(hMutex);
         }
         if (hPipe != INVALID_HANDLE_VALUE) return hPipe;
+        if (launchFailed) return INVALID_HANDLE_VALUE;
         if (static_cast<int32_t>(deadlineTick - GetTickCount()) <= 0) return INVALID_HANDLE_VALUE;
         Sleep(20);
     }
@@ -700,20 +720,34 @@ public:
     }
 
 private:
-    struct ProviderWriteGuard {
-        SRWLOCK* lock;
-        explicit ProviderWriteGuard(SRWLOCK* l) noexcept : lock(l) { AcquireSRWLockExclusive(lock); }
-        ~ProviderWriteGuard() { ReleaseSRWLockExclusive(lock); }
-    };
-    struct ProviderReadGuard {
-        SRWLOCK* lock;
-        explicit ProviderReadGuard(SRWLOCK* l) noexcept : lock(l) { AcquireSRWLockShared(lock); }
-        ~ProviderReadGuard() { ReleaseSRWLockShared(lock); }
-    };
+    static bool InvokeInProcLookupGuarded(
+        const char* canonUtf8,
+        uint64_t fsize,
+        uint64_t mtime,
+        uint32_t reqCx,
+        uint8_t* rawBuf,
+        uint32_t lookupCap,
+        uint32_t* w,
+        uint32_t* h,
+        uint32_t* stride,
+        uint8_t* premul) noexcept
+    {
+        bool hit = false;
+        // Pure SEH __try/__finally guarantees SRWLOCK release under -fno-exceptions even if callback faults.
+        AcquireSRWLockShared(&g_stateLock);
+        __try {
+            if (g_inProcLookup) {
+                hit = g_inProcLookup(g_inProcLookupUserData, canonUtf8, fsize, mtime, reqCx,
+                                     rawBuf, lookupCap, w, h, stride, premul);
+            }
+        } __finally {
+            ReleaseSRWLockShared(&g_stateLock);
+        }
+        return hit;
+    }
 
     HRESULT InitFromItemImpl(IShellItem* psi) noexcept {
         if (!psi) return E_INVALIDARG;
-        ProviderWriteGuard guard(&m_lock);
         if (m_initialized) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
 
         PWSTR pszPath = nullptr;
@@ -760,7 +794,6 @@ private:
 
     HRESULT InitFromFileImpl(LPCWSTR pszFilePath) noexcept {
         if (!pszFilePath || !pszFilePath[0]) return E_INVALIDARG;
-        ProviderWriteGuard guard(&m_lock);
         if (m_initialized) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
         const DWORD attrs = GetFileAttributesW(pszFilePath);
         if (QuickView::ThumbIpc::IsCloudPlaceholderAttributes(attrs)) {
@@ -777,7 +810,6 @@ private:
 
     HRESULT InitFromStreamImpl(IStream* pstream) noexcept {
         if (!pstream) return E_INVALIDARG;
-        ProviderWriteGuard guard(&m_lock);
         if (m_initialized) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
         return InitFromStreamLocked(pstream);
     }
@@ -785,26 +817,23 @@ private:
     HRESULT InitFromStreamLocked(IStream* pstream) noexcept {
         ResetInput();
 
+        const uint64_t regLim = ReadMaxFileBytesLimit();
+        const uint64_t capBytes = (regLim > 0 && regLim < QuickView::ThumbIpc::kThumbPipeMaxStreamBytes)
+            ? regLim
+            : QuickView::ThumbIpc::kThumbPipeMaxStreamBytes;
+
         STATSTG stg{};
         if (SUCCEEDED(pstream->Stat(&stg, STATFLAG_DEFAULT))) {
             if (stg.pwcsName) {
                 CopyWideSafe(m_streamHint, _countof(m_streamHint), stg.pwcsName);
                 CoTaskMemFree(stg.pwcsName);
             }
-            const uint64_t regLim = ReadMaxFileBytesLimit();
-            const uint64_t capBytes = (regLim > 0 && regLim < QuickView::ThumbIpc::kThumbPipeMaxStreamBytes)
-                ? regLim
-                : QuickView::ThumbIpc::kThumbPipeMaxStreamBytes;
             if (stg.cbSize.QuadPart > capBytes) {
                 return E_FAIL;
             }
         }
 
-        const uint64_t regLim2 = ReadMaxFileBytesLimit();
-        const uint64_t limit64 = (regLim2 > 0 && regLim2 < QuickView::ThumbIpc::kThumbPipeMaxStreamBytes)
-            ? regLim2
-            : QuickView::ThumbIpc::kThumbPipeMaxStreamBytes;
-        const size_t maxBytes = static_cast<size_t>(limit64);
+        const size_t maxBytes = static_cast<size_t>(capBytes);
 
         size_t capacity = (stg.cbSize.QuadPart > 0 && stg.cbSize.QuadPart <= maxBytes)
             ? static_cast<size_t>(stg.cbSize.QuadPart)
@@ -841,6 +870,10 @@ private:
             const ULONG chunk = static_cast<ULONG>((capacity - total) > 65536u ? 65536u : (capacity - total));
             ULONG readBytes = 0;
             const HRESULT hrRead = pstream->Read(buf + total, chunk, &readBytes);
+            if (readBytes > chunk) {
+                HeapFree(GetProcessHeap(), 0, buf);
+                return E_FAIL;
+            }
             total += readBytes;
             if (hrRead == S_FALSE || readBytes == 0) break;
             if (FAILED(hrRead)) {
@@ -865,13 +898,14 @@ private:
         *phbmp = nullptr;
         *pdwAlpha = WTSAT_UNKNOWN;
 
-        ProviderReadGuard readGuard(&m_lock);
         if (!m_initialized || (!m_hasPath && !m_hasStream)) return E_UNEXPECTED;
 
         const uint32_t reqCx = (cx < 16u) ? 16u : (cx > QuickView::ThumbIpc::kThumbPipeMaxEdge ? QuickView::ThumbIpc::kThumbPipeMaxEdge : cx);
 
-        // 1. In-process hot-cache Fast Path (zero IPC, zero re-decoding during gallery warm-up)
-        if (m_hasPath) {
+        // 1. In-process hot-cache Fast Path (zero IPC, zero re-decoding during gallery warm-up).
+        // Short-circuit atomically when no in-proc lookup is registered (e.g. explorer.exe / dllhost.exe)
+        // to avoid disk I/O and 4 MiB HeapAlloc/HeapFree on every Explorer thumbnail request.
+        if (m_hasPath && g_hasInProcLookup.load(std::memory_order_acquire)) {
             wchar_t fullBuf[MAX_PATH * 4]{};
             const DWORD fullLen = GetFullPathNameW(m_filePath, static_cast<DWORD>(_countof(fullBuf)), fullBuf, nullptr);
             WIN32_FILE_ATTRIBUTE_DATA fad{};
@@ -893,17 +927,17 @@ private:
                     if (rawBuf) {
                         uint32_t w = 0, h = 0, stride = 0;
                         uint8_t premul = 1;
-                        bool hit = false;
-                        // Hold shared lock across g_inProcLookup invocation so Shutdown() cannot destroy userData mid-call.
-                        AcquireSRWLockShared(&g_stateLock);
-                        if (g_inProcLookup) {
-                            hit = g_inProcLookup(g_inProcLookupUserData, canonUtf8, fsize, mtime, reqCx,
-                                                 rawBuf, static_cast<uint32_t>(lookupCap),
-                                                 &w, &h, &stride, &premul);
-                        }
-                        ReleaseSRWLockShared(&g_stateLock);
+                        const bool hit = InvokeInProcLookupGuarded(
+                            canonUtf8, fsize, mtime, reqCx,
+                            rawBuf, static_cast<uint32_t>(lookupCap),
+                            &w, &h, &stride, &premul);
 
-                        if (hit) {
+                        const bool validDims = hit &&
+                            w > 0 && h > 0 &&
+                            static_cast<uint64_t>(stride) >= static_cast<uint64_t>(w) * 4u &&
+                            static_cast<uint64_t>(stride) * static_cast<uint64_t>(h) <= lookupCap;
+
+                        if (validDims) {
                             uint32_t finalW = w, finalH = h;
                             const uint8_t* srcPtr = rawBuf;
                             uint32_t srcStride = stride;
@@ -1130,30 +1164,63 @@ private:
         m_streamSize = 0;
     }
 
-    static HRESULT SehInitializeItem(QuickViewThumbnailProvider* self, IShellItem* psi) noexcept {
+    static HRESULT SehInitItemLocked(QuickViewThumbnailProvider* self, IShellItem* psi) noexcept {
+        AcquireSRWLockExclusive(&self->m_lock);
         __try {
             return self->InitFromItemImpl(psi);
+        } __finally {
+            ReleaseSRWLockExclusive(&self->m_lock);
+        }
+    }
+    static HRESULT SehInitFileLocked(QuickViewThumbnailProvider* self, LPCWSTR path) noexcept {
+        AcquireSRWLockExclusive(&self->m_lock);
+        __try {
+            return self->InitFromFileImpl(path);
+        } __finally {
+            ReleaseSRWLockExclusive(&self->m_lock);
+        }
+    }
+    static HRESULT SehInitStreamLocked(QuickViewThumbnailProvider* self, IStream* pstream) noexcept {
+        AcquireSRWLockExclusive(&self->m_lock);
+        __try {
+            return self->InitFromStreamImpl(pstream);
+        } __finally {
+            ReleaseSRWLockExclusive(&self->m_lock);
+        }
+    }
+    static HRESULT SehGetThumbLocked(QuickViewThumbnailProvider* self, UINT cx, HBITMAP* phbmp, WTS_ALPHATYPE* pdwAlpha) noexcept {
+        AcquireSRWLockShared(&self->m_lock);
+        __try {
+            return self->GetThumbnailImpl(cx, phbmp, pdwAlpha);
+        } __finally {
+            ReleaseSRWLockShared(&self->m_lock);
+        }
+    }
+
+    static HRESULT SehInitializeItem(QuickViewThumbnailProvider* self, IShellItem* psi) noexcept {
+        __try {
+            return SehInitItemLocked(self, psi);
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             return E_FAIL;
         }
     }
     static HRESULT SehInitializeFile(QuickViewThumbnailProvider* self, LPCWSTR path) noexcept {
         __try {
-            return self->InitFromFileImpl(path);
+            return SehInitFileLocked(self, path);
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             return E_FAIL;
         }
     }
     static HRESULT SehInitializeStream(QuickViewThumbnailProvider* self, IStream* pstream) noexcept {
         __try {
-            return self->InitFromStreamImpl(pstream);
+            return SehInitStreamLocked(self, pstream);
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             return E_FAIL;
         }
     }
     static HRESULT SehGetThumbnail(QuickViewThumbnailProvider* self, UINT cx, HBITMAP* phbmp, WTS_ALPHATYPE* pdwAlpha) noexcept {
         __try {
-            return self->GetThumbnailImpl(cx, phbmp, pdwAlpha);
+            return SehGetThumbLocked(self, cx, phbmp, pdwAlpha);
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             if (phbmp) *phbmp = nullptr;
             if (pdwAlpha) *pdwAlpha = WTSAT_UNKNOWN;
@@ -1504,12 +1571,16 @@ int32_t QvxSetParamNumber(const char* paramId, float value) noexcept {
 int32_t QvxSetParamString(const char* paramId, const char* utf8Val) noexcept {
     if (!paramId) return QVX_E_INVALIDARG;
     if (std::strcmp(paramId, "test_override_exts") == 0) {
+        int32_t rc = QVX_OK;
+        AcquireSRWLockExclusive(&g_stateLock);
         if (!utf8Val || !utf8Val[0]) {
             g_testOverrideExts[0] = L'\0';
-        } else {
-            Utf8ToWideBuf(utf8Val, g_testOverrideExts, static_cast<int>(_countof(g_testOverrideExts)));
+        } else if (!Utf8ToWideBuf(utf8Val, g_testOverrideExts, static_cast<int>(_countof(g_testOverrideExts)))) {
+            g_testOverrideExts[0] = L'\0';
+            rc = QVX_E_INVALIDARG;
         }
-        return QVX_OK;
+        ReleaseSRWLockExclusive(&g_stateLock);
+        return rc;
     }
     return QVX_E_INVALIDARG;
 }
@@ -1829,6 +1900,7 @@ void ShellExt_SetInProcThumbProvider(QVX_InProcThumbLookupFn fn, void* userData)
     AcquireSRWLockExclusive(&g_stateLock);
     g_inProcLookup = fn;
     g_inProcLookupUserData = userData;
+    g_hasInProcLookup.store(fn != nullptr, std::memory_order_release);
     ReleaseSRWLockExclusive(&g_stateLock);
 }
 
@@ -1908,6 +1980,7 @@ extern "C" QVX_API bool qvx_init(const QVX_HostServices* host, const QVX_PluginH
 
 extern "C" QVX_API void qvx_shutdown(void) {
     AcquireSRWLockExclusive(&g_stateLock);
+    g_hasInProcLookup.store(false, std::memory_order_release);
     g_inProcLookup = nullptr;
     g_inProcLookupUserData = nullptr;
     ReleaseSRWLockExclusive(&g_stateLock);

@@ -75,6 +75,7 @@ public:
     };
 
     void Init(ID2D1DeviceContext* dc, HWND hwnd);
+    void DiscardDeviceResources() noexcept;
     void SetUIScale(float scale);
     void SetCallbacks(const HostCallbacks& cbs) noexcept { m_callbacks = cbs; }
 
@@ -175,6 +176,11 @@ private:
     HostCallbacks m_callbacks{};
 
     // D2D & DirectWrite Resources
+    ComPtr<ID2D1Device> m_lastDevice;
+    bool m_paletteInitialized = false;
+    bool m_cachedIsLight = false;
+    D2D1_COLOR_F m_cachedAccentFill{};
+    D2D1_COLOR_F m_cachedTooltipBg{};
     ComPtr<ID2D1SolidColorBrush> m_brushLineFill;
     ComPtr<ID2D1SolidColorBrush> m_brushLineHover;
     ComPtr<ID2D1SolidColorBrush> m_brushLineBorder;

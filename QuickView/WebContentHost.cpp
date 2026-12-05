@@ -66,6 +66,13 @@ public:
     HRESULT STDMETHODCALLTYPE Clone(IStream**) override { return E_NOTIMPL; }
 };
 
+bool IsSafeInlineUri(const wchar_t* uri) noexcept {
+    if (!uri) return false;
+    return _wcsnicmp(uri, L"about:", 6) == 0 ||
+           _wcsnicmp(uri, L"data:", 5) == 0 ||
+           _wcsnicmp(uri, L"blob:", 5) == 0;
+}
+
 LPWSTR AllocCoTaskWideString(const wchar_t* s) noexcept {
     if (!s) return nullptr;
     const size_t len = wcslen(s);
@@ -92,8 +99,12 @@ public:
     }
     HRESULT STDMETHODCALLTYPE get_Language(LPWSTR* value) override {
         if (!value) return E_POINTER;
-        *value = lang_.empty() ? nullptr : AllocCoTaskWideString(lang_.c_str());
-        return S_OK;
+        if (lang_.empty()) {
+            *value = nullptr;
+            return S_OK;
+        }
+        *value = AllocCoTaskWideString(lang_.c_str());
+        return *value ? S_OK : E_OUTOFMEMORY;
     }
     HRESULT STDMETHODCALLTYPE put_Language(LPCWSTR value) override {
         lang_ = value ? value : L"";
@@ -573,6 +584,14 @@ HRESULT WebContentHost::StartCreateControllerAsync(uint32_t expectedEpoch) {
                     webview_->remove_NavigationCompleted(navCompletedToken_);
                     hasNavCompletedToken_ = false;
                 }
+                if (hasNavStartingToken_) {
+                    webview_->remove_NavigationStarting(navStartingToken_);
+                    hasNavStartingToken_ = false;
+                }
+                if (hasNewWindowToken_) {
+                    webview_->remove_NewWindowRequested(newWindowToken_);
+                    hasNewWindowToken_ = false;
+                }
                 if (hasWebMessageToken_) {
                     webview_->remove_WebMessageReceived(webMessageToken_);
                     hasWebMessageToken_ = false;
@@ -581,33 +600,88 @@ HRESULT WebContentHost::StartCreateControllerAsync(uint32_t expectedEpoch) {
                     webview_->remove_WebResourceRequested(webResToken_);
                     hasWebResToken_ = false;
                 }
+                if (SUCCEEDED(webview_->add_NewWindowRequested(
+                        Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                            [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+                                if (args) args->put_Handled(TRUE);
+                                return S_OK;
+                            }).Get(),
+                        &newWindowToken_))) {
+                    hasNewWindowToken_ = true;
+                }
+                if (SUCCEEDED(webview_->add_NavigationStarting(
+                        Callback<ICoreWebView2NavigationStartingEventHandler>(
+                            [this, alive](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                                if (!alive || !alive->load(std::memory_order_acquire) || !args) return S_OK;
+                                LPWSTR uri = nullptr;
+                                if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
+                                    const bool allow =
+                                        IsSafeInlineUri(uri) ||
+                                        (!pendingNavUrl_.empty() && _wcsicmp(uri, pendingNavUrl_.c_str()) == 0);
+                                    CoTaskMemFree(uri);
+                                    if (!allow) {
+                                        args->put_Cancel(TRUE);
+                                    }
+                                }
+                                return S_OK;
+                            }).Get(),
+                        &navStartingToken_))) {
+                    hasNavStartingToken_ = true;
+                }
                 if (SUCCEEDED(webview_->AddWebResourceRequestedFilter(
-                        kVirtualSvgOrigin, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT))) {
+                        L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL))) {
                     if (SUCCEEDED(webview_->add_WebResourceRequested(
                             Callback<ICoreWebView2WebResourceRequestedEventHandler>(
                                 [this, alive](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
                                     if (!alive || !alive->load(std::memory_order_acquire)) return S_OK;
                                     if (!args || !environment_) return S_OK;
+                                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT resCtx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                                    args->get_ResourceContext(&resCtx);
                                     ComPtr<ICoreWebView2WebResourceRequest> req;
                                     if (FAILED(args->get_Request(&req)) || !req) return S_OK;
                                     LPWSTR uri = nullptr;
                                     if (SUCCEEDED(req->get_Uri(&uri)) && uri) {
-                                        const bool match = (_wcsnicmp(
-                                            uri, kVirtualSvgUrlPrefix, wcslen(kVirtualSvgUrlPrefix)) == 0);
+                                        const bool isExactVirtualDoc =
+                                            (resCtx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) &&
+                                            !pendingNavUrl_.empty() &&
+                                            (_wcsicmp(uri, pendingNavUrl_.c_str()) == 0);
+                                        const bool allowed = isExactVirtualDoc || IsSafeInlineUri(uri);
                                         CoTaskMemFree(uri);
-                                        if (match) {
+                                        if (isExactVirtualDoc) {
                                             ComPtr<IStream> stream;
                                             const BYTE* dataPtr = pendingHtmlUtf8_.empty()
                                                 ? nullptr
                                                 : reinterpret_cast<const BYTE*>(pendingHtmlUtf8_.data());
                                             stream.Attach(SHCreateMemStream(
                                                 dataPtr, static_cast<UINT>(pendingHtmlUtf8_.size())));
+                                            if (!stream) {
+                                                ComPtr<ICoreWebView2WebResourceResponse> errResp;
+                                                if (SUCCEEDED(environment_->CreateWebResourceResponse(
+                                                        nullptr, 500, L"Internal Server Error", L"", &errResp)) &&
+                                                    errResp) {
+                                                    args->put_Response(errResp.Get());
+                                                }
+                                                return S_OK;
+                                            }
                                             ComPtr<ICoreWebView2WebResourceResponse> resp;
                                             if (SUCCEEDED(environment_->CreateWebResourceResponse(
                                                     stream.Get(), 200, L"OK",
                                                     L"Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store",
                                                     &resp)) && resp) {
-                                                args->put_Response(resp.Get());
+                                                if (SUCCEEDED(args->put_Response(resp.Get()))) {
+                                                    pendingHtmlUtf8_.clear();
+                                                    pendingHtmlUtf8_.shrink_to_fit();
+                                                    pendingNavUrl_.clear();
+                                                }
+                                            }
+                                            return S_OK;
+                                        }
+                                        if (!allowed) {
+                                            ComPtr<ICoreWebView2WebResourceResponse> blockedResp;
+                                            if (SUCCEEDED(environment_->CreateWebResourceResponse(
+                                                    nullptr, 403, L"Blocked", L"", &blockedResp)) &&
+                                                blockedResp) {
+                                                args->put_Response(blockedResp.Get());
                                             }
                                         }
                                     }
@@ -745,21 +819,29 @@ HRESULT WebContentHost::BeginInitAsync(HWND hwnd, IDCompositionDesktopDevice* dc
                     return S_OK;
                 }
                 if (FAILED(hrEnv) || !env) {
-                    ResetAllState();
+                    const bool shouldNotify = hasPendingPresentation_ && surfaceActive_;
+                    const HWND notifyHwnd = hwnd_;
+                    ResetStateInternal(/*releaseEnvironment=*/true);
                     initializing_ = false;
                     failed_ = true;
                     ready_ = false;
-                    NotifyInitFailedIfPending();
+                    if (shouldNotify && notifyHwnd && IsWindow(notifyHwnd)) {
+                        PostMessageW(notifyHwnd, kInitFailedMessage, 0, 0);
+                    }
                     return S_OK;
                 }
                 environment_ = env;
                 HRESULT hrCtrl = StartCreateControllerAsync(expectedEpoch);
                 if (FAILED(hrCtrl)) {
-                    ResetAllState();
+                    const bool shouldNotify = hasPendingPresentation_ && surfaceActive_;
+                    const HWND notifyHwnd = hwnd_;
+                    ResetStateInternal(/*releaseEnvironment=*/true);
                     initializing_ = false;
                     failed_ = true;
                     ready_ = false;
-                    NotifyInitFailedIfPending();
+                    if (shouldNotify && notifyHwnd && IsWindow(notifyHwnd)) {
+                        PostMessageW(notifyHwnd, kInitFailedMessage, 0, 0);
+                    }
                 }
                 return S_OK;
             }).Get());
@@ -1085,12 +1167,14 @@ HRESULT WebContentHost::Present(const WebContentPayload& payload, float initialD
         if (htmlUtf8.size() <= kMaxNavigateToStringUtf8Bytes || !hasWebResToken_) {
             pendingHtmlUtf8_.clear();
             pendingHtmlUtf8_.shrink_to_fit();
+            pendingNavUrl_.clear();
             const std::wstring html = Utf8ToWide(htmlUtf8);
             return webview_->NavigateToString(html.c_str());
         }
         pendingHtmlUtf8_ = std::move(htmlUtf8);
         wchar_t url[96];
         swprintf_s(url, L"%ls?s=%u", kVirtualSvgUrlPrefix, pendingNavSerial_);
+        pendingNavUrl_ = url;
         return webview_->Navigate(url);
     }
     case WebContentKind::Pdf:
@@ -1217,6 +1301,7 @@ void WebContentHost::NotifySurfaceInactive(HWND hwnd, size_t webFriendlyFileCoun
 
     pendingHtmlUtf8_.clear();
     pendingHtmlUtf8_.shrink_to_fit();
+    pendingNavUrl_.clear();
     if (webview_) {
         webview_->NavigateToString(BuildBlankHtml().c_str());
     }
@@ -1245,6 +1330,14 @@ void WebContentHost::ResetControllerState() {
         webview_->remove_WebResourceRequested(webResToken_);
         hasWebResToken_ = false;
     }
+    if (webview_ && hasNavStartingToken_) {
+        webview_->remove_NavigationStarting(navStartingToken_);
+        hasNavStartingToken_ = false;
+    }
+    if (webview_ && hasNewWindowToken_) {
+        webview_->remove_NewWindowRequested(newWindowToken_);
+        hasNewWindowToken_ = false;
+    }
     if (webview_ && hasWebMessageToken_) {
         webview_->remove_WebMessageReceived(webMessageToken_);
         hasWebMessageToken_ = false;
@@ -1270,65 +1363,34 @@ void WebContentHost::ResetControllerState() {
     pendingNavSerial_ = 0;
 }
 
-void WebContentHost::ResetAllState() {
+void WebContentHost::ResetStateInternal(bool releaseEnvironment) {
     ++initEpoch_;
-    KillViewportSettleTimer();
-    KillRevealFallbackTimer();
-    ResetControllerState();
-    environment_.Reset();
-    hasPendingPresentation_ = false;
-    hasPendingOpenLayout_ = false;
-    pendingPayload_ = {};
-    hasVisualProxy_ = false;
-
-    if (containerVisual_) {
-        containerVisual_->RemoveAllVisuals();
-    }
-    webviewVisual_.Reset();
-    scaleTransform_.Reset();
-    containerVisual_.Reset();
-
-    contentW_ = 0.0f;
-    contentH_ = 0.0f;
-    containerLayerW_ = 0;
-    containerLayerH_ = 0;
-    ready_ = false;
-    surfaceActive_ = false;
-    surfaceOpacity_ = 1.0f;
-    contentReady_ = false;
-    pendingReveal_ = false;
-    transitionMasked_ = false;
-    pendingNavSerial_ = 0;
-    minimapCapturePending_ = false;
-    hasPublishedMinimap_ = false;
-    minimapPreviewStream_.Reset();
-    pendingHtmlUtf8_.clear();
-    pendingHtmlUtf8_.shrink_to_fit();
-    ResetViewportSyncState();
-}
-
-void WebContentHost::ReleaseRuntime() {
-    ++initEpoch_;
+    ++minimapPreviewSerial_;
+    ++navSerial_;
     KillRetentionTimer();
     KillViewportSettleTimer();
     KillRevealFallbackTimer();
     ResetControllerState();
+    if (releaseEnvironment) {
+        environment_.Reset();
+    }
     hasPendingPresentation_ = false;
     hasPendingOpenLayout_ = false;
     pendingPayload_ = {};
     hasVisualProxy_ = false;
+
     if (containerVisual_) {
         containerVisual_->RemoveAllVisuals();
     }
     webviewVisual_.Reset();
     scaleTransform_.Reset();
     containerVisual_.Reset();
+
     contentW_ = 0.0f;
     contentH_ = 0.0f;
     containerLayerW_ = 0;
     containerLayerH_ = 0;
     ready_ = false;
-    failed_ = false;
     surfaceActive_ = false;
     surfaceOpacity_ = 1.0f;
     contentReady_ = false;
@@ -1340,19 +1402,21 @@ void WebContentHost::ReleaseRuntime() {
     minimapPreviewStream_.Reset();
     pendingHtmlUtf8_.clear();
     pendingHtmlUtf8_.shrink_to_fit();
-    initializing_ = false;
+    pendingNavUrl_.clear();
     ResetViewportSyncState();
+}
+
+void WebContentHost::ReleaseRuntime() {
+    ResetStateInternal(/*releaseEnvironment=*/false);
+    failed_ = false;
+    initializing_ = false;
 }
 
 void WebContentHost::Shutdown() {
     if (aliveToken_) {
         aliveToken_->store(false, std::memory_order_release);
     }
-    ++initEpoch_;
-    KillRetentionTimer();
-    KillViewportSettleTimer();
-    KillRevealFallbackTimer();
-    ResetAllState();
+    ResetStateInternal(/*releaseEnvironment=*/true);
     failed_ = false;
     initializing_ = false;
     hwnd_ = nullptr;
@@ -1481,7 +1545,7 @@ HRESULT WebContentHost::DispatchRasterTransition(const WebViewRasterState& targe
     }
 
     auto alive = aliveToken_;
-    return webview_->ExecuteScript(
+    HRESULT hr = webview_->ExecuteScript(
         script,
         Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
             [this, alive, serial](HRESULT errorCode, LPCWSTR /*result*/) -> HRESULT {
@@ -1491,6 +1555,10 @@ HRESULT WebContentHost::DispatchRasterTransition(const WebViewRasterState& targe
                 }
                 return S_OK;
             }).Get());
+    if (FAILED(hr) && surfaceActive_ && viewHandshakePending_ && serial == viewSerial_) {
+        OnViewReadyCallback(serial);
+    }
+    return hr;
 }
 
 HRESULT WebContentHost::OnViewportChanged(

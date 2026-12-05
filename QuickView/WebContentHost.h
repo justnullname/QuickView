@@ -90,7 +90,7 @@ public:
     HRESULT ApplyOpenLayout(float displayZoom, UINT maxTextureDim);
 
     // Central hook called from SyncDCompState on every zoom/pan/resize/rotate/flip update:
-    // coalesces active wheel bursts / smooth animations via a 180ms settle timer, prefetches
+    // coalesces active wheel bursts / smooth animations via a 280ms settle timer, prefetches
     // only when panning nears the overscan border, and commits discrete jumps cleanly.
     HRESULT OnViewportChanged(float displayZoom, float displayPanX, float displayPanY,
                               float galleryH, float viewportW, float effViewportH,
@@ -207,7 +207,7 @@ private:
     void TryRevealSurface();
     void HideSurface();
     void ResetControllerState();
-    void ResetAllState();
+    void ResetStateInternal(bool releaseEnvironment);
     void KillRetentionTimer();
     void ResetViewportSyncState();
     static std::string BuildComplexSvgHtmlUtf8(std::string_view utf8Svg,
@@ -264,11 +264,16 @@ private:
     uint32_t viewSerial_ = 0;
     EventRegistrationToken navCompletedToken_{};
     bool hasNavCompletedToken_ = false;
+    EventRegistrationToken navStartingToken_{};
+    bool hasNavStartingToken_ = false;
+    EventRegistrationToken newWindowToken_{};
+    bool hasNewWindowToken_ = false;
     EventRegistrationToken webMessageToken_{};
     bool hasWebMessageToken_ = false;
     EventRegistrationToken webResToken_{};
     bool hasWebResToken_ = false;
     std::string pendingHtmlUtf8_;
+    std::wstring pendingNavUrl_;
 
     // Minimap thumb via CapturePreview (one-shot per Present in Full-Doc mode).
     bool minimapCapturePending_ = false;
@@ -288,8 +293,6 @@ private:
     bool viewportDirtyWhileLoading_ = false;
     bool pendingViewSync_ = false;
     ViewportSnapshot deferredViewSync_{};
-
-    static constexpr DWORD kInitTimeoutMs = 15000;
 };
 
 } // namespace QuickView

@@ -165,6 +165,7 @@ void Toolbar::SetUIScale(float scale) {
     return;
   m_uiScale = scale;
   m_textFormatUI.Reset();
+  m_textFormatTooltip.Reset();
 }
 
 void Toolbar::CreateResources(ID2D1RenderTarget *pRT) {
@@ -196,11 +197,12 @@ void Toolbar::CreateResources(ID2D1RenderTarget *pRT) {
 
   if (!m_dwriteFactory)
     return;
-  if (m_textFormatUI &&
+  if (m_textFormatUI && m_textFormatTooltip &&
       fabsf(m_uiFontScale - m_uiScale) < 0.001f)
     return;
 
   m_textFormatUI.Reset();
+  m_textFormatTooltip.Reset();
   m_dwriteFactory->CreateTextFormat(
       L"Segoe UI", NULL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
       DWRITE_FONT_STRETCH_NORMAL, 11.5f * m_uiScale, AppStrings::g.CurrentLocale,
@@ -208,6 +210,16 @@ void Toolbar::CreateResources(ID2D1RenderTarget *pRT) {
   if (m_textFormatUI) {
     m_textFormatUI->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     m_textFormatUI->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+  }
+  m_dwriteFactory->CreateTextFormat(
+      L"Segoe UI", NULL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+      DWRITE_FONT_STRETCH_NORMAL, 12.0f * m_uiScale, AppStrings::g.CurrentLocale,
+      &m_textFormatTooltip);
+  if (m_textFormatTooltip) {
+    m_textFormatTooltip->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    m_textFormatTooltip->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+  }
+  if (m_textFormatUI && m_textFormatTooltip) {
     m_uiFontScale = m_uiScale;
   }
 }
@@ -351,7 +363,9 @@ void Toolbar::UpdateLayout(float winW, float winH) {
     } else {
       s.width = buttonSize;
     }
-    slots[slotCount++] = s;
+    if (slotCount < QuickView::kMaxToolbarButtonsPerMode) {
+      slots[slotCount++] = s;
+    }
   }
 
   auto calcTotalWidth = [&]() -> std::pair<float, int> {
@@ -653,9 +667,6 @@ void Toolbar::Render(ID2D1RenderTarget *pRT) {
         config.specularOpacity = g_config.GlassSpecularOpacity;
         config.blurStandardDeviation = g_config.GlassBlurSigma * m_uiScale;
         config.opacity = g_config.GlassPanelsOpacity / 100.0f;
-        if (g_config.EnableGeekGlass) {
-            config.opacity = g_config.GlassPanelsOpacity / 100.0f;
-        } 
         config.strokeWeight = g_config.GetVectorStrokeWeight() * m_uiScale;
         config.shadowOpacity = g_config.GlassShadowOpacity;
         config.pBackgroundCommandList = m_bgCmdList;
@@ -689,9 +700,10 @@ void Toolbar::Render(ID2D1RenderTarget *pRT) {
                 const D2D1_COLOR_F borderColor = isLight
                     ? D2D1::ColorF(0.12f, 0.16f, 0.24f, 0.24f)
                     : D2D1::ColorF(0.78f, 0.84f, 0.96f, 0.22f);
-                ComPtr<ID2D1SolidColorBrush> borderBrush;
-                if (SUCCEEDED(pRT->CreateSolidColorBrush(borderColor, &borderBrush)) && borderBrush) {
-                    pRT->DrawRoundedRectangle(m_bgRect, borderBrush.Get(), strokeW);
+                if (m_brushWork) {
+                    m_brushWork->SetColor(borderColor);
+                    m_brushWork->SetOpacity(1.0f);
+                    pRT->DrawRoundedRectangle(m_bgRect, m_brushWork.Get(), strokeW);
                 }
             }
         }
@@ -1003,30 +1015,24 @@ void Toolbar::Render(ID2D1RenderTarget *pRT) {
   }
 
   if (activeTip && activeTip[0] != 0) {
-    static ComPtr<IDWriteTextFormat> tooltipFormat;
-    static float tooltipScale = 0.0f;
-    if (tooltipFormat && fabsf(tooltipScale - m_uiScale) >= 0.001f) {
-      tooltipFormat.Reset();
-    }
-    if (!tooltipFormat && m_dwriteFactory) {
+    if (!m_textFormatTooltip && m_dwriteFactory) {
       m_dwriteFactory->CreateTextFormat(
           L"Segoe UI", NULL, DWRITE_FONT_WEIGHT_NORMAL,
           DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-          12.0f * m_uiScale, AppStrings::g.CurrentLocale, &tooltipFormat);
-      if (tooltipFormat) {
-        tooltipFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        tooltipFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        tooltipScale = m_uiScale;
+          12.0f * m_uiScale, AppStrings::g.CurrentLocale, &m_textFormatTooltip);
+      if (m_textFormatTooltip) {
+        m_textFormatTooltip->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        m_textFormatTooltip->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
       }
     }
 
-    if (tooltipFormat) {
+    if (m_textFormatTooltip) {
       size_t tipLen = wcslen(activeTip);
       ComPtr<IDWriteTextLayout> textLayout;
       float tipWidth = tipLen * 10.0f * m_uiScale + 16.0f * m_uiScale;
       if (m_dwriteFactory) {
         m_dwriteFactory->CreateTextLayout(activeTip, (UINT32)tipLen,
-                                          tooltipFormat.Get(), 500.0f * m_uiScale,
+                                          m_textFormatTooltip.Get(), 500.0f * m_uiScale,
                                           40.0f * m_uiScale, &textLayout);
         if (textLayout) {
           DWRITE_TEXT_METRICS metrics;
@@ -1041,16 +1047,24 @@ void Toolbar::Render(ID2D1RenderTarget *pRT) {
         tipX = 5.0f * m_uiScale;
       D2D1_RECT_F tipRect =
           D2D1::RectF(tipX, tipY, tipX + tipWidth, tipY + tipHeight);
-      ComPtr<ID2D1SolidColorBrush> tipBg;
       D2D1_COLOR_F tipBgBase =
           isLight ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f)
                   : D2D1::ColorF(0.15f, 0.15f, 0.15f, 0.95f);
-      pRT->CreateSolidColorBrush(tipBgBase, &tipBg);
-      pRT->FillRoundedRectangle(
-          D2D1::RoundedRect(tipRect, 4.0f * m_uiScale, 4.0f * m_uiScale),
-          tipBg.Get());
-      pRT->DrawText(activeTip, (UINT32)tipLen, tooltipFormat.Get(), tipRect,
-                    m_brushIcon.Get());
+      if (m_brushWork) {
+        m_brushWork->SetColor(tipBgBase);
+        m_brushWork->SetOpacity(1.0f);
+        pRT->FillRoundedRectangle(
+            D2D1::RoundedRect(tipRect, 4.0f * m_uiScale, 4.0f * m_uiScale),
+            m_brushWork.Get());
+      }
+      if (textLayout) {
+        textLayout->SetMaxWidth(tipWidth);
+        textLayout->SetMaxHeight(tipHeight);
+        pRT->DrawTextLayout(D2D1::Point2F(tipX, tipY), textLayout.Get(), m_brushIcon.Get());
+      } else {
+        pRT->DrawText(activeTip, (UINT32)tipLen, m_textFormatTooltip.Get(), tipRect,
+                      m_brushIcon.Get());
+      }
     }
   }
 }
@@ -1148,15 +1162,6 @@ bool Toolbar::OnClick(float x, float y, ToolbarButtonID &outId) {
         m_animSpeedMult = (std::max)(0.25f, m_animSpeedMult - 0.25f);
         outId = ToolbarButtonID::AnimSpeedDown; return true;
       }
-    }
-    // Progress bar click
-    if (m_animMode && m_animProgressHover) {
-      outId = ToolbarButtonID::AnimSeek;
-      return true;
-    }
-    if (hasPageScrubber && m_animProgressHover) {
-      outId = ToolbarButtonID::PageSeek;
-      return true;
     }
     for (auto &btn : m_buttons) {
       if (btn.rect.right > 0 && x >= btn.rect.left && x < btn.rect.right && y >= btn.rect.top && y < btn.rect.bottom) {

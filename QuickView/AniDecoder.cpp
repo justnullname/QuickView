@@ -26,6 +26,7 @@ namespace {
 constexpr uint32_t kMaxAniFrames = 1024;
 constexpr uint32_t kMaxAniSteps = 4096;
 constexpr uint32_t kAfIconFlag = 0x00000001u;
+constexpr size_t   kMaxAniRawDibBytes = 32u * 1024u * 1024u;
 
 inline uint32_t ReadLE32(const uint8_t* p) noexcept {
     return static_cast<uint32_t>(p[0]) |
@@ -57,13 +58,15 @@ inline uint32_t JiffiesToMs(uint32_t jiffies) noexcept {
 HRESULT DecodeRawDibPayload(const uint8_t* payload, size_t payloadSize,
                             IWICImagingFactory* wicFactory,
                             QuickView::RawImageFrame& outFrame) {
-    if (!payload || payloadSize < 40 || !wicFactory) return E_INVALIDARG;
+    if (!payload || payloadSize < 40 || payloadSize > kMaxAniRawDibBytes || !wicFactory) return E_INVALIDARG;
     const uint32_t biSize = ReadLE32(payload);
     if (biSize < 40 || biSize > payloadSize) return E_FAIL;
 
-    const uint32_t rawW = ReadLE32(payload + 4);
-    const uint32_t rawH2 = ReadLE32(payload + 8);
-    const uint32_t rawH = rawH2 / 2u;
+    const int32_t signedW = static_cast<int32_t>(ReadLE32(payload + 4));
+    const int32_t signedH2 = static_cast<int32_t>(ReadLE32(payload + 8));
+    if (signedW <= 0 || signedH2 <= 1) return E_FAIL;
+    const uint32_t rawW = static_cast<uint32_t>(signedW);
+    const uint32_t rawH = static_cast<uint32_t>(signedH2) / 2u;
     const uint16_t planes = ReadLE16(payload + 12);
     const uint16_t bpp = ReadLE16(payload + 14);
     if (rawW == 0 || rawW > 4096 || rawH == 0 || rawH > 4096) return E_FAIL;
@@ -204,7 +207,9 @@ bool Parse(const uint8_t* data, size_t size, ParsedAni& out) noexcept {
     if (out.frames.empty()) return false;
 
     const uint32_t frameCount = static_cast<uint32_t>(out.frames.size());
-    uint32_t totalSteps = (hasAnih && nStepsHdr > 0) ? nStepsHdr : frameCount;
+    uint32_t totalSteps = (hasAnih && nStepsHdr > 0)
+        ? nStepsHdr
+        : (!seq.empty() ? static_cast<uint32_t>(seq.size()) : frameCount);
     if (!seq.empty()) {
         totalSteps = (std::min<uint32_t>)(totalSteps, static_cast<uint32_t>(seq.size()));
     }
@@ -248,12 +253,16 @@ bool ProbeHeader(const uint8_t* data, size_t size,
             const uint8_t* p = data + slice.offset;
             const uint32_t biSize = ReadLE32(p);
             if (biSize >= 40 && biSize <= slice.size) {
-                const uint32_t w = ReadLE32(p + 4);
-                const uint32_t h = ReadLE32(p + 8) / 2u;
-                if (w > 0 && w <= 4096 && h > 0 && h <= 4096) {
-                    outWidth = w;
-                    outHeight = h;
-                    return true;
+                const int32_t signedW = static_cast<int32_t>(ReadLE32(p + 4));
+                const int32_t signedH2 = static_cast<int32_t>(ReadLE32(p + 8));
+                if (signedW > 0 && signedH2 > 1) {
+                    const uint32_t w = static_cast<uint32_t>(signedW);
+                    const uint32_t h = static_cast<uint32_t>(signedH2) / 2u;
+                    if (w > 0 && w <= 4096 && h > 0 && h <= 4096) {
+                        outWidth = w;
+                        outHeight = h;
+                        return true;
+                    }
                 }
             }
         }
@@ -339,8 +348,11 @@ public:
         if (targetIndex >= m_parsed.steps.size()) {
             targetIndex = static_cast<uint32_t>(m_parsed.steps.size() - 1);
         }
-        m_nextStep = targetIndex + 1;
-        return DecodeAt(targetIndex);
+        auto frame = DecodeAt(targetIndex);
+        if (frame) {
+            m_nextStep = targetIndex + 1;
+        }
+        return frame;
     }
 
     uint32_t GetTotalFrames() const override {
@@ -366,12 +378,14 @@ private:
         } comGuard;
 
         ComPtr<IWICImagingFactory> wicFactory;
-        HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                      IID_PPV_ARGS(&wicFactory));
-        if (FAILED(hr) || !wicFactory) return nullptr;
+        HRESULT hrCreate = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                            IID_PPV_ARGS(&wicFactory));
+        if (FAILED(hrCreate) || !wicFactory) {
+            return nullptr;
+        }
 
         auto frame = std::make_shared<RawImageFrame>();
-        hr = AniDecoder::DecodeStep(
+        HRESULT hr = AniDecoder::DecodeStep(
             m_mappedFile->data(), m_mappedFile->size(),
             m_parsed, stepIndex, wicFactory.Get(), *frame);
         if (FAILED(hr) || !frame->pixels) return nullptr;

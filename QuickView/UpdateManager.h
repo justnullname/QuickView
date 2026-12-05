@@ -6,7 +6,6 @@
 #include <condition_variable>
 #include <mutex>
 #include <vector>
-#include <functional>
 #include <windows.h>
 #include <winhttp.h>
 
@@ -58,7 +57,11 @@ public:
 
     // Callback to HUD
     using UpdateCallback = void (*)(bool hasUpdate, const VersionInfo& info, void* context);
-    void SetCallback(UpdateCallback cb, void* context) { m_callback = cb; m_callbackContext = context; }
+    void SetCallback(UpdateCallback cb, void* context) {
+        std::lock_guard<std::mutex> lock(m_callbackMutex);
+        m_callback = cb;
+        m_callbackContext = context;
+    }
 
 private:
     UpdateManager() = default;
@@ -70,7 +73,9 @@ private:
     bool DownloadUpdate(const std::string& url, const std::wstring& destPath);
     
     // Helpers
-    std::string HttpGet(const std::wstring& host, const std::wstring& path);
+    void InvokeCallback(bool hasUpdate, const VersionInfo& info);
+    std::string HttpGet(const std::wstring& host, const std::wstring& path, size_t maxBytes);
+    void CancelActiveHttpRequest();
     VersionInfo ParseJson(const std::string& json);
     std::string CalculateSHA256(const std::wstring& filePath);
 
@@ -85,6 +90,7 @@ private:
     std::atomic<bool> m_autoSwitchedToPreRelease{ false };
     std::atomic<bool> m_channelCalibrationCompleted{ false };
     std::atomic<bool> m_cancelCurrentWork{ false };
+    std::atomic<bool> m_exiting{ false };
     struct PendingCheckParams {
         bool valid = false;
         bool allowDowngrade = false;
@@ -97,6 +103,10 @@ private:
     PendingCheckParams m_pendingCheck;
     std::wstring m_tempPath;            // Path to downloaded installer
 
+    mutable std::mutex m_httpMutex;
+    HINTERNET m_activeRequest = nullptr;
+
+    mutable std::mutex m_callbackMutex;
     UpdateCallback m_callback = nullptr;
     void* m_callbackContext = nullptr;
 };

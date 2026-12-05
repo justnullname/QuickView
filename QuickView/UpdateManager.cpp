@@ -20,8 +20,10 @@
 #pragma comment(lib, "advapi32.lib")
 
 UpdateManager& UpdateManager::Get() {
-    static UpdateManager instance;
-    return instance;
+    // Immortal construct-on-first-use singleton: avoids static destruction UAF if a
+    // detached update check thread is still unwinding during process shutdown.
+    static UpdateManager* instance = new UpdateManager();
+    return *instance;
 }
 
 void UpdateManager::Init(const std::string& currentVersion) {
@@ -50,6 +52,7 @@ void UpdateManager::StartBackgroundCheck(int delaySeconds, bool allowDowngrade,
                 m_pendingCheck.lastCheckedVer.assign(lastCheckedVer);
                 // Abort any active HTTP transfer / download so the queued check executes promptly.
                 m_cancelCurrentWork.store(true, std::memory_order_release);
+                CancelActiveHttpRequest();
                 m_pendingCv.notify_one();
             }
             return;
@@ -94,17 +97,19 @@ void UpdateManager::CheckThread(int delaySeconds, bool allowDowngrade, int chann
     if (delaySeconds > 0) {
         std::unique_lock<std::mutex> lock(m_pendingMutex);
         m_pendingCv.wait_for(lock, std::chrono::seconds(delaySeconds), [this]() {
-            return m_pendingCheck.valid;
+            return m_pendingCheck.valid || m_exiting.load(std::memory_order_acquire);
         });
+        if (m_exiting.load(std::memory_order_acquire)) return;
         consumePendingLocked(allowDowngrade, channel, lastCheckedVer);
     }
 
     for (;;) {
+        if (m_exiting.load(std::memory_order_acquire)) return;
         m_cancelCurrentWork.store(false, std::memory_order_relaxed);
         m_status.store(UpdateStatus::Checking, std::memory_order_release);
 
         // Notify UI immediately that we are checking (since we reset to Idle)
-        if (m_callback) m_callback(false, VersionInfo(), m_callbackContext);
+        InvokeCallback(false, VersionInfo());
 
         // 1. Check Version
         VersionInfo candidateInfo;
@@ -133,15 +138,48 @@ void UpdateManager::CheckThread(int delaySeconds, bool allowDowngrade, int chann
         // Flush any auto-switched channel calibration to the UI thread before starting a slow download.
         if (m_autoSwitchedToPreRelease.load(std::memory_order_acquire) ||
             m_channelCalibrationCompleted.load(std::memory_order_acquire)) {
-            if (m_callback) m_callback(false, VersionInfo(), m_callbackContext);
+            InvokeCallback(false, VersionInfo());
         }
 
-        // Prepare Temp Path with Version suffix to prevent redownload
-        wchar_t tempPath[MAX_PATH];
-        GetTempPathW(MAX_PATH, tempPath);
-        std::wstring filename = L"QuickView_Update_" + std::wstring(candidateInfo.version.begin(), candidateInfo.version.end());
-        const bool isZip = (candidateInfo.downloadUrl.find(".zip") != std::string::npos);
-        const std::wstring dest = std::wstring(tempPath) + filename + (isZip ? L".zip" : L".exe");
+        // Prepare Temp Path with strictly sanitized Version suffix to prevent path traversal
+        wchar_t tempPath[MAX_PATH]{};
+        const DWORD tempLen = GetTempPathW(MAX_PATH, tempPath);
+        if (tempLen == 0 || tempLen >= MAX_PATH) {
+            m_status.store(UpdateStatus::Idle, std::memory_order_release);
+            InvokeCallback(false, VersionInfo());
+            return;
+        }
+        std::wstring safeVer;
+        safeVer.reserve(candidateInfo.version.size());
+        for (char ch : candidateInfo.version) {
+            const bool okChar =
+                (ch >= '0' && ch <= '9') ||
+                (ch >= 'A' && ch <= 'Z') ||
+                (ch >= 'a' && ch <= 'z') ||
+                ch == '.' || ch == '_' || ch == '-';
+            if (okChar) safeVer.push_back(static_cast<wchar_t>(ch));
+        }
+        if (safeVer.empty() || safeVer.find(L"..") != std::wstring::npos || safeVer.size() > 64u) {
+            m_status.store(UpdateStatus::Idle, std::memory_order_release);
+            InvokeCallback(false, VersionInfo());
+            return;
+        }
+        std::wstring filename = L"QuickView_Update_" + safeVer;
+        auto urlPathEndsWithZip = [](std::string_view url) noexcept -> bool {
+            const size_t cut = url.find_first_of("?#");
+            const std::string_view pathPart = (cut == std::string_view::npos) ? url : url.substr(0, cut);
+            if (pathPart.size() < 4) return false;
+            const std::string_view tail = pathPart.substr(pathPart.size() - 4);
+            constexpr char kZip[4] = { '.', 'z', 'i', 'p' };
+            for (size_t i = 0; i < 4; ++i) {
+                char c = tail[i];
+                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+                if (c != kZip[i]) return false;
+            }
+            return true;
+        };
+        const bool isZip = urlPathEndsWithZip(candidateInfo.downloadUrl);
+        const std::wstring dest = std::wstring(tempPath, tempLen) + filename + (isZip ? L".zip" : L".exe");
 
         // Check if already downloaded (Atomic: Check FINAL file)
         bool cached = false;
@@ -256,13 +294,18 @@ void UpdateManager::CheckThread(int delaySeconds, bool allowDowngrade, int chann
             activeGuard.armed = false;
         }
 
-        if (m_callback) {
-            m_callback(ready, ready ? candidateInfo : VersionInfo(), m_callbackContext);
-        }
+        InvokeCallback(ready, ready ? candidateInfo : VersionInfo());
         return;
     }
 
-    if (m_callback) m_callback(false, VersionInfo(), m_callbackContext);
+    InvokeCallback(false, VersionInfo());
+}
+
+void UpdateManager::InvokeCallback(bool hasUpdate, const VersionInfo& info) {
+    if (m_exiting.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> lock(m_callbackMutex);
+    if (m_exiting.load(std::memory_order_acquire) || !m_callback) return;
+    m_callback(hasUpdate, info, m_callbackContext);
 }
 
 bool UpdateManager::CheckVersion(int initialChannel, std::string_view lastCheckedVer, bool allowDowngrade,
@@ -272,7 +315,8 @@ bool UpdateManager::CheckVersion(int initialChannel, std::string_view lastChecke
         std::time_t now = std::time(nullptr);
         std::wstring jsonName = (channel == 1) ? L"version-prerelease.json" : L"version.json";
         std::wstring path = L"/QuickView/" + jsonName + L"?t=" + std::to_wstring(now);
-        std::string response = HttpGet(L"justnullname.github.io", path);
+        constexpr size_t kMaxVersionJsonBytes = 256u * 1024u;
+        std::string response = HttpGet(L"justnullname.github.io", path, kMaxVersionJsonBytes);
         if (response.empty()) return {};
         return ParseJson(response);
     };
@@ -335,7 +379,8 @@ bool UpdateManager::DownloadUpdate(const std::string& url, const std::wstring& d
         std::wstring host(hostStr.begin(), hostStr.end());
         std::wstring path(pathStr.begin(), pathStr.end());
 
-        std::string data = HttpGet(host, path); 
+        constexpr size_t kMaxUpdatePackageBytes = 256u * 1024u * 1024u;
+        std::string data = HttpGet(host, path, kMaxUpdatePackageBytes); 
         if (m_cancelCurrentWork.load(std::memory_order_acquire)) return false;
         if (data.size() < 2) continue;
 
@@ -363,9 +408,30 @@ bool UpdateManager::DownloadUpdate(const std::string& url, const std::wstring& d
     return false;
 }
 
-std::string UpdateManager::HttpGet(const std::wstring& host, const std::wstring& path) {
+void UpdateManager::CancelActiveHttpRequest() {
+    HINTERNET reqToClose = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_httpMutex);
+        reqToClose = m_activeRequest;
+        m_activeRequest = nullptr;
+    }
+    if (reqToClose) {
+        WinHttpCloseHandle(reqToClose);
+    }
+}
+
+std::string UpdateManager::HttpGet(const std::wstring& host, const std::wstring& path, size_t maxBytes) {
+    if (maxBytes == 0 ||
+        m_cancelCurrentWork.load(std::memory_order_acquire) ||
+        m_exiting.load(std::memory_order_acquire)) {
+        return "";
+    }
+
     HINTERNET hSession = WinHttpOpen(L"QuickView/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) return "";
+
+    // Bounded network timeouts: resolve 10s, connect 10s, send 15s, receive 30s
+    WinHttpSetTimeouts(hSession, 10000, 10000, 15000, 30000);
 
     HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
     if (!hConnect) { WinHttpCloseHandle(hSession); return ""; }
@@ -373,7 +439,19 @@ std::string UpdateManager::HttpGet(const std::wstring& host, const std::wstring&
     HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", path.c_str(), NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
     if (!hRequest) { WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession); return ""; }
 
-    std::string result = "";
+    {
+        std::lock_guard<std::mutex> lock(m_httpMutex);
+        if (m_cancelCurrentWork.load(std::memory_order_acquire) ||
+            m_exiting.load(std::memory_order_acquire)) {
+            WinHttpCloseHandle(hRequest);
+            WinHttpCloseHandle(hConnect);
+            WinHttpCloseHandle(hSession);
+            return "";
+        }
+        m_activeRequest = hRequest;
+    }
+
+    std::string result;
     if (WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
         if (WinHttpReceiveResponse(hRequest, NULL)) {
             // Check Status Code
@@ -385,27 +463,45 @@ std::string UpdateManager::HttpGet(const std::wstring& host, const std::wstring&
             if (statusCode == 200) {
                 DWORD dwDownloaded = 0;
                 do {
-                    if (m_cancelCurrentWork.load(std::memory_order_acquire)) {
+                    if (m_cancelCurrentWork.load(std::memory_order_acquire) ||
+                        m_exiting.load(std::memory_order_acquire)) {
                         result.clear();
                         break;
                     }
                     dwSize = 0;
-                    if (!WinHttpQueryDataAvailable(hRequest, &dwSize)) break;
+                    if (!WinHttpQueryDataAvailable(hRequest, &dwSize)) {
+                        result.clear();
+                        break;
+                    }
                     if (!dwSize) break;
 
-                    std::unique_ptr<char[]> pszOutBuffer(new (std::nothrow) char[dwSize + 1]);
-                    if (!pszOutBuffer) break;
-
-                    ZeroMemory(pszOutBuffer.get(), dwSize + 1);
-                    if (WinHttpReadData(hRequest, (LPVOID)pszOutBuffer.get(), dwSize, &dwDownloaded)) {
-                        result.append(pszOutBuffer.get(), dwDownloaded);
+                    const size_t oldSize = result.size();
+                    if (static_cast<size_t>(dwSize) > maxBytes - oldSize) {
+                        result.clear();
+                        break;
                     }
+                    result.resize(oldSize + dwSize);
+                    if (!WinHttpReadData(hRequest, result.data() + oldSize, dwSize, &dwDownloaded)) {
+                        result.clear();
+                        break;
+                    }
+                    result.resize(oldSize + dwDownloaded);
                 } while (dwSize > 0);
             }
         }
     }
 
-    WinHttpCloseHandle(hRequest);
+    HINTERNET reqToClose = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_httpMutex);
+        if (m_activeRequest == hRequest) {
+            reqToClose = m_activeRequest;
+            m_activeRequest = nullptr;
+        }
+    }
+    if (reqToClose) {
+        WinHttpCloseHandle(reqToClose);
+    }
     WinHttpCloseHandle(hConnect);
     WinHttpCloseHandle(hSession);
     return result;
@@ -566,6 +662,16 @@ void UpdateManager::OnUserLater() {
 }
 
 void UpdateManager::HandleExit() {
+    m_exiting.store(true, std::memory_order_release);
+    m_cancelCurrentWork.store(true, std::memory_order_release);
+    CancelActiveHttpRequest();
+    m_pendingCv.notify_all();
+    {
+        std::lock_guard<std::mutex> cbLock(m_callbackMutex);
+        m_callback = nullptr;
+        m_callbackContext = nullptr;
+    }
+
     if (SystemInfo::IsPackagedApp()) {
         return;
     }
