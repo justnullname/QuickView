@@ -227,28 +227,79 @@ public:
     // Does not enumerate folder items (O(open Explorer windows), not O(files)).
     static bool ResolveExplorerSortColumn(const std::wstring& targetDir, int& sortOrder, bool& sortDesc);
 
-    // [RAW+JPEG Pairing] Fold same-name RAW + rendered pairs: strict 1:1 per
-    // stem (exactly one RAW and exactly one whitelisted rendered still), the
-    // RAW entry is removed and recorded in outPairedRaws keyed by the rendered
-    // file's ImageID. Pairs whose rendered ImageID is in skipRendered (capture
-    // times verified as mismatching) are left unfolded. Shared by Initialize
-    // and PerformDirectoryScan; pure on its inputs so it is unit-testable.
+    // [RAW+JPEG Pairing] Capture-time verification mode for folded pairs.
+    enum class PairVerifyMode : int {
+        Strict = 0,    // Both sides must have readable EXIF capture time and match
+        Relaxed = 1,   // Split only when both sides have capture times and disagree
+        NameOnly = 2,  // Skip capture-time verification completely
+    };
+
+    // [RAW+JPEG Pairing] Conflict resolution when multiple rendered siblings
+    // share the same stem as a single RAW file.
+    enum class PairMultiMatchMode : int {
+        StrictSingle = 0,   // Strict 1:1 only; leave ambiguous groups unfolded
+        PickByPriority = 1, // Pair the highest-priority rendered sibling, keep others visible
+    };
+
+    // [RAW+JPEG Pairing] Compiled pairing policy (pure value type, safe to
+    // snapshot across background threads and directly unit-testable).
+    struct RawPairPolicy {
+        std::vector<std::wstring> extensions; // Lowercase extensions with leading '.', in priority order
+        bool matchAnyImage = false;           // True when '*' wildcard is enabled
+        PairVerifyMode verifyMode = PairVerifyMode::Strict;
+        PairMultiMatchMode multiMatchMode = PairMultiMatchMode::StrictSingle;
+
+        static RawPairPolicy Default();
+        static RawPairPolicy FromConfig(std::wstring_view csv,
+                                        int verifyMode = 0,
+                                        int multiMatchMode = 0);
+        static std::wstring NormalizeExtensionsCsv(std::wstring_view csv);
+
+        bool Empty() const noexcept { return !matchAnyImage && extensions.empty(); }
+        bool MatchesRendered(std::wstring_view ext) const;
+        int PriorityOf(std::wstring_view ext) const;
+    };
+
+    // [RAW+JPEG Pairing] Fold same-name RAW + rendered pairs according to
+    // policy. The RAW entry is removed and recorded in outPairedRaws keyed by
+    // the rendered file's ImageID. Pairs whose rendered ImageID is in
+    // skipRendered (capture times verified as mismatching) are left unfolded.
+    // Shared by Initialize and PerformDirectoryScan; pure on its inputs so it
+    // is unit-testable.
     static void ApplyRawJpegPairing(std::vector<SortEntry>& entries,
                                     std::unordered_map<ImageID, PairedRaw>& outPairedRaws,
-                                    const std::unordered_set<ImageID>* skipRendered = nullptr);
+                                    const std::unordered_set<ImageID>* skipRendered = nullptr,
+                                    const RawPairPolicy& policy = RawPairPolicy::Default());
 
     // [RAW+JPEG Pairing] Parse an EXIF "YYYY:MM:DD HH:MM:SS" timestamp to a
     // local-time epoch value (the same convention LibRaw uses); 0 = unparsable.
     static int64_t ParseExifDateTime(const std::string& exifDateTime);
 
-    // STRICT verification: a pair holds only when both capture times were
-    // read successfully AND are exactly equal (one shutter actuation writes
-    // the identical DateTimeOriginal into both files). An unreadable side
-    // fails verification too -- a same-name file without a readable capture
-    // time is likely not the camera's rendered output of this shot.
-    static bool PairVerificationFails(int64_t rendered, int64_t raw) {
-        return rendered == 0 || raw == 0 || rendered != raw;
+    // [RAW+JPEG Pairing] Pure in-memory capture-time extractor for rendered
+    // containers (JPEG, WebP, PNG, HEIF/HEIC/HIF/AVIF, JXL, TIFF) without WIC
+    // or pixel decode. Returns 0 when unavailable. Directly unit-testable.
+    static int64_t ExtractCaptureTimeFromBytes(std::wstring_view ext,
+                                               std::span<const uint8_t> bytes);
+
+    // [RAW+JPEG Pairing] Evaluate whether a pair fails capture-time verification
+    // under the selected verification mode.
+    static bool PairVerificationFails(int64_t rendered,
+                                      int64_t raw,
+                                      PairVerifyMode mode = PairVerifyMode::Strict) {
+        switch (mode) {
+            case PairVerifyMode::NameOnly:
+                return false;
+            case PairVerifyMode::Relaxed:
+                return rendered != 0 && raw != 0 && rendered != raw;
+            case PairVerifyMode::Strict:
+            default:
+                return rendered == 0 || raw == 0 || rendered != raw;
+        }
     }
+
+    // [RAW+JPEG Pairing] Clear cached verification results and cancel any
+    // in-flight verification thread (call after changing pairing settings).
+    void ResetPairVerificationCache();
 
     // [RAW+JPEG Pairing] Capture-time reader for everything easyexif (JPEG
     // only) cannot parse: RAW via LibRaw, HEIF etc. via WIC. Injected at

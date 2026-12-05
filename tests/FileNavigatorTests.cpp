@@ -314,6 +314,182 @@ TEST(RawJpegPairingTest, VerifiedMismatchBlacklistPreventsFold) {
         [](const auto& e) { return e.p == L"C:\\p\\IMG_001.CR3"; }));
 }
 
+TEST(RawJpegPairingTest, CustomExtensionsAndWildcardPolicy) {
+    // Normalize trims whitespace, lowercases, ensures leading dot, preserves '*' and order
+    EXPECT_EQ(FileNavigator::RawPairPolicy::NormalizeExtensionsCsv(L" .JPG, webp ; .HEIC , * , WEBP "),
+              L".jpg,.webp,.heic,*");
+
+    // Custom extension list: WebP pairs with CR3, PNG does not
+    const auto webpPolicy = FileNavigator::RawPairPolicy::FromConfig(L".webp,.avif");
+    std::vector<FileNavigator::SortEntry> entries = {
+        MakeEntry(L"C:\\p\\IMG_001.WEBP"),
+        MakeEntry(L"C:\\p\\IMG_001.CR3"),
+        MakeEntry(L"C:\\p\\IMG_002.PNG"),
+        MakeEntry(L"C:\\p\\IMG_002.CR3"),
+    };
+    std::unordered_map<ImageID, FileNavigator::PairedRaw> paired;
+    FileNavigator::ApplyRawJpegPairing(entries, paired, nullptr, webpPolicy);
+    ASSERT_EQ(entries.size(), 3u);
+    EXPECT_EQ(paired.size(), 1u);
+    EXPECT_TRUE(paired.count(ComputePathHash(L"C:\\p\\IMG_001.WEBP")) == 1);
+
+    // Wildcard '*' pairs any supported non-RAW image (e.g. PNG/WebP), never RAW or archives
+    const auto anyPolicy = FileNavigator::RawPairPolicy::FromConfig(L"*");
+    EXPECT_TRUE(anyPolicy.MatchesRendered(L".webp"));
+    EXPECT_TRUE(anyPolicy.MatchesRendered(L".png"));
+    EXPECT_FALSE(anyPolicy.MatchesRendered(L".cr3"));
+    EXPECT_FALSE(anyPolicy.MatchesRendered(L".zip"));
+
+    entries = {
+        MakeEntry(L"C:\\p\\IMG_002.PNG"),
+        MakeEntry(L"C:\\p\\IMG_002.CR3"),
+    };
+    FileNavigator::ApplyRawJpegPairing(entries, paired, nullptr, anyPolicy);
+    ASSERT_EQ(entries.size(), 1u);
+    EXPECT_EQ(entries[0].p, L"C:\\p\\IMG_002.PNG");
+    EXPECT_EQ(paired.size(), 1u);
+}
+
+TEST(RawJpegPairingTest, VerificationModesRelaxedAndNameOnly) {
+    using M = FileNavigator::PairVerifyMode;
+    // Relaxed: allow missing EXIF on either side, fail only on confirmed conflict
+    EXPECT_FALSE(FileNavigator::PairVerificationFails(1000, 1000, M::Relaxed));
+    EXPECT_FALSE(FileNavigator::PairVerificationFails(0, 1000, M::Relaxed));
+    EXPECT_FALSE(FileNavigator::PairVerificationFails(1000, 0, M::Relaxed));
+    EXPECT_FALSE(FileNavigator::PairVerificationFails(0, 0, M::Relaxed));
+    EXPECT_TRUE(FileNavigator::PairVerificationFails(1000, 1001, M::Relaxed));
+
+    // NameOnly: never fails capture-time verification
+    EXPECT_FALSE(FileNavigator::PairVerificationFails(1000, 5000, M::NameOnly));
+    EXPECT_FALSE(FileNavigator::PairVerificationFails(0, 0, M::NameOnly));
+}
+
+TEST(RawJpegPairingTest, MultiMatchStrictVsPriority) {
+    const auto makeAmbiguous = []() {
+        return std::vector<FileNavigator::SortEntry>{
+            MakeEntry(L"C:\\p\\IMG_001.webp"),
+            MakeEntry(L"C:\\p\\IMG_001.jpg"),
+            MakeEntry(L"C:\\p\\IMG_001.cr3"),
+        };
+    };
+
+    // StrictSingle: leaves ambiguous group completely unfolded
+    {
+        auto entries = makeAmbiguous();
+        std::unordered_map<ImageID, FileNavigator::PairedRaw> paired;
+        const auto policy = FileNavigator::RawPairPolicy::FromConfig(
+            L".jpg,.webp", 0, static_cast<int>(FileNavigator::PairMultiMatchMode::StrictSingle));
+        FileNavigator::ApplyRawJpegPairing(entries, paired, nullptr, policy);
+        EXPECT_EQ(entries.size(), 3u);
+        EXPECT_TRUE(paired.empty());
+    }
+
+    // PickByPriority (.webp before .jpg): folds .cr3 under .webp, keeps .jpg visible
+    {
+        auto entries = makeAmbiguous();
+        std::unordered_map<ImageID, FileNavigator::PairedRaw> paired;
+        const auto policy = FileNavigator::RawPairPolicy::FromConfig(
+            L".webp,.jpg", 0, static_cast<int>(FileNavigator::PairMultiMatchMode::PickByPriority));
+        FileNavigator::ApplyRawJpegPairing(entries, paired, nullptr, policy);
+        ASSERT_EQ(entries.size(), 2u);
+        ASSERT_EQ(paired.size(), 1u);
+        EXPECT_TRUE(paired.count(ComputePathHash(L"C:\\p\\IMG_001.webp")) == 1);
+        EXPECT_TRUE(std::any_of(entries.begin(), entries.end(),
+            [](const auto& e) { return e.p == L"C:\\p\\IMG_001.jpg"; }));
+    }
+}
+
+TEST(RawJpegPairingTest, ExtractCaptureTimeFromWebpAndPngContainers) {
+    // Minimal little-endian TIFF containing IFD0 -> ExifIFD -> DateTimeOriginal (0x9003)
+    const char kDateStr[20] = "2026:07:09 14:30:45";
+    std::vector<uint8_t> tiff;
+    auto pushU16 = [&](uint16_t v) {
+        tiff.push_back(static_cast<uint8_t>(v & 0xFF));
+        tiff.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+    };
+    auto pushU32 = [&](uint32_t v) {
+        tiff.push_back(static_cast<uint8_t>(v & 0xFF));
+        tiff.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+        tiff.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+        tiff.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+    };
+    // TIFF header (8 bytes): "II", 42, IFD0 offset = 8
+    tiff.insert(tiff.end(), { 'I', 'I' });
+    pushU16(42);
+    pushU32(8);
+    // IFD0 at offset 8 (18 bytes: count=1, entry=12B, next=4B -> ends at 26)
+    pushU16(1);
+    pushU16(0x8769); // ExifIFDPointer
+    pushU16(4);      // LONG
+    pushU32(1);
+    pushU32(26);     // ExifIFD offset = 26
+    pushU32(0);
+    // ExifIFD at offset 26 (18 bytes -> ends at 44)
+    pushU16(1);
+    pushU16(0x9003); // DateTimeOriginal
+    pushU16(2);      // ASCII
+    pushU32(20);
+    pushU32(44);     // string offset = 44
+    pushU32(0);
+    // String at offset 44 (20 bytes including NUL)
+    tiff.insert(tiff.end(), reinterpret_cast<const uint8_t*>(kDateStr),
+                reinterpret_cast<const uint8_t*>(kDateStr) + 20);
+
+    const int64_t expected = FileNavigator::ParseExifDateTime("2026:07:09 14:30:45");
+    ASSERT_NE(expected, 0);
+
+    // 1. Bare TIFF
+    EXPECT_EQ(FileNavigator::ExtractCaptureTimeFromBytes(L".tif", tiff), expected);
+
+    // 2. WebP with RIFF EXIF chunk (raw TIFF payload without "Exif\0\0" prefix)
+    {
+        std::vector<uint8_t> webp = { 'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P',
+                                      'E', 'X', 'I', 'F' };
+        const uint32_t sz = static_cast<uint32_t>(tiff.size());
+        webp.push_back(static_cast<uint8_t>(sz & 0xFF));
+        webp.push_back(static_cast<uint8_t>((sz >> 8) & 0xFF));
+        webp.push_back(static_cast<uint8_t>((sz >> 16) & 0xFF));
+        webp.push_back(static_cast<uint8_t>((sz >> 24) & 0xFF));
+        webp.insert(webp.end(), tiff.begin(), tiff.end());
+        if (sz & 1u) webp.push_back(0);
+        const uint32_t riffSize = static_cast<uint32_t>(webp.size() - 8);
+        webp[4] = static_cast<uint8_t>(riffSize & 0xFF);
+        webp[5] = static_cast<uint8_t>((riffSize >> 8) & 0xFF);
+        webp[6] = static_cast<uint8_t>((riffSize >> 16) & 0xFF);
+        webp[7] = static_cast<uint8_t>((riffSize >> 24) & 0xFF);
+        EXPECT_EQ(FileNavigator::ExtractCaptureTimeFromBytes(L".webp", webp), expected);
+    }
+
+    // 3. WebP with XMP chunk only (ISO-8601 date)
+    {
+        const std::string xmp = "<x:xmpmeta><rdf:Description exif:DateTimeOriginal=\"2026-07-09T14:30:45+08:00\"/></x:xmpmeta>";
+        std::vector<uint8_t> webp = { 'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P',
+                                      'X', 'M', 'P', ' ' };
+        const uint32_t sz = static_cast<uint32_t>(xmp.size());
+        webp.push_back(static_cast<uint8_t>(sz & 0xFF));
+        webp.push_back(static_cast<uint8_t>((sz >> 8) & 0xFF));
+        webp.push_back(static_cast<uint8_t>((sz >> 16) & 0xFF));
+        webp.push_back(static_cast<uint8_t>((sz >> 24) & 0xFF));
+        webp.insert(webp.end(), xmp.begin(), xmp.end());
+        if (sz & 1u) webp.push_back(0);
+        EXPECT_EQ(FileNavigator::ExtractCaptureTimeFromBytes(L".webp", webp), expected);
+    }
+
+    // 4. PNG with eXIf chunk
+    {
+        std::vector<uint8_t> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+        const uint32_t sz = static_cast<uint32_t>(tiff.size());
+        png.push_back(static_cast<uint8_t>((sz >> 24) & 0xFF));
+        png.push_back(static_cast<uint8_t>((sz >> 16) & 0xFF));
+        png.push_back(static_cast<uint8_t>((sz >> 8) & 0xFF));
+        png.push_back(static_cast<uint8_t>(sz & 0xFF));
+        png.insert(png.end(), { 'e', 'X', 'I', 'f' });
+        png.insert(png.end(), tiff.begin(), tiff.end());
+        png.insert(png.end(), { 0, 0, 0, 0 }); // dummy CRC
+        EXPECT_EQ(FileNavigator::ExtractCaptureTimeFromBytes(L".png", png), expected);
+    }
+}
+
 // Integration: pairing through FileNavigator::Initialize on a real directory
 TEST(RawJpegPairingTest, InitializePairsAndRedirectsRawOpen) {
     namespace fs = std::filesystem;

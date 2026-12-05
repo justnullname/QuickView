@@ -3823,27 +3823,104 @@ void SettingsOverlay::BuildImageTab(SettingsTab& tabImage) {
 
     // Auto Rotate
     AddSimpleToggle(tabImage, AppStrings::g.Settings_Label_AutoRotate, &g_config.AutoRotate);
-    // Force Raw Decode (moved to Render group)
+
+    // --- RAW Group ---
+    AddHeader(tabImage, AppStrings::g.Settings_Header_Raw);
+    // Force Raw Decode
     SettingsItem itemRaw = { AppStrings::g.Settings_Label_ForceRaw, OptionType::Toggle, &g_config.ForceRawDecode };
     itemRaw.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) { g_runtime.ForceRawDecode = g_config.ForceRawDecode; };
     tabImage.items.push_back(std::move(itemRaw));
 
-    // [RAW+JPEG Pairing] Fold same-name RAW+JPEG shots into one photo
+    // [RAW+Preview Pairing] Fold same-name RAW+preview shots into one photo
     SettingsItem itemPairRaw = { AppStrings::g.Settings_Label_PairRawJpeg, OptionType::Toggle, &g_config.PairRawJpeg };
     itemPairRaw.tooltipText = AppStrings::g.Settings_Tooltip_PairRawJpeg;
-    itemPairRaw.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
+    itemPairRaw.onChange = [](SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
         extern void SaveConfig();
         extern HWND g_mainHwnd;
         extern void ApplyPairRawJpegSetting(HWND hwnd);
         SaveConfig();
         ApplyPairRawJpegSetting(g_mainHwnd);
+        if (overlay) overlay->RequestRebuild();
     };
     tabImage.items.push_back(std::move(itemPairRaw));
+
+    // [RAW+Preview Pairing] Selectable preview formats (TagCloud)
+    {
+        SettingsItem itemPairExts;
+        itemPairExts.label = AppStrings::g.Settings_Label_PairRawExtensions;
+        itemPairExts.tooltipText = AppStrings::g.Settings_Tooltip_PairRawExtensions;
+        itemPairExts.isNewOption = true;
+        itemPairExts.type = OptionType::TagCloud;
+        itemPairExts.pStrVal = &g_config.PairRawExtensions;
+        itemPairExts.isDisabled = !g_config.PairRawJpeg;
+        itemPairExts.tagCloudNoLimit = true;
+        itemPairExts.tagCloudNoSort = true;
+        itemPairExts.tagCloudIgnoreCase = false;
+        static constexpr std::wstring_view kPairExtOptions[] = {
+            L".jpg", L".jpeg", L".heic", L".heif", L".hif",
+            L".webp", L".avif", L".jxl", L".png", L".tif", L".tiff", L"*"
+        };
+        AssignOptions(itemPairExts, kPairExtOptions);
+        itemPairExts.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
+            extern HWND g_mainHwnd;
+            extern void ApplyPairRawJpegSetting(HWND hwnd);
+            ApplyPairRawJpegSetting(g_mainHwnd);
+        };
+        tabImage.items.push_back(std::move(itemPairExts));
+    }
+
+    // [RAW+Preview Pairing] Capture-time verification mode
+    {
+        SettingsItem itemPairVerify = {
+            AppStrings::g.Settings_Label_PairRawVerifyMode,
+            OptionType::ComboBox,
+            nullptr, nullptr, &g_config.PairRawVerifyMode, nullptr,
+            0, 0,
+            { AppStrings::g.Settings_Option_PairVerifyStrict,
+              AppStrings::g.Settings_Option_PairVerifyRelaxed,
+              AppStrings::g.Settings_Option_PairVerifyNameOnly }
+        };
+        itemPairVerify.tooltipText = AppStrings::g.Settings_Tooltip_PairRawVerifyMode;
+        itemPairVerify.isNewOption = true;
+        itemPairVerify.isDisabled = !g_config.PairRawJpeg;
+        itemPairVerify.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
+            extern void SaveConfig();
+            extern HWND g_mainHwnd;
+            extern void ApplyPairRawJpegSetting(HWND hwnd);
+            SaveConfig();
+            ApplyPairRawJpegSetting(g_mainHwnd);
+        };
+        tabImage.items.push_back(std::move(itemPairVerify));
+    }
+
+    // [RAW+Preview Pairing] Multiple rendered siblings conflict resolution
+    {
+        SettingsItem itemPairMulti = {
+            AppStrings::g.Settings_Label_PairRawMultiMatch,
+            OptionType::ComboBox,
+            nullptr, nullptr, &g_config.PairRawMultiMatch, nullptr,
+            0, 0,
+            { AppStrings::g.Settings_Option_PairMultiStrict,
+              AppStrings::g.Settings_Option_PairMultiPriority }
+        };
+        itemPairMulti.tooltipText = AppStrings::g.Settings_Tooltip_PairRawMultiMatch;
+        itemPairMulti.isNewOption = true;
+        itemPairMulti.isDisabled = !g_config.PairRawJpeg;
+        itemPairMulti.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
+            extern void SaveConfig();
+            extern HWND g_mainHwnd;
+            extern void ApplyPairRawJpegSetting(HWND hwnd);
+            SaveConfig();
+            ApplyPairRawJpegSetting(g_mainHwnd);
+        };
+        tabImage.items.push_back(std::move(itemPairMulti));
+    }
 
     // --- OCR / Live Text ---
     AddHeader(tabImage, AppStrings::g.Settings_Header_Ocr);
     SettingsItem itemAutoOcr = { AppStrings::g.Settings_Label_OcrAutoLiveText, OptionType::Toggle, &g_config.OcrAutoLiveText };
     itemAutoOcr.tooltipText = AppStrings::g.Settings_Tooltip_OcrAutoLiveText;
+    itemAutoOcr.isNewOption = true;
     itemAutoOcr.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
         extern void SaveConfig();
         SaveConfig();

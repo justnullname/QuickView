@@ -6174,6 +6174,9 @@ void FlushConfigSnapshotToDiskLocked(
     sec.AddString(L"CustomEditorPath", cfg.CustomEditorPath);
     sec.AddBool(L"ForceRawDecode", cfg.ForceRawDecode);
     sec.AddBool(L"PairRawJpeg", cfg.PairRawJpeg);
+    sec.AddString(L"PairRawExtensions", cfg.PairRawExtensions);
+    sec.AddInt(L"PairRawVerifyMode", cfg.PairRawVerifyMode);
+    sec.AddInt(L"PairRawMultiMatch", cfg.PairRawMultiMatch);
     sec.AddBool(L"AlwaysSaveLossless", cfg.AlwaysSaveLossless);
     sec.AddBool(L"AlwaysSaveEdgeAdapted", cfg.AlwaysSaveEdgeAdapted);
     sec.AddBool(L"AlwaysSaveLossy", cfg.AlwaysSaveLossy);
@@ -6526,6 +6529,8 @@ void LoadConfig() {
         { L"Image",    L"CmsRenderingIntent",           &AppConfig::CmsRenderingIntent,           1,    1,    0,    false },
         { L"Image",    L"HdrToneMappingMode",           &AppConfig::HdrToneMappingMode,           0,    1,    0,    false },
         { L"Image",    L"GamutWarningMode",             &AppConfig::GamutWarningMode,             1,    1,    0,    false },
+        { L"Image",    L"PairRawVerifyMode",            &AppConfig::PairRawVerifyMode,            0,    0,    2,    true  },
+        { L"Image",    L"PairRawMultiMatch",            &AppConfig::PairRawMultiMatch,            0,    0,    1,    true  },
         { L"Advanced", L"PrefetchGear",                 &AppConfig::PrefetchGear,                 1,    1,    0,    false },
         { L"Advanced", L"MemoryReclaimStrategy",        &AppConfig::MemoryReclaimStrategy,        0,    1,    0,    false },
         { L"Registry", L"FileAssocIconStyle",           &AppConfig::FileAssocIconStyle,           0,    0,    1,    false },
@@ -6619,6 +6624,7 @@ void LoadConfig() {
         { L"Controls", L"InfoPanelFullItemsCompare",  &AppConfig::InfoPanelFullItemsCompare,  L"Histogram,File,RAW,Rating,Size,Disk,Date,Camera,Exp,Lens,Focal,Profile,HDR,Flash,W.Bal,Meter,Prog,Program,Format,Sharp,Ent,BPP,GPS", 1024 },
         { L"Image",    L"CustomSoftProofProfile",     &AppConfig::CustomSoftProofProfile,     L"", MAX_PATH },
         { L"Image",    L"CustomEditorPath",           &AppConfig::CustomEditorPath,           L"", MAX_PATH },
+        { L"Image",    L"PairRawExtensions",          &AppConfig::PairRawExtensions,          L".jpg,.jpeg,.heic,.heif,.hif", 512 },
         { L"Registry", L"RegVer",                     &AppConfig::LastRegisteredVersion,      L"", 64 },
         { L"Registry", L"RegPath",                    &AppConfig::LastRegisteredPath,         L"", MAX_PATH * 2 },
         { L"Registry", L"RegHash",                    &AppConfig::LastRegisteredAssocHash,    L"", 32 },
@@ -6627,6 +6633,7 @@ void LoadConfig() {
     for (const auto& f : kStrFields) {
         g_config.*(f.ptr) = ReadIniString(ini, f.sec, f.key, f.defVal, f.maxChars);
     }
+    g_config.PairRawExtensions = FileNavigator::RawPairPolicy::NormalizeExtensionsCsv(g_config.PairRawExtensions);
     for (size_t m = 0; m < QuickView::kToolbarModeCount; ++m) {
         wchar_t key[24];
         swprintf_s(key, L"ToolbarLayout%u", static_cast<unsigned>(m));
@@ -24136,7 +24143,9 @@ void ApplyPairRawJpegSetting(HWND hwnd) {
         g_pairViewRawPath.clear();
         g_pairViewRenderedPath.clear();
     }
-    GetPaneContext(PaneSlot::Primary).navigator.RescanDirectory();
+    auto& nav = GetPaneContext(PaneSlot::Primary).navigator;
+    nav.ResetPairVerificationCache();
+    nav.RescanDirectory();
     RefreshCurrentPairIndicators(hwnd);
 }
 

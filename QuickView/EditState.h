@@ -1829,10 +1829,13 @@ struct AppConfig {
     float PanStepNormal = 20.0f;
     float PanStepFast = 100.0f;
     
-    // [RAW+JPEG Pairing] Merge a same-name RAW + camera-rendered JPEG/HEIF into
+    // [RAW+JPEG Pairing] Merge a same-name RAW + rendered preview image into
     // one logical photo (the RAW is hidden from the list). Default off so
     // behavior is identical to stock unless the user opts in.
     bool PairRawJpeg = false;
+    std::wstring PairRawExtensions = L".jpg,.jpeg,.heic,.heif,.hif";
+    int PairRawVerifyMode = 0;  // 0=Strict, 1=Relaxed (allow missing EXIF), 2=NameOnly
+    int PairRawMultiMatch = 0;  // 0=StrictSingle (1:1 only), 1=PickByPriority
 
     // [OCR / Live Text]
     bool OcrAutoLiveText = false;
