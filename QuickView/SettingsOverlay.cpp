@@ -3501,6 +3501,14 @@ void SettingsOverlay::BuildControlTab(SettingsTab& tabControl) {
         itemPanFast.step = 1.0f;
         tabControl.items.push_back(std::move(itemPanFast));
 
+        if (HasPureEscapeExitBinding(g_config.HotkeyRules)) {
+            AddSeparator(tabControl);
+            SettingsItem itemEscExitFullscreen = { AppStrings::GetEscExitInFullscreenLabel(), OptionType::Toggle, &g_config.EscExitInFullscreen };
+            itemEscExitFullscreen.isNewOption = true;
+            itemEscExitFullscreen.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) { SaveConfig(); };
+            tabControl.items.push_back(std::move(itemEscExitFullscreen));
+        }
+
         AddHeader(tabControl, AppStrings::g.Settings_Header_Edge);
         {
             SettingsItem itemEdgeNav = { AppStrings::g.Settings_Label_EdgeNavClick, OptionType::Toggle, &g_config.EdgeNavClick };
@@ -3733,6 +3741,8 @@ void SettingsOverlay::BuildKeysTab(SettingsTab& tabKeys) {
                 item.tooltipText = AppStrings::g.Settings_Tooltip_CropModeHotkey;
             } else if (action == HotkeyAction::Loupe) {
                 item.tooltipText = AppStrings::g.Settings_Tooltip_LoupeHotkey;
+            } else if (action == HotkeyAction::Exit) {
+                item.tooltipText = AppStrings::GetExitHotkeyTooltip();
             } else if (action == HotkeyAction::OcrText) {
                 // [NEW-Badge] Added in v6.63.0 (OCR text recognition hotkey)
                 item.isNewOption = true;

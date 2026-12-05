@@ -980,5 +980,7 @@ namespace AppStrings {
     const wchar_t* GetNavCrossSiblingLabel() noexcept;
     const wchar_t* GetOsdNavCrossSibling(bool enabled) noexcept;
     const wchar_t* GetOsdNavTraverse(bool enabled) noexcept;
+    const wchar_t* GetEscExitInFullscreenLabel() noexcept;
+    const wchar_t* GetExitHotkeyTooltip() noexcept;
 }
 

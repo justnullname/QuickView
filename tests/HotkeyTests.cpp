@@ -539,6 +539,41 @@ TEST(HotkeyCaptureTest, PureEscapeCanBeReboundToExitWhenMissing) {
     EXPECT_FALSE(ShouldCancelHotkeyCaptureOnCombo(config.HotkeyRules, HotkeyAction::Exit, shiftEsc));
 }
 
+TEST(HotkeyDispatchTest, FullscreenEscDirectExitRequiresPureEscExitBinding) {
+    AppConfig config;
+    const KeyCombo pureEsc{ VK_ESCAPE, 0 };
+    const KeyCombo shiftEsc{ VK_ESCAPE, 2 };
+
+    // Default config binds pure ESC to Exit, but EscExitInFullscreen is off by default
+    EXPECT_FALSE(config.EscExitInFullscreen);
+    EXPECT_TRUE(HasPureEscapeExitBinding(config.HotkeyRules));
+    EXPECT_FALSE(ShouldEscBypassFullscreenDismiss(config.HotkeyRules, config.EscExitInFullscreen));
+
+    // Enabling EscExitInFullscreen bypasses fullscreen dismissal when ESC -> Exit is bound
+    config.EscExitInFullscreen = true;
+    EXPECT_TRUE(ShouldEscBypassFullscreenDismiss(config.HotkeyRules, config.EscExitInFullscreen));
+
+    // Unbinding pure ESC from Exit must prevent bypassing fullscreen dismissal (avoid dead ESC key)
+    config.RemoveHotkeyRule(HotkeyAction::Exit, pureEsc);
+    EXPECT_FALSE(HasPureEscapeExitBinding(config.HotkeyRules));
+    EXPECT_FALSE(ShouldEscBypassFullscreenDismiss(config.HotkeyRules, config.EscExitInFullscreen));
+
+    // Modified ESC (e.g. Shift+Esc) bound to Exit does not count as pure ESC
+    config.AddHotkeyRule(HotkeyAction::Exit, shiftEsc);
+    EXPECT_FALSE(HasPureEscapeExitBinding(config.HotkeyRules));
+    EXPECT_FALSE(ShouldEscBypassFullscreenDismiss(config.HotkeyRules, config.EscExitInFullscreen));
+
+    // Binding pure ESC to a non-Exit action must not bypass fullscreen dismissal
+    config.AddHotkeyRule(HotkeyAction::ToggleFullscreen, pureEsc);
+    EXPECT_FALSE(HasPureEscapeExitBinding(config.HotkeyRules));
+    EXPECT_FALSE(ShouldEscBypassFullscreenDismiss(config.HotkeyRules, config.EscExitInFullscreen));
+
+    // Rebinding pure ESC back to Exit restores fullscreen direct-exit behavior
+    config.AddHotkeyRule(HotkeyAction::Exit, pureEsc);
+    EXPECT_TRUE(HasPureEscapeExitBinding(config.HotkeyRules));
+    EXPECT_TRUE(ShouldEscBypassFullscreenDismiss(config.HotkeyRules, config.EscExitInFullscreen));
+}
+
 TEST(HotkeyTest, BookModeAndMultiPageBindingsAndGestures) {
     EXPECT_EQ(HotkeyActionToString(HotkeyAction::ToggleBookMode), L"ToggleBookMode");
     EXPECT_EQ(StringToHotkeyAction(L"ToggleBookMode"), HotkeyAction::ToggleBookMode);

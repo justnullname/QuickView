@@ -6114,6 +6114,7 @@ void FlushConfigSnapshotToDiskLocked(
     }
 
     sec.AddBool(L"EdgeNavClick", cfg.EdgeNavClick);
+    sec.AddBool(L"EscExitInFullscreen", cfg.EscExitInFullscreen);
     sec.AddInt(L"ClickNavZone", cfg.ClickNavZone);
     sec.AddInt(L"SplitNavDblClickDelayMs", cfg.SplitNavDblClickDelayMs);
     sec.AddInt(L"GalleryTriggerMode", cfg.GalleryTriggerMode);
@@ -6462,6 +6463,7 @@ void LoadConfig() {
         { L"Controls", L"MouseAnchoredWindowZoom",            &AppConfig::MouseAnchoredWindowZoom,            false },
         { L"Controls", L"RightButtonDragZoom",                &AppConfig::RightButtonDragZoom,                true },
         { L"Controls", L"EdgeNavClick",                       &AppConfig::EdgeNavClick,                       true },
+        { L"Controls", L"EscExitInFullscreen",                &AppConfig::EscExitInFullscreen,                false },
         { L"Controls", L"GalleryKeepVisibleOnThumbnailClick", &AppConfig::GalleryKeepVisibleOnThumbnailClick, false },
         { L"Controls", L"GalleryExpandOnClickOnly",           &AppConfig::GalleryExpandOnClickOnly,           true },
         { L"Controls", L"LoupeEnabled",                       &AppConfig::LoupeEnabled,                       true },
@@ -14432,7 +14434,7 @@ static bool TryHandleEscapeDismiss(HWND hwnd) {
         }
         return true;
     }
-    if (g_isFullScreen) {
+    if (g_isFullScreen && !ShouldEscBypassFullscreenDismiss(g_config.HotkeyRules, g_config.EscExitInFullscreen)) {
         SendMessage(hwnd, WM_COMMAND, IDM_FULLSCREEN, 0);
         return true;
     }

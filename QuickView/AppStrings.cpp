@@ -7535,5 +7535,31 @@ const wchar_t* GetOsdNavTraverse(bool enabled) noexcept {
     });
 }
 
+const wchar_t* GetEscExitInFullscreenLabel() noexcept {
+    return PickLang({
+        L"Exit App Directly on Esc in Fullscreen",
+        L"全屏模式下按 Esc 直接退出程序",
+        L"全螢幕模式下按 Esc 直接退出程式",
+        L"全画面時に Esc でアプリを直接終了",
+        L"Выходить по Esc сразу в полноэкранном режиме",
+        L"Im Vollbild mit Esc direkt beenden",
+        L"Salir directamente con Esc en pantalla completa",
+        L"Quitter directement avec Échap en plein écran"
+    });
+}
+
+const wchar_t* GetExitHotkeyTooltip() noexcept {
+    return PickLang({
+        L"Pure Esc dismisses popups, special modes, and fullscreen in layers before exiting.\nTo exit directly on Esc in fullscreen, enable the option in Behavior & Advanced Preferences.",
+        L"纯 Esc 默认按层级依次关闭弹窗、特殊模式和全屏后再退出。\n如需全屏下按 Esc 一步直接退出，请在「高级与偏好」中开启对应选项。",
+        L"純 Esc 預設按層級依序關閉彈窗、特殊模式和全螢幕後再退出。\n如需全螢幕下按 Esc 一步直接退出，請在「進階與偏好」中開啟對應選項。",
+        L"単独の Esc は終了前にポップアップ・特殊モード・全画面を段階的に閉じます。\n全画面時に Esc で直接終了するには「動作と詳細設定」でオプションを有効にしてください。",
+        L"Одиночная клавиша Esc поэтапно закрывает панели, спецрежимы и полноэкранный режим перед выходом.\nЧтобы выходить по Esc сразу в полноэкранном режиме, включите опцию в разделе «Поведение и расширенные настройки».",
+        L"Reines Esc schließt vor dem Beenden schrittweise Overlays, Sondermodi und Vollbild.\nFür direktes Beenden im Vollbild die Option unter „Verhalten & Erweiterte Einstellungen“ aktivieren.",
+        L"Esc solo cierra en capas los paneles, modos especiales y pantalla completa antes de salir.\nPara salir directamente con Esc en pantalla completa, activa la opción en Comportamiento y preferencias avanzadas.",
+        L"Échap seul ferme par étapes les panneaux, modes spéciaux et le plein écran avant de quitter.\nPour quitter directement en plein écran avec Échap, activez l'option dans Comportement et préférences avancées."
+    });
+}
+
 }
 

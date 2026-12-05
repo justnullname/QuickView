@@ -1185,6 +1185,21 @@ struct KeyDispatchContext {
     return combo.virtualKey == VK_ESCAPE && combo.modifiers == 0;
 }
 
+[[nodiscard]] inline bool HasPureEscapeExitBinding(const std::vector<HotkeyRule>& rules) noexcept {
+    for (const auto& rule : rules) {
+        if (rule.action == HotkeyAction::Exit && IsPureEscapeCombo(rule.combo)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] inline bool ShouldEscBypassFullscreenDismiss(
+    const std::vector<HotkeyRule>& rules,
+    bool escExitInFullscreen) noexcept {
+    return escExitInFullscreen && HasPureEscapeExitBinding(rules);
+}
+
 [[nodiscard]] inline HotkeyAction FindMatchingHotkeyAction(
     const std::vector<HotkeyRule>& rules,
     const KeyCombo& pressed) noexcept {
@@ -1204,14 +1219,7 @@ struct KeyDispatchContext {
     const KeyCombo& combo) noexcept {
     if (!IsPureEscapeCombo(combo)) return false;
 
-    bool exitAlreadyHasEsc = false;
-    for (const auto& rule : rules) {
-        if (rule.action == HotkeyAction::Exit && IsPureEscapeCombo(rule.combo)) {
-            exitAlreadyHasEsc = true;
-            break;
-        }
-    }
-    return capturingAction != HotkeyAction::Exit || exitAlreadyHasEsc;
+    return capturingAction != HotkeyAction::Exit || HasPureEscapeExitBinding(rules);
 }
 
 // Separate pure-ESC layered dismissal from direct window-close shortcuts (Ctrl+W, Alt+F4, etc.)
@@ -1740,6 +1748,7 @@ struct AppConfig {
         }
     }
     bool EdgeNavClick = false;
+    bool EscExitInFullscreen = false;   // Allow pure ESC to exit app directly in fullscreen when ESC is bound to Exit
     int ClickNavZone = 0;               // 0=Edge, 1=SplitHalf (left/right half of viewport)
     int SplitNavDblClickDelayMs = 220;  // 100~500ms deferred arbitration delay when LeftDblClick is bound
     bool DisableEdgeNavInCompare = true;
