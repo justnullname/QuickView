@@ -340,7 +340,7 @@ HitTestResult UIRenderer::HitTest(float x, float y) {
     float neckW = 200.0f * s;
     bool isInNeck = (m_lastMousePos.y >= 0 && m_lastMousePos.y < neckH &&
                      m_lastMousePos.x >= cx - neckW && m_lastMousePos.x <= cx + neckW);
-    bool isHotspotShowing = !g_imagePath.empty() && !g_gallery.IsVisible() && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && (g_config.GalleryTriggerMode == 1 || g_config.GalleryTriggerMode == 2) && (m_width >= 300.0f * s) && (m_height >= 200.0f * s) && isInNeck;
+    bool isHotspotShowing = !g_imagePath.empty() && !g_gallery.IsVisible() && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && !g_cropState.IsActive && (g_config.GalleryTriggerMode == 1 || g_config.GalleryTriggerMode == 2) && (m_width >= 300.0f * s) && (m_height >= 200.0f * s) && isInNeck;
 
     bool isFilmstripActive = g_gallery.IsVisible() && g_gallery.GetMode() == GalleryMode::Filmstrip;
     bool hideInfoPanel = g_settingsOverlay.IsVisible() || g_helpOverlay.IsVisible() || (g_gallery.IsVisible() && !isFilmstripActive);
@@ -4630,7 +4630,7 @@ void UIRenderer::DrawCompactInfo(ID2D1DeviceContext* dc) {
     float neckW = 200.0f * s;
     bool isInNeck = (m_lastMousePos.y >= 0 && m_lastMousePos.y < neckH &&
                      m_lastMousePos.x >= cx - neckW && m_lastMousePos.x <= cx + neckW);
-    bool isHotspotShowing = !g_imagePath.empty() && !g_gallery.IsVisible() && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && (g_config.GalleryTriggerMode == 1 || g_config.GalleryTriggerMode == 2) && (m_width >= 300.0f * s) && (m_height >= 200.0f * s) && isInNeck;
+    bool isHotspotShowing = !g_imagePath.empty() && !g_gallery.IsVisible() && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && !g_cropState.IsActive && (g_config.GalleryTriggerMode == 1 || g_config.GalleryTriggerMode == 2) && (m_width >= 300.0f * s) && (m_height >= 200.0f * s) && isInNeck;
     bool overlapsHotspot = (panelRect.top < neckH && panelRect.right > cx - neckW && panelRect.left < cx + neckW);
     bool isMouseInPanel = (m_lastMousePos.x >= panelRect.left && m_lastMousePos.x <= panelRect.right && 
                            m_lastMousePos.y >= panelRect.top && m_lastMousePos.y <= panelRect.bottom);
@@ -4959,7 +4959,7 @@ void UIRenderer::DrawInfoPanel(ID2D1DeviceContext* dc) {
     float neckW = 200.0f * s;
     bool isInNeck = (m_lastMousePos.y >= 0 && m_lastMousePos.y < neckH &&
                      m_lastMousePos.x >= cx - neckW && m_lastMousePos.x <= cx + neckW);
-    bool isHotspotShowing = !g_imagePath.empty() && !g_gallery.IsVisible() && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && (g_config.GalleryTriggerMode == 1 || g_config.GalleryTriggerMode == 2) && (m_width >= 300.0f * s) && (m_height >= 200.0f * s) && isInNeck;
+    bool isHotspotShowing = !g_imagePath.empty() && !g_gallery.IsVisible() && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && !g_cropState.IsActive && (g_config.GalleryTriggerMode == 1 || g_config.GalleryTriggerMode == 2) && (m_width >= 300.0f * s) && (m_height >= 200.0f * s) && isInNeck;
     bool overlapsHotspot = (panelRect.top < neckH && panelRect.right > cx - neckW && panelRect.left < cx + neckW);
     bool isMouseInPanel = (m_lastMousePos.x >= panelRect.left && m_lastMousePos.x <= panelRect.right && 
                            m_lastMousePos.y >= panelRect.top && m_lastMousePos.y <= panelRect.bottom);
@@ -5635,7 +5635,7 @@ void UIRenderer::DrawCompareInfoHUD(ID2D1DeviceContext* dc) {
         extern GalleryOverlay g_gallery;
         bool isInNeck = (m_lastMousePos.y >= 0 && m_lastMousePos.y < neckH &&
                          m_lastMousePos.x >= cx - neckW && m_lastMousePos.x <= cx + neckW);
-        bool isHotspotShowing = !g_imagePath.empty() && !g_gallery.IsVisible() && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && (g_config.GalleryTriggerMode == 1 || g_config.GalleryTriggerMode == 2) && (m_width >= 300.0f * sUI) && (m_height >= 200.0f * sUI) && isInNeck;
+        bool isHotspotShowing = !g_imagePath.empty() && !g_gallery.IsVisible() && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && !g_cropState.IsActive && (g_config.GalleryTriggerMode == 1 || g_config.GalleryTriggerMode == 2) && (m_width >= 300.0f * sUI) && (m_height >= 200.0f * sUI) && isInNeck;
         bool overlapsHotspot = (panelRect.top < neckH && panelRect.right > cx - neckW && panelRect.left < cx + neckW);
         bool isMouseInPanel = (m_lastMousePos.x >= panelRect.left && m_lastMousePos.x <= panelRect.right && 
                                m_lastMousePos.y >= panelRect.top && m_lastMousePos.y <= panelRect.bottom);

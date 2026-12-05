@@ -29,6 +29,7 @@ extern RuntimeConfig g_runtime;
 extern std::wstring& g_imagePath;
 extern void SaveConfig();
 extern D2D1_SIZE_F GetVisualImageSize();
+extern CropState g_cropState;
 
 
 // Helper to center crop
@@ -1105,7 +1106,13 @@ void GalleryOverlay::Update(float deltaTime, HWND hwnd) {
     }
     
     // 6. Hover Hotspot Delay Timer (Trigger Mode 1)
-    if (g_config.GalleryTriggerMode == 1 && m_hoveringHotspot && m_mode == GalleryMode::Hidden) {
+    if (g_cropState.IsActive) {
+        if (m_hoveringHotspot || m_hoverDelayTimer > 0.0f) {
+            m_hoveringHotspot = false;
+            m_hoverDelayTimer = 0.0f;
+            repaintNeeded = true;
+        }
+    } else if (g_config.GalleryTriggerMode == 1 && m_hoveringHotspot && m_mode == GalleryMode::Hidden) {
         m_hoverDelayTimer += deltaTime;
         if (m_hoverDelayTimer >= g_config.GalleryDwellTime) { // Configurable dwell time
             int initialIdx = (m_selectedIndex >= 0)

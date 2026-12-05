@@ -17297,7 +17297,7 @@ case WM_DESTROY: {
                   }
               }
               
-              if (!g_imagePath.empty() && w >= 300.0f * g_uiScale && h >= 200.0f * g_uiScale && !g_gallery.IsVisible() && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && (g_config.GalleryTriggerMode == 1 || g_config.GalleryTriggerMode == 2)) {
+              if (!g_imagePath.empty() && w >= 300.0f * g_uiScale && h >= 200.0f * g_uiScale && !g_gallery.IsVisible() && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && !g_cropState.IsActive && (g_config.GalleryTriggerMode == 1 || g_config.GalleryTriggerMode == 2)) {
                   float cx = w / 2.0f;
                   float neckH = 40.0f * g_uiScale;
                   float neckW = 200.0f * g_uiScale;
@@ -17645,6 +17645,7 @@ SKIP_EDGE_NAV:;
                               g_cropState.DragStartCropLeft = g_cropState.DragStartCropRight = clampedX;
                               g_cropState.DragStartCropTop = g_cropState.DragStartCropBottom = clampedY;
                               g_cropState.IsQuickActionVisible = true;
+                              g_gallery.SetHoveringHotspot(false);
                               DismissOcrOverlay(hwnd);
                 g_toolbar.SetCropMode(true);
                               g_toolbar.SetVisible(true);
@@ -18618,7 +18619,7 @@ SKIP_EDGE_NAV:;
         }
         
         // Click Hotspot to trigger Gallery (Trigger Mode 1 or 2)
-        if (!g_imagePath.empty() && !g_gallery.IsVisible() && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() &&
+        if (!g_imagePath.empty() && !g_gallery.IsVisible() && !g_settingsOverlay.IsVisible() && !g_helpOverlay.IsVisible() && !g_cropState.IsActive &&
             (g_config.GalleryTriggerMode == 1 || g_config.GalleryTriggerMode == 2)) {
             if (!g_uiRenderer || !g_uiRenderer->IsMouseOverInfoPanel(pt)) {
                 RECT rcWnd; GetClientRect(hwnd, &rcWnd);
@@ -18940,6 +18941,7 @@ SKIP_EDGE_NAV:;
                         g_cropState.DragStartCropBottom = imgY;
                         g_cropState.IsQuickActionVisible = false;
 
+                        g_gallery.SetHoveringHotspot(false);
                         if (g_cropState.Mode != RegionInteractionMode::AiInpaint) {
                             DismissOcrOverlay(hwnd);
                 g_toolbar.SetCropMode(true);
@@ -19046,6 +19048,7 @@ SKIP_EDGE_NAV:;
                     g_cropState.DragStartCropBottom = imgY;
                     g_cropState.IsQuickActionVisible = true;
 
+                    g_gallery.SetHoveringHotspot(false);
                     DismissOcrOverlay(hwnd);
                 g_toolbar.SetCropMode(true);
                     g_toolbar.SetVisible(true);
@@ -25047,6 +25050,7 @@ bool HandleHotkeyAction(HWND hwnd, HotkeyAction action) {
                     g_cropState.CropBottom = static_cast<int>(std::lround(visH));
                 }
 
+                g_gallery.SetHoveringHotspot(false);
                 DismissOcrOverlay(hwnd);
                 g_toolbar.SetCropMode(true);
                 AdjustCropModeWindowAndZoom(hwnd);
