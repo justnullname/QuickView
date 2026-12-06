@@ -9,9 +9,9 @@ vcpkg_from_github(
 
 vcpkg_replace_string("${SOURCE_PATH}/arch/arm/acle_intrins.h" "#elif defined(HAVE_ARM_ACLE_H)" "#endif\n#if defined(HAVE_ARM_ACLE_H) || defined(__clang__)")
 
-# Set ZLIB_COMPAT in the triplet file to turn on
+# Default ZLIB_COMPAT ON so host triplets (e.g. x64-windows) also provide standard zlib
 if(NOT DEFINED ZLIB_COMPAT)
-    set(ZLIB_COMPAT OFF)
+    set(ZLIB_COMPAT ON)
 endif()
 
 vcpkg_cmake_configure(
