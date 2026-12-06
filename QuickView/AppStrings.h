@@ -986,5 +986,16 @@ namespace AppStrings {
     const wchar_t* GetDocumentSilentTextSelectLabel() noexcept;
     const wchar_t* GetDocumentSilentTextSelectTooltip() noexcept;
     const wchar_t* GetBookModeWheelNavigateLabel() noexcept;
+    const wchar_t* GetControlSubQuickWheelLabel() noexcept;
+    const wchar_t* GetGestureWheelHeaderLabel() noexcept;
+    const wchar_t* GetGestureWheelSectorsLabel() noexcept;
+    const wchar_t* GetGestureWheel4WayLabel() noexcept;
+    const wchar_t* GetGestureWheel8WayLabel() noexcept;
+    const wchar_t* GetGestureWheelTriggerLabel() noexcept;
+    const wchar_t* GetGestureWheelTriggerReleaseLabel() noexcept;
+    const wchar_t* GetGestureWheelTriggerCrossingLabel() noexcept;
+    const wchar_t* GetGestureWheelEditorHint() noexcept;
+    const wchar_t* GetGestureWheelResetLabel() noexcept;
+    const wchar_t* GetGestureWheelDirectionShortLabel(int sectorIndex, int sectorCount) noexcept;
 }
 

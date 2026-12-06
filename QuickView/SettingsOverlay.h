@@ -6,6 +6,7 @@
 #include <atomic>
 #include "GeekGlass.h"
 #include "GeekIconLibrary.h"
+#include "GestureWheelRenderer.h"
 #include "EditState.h"
 #include "FileAssociationManager.h"
 
@@ -48,7 +49,8 @@ enum class OptionType {
     HotkeyBindRow,
     MouseGestureRow,
     TagCloud,
-    ToolbarEditor
+    ToolbarEditor,
+    GestureWheelEditor
 };
 
 struct SettingsItem {
@@ -109,6 +111,7 @@ struct SettingsItem {
     uint32_t peekHotkeyDefault = 0;
     std::vector<D2D1_RECT_F> optionRects = {}; 
     bool isNewOption = false; // Flag to indicate if this is a newly added option in this version
+    uint32_t newSegmentMask = 0; // Bitmask of segments showing a NEW badge
     float step = 0.0f; // If 0.0f, defaults to 1% of the (maxVal - minVal) range.
     bool tagCloudNoLimit = false;
     bool tagCloudNoSort = false;
@@ -160,7 +163,8 @@ public:
     void OnVScroll(WPARAM wParam, LPARAM lParam);
 
     bool IsInputFocused() const { return m_pFocusedSlider != nullptr; }
-    bool HasActiveDropdown() const { return m_pActiveCombo != nullptr || m_activeGestureDropdown.gestureIndex >= 0 || m_menuEditorActive; }
+    bool HasActiveGestureDropdown() const noexcept { return m_activeGestureDropdown.gestureIndex >= 0 || m_activeGestureDropdown.wheelSlotIndex >= 0; }
+    bool HasActiveDropdown() const { return m_pActiveCombo != nullptr || HasActiveGestureDropdown() || m_menuEditorActive; }
     void CommitInput();
     void CancelInput();
 
@@ -415,6 +419,7 @@ private:
     struct ActiveGestureDropdown {
         int gestureIndex = -1;
         int column = -1; // 0=Mod1, 1=Mod2, 2=Trigger, 3=Action
+        int wheelSlotIndex = -1; // >=0 when editing a Gesture Wheel sector slot
         D2D1_RECT_F anchorRect = {};
         std::vector<std::wstring> options;
         std::vector<int> optionValues;
@@ -444,6 +449,14 @@ private:
                            bool (*isHeader)(int, void*) = nullptr);
     D2D1_RECT_F GetGestureDropdownRect() const;
     void DrawGestureDropdown(ID2D1DeviceContext* pRT);
+    void OpenGestureWheelSlotDropdown(int slotIndex, const D2D1_RECT_F& anchorRect);
+
+    // Interactive Gesture Wheel Editor state
+    QuickView::UI::GestureWheelRenderCache m_gestureWheelCache;
+    int m_wheelEditorHoverSector = -1;
+    D2D1_POINT_2F m_wheelEditorCenter = {};
+    float m_wheelEditorInnerR = 0.0f;
+    float m_wheelEditorOuterR = 0.0f;
 
     static int s_controlSubTab;
     static int s_gesturePresetIdx;

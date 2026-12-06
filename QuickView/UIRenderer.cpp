@@ -819,7 +819,7 @@ bool UIRenderer::RenderAll(HWND hwnd, float deltaTime) {
     // ===== Dynamic Layer (Topmost, High Freq) =====
     if (m_isDynamicDirty) {
         // Smart Dirty Rects: Only use local updates when OSD changes
-        bool useOSDDirtyRect = m_osdDirty && !m_dynamicFullDirty && !m_tooltipDirty && !AppContext::GetInstance().Loupe.active && !m_borderGlowActive;
+        bool useOSDDirtyRect = m_osdDirty && !m_dynamicFullDirty && !m_tooltipDirty && !AppContext::GetInstance().Loupe.active && !AppContext::GetInstance().GestureWheel.active && !m_borderGlowActive;
         
         if (useOSDDirtyRect && m_osdOpacity > 0.01f) {
             // Only OSD needs update - use Dirty Rects
@@ -1326,6 +1326,42 @@ void UIRenderer::DrawAutoPanAnchor(ID2D1DeviceContext* dc, [[maybe_unused]] HWND
     drawChevron(ax + arrowOffset, ay,  1.0f,  0.0f, dx >  dz); // Right
 }
 
+void UIRenderer::DrawGestureWheel(ID2D1DeviceContext* dc, HWND hwnd) {
+    const auto& gw = AppContext::GetInstance().GestureWheel;
+    if (!gw.active || !dc) return;
+
+    UINT dpi = hwnd ? GetDpiForWindow(hwnd) : 96u;
+    const float dpiScale = (dpi > 0) ? (static_cast<float>(dpi) / 96.0f) : 1.0f;
+    const float s = (m_uiScale > 0.5f) ? m_uiScale : dpiScale;
+
+    QuickView::UI::GestureWheelDrawParams params{};
+    params.center = gw.centerClient;
+    params.innerRadiusPx = gw.innerRadiusPx;
+    params.outerRadiusPx = gw.outerRadiusPx;
+    params.triggerRadiusPx = gw.triggerRadiusPx;
+    params.sectorCount = gw.sectorCount;
+    params.activeSector = gw.activeSector;
+    params.slotActions = std::span<const MouseActionTarget>(
+        gw.slotActions.data(),
+        static_cast<size_t>((gw.sectorCount == 8) ? 8 : 4));
+    params.uiScale = s;
+    params.editorMode = false;
+    params.crossingMode = gw.crossingMode;
+    params.cursorOffset = gw.cursorOffset;
+    params.viewportHeight = static_cast<float>(m_height);
+    params.glassEngine = &GetGlassEngine("quick_wheel");
+    params.pillGlassEngine = &GetGlassEngine("quick_wheel_pill");
+    params.bgCommandList = m_bgCommandList.Get();
+    params.bgTransform = m_compEngine ? m_compEngine->GetScreenTransform() : D2D1::Matrix3x2F::Identity();
+
+    QuickView::UI::DrawRadialGestureWheel(
+        dc,
+        m_dwriteFactory,
+        m_gestureWheelCache,
+        QuickView::UI::Theme::GetThemePalette(),
+        params);
+}
+
 void UIRenderer::RenderDynamicLayer(ID2D1DeviceContext* dc, HWND hwnd) {
     // Create brushes
     const auto& themePal = QuickView::UI::Theme::GetThemePalette();
@@ -1349,6 +1385,9 @@ void UIRenderer::RenderDynamicLayer(ID2D1DeviceContext* dc, HWND hwnd) {
 
     // [Auto Pan] crisp vector anchor disc & directional indicator
     DrawAutoPanAnchor(dc, hwnd);
+
+    // [Gesture Wheel] radial 4/8-direction gesture overlay
+    DrawGestureWheel(dc, hwnd);
 
     // [Edge Focus] Tile decode status line
     DrawDecodingStatus(dc, hwnd);

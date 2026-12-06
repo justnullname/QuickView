@@ -47,6 +47,7 @@ static UINT GetSvgSurfaceSizeLimit();
 #include "ProcessRouter.h"
 #include "InputController.h"  // Quantum Stream: Warp Mode
 #include "ViewPanController.h" // RTS-style seamless panning
+#include "GestureWheelController.h" // Radial 4/8-direction gesture wheel
 #include "LosslessTransform.h"
 #include "EditState.h"
 #include "ThemePalette.h"
@@ -6126,6 +6127,23 @@ void FlushConfigSnapshotToDiskLocked(
         }
     }
 
+    sec.AddInt(L"GestureWheelMode", cfg.GestureWheelMode);
+    sec.AddInt(L"GestureWheelTriggerMode", cfg.GestureWheelTriggerMode);
+    for (int i = 0; i < 4; ++i) {
+        wchar_t keyName[32];
+        int keyLen = swprintf_s(keyName, L"GestureWheel4_%d", i);
+        if (keyLen > 0) {
+            sec.AddInt(std::wstring_view(keyName, keyLen), cfg.GestureWheelActions4[static_cast<size_t>(i)]);
+        }
+    }
+    for (int i = 0; i < 8; ++i) {
+        wchar_t keyName[32];
+        int keyLen = swprintf_s(keyName, L"GestureWheel8_%d", i);
+        if (keyLen > 0) {
+            sec.AddInt(std::wstring_view(keyName, keyLen), cfg.GestureWheelActions8[static_cast<size_t>(i)]);
+        }
+    }
+
     sec.AddBool(L"EdgeNavClick", cfg.EdgeNavClick);
     sec.AddBool(L"EscExitInFullscreen", cfg.EscExitInFullscreen);
     sec.AddInt(L"ClickNavZone", cfg.ClickNavZone);
@@ -6782,6 +6800,31 @@ void LoadConfig() {
             g_config.SetMouseGesture(0, 0, MouseTrigger::MiddleClick, MouseActionTarget::ZoomFit);
         } else if (g_config.MiddleClickAction == MouseAction::PanImage) {
             g_config.SetMouseGesture(0, 0, MouseTrigger::MiddleClick, MouseActionTarget::PanImage);
+        }
+    }
+
+    g_config.GestureWheelMode = std::clamp(ReadIniInt(ini, L"Controls", L"GestureWheelMode", 0), 0, 1);
+    g_config.GestureWheelTriggerMode = std::clamp(ReadIniInt(ini, L"Controls", L"GestureWheelTriggerMode", 0), 0, 1);
+    {
+        const auto defaults4 = GetDefaultGestureWheelActions4();
+        for (int i = 0; i < 4; ++i) {
+            wchar_t keyName[32];
+            swprintf_s(keyName, L"GestureWheel4_%d", i);
+            const int raw = ReadIniInt(ini, L"Controls", keyName, defaults4[static_cast<size_t>(i)]);
+            const auto act = static_cast<MouseActionTarget>(raw);
+            g_config.GestureWheelActions4[static_cast<size_t>(i)] = IsGestureWheelSlotActionAllowed(act)
+                ? raw
+                : static_cast<int>(MouseActionTarget::None);
+        }
+        const auto defaults8 = GetDefaultGestureWheelActions8();
+        for (int i = 0; i < 8; ++i) {
+            wchar_t keyName[32];
+            swprintf_s(keyName, L"GestureWheel8_%d", i);
+            const int raw = ReadIniInt(ini, L"Controls", keyName, defaults8[static_cast<size_t>(i)]);
+            const auto act = static_cast<MouseActionTarget>(raw);
+            g_config.GestureWheelActions8[static_cast<size_t>(i)] = IsGestureWheelSlotActionAllowed(act)
+                ? raw
+                : static_cast<int>(MouseActionTarget::None);
         }
     }
 
@@ -14407,6 +14450,9 @@ static bool PreparePrimaryCropReEditIfNeeded(HWND hwnd);
 static bool ViewPan_IsActive() noexcept;
 static void ViewPan_Begin(HWND hwnd, POINT anchorPt, POINT cursorPt, QuickView::ViewPanMode mode);
 static void ViewPan_Stop(HWND hwnd, bool requestFinalHqRepaint);
+static bool GestureWheel_IsActive() noexcept;
+static void GestureWheel_Cancel(HWND hwnd, bool consumeButtonHold);
+static void GestureWheel_Commit(HWND hwnd);
 
 // Zero-allocation POD state for dual-track split/edge click navigation arbitration
 struct PendingClickNavState {
@@ -14616,6 +14662,8 @@ static void CancelPendingButtonDragForHold(HWND hwnd, uint8_t holdMask) {
                 SetCursor(g_currentCursor ? g_currentCursor : LoadCursor(nullptr, IDC_ARROW));
             } else if (g_customMouseDrag.isDragging && g_customMouseDrag.action == MouseActionTarget::ViewPan) {
                 ViewPan_Stop(hwnd, true);
+            } else if (g_customMouseDrag.isDragging && g_customMouseDrag.action == MouseActionTarget::GestureWheel) {
+                GestureWheel_Cancel(hwnd, false);
             }
             g_customMouseDrag = {};
             canceledCapture = true;
@@ -14811,6 +14859,8 @@ static void FinishCustomMouseDrag(HWND hwnd, MouseActionTarget act) {
         RequestRepaint(PaintLayer::Image | PaintLayer::Dynamic);
     } else if (act == MouseActionTarget::ViewPan) {
         ViewPan_Stop(hwnd, true);
+    } else if (act == MouseActionTarget::GestureWheel) {
+        GestureWheel_Commit(hwnd);
     } else if (act == MouseActionTarget::Zoom) {
         GetPaneContext(PaneSlot::Primary).view.IsRightButtonDragZoom = false;
         GetPaneContext(PaneSlot::Primary).view.IsRightButtonDown = false;
@@ -15014,6 +15064,10 @@ static bool TryHandleEscapeDismiss(HWND hwnd) {
         ViewPan_Stop(hwnd, true);
         return true;
     }
+    if (GestureWheel_IsActive()) {
+        GestureWheel_Cancel(hwnd, true);
+        return true;
+    }
     if (g_cropState.IsActive) {
         if (g_cropState.Mode == RegionInteractionMode::AiInpaint) {
             g_cropState.Reset();
@@ -15047,6 +15101,187 @@ static bool TryHandleEscapeDismiss(HWND hwnd) {
         return true;
     }
     return false;
+}
+
+// ============================================================================
+// Radial Gesture Wheel - SolidWorks-style 4/8-direction mouse drag wheel
+// ============================================================================
+static QuickView::GestureWheelController g_gestureWheel;
+static UINT g_gestureWheelSwallowUpMsg = 0;
+
+static bool GestureWheel_IsActive() noexcept {
+    return g_gestureWheel.IsActive();
+}
+
+static uint8_t GestureWheel_ButtonToHoldMask(uint32_t vk) noexcept {
+    switch (vk) {
+        case VK_LBUTTON:  return MouseModMask::HoldLeft;
+        case VK_RBUTTON:  return MouseModMask::HoldRight;
+        case VK_MBUTTON:  return MouseModMask::HoldMiddle;
+        case VK_XBUTTON1: return MouseModMask::HoldX1;
+        case VK_XBUTTON2: return MouseModMask::HoldX2;
+        default:          return MouseModMask::None;
+    }
+}
+
+static bool CanStartGestureWheel(HWND hwnd, POINT pt) noexcept {
+    auto& app = AppContext::GetInstance();
+    if (g_settingsOverlay.IsVisible() ||
+        g_helpOverlay.IsVisible() ||
+        app.Dialog.IsVisible ||
+        (app.DialogCtrl && app.DialogCtrl->IsActive()) ||
+        QuickView::PrintPreviewUI::GetInstance().IsVisible() ||
+        QuickView::ExportPanel::GetInstance().IsVisible() ||
+        QuickView::UI::AiActionOverlay::Instance().IsVisible() ||
+        g_cropState.IsDragging ||
+        app.Loupe.active ||
+        ViewPan_IsActive())
+    {
+        return false;
+    }
+
+    const auto& ocr = QuickView::UI::OcrOverlay::Instance();
+    if (ocr.IsDragging() || (ocr.IsVisible() && !ocr.IsSilentNativeMode())) {
+        return false;
+    }
+
+    if (g_gallery.IsVisible()) {
+        RECT rc{};
+        if (hwnd) {
+            GetClientRect(hwnd, &rc);
+        }
+        const float winW = static_cast<float>(rc.right - rc.left);
+        const float winH = static_cast<float>(rc.bottom - rc.top);
+        if (g_gallery.HitTestArea(pt.x, pt.y, winW, winH)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void GestureWheel_Begin(HWND hwnd, POINT originPt, POINT currentPt, uint32_t triggerBtn) {
+    CancelPendingClickNav(hwnd);
+    g_leftDownOnCanvas = false;
+
+    RECT rc{};
+    if (hwnd) {
+        GetClientRect(hwnd, &rc);
+    }
+    const float winW = static_cast<float>(rc.right - rc.left);
+    const float winH = static_cast<float>(rc.bottom - rc.top);
+    const UINT dpi = hwnd ? GetDpiForWindow(hwnd) : 96u;
+    const float dpiScale = (dpi > 0) ? (static_cast<float>(dpi) / 96.0f) : 1.0f;
+
+    const int sectorCount = g_config.GetGestureWheelSectorCount();
+    const bool crossingMode = (g_config.GestureWheelTriggerMode == static_cast<int>(GestureWheelTrigger::Crossing));
+    std::array<MouseActionTarget, 8> slotActions{};
+    for (int i = 0; i < sectorCount; ++i) {
+        slotActions[static_cast<size_t>(i)] = g_config.GetGestureWheelSlotAction(i);
+    }
+
+    g_gestureWheel.Begin(
+        originPt,
+        currentPt,
+        winW,
+        winH,
+        dpiScale,
+        triggerBtn,
+        sectorCount,
+        crossingMode,
+        std::span<const MouseActionTarget>(slotActions.data(), static_cast<size_t>(sectorCount)));
+    g_gestureWheel.SyncToOverlay(AppContext::GetInstance().GestureWheel);
+    g_currentCursor = LoadCursor(nullptr, IDC_ARROW);
+    SetCursor(g_currentCursor);
+    RequestRepaint(PaintLayer::Dynamic);
+}
+
+static void GestureWheel_BeginFromHotkey(HWND hwnd, uint32_t hotkeyVk) {
+    if (!hwnd) return;
+    POINT cp{};
+    GetCursorPos(&cp);
+    ScreenToClient(hwnd, &cp);
+    if (!CanStartGestureWheel(hwnd, cp)) {
+        return;
+    }
+
+    CancelPendingClickNav(hwnd);
+    g_leftDownOnCanvas = false;
+
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const float winW = static_cast<float>(rc.right - rc.left);
+    const float winH = static_cast<float>(rc.bottom - rc.top);
+    const UINT dpi = GetDpiForWindow(hwnd);
+    const float dpiScale = (dpi > 0) ? (static_cast<float>(dpi) / 96.0f) : 1.0f;
+
+    const int sectorCount = g_config.GetGestureWheelSectorCount();
+    const bool crossingMode = (g_config.GestureWheelTriggerMode == static_cast<int>(GestureWheelTrigger::Crossing));
+    std::array<MouseActionTarget, 8> slotActions{};
+    for (int i = 0; i < sectorCount; ++i) {
+        slotActions[static_cast<size_t>(i)] = g_config.GetGestureWheelSlotAction(i);
+    }
+
+    g_gestureWheel.BeginFromHotkey(
+        cp,
+        winW,
+        winH,
+        dpiScale,
+        hotkeyVk,
+        sectorCount,
+        crossingMode,
+        std::span<const MouseActionTarget>(slotActions.data(), static_cast<size_t>(sectorCount)));
+    g_gestureWheel.SyncToOverlay(AppContext::GetInstance().GestureWheel);
+    g_currentCursor = LoadCursor(nullptr, IDC_ARROW);
+    SetCursor(g_currentCursor);
+    SetCapture(hwnd);
+    RequestRepaint(PaintLayer::Dynamic);
+}
+
+static void GestureWheel_Cancel(HWND hwnd, bool consumeButtonHold) {
+    if (!g_gestureWheel.IsActive()) return;
+    const uint32_t trigBtn = g_gestureWheel.GetTriggerButton();
+    if (consumeButtonHold) {
+        g_mouseHoldConsumedMask |= GestureWheel_ButtonToHoldMask(trigBtn);
+    }
+    g_gestureWheel.Cancel();
+    g_gestureWheel.SyncToOverlay(AppContext::GetInstance().GestureWheel);
+    g_leftDownOnCanvas = false;
+    if (g_customMouseDrag.action == MouseActionTarget::GestureWheel) {
+        g_customMouseDrag = {};
+    }
+    if (hwnd) {
+        RequestRepaint(PaintLayer::Dynamic);
+        if (GetCapture() == hwnd) {
+            ReleaseCapture();
+        }
+    }
+}
+
+static void GestureWheel_Commit(HWND hwnd) {
+    if (!g_gestureWheel.IsActive()) return;
+    const POINT originPt = g_gestureWheel.GetOriginPt();
+    const uint32_t trigBtn = g_gestureWheel.GetTriggerButton();
+    MouseActionTarget selected = MouseActionTarget::None;
+    const bool fire = g_gestureWheel.CommitOnRelease(selected);
+
+    g_customMouseDrag = {};
+    g_leftDownOnCanvas = false;
+    g_mouseHoldConsumedMask &= ~GestureWheel_ButtonToHoldMask(trigBtn);
+    g_gestureWheel.SyncToOverlay(AppContext::GetInstance().GestureWheel);
+
+    // Flush the wheel off-screen synchronously and release capture BEFORE dispatching
+    // actions that may open a modal dialog (Save As, Delete, Print Preview, Settings, etc.).
+    if (hwnd) {
+        RequestRepaint(PaintLayer::Dynamic);
+        UpdateWindow(hwnd);
+        if (GetCapture() == hwnd) {
+            ReleaseCapture();
+        }
+    }
+
+    if (fire && selected != MouseActionTarget::None) {
+        ExecuteMouseActionTarget(hwnd, selected, originPt);
+    }
 }
 
 // Guards minimized windows against immediate un-minimize on taskbar click activation bounce,
@@ -15467,6 +15702,78 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             message == WM_RBUTTONDOWN || message == WM_RBUTTONUP || message == WM_RBUTTONDBLCLK ||
             message == WM_MBUTTONDOWN || message == WM_MBUTTONUP || message == WM_MBUTTONDBLCLK ||
             message == WM_XBUTTONDOWN || message == WM_XBUTTONUP || message == WM_XBUTTONDBLCLK) {
+            return 0;
+        }
+    }
+
+    // [Gesture Wheel] Swallow leftover UP message after secondary-button cancel
+    if (g_gestureWheelSwallowUpMsg != 0) {
+        if (message == g_gestureWheelSwallowUpMsg) {
+            g_gestureWheelSwallowUpMsg = 0;
+            return (message == WM_XBUTTONUP) ? TRUE : 0;
+        }
+        if (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN ||
+            message == WM_MBUTTONDOWN || message == WM_XBUTTONDOWN) {
+            g_gestureWheelSwallowUpMsg = 0;
+        }
+    }
+
+    // [Gesture Wheel] Top-level active input isolation & release/sticky commit
+    if (g_gestureWheel.IsActive()) {
+        if (g_gestureWheel.IsMouseDrag()) {
+            const uint32_t trigBtn = g_gestureWheel.GetTriggerButton();
+            bool matchesTriggerUp = false;
+            if (message == WM_LBUTTONUP && trigBtn == VK_LBUTTON) matchesTriggerUp = true;
+            else if (message == WM_RBUTTONUP && trigBtn == VK_RBUTTON) matchesTriggerUp = true;
+            else if (message == WM_MBUTTONUP && trigBtn == VK_MBUTTON) matchesTriggerUp = true;
+            else if (message == WM_XBUTTONUP) {
+                int xbtn = GET_XBUTTON_WPARAM(wParam);
+                if (g_config.InvertXButton) {
+                    xbtn = (xbtn == XBUTTON1) ? XBUTTON2 : XBUTTON1;
+                }
+                const uint32_t vk = (xbtn == XBUTTON1) ? VK_XBUTTON1 : VK_XBUTTON2;
+                if (trigBtn == vk) {
+                    matchesTriggerUp = true;
+                }
+            }
+
+            if (matchesTriggerUp) {
+                GestureWheel_Commit(hwnd);
+                return (message == WM_XBUTTONUP) ? TRUE : 0;
+            }
+        } else {
+            // HotkeyHold or HotkeySticky: Left click confirms hovered sector (or cancels in deadzone).
+            if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) {
+                g_gestureWheelSwallowUpMsg = WM_LBUTTONUP;
+                POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
+                MouseActionTarget unused = MouseActionTarget::None;
+                g_gestureWheel.UpdateCursor(pt, unused);
+                if (g_gestureWheel.GetActiveSector() >= 0) {
+                    GestureWheel_Commit(hwnd);
+                } else {
+                    GestureWheel_Cancel(hwnd, false);
+                    UpdateWindow(hwnd);
+                }
+                return 0;
+            }
+        }
+
+        UINT cancelUpMsg = 0;
+        switch (message) {
+            case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: cancelUpMsg = WM_LBUTTONUP; break;
+            case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: cancelUpMsg = WM_RBUTTONUP; break;
+            case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: cancelUpMsg = WM_MBUTTONUP; break;
+            case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK: cancelUpMsg = WM_XBUTTONUP; break;
+            default: break;
+        }
+        if (cancelUpMsg != 0) {
+            g_gestureWheelSwallowUpMsg = cancelUpMsg;
+            GestureWheel_Cancel(hwnd, g_gestureWheel.IsMouseDrag());
+            UpdateWindow(hwnd);
+            return (message == WM_XBUTTONDOWN || message == WM_XBUTTONDBLCLK) ? TRUE : 0;
+        }
+
+        if (message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL || message == WM_CONTEXTMENU) {
             return 0;
         }
     }
@@ -17623,6 +17930,29 @@ case WM_DESTROY: {
               }
               return 0;
           }
+          if (g_gestureWheel.IsActive()) {
+              g_currentCursor = LoadCursor(nullptr, IDC_ARROW);
+              MouseActionTarget triggeredAction = MouseActionTarget::None;
+              const auto res = g_gestureWheel.UpdateCursor(pt, triggeredAction);
+              if (res == QuickView::GestureWheelUpdateResult::TriggeredAndClosed) {
+                  const POINT originPt = g_gestureWheel.GetOriginPt();
+                  const uint32_t trigBtn = g_gestureWheel.GetTriggerButton();
+                  g_mouseHoldConsumedMask |= GestureWheel_ButtonToHoldMask(trigBtn);
+                  g_leftDownOnCanvas = false;
+                  g_customMouseDrag = {};
+                  g_gestureWheel.SyncToOverlay(AppContext::GetInstance().GestureWheel);
+                  RequestRepaint(PaintLayer::Dynamic);
+                  UpdateWindow(hwnd);
+                  if (GetCapture() == hwnd) {
+                      ReleaseCapture();
+                  }
+                  ExecuteMouseActionTarget(hwnd, triggeredAction, originPt);
+              } else if (res == QuickView::GestureWheelUpdateResult::HighlightChanged) {
+                  g_gestureWheel.SyncToOverlay(AppContext::GetInstance().GestureWheel);
+                  RequestRepaint(PaintLayer::Dynamic);
+              }
+              return 0;
+          }
           g_currentCursor = LoadCursor(nullptr, IDC_ARROW);
           if (g_cropState.IsActive) {
                auto hitCapsule = [pt](const D2D1_RECT_F& r) {
@@ -18230,6 +18560,9 @@ SKIP_EDGE_NAV:;
               if (g_customMouseDrag.action == MouseActionTarget::ViewPan) {
                   const float dzPx = 4.0f * ViewPan_GetDpiScale(hwnd);
                   crossedDeadzone = (static_cast<float>(dx * dx + dy * dy) > dzPx * dzPx);
+              } else if (g_customMouseDrag.action == MouseActionTarget::GestureWheel) {
+                  const float dzPx = 6.0f * ViewPan_GetDpiScale(hwnd);
+                  crossedDeadzone = (static_cast<float>(dx * dx + dy * dy) > dzPx * dzPx);
               }
               if (crossedDeadzone) {
                   g_customMouseDrag.isPending = false;
@@ -18248,6 +18581,19 @@ SKIP_EDGE_NAV:;
                       if (CanPan(hwnd)) {
                           ViewPan_Begin(hwnd, g_customMouseDrag.startPt, pt, QuickView::ViewPanMode::HoldDrag);
                       }
+                  } else if (g_customMouseDrag.action == MouseActionTarget::GestureWheel) {
+                      const uint8_t trigHoldMask = GestureWheel_ButtonToHoldMask(g_customMouseDrag.triggerBtn);
+                      if ((g_mouseHoldConsumedMask & trigHoldMask) != 0 ||
+                          !CanStartGestureWheel(hwnd, g_customMouseDrag.startPt))
+                      {
+                          g_customMouseDrag = {};
+                          if (GetCapture() == hwnd) {
+                              ReleaseCapture();
+                          }
+                          return 0;
+                      }
+                      GestureWheel_Begin(hwnd, g_customMouseDrag.startPt, pt, g_customMouseDrag.triggerBtn);
+                      return 0;
                   } else if (g_customMouseDrag.action == MouseActionTarget::Zoom) {
                       if (GetPaneContext(PaneSlot::Primary).resource) {
                           POINT cursorPos{};
@@ -18726,8 +19072,7 @@ SKIP_EDGE_NAV:;
         GetPaneContext(PaneSlot::Primary).view.IsRightButtonDragZoom = false;
         g_mouseHoldConsumedMask &= ~MouseModMask::HoldRight;
 
-        const bool onBlockedOverlay =
-            !GetPaneContext(PaneSlot::Primary).resource ||
+        const bool onUiModalOrGallery =
             (g_gallery.IsVisible() && g_gallery.HitTestArea(pt.x, pt.y, winW, winH)) ||
             g_settingsOverlay.IsVisible() ||
             g_helpOverlay.IsVisible() ||
@@ -18735,6 +19080,7 @@ SKIP_EDGE_NAV:;
             QuickView::PrintPreviewUI::GetInstance().IsVisible() ||
             QuickView::ExportPanel::GetInstance().IsVisible() ||
             QuickView::UI::AiActionOverlay::Instance().IsVisible();
+        const bool onBlockedOverlay = !GetPaneContext(PaneSlot::Primary).resource || onUiModalOrGallery;
 
         if (!onBlockedOverlay && (GetKeyState(VK_LBUTTON) & 0x8000) != 0) {
             if (CheckAndTriggerLeftRightChord(hwnd, pt)) {
@@ -18780,7 +19126,8 @@ SKIP_EDGE_NAV:;
                 g_hasRightDragZoomStartViews = false;
             }
             SetCapture(hwnd);
-        } else if (!onBlockedOverlay && rightDragAct != MouseActionTarget::None && rightDragAct != MouseActionTarget::Zoom) {
+        } else if (((rightDragAct == MouseActionTarget::GestureWheel) ? CanStartGestureWheel(hwnd, pt) : !onBlockedOverlay) &&
+                   rightDragAct != MouseActionTarget::None && rightDragAct != MouseActionTarget::Zoom) {
             g_customMouseDrag.isPending = true;
             g_customMouseDrag.isDragging = false;
             g_customMouseDrag.triggerBtn = VK_RBUTTON;
@@ -18859,7 +19206,8 @@ SKIP_EDGE_NAV:;
                 GetPaneContext(PaneSlot::Primary).view.IsDragging = false;
             }
             return 0;
-        } else if (gestureDragAct != MouseActionTarget::None) {
+        } else if (gestureDragAct != MouseActionTarget::None &&
+                   (gestureDragAct != MouseActionTarget::GestureWheel || CanStartGestureWheel(hwnd, pt))) {
             g_customMouseDrag.isPending = true;
             g_customMouseDrag.isDragging = false;
             g_customMouseDrag.triggerBtn = VK_MBUTTON;
@@ -19019,6 +19367,9 @@ SKIP_EDGE_NAV:;
         uint8_t currentMods = GetCurrentMouseModifiers(vk);
         MouseTrigger dragTrig = (button == XBUTTON1) ? MouseTrigger::XButton1Drag : MouseTrigger::XButton2Drag;
         MouseActionTarget dragAct = g_config.GetMouseGestureAction(currentMods, dragTrig);
+        if (dragAct == MouseActionTarget::GestureWheel && !CanStartGestureWheel(hwnd, pt)) {
+            dragAct = MouseActionTarget::None;
+        }
         const bool needsDeferredClick = (dragAct != MouseActionTarget::None) || g_config.HasAnyActiveMouseModMask(holdBit);
 
         if (needsDeferredClick) {
@@ -19753,7 +20104,8 @@ SKIP_EDGE_NAV:;
                 SetCursor(LoadCursor(nullptr, IDC_SIZEALL));
             }
             return 0;
-        } else if (gestureLeftDrag != MouseActionTarget::None) {
+        } else if (gestureLeftDrag != MouseActionTarget::None &&
+                   (gestureLeftDrag != MouseActionTarget::GestureWheel || CanStartGestureWheel(hwnd, pt))) {
             g_customMouseDrag.isPending = true;
             g_customMouseDrag.isDragging = false;
             g_customMouseDrag.triggerBtn = VK_LBUTTON;
@@ -20711,6 +21063,7 @@ SKIP_EDGE_NAV:;
         CancelPendingClickNav(hwnd);
         g_suppressNextClickNav = false;
         g_leftDownOnCanvas = false;
+        GestureWheel_Cancel(hwnd, false);
         break;
     case WM_CAPTURECHANGED:
         extern bool g_isDraggingFilmstrip;
@@ -20722,6 +21075,7 @@ SKIP_EDGE_NAV:;
             g_suppressNextClickNav = false;
             g_leftDownOnCanvas = false;
             ViewPan_Stop(hwnd, true);
+            GestureWheel_Cancel(hwnd, false);
         }
         g_cropState.IsDragging = false;
         if (g_isDraggingAnimSeek) {
@@ -20755,6 +21109,18 @@ SKIP_EDGE_NAV:;
 
     case WM_SYSKEYUP:
     case WM_KEYUP:
+        if (g_gestureWheel.IsActive() && g_gestureWheel.IsHotkeyHold() &&
+            static_cast<uint32_t>(wParam) == g_gestureWheel.GetTriggerHotkeyVk())
+        {
+            if (g_gestureWheel.GetActiveSector() >= 0) {
+                GestureWheel_Commit(hwnd);
+            } else {
+                g_gestureWheel.PromoteToSticky();
+                g_gestureWheel.SyncToOverlay(AppContext::GetInstance().GestureWheel);
+                RequestRepaint(PaintLayer::Dynamic);
+            }
+            return 0;
+        }
         if (wParam == VK_CONTROL || wParam == VK_LCONTROL || wParam == VK_RCONTROL) {
             if (g_cropState.IsActive) {
                 RequestRepaint(PaintLayer::All);
@@ -20916,6 +21282,17 @@ SKIP_EDGE_NAV:;
             const HotkeyAction escAction = FindMatchingHotkeyAction(g_config.HotkeyRules, pressed);
             if (escAction != HotkeyAction::None) {
                 HandleHotkeyAction(hwnd, escAction);
+            }
+            return 0;
+        }
+
+        if (g_gestureWheel.IsActive()) {
+            const HotkeyAction wheelToggleAct = FindMatchingHotkeyAction(g_config.HotkeyRules, pressed);
+            if (wheelToggleAct == HotkeyAction::QuickWheel) {
+                if ((lParam & (1LL << 30)) == 0) {
+                    GestureWheel_Cancel(hwnd, false);
+                    UpdateWindow(hwnd);
+                }
             }
             return 0;
         }
@@ -21099,6 +21476,15 @@ SKIP_EDGE_NAV:;
 
         // Match user hotkey rules
         const HotkeyAction action = FindMatchingHotkeyAction(g_config.HotkeyRules, pressed);
+        if (action == HotkeyAction::QuickWheel) {
+            if ((lParam & (1LL << 30)) != 0) {
+                return 0; // Ignore auto-repeat while key is held
+            }
+            if (!g_gestureWheel.IsActive()) {
+                GestureWheel_BeginFromHotkey(hwnd, static_cast<uint32_t>(wParam));
+            }
+            return 0;
+        }
         if (action != HotkeyAction::None) {
             if (HandleHotkeyAction(hwnd, action)) {
                 return 0; // Handled
@@ -26039,6 +26425,15 @@ bool HandleHotkeyAction(HWND hwnd, HotkeyAction action) {
             }
 
             RequestRepaint(PaintLayer::Dynamic);
+        }
+        return true;
+
+    case HotkeyAction::QuickWheel:
+        if (g_gestureWheel.IsActive()) {
+            GestureWheel_Cancel(hwnd, false);
+            UpdateWindow(hwnd);
+        } else {
+            GestureWheel_BeginFromHotkey(hwnd, 0);
         }
         return true;
 

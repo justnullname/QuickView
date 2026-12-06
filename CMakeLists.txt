@@ -62,6 +62,8 @@ set(QUICKVIEW_SOURCES
     QuickView/main.cpp
     QuickView/StringUtils.cpp
     QuickView/ViewPanController.cpp
+    QuickView/GestureWheelController.cpp
+    QuickView/GestureWheelRenderer.cpp
     QuickView/AsyncJob.cpp
     QuickView/BootPreloader.cpp
     QuickView/ImageExporter.cpp
@@ -1057,8 +1059,10 @@ add_executable(QuickViewTests
     tests/HdrPipelineTests.cpp
     tests/ColorPipelineTests.cpp
     tests/ViewPanTests.cpp
+    tests/GestureWheelTests.cpp
     tests/OcrTests.cpp
     QuickView/ViewPanController.cpp
+    QuickView/GestureWheelController.cpp
     QuickView/TileManager.cpp
     QuickView/AiActionManager.cpp
     QuickView/WinOcrBackend.cpp

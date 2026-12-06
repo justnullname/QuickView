@@ -6958,6 +6958,10 @@ std::wstring GetHotkeyActionName(HotkeyAction action) {
     case HotkeyAction::Undo:
         raw = AppStrings::g.Context_Undo;
         break;
+    case HotkeyAction::QuickWheel:
+        needsCleaning = false;
+        raw = GetControlSubQuickWheelLabel();
+        break;
     default:
         needsCleaning = false;
         raw = L"None";
@@ -7052,6 +7056,18 @@ std::wstring GetMouseActionTargetName(::MouseActionTarget action) {
     }
     case MouseActionTarget::ViewPan: {
         return PickLang({ L"Auto Pan", L"自动平移", L"自動平移", L"自動パン", L"Автопанорамирование", L"Automatisches Verschieben", L"Desplazamiento automático", L"Déplacement automatique" });
+    }
+    case MouseActionTarget::GestureWheel: {
+        return PickLang({
+            L"Quick Wheel",
+            L"快捷轮盘",
+            L"快捷輪盤",
+            L"クイックホイール",
+            L"Быстрое колесо",
+            L"Schnellrad",
+            L"Rueda rápida",
+            L"Roue rapide"
+        });
     }
     case MouseActionTarget::Zoom: {
         return PickLang({ L"Zoom", L"缩放", L"縮放", L"ズーム", L"Масштаб", L"Zoom", L"Zoom", L"Zoom" });
@@ -7611,6 +7627,152 @@ const wchar_t* GetBookModeWheelNavigateLabel() noexcept {
         L"La rueda pasa páginas en modo lectura/libro",
         L"La molette tourne les pages en mode lecture/livre"
     });
+}
+
+const wchar_t* GetControlSubQuickWheelLabel() noexcept {
+    return PickLang({
+        L"Quick Wheel",
+        L"快捷轮盘",
+        L"快捷輪盤",
+        L"クイックホイール",
+        L"Быстрое колесо",
+        L"Schnellrad",
+        L"Rueda rápida",
+        L"Roue rapide"
+    });
+}
+
+const wchar_t* GetGestureWheelHeaderLabel() noexcept {
+    return PickLang({
+        L"Quick Wheel",
+        L"快捷轮盘",
+        L"快捷輪盤",
+        L"クイックホイール",
+        L"Быстрое колесо",
+        L"Schnellrad",
+        L"Rueda rápida",
+        L"Roue rapide"
+    });
+}
+
+const wchar_t* GetGestureWheelSectorsLabel() noexcept {
+    return PickLang({
+        L"Wheel Directions",
+        L"轮盘方向数",
+        L"輪盤方向數",
+        L"ホイールの方向数",
+        L"Количество направлений",
+        L"Rad-Richtungen",
+        L"Direcciones de rueda",
+        L"Directions de la roue"
+    });
+}
+
+const wchar_t* GetGestureWheel4WayLabel() noexcept {
+    return PickLang({
+        L"4-Way",
+        L"4 向",
+        L"4 向",
+        L"4 方向",
+        L"4 направления",
+        L"4-Wege",
+        L"4 direcciones",
+        L"4 directions"
+    });
+}
+
+const wchar_t* GetGestureWheel8WayLabel() noexcept {
+    return PickLang({
+        L"8-Way",
+        L"8 向",
+        L"8 向",
+        L"8 方向",
+        L"8 направлений",
+        L"8-Wege",
+        L"8 direcciones",
+        L"8 directions"
+    });
+}
+
+const wchar_t* GetGestureWheelTriggerLabel() noexcept {
+    return PickLang({
+        L"Trigger Mode",
+        L"触发方式",
+        L"觸發方式",
+        L"トリガー方式",
+        L"Режим срабатывания",
+        L"Auslösemodus",
+        L"Modo de activación",
+        L"Mode de déclenchement"
+    });
+}
+
+const wchar_t* GetGestureWheelTriggerReleaseLabel() noexcept {
+    return PickLang({
+        L"On Release",
+        L"松手触发",
+        L"放開觸發",
+        L"離した時に実行",
+        L"При отпускании",
+        L"Beim Loslassen",
+        L"Al soltar",
+        L"Au relâchement"
+    });
+}
+
+const wchar_t* GetGestureWheelTriggerCrossingLabel() noexcept {
+    return PickLang({
+        L"On Crossing",
+        L"划过外环即触发",
+        L"劃過外環即觸發",
+        L"外枠を通過で即実行",
+        L"При пересечении кольца",
+        L"Beim Überqueren",
+        L"Al cruzar el borde",
+        L"Au franchissement"
+    });
+}
+
+const wchar_t* GetGestureWheelEditorHint() noexcept {
+    return PickLang({
+        L"Click any sector to customize; right-drag opens Quick Wheel by default (also bindable to a shortcut).",
+        L"点击任意扇区自定义动作；默认右键拖拽呼出快捷轮盘，也可在鼠标手势或快捷键中自定义唤醒。",
+        L"點擊任意扇區自訂動作；預設右鍵拖曳呼出快捷輪盤，也可在滑鼠手勢或快速鍵中自訂喚醒。",
+        L"各セクターをクリックしてカスタマイズ；既定は右ドラッグで呼び出し（ショートカット設定も可能）。",
+        L"Нажмите на сектор для настройки; по умолчанию вызывается ПКМ-перетаскиванием или горячей клавишей.",
+        L"Sektor zum Anpassen anklicken; standardmäßig per Rechtsziehen aktivierbar (auch als Kurzbefehl belegbar).",
+        L"Haz clic en un sector para personalizar; arrastre derecho abre la rueda rápida por defecto (o atajo).",
+        L"Cliquez sur un secteur pour le configurer ; glisser droit ouvre la roue rapide par défaut (ou raccourci)."
+    });
+}
+
+const wchar_t* GetGestureWheelResetLabel() noexcept {
+    return PickLang({
+        L"Reset Quick Wheel Defaults",
+        L"恢复默认快捷轮盘",
+        L"恢復預設快捷輪盤",
+        L"クイックホイールをリセット",
+        L"Сбросить быстрое колесо",
+        L"Schnellrad zurücksetzen",
+        L"Restablecer rueda rápida",
+        L"Réinitialiser la roue rapide"
+    });
+}
+
+const wchar_t* GetGestureWheelDirectionShortLabel(int sectorIndex, int sectorCount) noexcept {
+    static constexpr const wchar_t* kDirs4[] = {
+        L"\u2191", L"\u2192", L"\u2193", L"\u2190"
+    };
+    static constexpr const wchar_t* kDirs8[] = {
+        L"\u2191", L"\u2197", L"\u2192", L"\u2198",
+        L"\u2193", L"\u2199", L"\u2190", L"\u2196"
+    };
+    if (sectorCount == 8) {
+        if (sectorIndex >= 0 && sectorIndex < 8) return kDirs8[sectorIndex];
+        return L"8";
+    }
+    if (sectorIndex >= 0 && sectorIndex < 4) return kDirs4[sectorIndex];
+    return L"4";
 }
 
 }

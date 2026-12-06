@@ -19,6 +19,7 @@ namespace GeekIcons {
 #include "OSDState.h"
 #include "GeekGlass.h"
 #include "ThemePalette.h"
+#include "GestureWheelRenderer.h"
 #include <dwrite.h>
 
 // ============================================================================
@@ -118,6 +119,7 @@ public:
         for (auto& g : m_borderGlowGeos) g.Reset();
         m_borderGlowCachedMask = 0;
         m_roundStrokeStyle.Reset();
+        m_gestureWheelCache.Reset();
     }
     
     // ===== Layered Rendering Control =====
@@ -266,6 +268,8 @@ private:
     void DrawLoupe(ID2D1DeviceContext* dc, HWND hwnd);
     // [Auto Pan] crisp vector anchor disc & directional indicator
     void DrawAutoPanAnchor(ID2D1DeviceContext* dc, HWND hwnd);
+    // [Gesture Wheel] radial 4/8-direction gesture wheel overlay
+    void DrawGestureWheel(ID2D1DeviceContext* dc, HWND hwnd);
     void DrawWindowControls(ID2D1DeviceContext* dc, HWND hwnd);
     void DrawWin10WindowBorder(ID2D1DeviceContext* dc, HWND hwnd);
     void DrawBorderIndicators(ID2D1DeviceContext* dc, HWND hwnd);
@@ -432,4 +436,5 @@ private:
 
     ComPtr<ID2D1CommandList> m_bgCommandList;
     QuickView::UI::GeekGlass::GeekGlassEngine m_geekGlass;
+    QuickView::UI::GestureWheelRenderCache m_gestureWheelCache;
 };

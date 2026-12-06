@@ -393,6 +393,7 @@ enum class MouseActionTarget : int {
     NavNextFolder,       // Next Sibling Folder / Archive (Click/Button)
     NavPrevFolder,       // Previous Sibling Folder / Archive (Click/Button)
     NavigateFolder,      // Navigate Next/Prev Sibling Folder (Wheel)
+    GestureWheel,        // Radial 4/8-direction mouse gesture wheel (drag triggers)
     Count
 };
 
@@ -444,6 +445,7 @@ inline bool IsMouseTriggerActionCompatible(MouseTrigger trig, MouseActionTarget 
         case MouseActionTarget::CropRegionDrag:
         case MouseActionTarget::Loupe:
         case MouseActionTarget::ViewPan:
+        case MouseActionTarget::GestureWheel:
             return true;
         default:
             return false;
@@ -481,6 +483,7 @@ inline bool IsMouseTriggerActionCompatible(MouseTrigger trig, MouseActionTarget 
     case MouseActionTarget::AdjustZoomSpeedWheel:
     case MouseActionTarget::CropRegionDrag:
     case MouseActionTarget::Loupe:
+    case MouseActionTarget::GestureWheel:
         return false;
     case MouseActionTarget::ViewPan:
         return (trig == MouseTrigger::LeftClick ||
@@ -561,7 +564,7 @@ inline std::vector<MouseGestureRule> GetDefaultMouseGestures() {
         // Default unmodified operations (100% QuickView signature feel)
         { 0, 0, (uint8_t)MouseTrigger::LeftDrag,        (int)MouseActionTarget::WindowDrag },
         { 0, 0, (uint8_t)MouseTrigger::MiddleDrag,      (int)MouseActionTarget::PanImage },
-        { 0, 0, (uint8_t)MouseTrigger::RightDrag,       (int)MouseActionTarget::Zoom },
+        { 0, 0, (uint8_t)MouseTrigger::RightDrag,       (int)MouseActionTarget::GestureWheel },
         { 0, 0, (uint8_t)MouseTrigger::LeftDblClick,    (int)MouseActionTarget::SmartZoom },
         { 0, 0, (uint8_t)MouseTrigger::MiddleClick,     (int)MouseActionTarget::ExitApp },
         { 0, 0, (uint8_t)MouseTrigger::RightClick,      (int)MouseActionTarget::ContextMenu },
@@ -728,6 +731,7 @@ enum class HotkeyAction : uint8_t {
     PanRightFast,
     ToggleWheelSwapMode,
     ToggleWheelPanMode,
+    QuickWheel,
     Count              // Sentinel
 };
 
@@ -811,6 +815,7 @@ inline std::wstring_view HotkeyActionToString(HotkeyAction action) noexcept {
         case HotkeyAction::PanRightFast: return L"PanRightFast";
         case HotkeyAction::ToggleWheelSwapMode: return L"ToggleWheelSwapMode";
         case HotkeyAction::ToggleWheelPanMode: return L"ToggleWheelPanMode";
+        case HotkeyAction::QuickWheel: return L"QuickWheel";
         default: return L"None";
     }
 }
@@ -892,6 +897,7 @@ inline HotkeyAction StringToHotkeyAction(std::wstring_view sv) noexcept {
     if (sv == L"PanRightFast") return HotkeyAction::PanRightFast;
     if (sv == L"ToggleWheelSwapMode") return HotkeyAction::ToggleWheelSwapMode;
     if (sv == L"ToggleWheelPanMode") return HotkeyAction::ToggleWheelPanMode;
+    if (sv == L"QuickWheel") return HotkeyAction::QuickWheel;
     return HotkeyAction::None;
 }
 
@@ -956,6 +962,64 @@ constexpr HotkeyAction MouseActionToHotkeyAction(MouseActionTarget act) noexcept
         case MouseActionTarget::ToggleWheelPanMode:  return HotkeyAction::ToggleWheelPanMode;
         default:                                     return HotkeyAction::None;
     }
+}
+
+enum class GestureWheelTrigger : int {
+    Release = 0,
+    Crossing = 1
+};
+
+// Determines whether a MouseActionTarget is valid inside a Gesture Wheel sector slot.
+// Excludes continuous drag/wheel actions and self-recursion.
+constexpr bool IsGestureWheelSlotActionAllowed(MouseActionTarget act) noexcept {
+    switch (act) {
+        case MouseActionTarget::None:
+        case MouseActionTarget::ContextMenu:
+        case MouseActionTarget::ExitApp:
+        case MouseActionTarget::SmartZoom:
+        case MouseActionTarget::ViewPan:
+            return true;
+        case MouseActionTarget::Loupe:
+        case MouseActionTarget::GestureWheel:
+        case MouseActionTarget::WindowDrag:
+        case MouseActionTarget::PanImage:
+        case MouseActionTarget::PanVertical:
+        case MouseActionTarget::PanHorizontal:
+        case MouseActionTarget::Zoom:
+        case MouseActionTarget::Navigate:
+        case MouseActionTarget::NavigateFolder:
+        case MouseActionTarget::LockWindowZoomWheel:
+        case MouseActionTarget::AdjustZoomSpeedWheel:
+        case MouseActionTarget::CropRegionDrag:
+        case MouseActionTarget::SplitClickNav:
+            return false;
+        default:
+            return MouseActionToHotkeyAction(act) != HotkeyAction::None;
+    }
+}
+
+// Default 4-way quick wheel slots: Up, Right, Down, Left (clockwise from top).
+inline constexpr std::array<int, 4> GetDefaultGestureWheelActions4() noexcept {
+    return {
+        static_cast<int>(MouseActionTarget::ToggleFullscreen),
+        static_cast<int>(MouseActionTarget::NavNext),
+        static_cast<int>(MouseActionTarget::ToggleGallery),
+        static_cast<int>(MouseActionTarget::NavPrev),
+    };
+}
+
+// Default 8-way quick wheel slots: orthogonal inheritance on cardinals + symmetrical tools on diagonals.
+inline constexpr std::array<int, 8> GetDefaultGestureWheelActions8() noexcept {
+    return {
+        static_cast<int>(MouseActionTarget::ToggleFullscreen),
+        static_cast<int>(MouseActionTarget::RotateCW),
+        static_cast<int>(MouseActionTarget::NavNext),
+        static_cast<int>(MouseActionTarget::OcrText),
+        static_cast<int>(MouseActionTarget::ToggleGallery),
+        static_cast<int>(MouseActionTarget::CopyPixels),
+        static_cast<int>(MouseActionTarget::NavPrev),
+        static_cast<int>(MouseActionTarget::RotateCCW),
+    };
 }
 
 struct KeyCombo {
@@ -1591,6 +1655,47 @@ struct AppConfig {
 
     // --- Mouse Gesture Rules Customization ---
     std::vector<MouseGestureRule> MouseGestures = GetDefaultMouseGestures();
+
+    // --- Radial Gesture Wheel Customization ---
+    int GestureWheelMode = 0;         // 0 = 4-way, 1 = 8-way
+    int GestureWheelTriggerMode = 0;  // 0 = Release, 1 = Crossing
+    std::array<int, 4> GestureWheelActions4 = GetDefaultGestureWheelActions4();
+    std::array<int, 8> GestureWheelActions8 = GetDefaultGestureWheelActions8();
+
+    int GetGestureWheelSectorCount() const noexcept {
+        return (GestureWheelMode == 1) ? 8 : 4;
+    }
+
+    MouseActionTarget GetGestureWheelSlotAction(int sectorIndex) const noexcept {
+        if (GestureWheelMode == 1) {
+            if (sectorIndex < 0 || sectorIndex >= 8) return MouseActionTarget::None;
+            const auto act = static_cast<MouseActionTarget>(GestureWheelActions8[static_cast<size_t>(sectorIndex)]);
+            return IsGestureWheelSlotActionAllowed(act) ? act : MouseActionTarget::None;
+        }
+        if (sectorIndex < 0 || sectorIndex >= 4) return MouseActionTarget::None;
+        const auto act = static_cast<MouseActionTarget>(GestureWheelActions4[static_cast<size_t>(sectorIndex)]);
+        return IsGestureWheelSlotActionAllowed(act) ? act : MouseActionTarget::None;
+    }
+
+    void SetGestureWheelSlotAction(int sectorIndex, MouseActionTarget act) noexcept {
+        const int sanitized = IsGestureWheelSlotActionAllowed(act)
+            ? static_cast<int>(act)
+            : static_cast<int>(MouseActionTarget::None);
+        if (GestureWheelMode == 1) {
+            if (sectorIndex >= 0 && sectorIndex < 8) {
+                GestureWheelActions8[static_cast<size_t>(sectorIndex)] = sanitized;
+            }
+        } else {
+            if (sectorIndex >= 0 && sectorIndex < 4) {
+                GestureWheelActions4[static_cast<size_t>(sectorIndex)] = sanitized;
+            }
+        }
+    }
+
+    void ResetGestureWheelToDefault() noexcept {
+        GestureWheelActions4 = GetDefaultGestureWheelActions4();
+        GestureWheelActions8 = GetDefaultGestureWheelActions8();
+    }
 
     const MouseGestureRule* FindMouseGesture(uint8_t modifiers, MouseTrigger trigger) const noexcept {
         uint8_t targetTrig = static_cast<uint8_t>(trigger);

@@ -70,6 +70,7 @@ TEST(HotkeyTest, HotkeyActionToStringAndParsing) {
     EXPECT_EQ(HotkeyActionToString(HotkeyAction::ComparePair), L"ComparePair");
     EXPECT_EQ(HotkeyActionToString(HotkeyAction::RenderRaw), L"RenderRaw");
     EXPECT_EQ(HotkeyActionToString(HotkeyAction::ToggleSettings), L"ToggleSettings");
+    EXPECT_EQ(HotkeyActionToString(HotkeyAction::QuickWheel), L"QuickWheel");
 
     EXPECT_EQ(StringToHotkeyAction(L"CopyPixels"), HotkeyAction::CopyPixels);
     EXPECT_EQ(StringToHotkeyAction(L"CopyImage"), HotkeyAction::CopyPixels); // Backward compatibility
@@ -85,6 +86,7 @@ TEST(HotkeyTest, HotkeyActionToStringAndParsing) {
     EXPECT_EQ(StringToHotkeyAction(L"RenderRaw"), HotkeyAction::RenderRaw);
     EXPECT_EQ(StringToHotkeyAction(L"ToggleSettings"), HotkeyAction::ToggleSettings);
     EXPECT_EQ(StringToHotkeyAction(L"Settings"), HotkeyAction::ToggleSettings);
+    EXPECT_EQ(StringToHotkeyAction(L"QuickWheel"), HotkeyAction::QuickWheel);
 }
 
 TEST(MouseGestureTest, DefaultPresetRulesMatchQuickViewSignature) {
@@ -103,9 +105,11 @@ TEST(MouseGestureTest, DefaultPresetRulesMatchQuickViewSignature) {
     // QuickView signature: None + MiddleClick -> ExitApp
     EXPECT_EQ(config.GetMouseGestureAction(0, MouseTrigger::MiddleClick), MouseActionTarget::ExitApp);
 
-    // QuickView signature: None + RightDrag -> Zoom
-    EXPECT_EQ(config.GetMouseGestureAction(0, MouseTrigger::RightDrag), MouseActionTarget::Zoom);
-    EXPECT_EQ(config.GetMouseGestureAction(0, MouseTrigger::RightDrag), MouseActionTarget::ZoomDrag);
+    // QuickView default: None + RightDrag -> GestureWheel (Quick Wheel)
+    EXPECT_EQ(config.GetMouseGestureAction(0, MouseTrigger::RightDrag), MouseActionTarget::GestureWheel);
+
+    // QuickWheel hotkey is unbound by default
+    EXPECT_TRUE(config.GetCombosForAction(HotkeyAction::QuickWheel).empty());
 
     // Default modifier: Ctrl + LeftDrag -> CropRegionDrag
     uint8_t ctrlMod = static_cast<uint8_t>(MouseModifier::Ctrl);

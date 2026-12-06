@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <d2d1_2.h>
+#include <array>
 #include <string>
 #include <vector>
 #include <chrono>
@@ -181,6 +182,20 @@ struct AutoPanOverlayState {
     float deadzonePx = 12.0f;
 };
 
+// --- Radial Gesture Wheel Overlay ---
+struct GestureWheelOverlayState {
+    bool active = false;
+    int sectorCount = 4;               // 4 or 8
+    int activeSector = -1;             // -1 = inside cancel deadzone
+    D2D1_POINT_2F centerClient = {};   // Clamped visual center in client DIP/px
+    D2D1_POINT_2F cursorOffset = {};   // (cursor - origin) offset in client px
+    float innerRadiusPx = 28.0f;
+    float outerRadiusPx = 114.0f;
+    float triggerRadiusPx = 120.0f;
+    bool crossingMode = false;
+    std::array<MouseActionTarget, 8> slotActions = {};
+};
+
 enum class MinimapOverride : uint8_t {
     Auto = 0, // Follow default configuration rules
     Show = 1, // Runtime manual force-show (hotkey M)
@@ -287,6 +302,7 @@ public:
     CompareState Compare;
     LoupeState Loupe;
     AutoPanOverlayState AutoPan;
+    GestureWheelOverlayState GestureWheel;
     MinimapState Minimaps[2];
 
     std::unique_ptr<CompareController> CompareCtrl;
