@@ -348,7 +348,10 @@ FocusTarget InspectCurrentFocus() noexcept {
         // Taskbar activation on Win11 often surfaces Explorer before child focus settles.
         // Allow safely only when no caret is active and the active tab/desktop exposes a visible DefView.
         if (gti.hwndCaret == nullptr) {
-            if (isExplorer ? HasVisibleDefViewDescendant(out.hwndTab) : HasVisibleDefViewDescendant(fg)) {
+            const bool hasDefView = isExplorer
+                ? HasVisibleDefViewDescendant(out.hwndTab ? out.hwndTab : fg)
+                : (HasVisibleDefViewDescendant(fg) || (fg == GetShellWindow()));
+            if (hasDefView) {
                 out.eligibleForTrigger = true;
             }
         }
@@ -381,7 +384,10 @@ FocusTarget InspectCurrentFocus() noexcept {
         StrEqW(focusClass, L"CabinetWClass") ||
         (isDesktop && (StrEqW(focusClass, L"Progman") || StrEqW(focusClass, L"WorkerW")));
     if (isSafeShellContainer && gti.hwndCaret == nullptr) {
-        if (isExplorer ? HasVisibleDefViewDescendant(out.hwndTab) : HasVisibleDefViewDescendant(fg)) {
+        const bool hasDefView = isExplorer
+            ? HasVisibleDefViewDescendant(out.hwndTab ? out.hwndTab : fg)
+            : (HasVisibleDefViewDescendant(fg) || (fg == GetShellWindow()));
+        if (hasDefView) {
             out.eligibleForTrigger = true;
         }
     }

@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "id": "com.quickview.shell.quick_peek",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "abi_version": "3.0.0",
   "author": "QuickView Core Team",
   "interfaces": ["peek"],

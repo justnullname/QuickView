@@ -11253,16 +11253,53 @@ static void RefreshPeekTriggerSettingsFromPlugin() noexcept {
     }
 }
 
-static void CenterPeekWindowForSize(HWND hwnd, int winW, int winH) noexcept {
-    POINT ptCursor{};
-    GetCursorPos(&ptCursor);
-    HMONITOR hMon = MonitorFromPoint(ptCursor, MONITOR_DEFAULTTOPRIMARY);
+static void ResolvePeekTargetMonitorAndScale(
+    uint64_t targetTop,
+    uint64_t targetTab,
+    RECT& outWorkArea,
+    float& outScale) noexcept {
+    HMONITOR hMon = nullptr;
+    UINT dpi = 0;
+
+    if (targetTab != QuickView::PeekProto::kDesktopTabSentinel && targetTop != 0) {
+        HWND hTop = reinterpret_cast<HWND>(static_cast<uintptr_t>(targetTop));
+        if (IsWindow(hTop)) {
+            hMon = MonitorFromWindow(hTop, MONITOR_DEFAULTTONEAREST);
+            dpi = GetDpiForWindow(hTop);
+        }
+    }
+    if (!hMon) {
+        POINT ptCursor{};
+        GetCursorPos(&ptCursor);
+        hMon = MonitorFromPoint(ptCursor, MONITOR_DEFAULTTOPRIMARY);
+    }
+
+    if (dpi == 0 && hMon) {
+        using FnGetDpiForMonitor = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+        HMODULE hShcore = GetModuleHandleW(L"shcore.dll");
+        if (!hShcore) hShcore = LoadLibraryW(L"shcore.dll");
+        if (hShcore) {
+            auto fx = reinterpret_cast<FnGetDpiForMonitor>(GetProcAddress(hShcore, "GetDpiForMonitor"));
+            UINT dpiX = 0, dpiY = 0;
+            if (fx && SUCCEEDED(fx(hMon, 0 /* MDT_EFFECTIVE_DPI */, &dpiX, &dpiY)) && dpiX > 0) {
+                dpi = dpiX;
+            }
+        }
+    }
+    if (dpi == 0) dpi = GetDpiForSystem();
+    if (dpi == 0) dpi = USER_DEFAULT_SCREEN_DPI;
+
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
-    RECT workArea = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
-    if (GetMonitorInfoW(hMon, &mi)) {
-        workArea = mi.rcWork;
+    if (hMon && GetMonitorInfoW(hMon, &mi)) {
+        outWorkArea = mi.rcWork;
+    } else {
+        outWorkArea = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
     }
+    outScale = std::clamp(ResolveUIScale(dpi), 0.75f, 4.0f);
+}
+
+static void CenterPeekWindowForSize(HWND hwnd, const RECT& workArea, int winW, int winH) noexcept {
     const int availW = (std::max)(200, static_cast<int>(workArea.right - workArea.left));
     const int availH = (std::max)(200, static_cast<int>(workArea.bottom - workArea.top));
     const int finalW = std::clamp(winW, 320, static_cast<int>(availW * 0.92f));
@@ -11400,6 +11437,13 @@ static void HandlePeekTriggerMessage(HWND hwnd, uint64_t targetTop, uint64_t tar
     const bool wasHidden = !IsWindowVisible(hwnd);
 
     if (wasHidden) {
+        RECT workArea = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+        float targetScale = g_uiScale;
+        ResolvePeekTargetMonitorAndScale(targetTop, targetTab, workArea, targetScale);
+        if (targetScale >= 0.75f && targetScale <= 4.0f) {
+            ApplyUIScale(targetScale);
+        }
+
         CImageLoader preLoader;
         auto info = preLoader.PeekHeader(resolvedPath.c_str());
         int pw = info.width;
@@ -11408,17 +11452,11 @@ static void HandlePeekTriggerMessage(HWND hwnd, uint64_t targetTop, uint64_t tar
             std::swap(pw, ph);
         }
         if (pw > 0 && ph > 0) {
-            POINT ptCursor{};
-            GetCursorPos(&ptCursor);
-            HMONITOR hMon = MonitorFromPoint(ptCursor, MONITOR_DEFAULTTOPRIMARY);
-            MONITORINFO mi{}; mi.cbSize = sizeof(mi);
-            RECT workArea = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
-            if (GetMonitorInfoW(hMon, &mi)) workArea = mi.rcWork;
             InitialWindowMetrics m = CalculateInitialWindowMetrics(pw, ph, g_uiScale, workArea);
             SetWindowPos(hwnd, nullptr, m.x, m.y, m.width, m.height, SWP_NOZORDER | SWP_NOACTIVATE);
         } else {
-            CenterPeekWindowForSize(hwnd, static_cast<int>(std::lround(800.0f * g_uiScale)),
-                                          static_cast<int>(std::lround(600.0f * g_uiScale)));
+            CenterPeekWindowForSize(hwnd, workArea, static_cast<int>(std::lround(800.0f * g_uiScale)),
+                                    static_cast<int>(std::lround(600.0f * g_uiScale)));
         }
         SyncWindowDwmTransitions(hwnd);
         ShowWindow(hwnd, SW_SHOW);
@@ -11657,6 +11695,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
     RECT workArea = { 0, 0, screenW, screenH };
     if (GetMonitorInfoW(hMonCursor, &miWork)) {
         workArea = miWork.rcWork;
+    }
+    if (g_isPeekViewerMode) {
+        ResolvePeekTargetMonitorAndScale(peekTargetTop, peekTargetTab, workArea, initScale);
+        g_uiScale = initScale;
     }
 
     int peekW = 0, peekH = 0;

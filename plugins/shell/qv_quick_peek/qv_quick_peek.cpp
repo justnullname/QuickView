@@ -763,6 +763,7 @@ int32_t ResolvePathOnce(IShellWindows* sw, uint64_t targetTop, uint64_t targetTa
     }
 
     ComPtr<IShellBrowser> singleTopFallbackBrowser;
+    ComPtr<IShellBrowser> topSelfMatchBrowser;
     int topMatchCount = 0;
 
     for (long i = 0; i < count; ++i) {
@@ -794,9 +795,18 @@ int32_t ResolvePathOnce(IShellWindows* sw, uint64_t targetTop, uint64_t targetTa
 
         HWND hwndTab = nullptr;
         browser->GetWindow(&hwndTab);
-        if (fallbackActiveTab && hwndTab && hwndTab != fallbackActiveTab) continue;
+        if (fallbackActiveTab && hwndTab && hwndTab != fallbackActiveTab) {
+            if (wantTop && hwndTab == wantTop && !topSelfMatchBrowser) {
+                topSelfMatchBrowser = browser;
+            }
+            continue;
+        }
 
         return QueryFirstSelectedPathFromBrowser(browser.Get(), outPath);
+    }
+
+    if (topSelfMatchBrowser) {
+        return QueryFirstSelectedPathFromBrowser(topSelfMatchBrowser.Get(), outPath);
     }
 
     if (wantTop && topMatchCount == 1 && singleTopFallbackBrowser) {
