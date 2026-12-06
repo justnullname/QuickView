@@ -1079,13 +1079,19 @@ int32_t OcrNcnn_Analyze(
         input->struct_size < sizeof(QVX_AnalyzerInput) ||
         out_result->struct_size < sizeof(QVX_AnalyzerResult) ||
         input->width == 0 || input->height == 0 ||
-        static_cast<uint64_t>(input->stride) < static_cast<uint64_t>(input->width) * 4u) {
+        input->width > static_cast<uint32_t>((std::numeric_limits<int>::max)()) ||
+        input->height > static_cast<uint32_t>((std::numeric_limits<int>::max)()) ||
+        input->stride > static_cast<uint32_t>((std::numeric_limits<int>::max)()) ||
+        static_cast<uint64_t>(input->stride) < static_cast<uint64_t>(input->width) * 4u ||
+        static_cast<uint64_t>(input->stride) * static_cast<uint64_t>(input->height) > 0x7FFFFFFFULL) {
         return QVX_E_INVALIDARG;
     }
     if (IsCancelled(input->cancel)) return QVX_E_ABORT;
 
     auto* impl = static_cast<OcrNcnnContextImpl*>(ctx);
     std::lock_guard<std::mutex> ctxLock(impl->mtx);
+
+    try {
 
     std::vector<DetectedQrCode> detectedQrs;
     if (g_detectQr.load(std::memory_order_acquire)) {
@@ -1221,8 +1227,7 @@ int32_t OcrNcnn_Analyze(
         }
     }
 
-    auto* store = new (std::nothrow) ResultStorage();
-    if (!store) return QVX_E_FAIL;
+    auto store = std::make_unique<ResultStorage>();
     store->lines.reserve(mergedBoxes.size() + detectedQrs.size());
     store->tokens.reserve(mergedBoxes.size() * 8u);
     store->utf8Pool.reserve(mergedBoxes.size() * 48u + detectedQrs.size() * 64u);
@@ -1249,7 +1254,6 @@ int32_t OcrNcnn_Analyze(
 
     for (size_t i = 0; i < mergedBoxes.size(); ++i) {
         if (IsCancelled(input->cancel)) {
-            delete store;
             return QVX_E_ABORT;
         }
 
@@ -1396,8 +1400,11 @@ int32_t OcrNcnn_Analyze(
     out_result->tokens = store->tokens.empty() ? nullptr : store->tokens.data();
     out_result->utf8_pool_bytes = static_cast<uint32_t>(store->utf8Pool.size());
     out_result->utf8_pool = store->utf8Pool.empty() ? nullptr : store->utf8Pool.data();
-    out_result->plugin_private = store;
+    out_result->plugin_private = store.release();
     return QVX_OK;
+    } catch (...) {
+        return QVX_E_FAIL;
+    }
 }
 
 void OcrNcnn_FreeResult(QVX_AnalyzerContext, QVX_AnalyzerResult* result) {

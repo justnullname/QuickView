@@ -368,7 +368,11 @@ int RunThumbWorker(int argc, LPWSTR* argv, const ThumbWorkerDecodeOps& ops) {
     if (!ops.decodeFile || !ops.decodeMemory) return 2;
 
     std::wstring pipeName;
-    if (!TryReadWorkerArgValue(argc, argv, L"--pipe", &pipeName)) {
+    if (TryReadWorkerArgValue(argc, argv, L"--pipe", &pipeName)) {
+        if (pipeName.rfind(L"\\\\.\\pipe\\QuickView_ThumbWorker_", 0) != 0) {
+            return 2;
+        }
+    } else {
         wchar_t buf[128]{};
         if (!ThumbIpc::BuildSessionScopedPipeName(buf, _countof(buf))) return 2;
         pipeName = buf;

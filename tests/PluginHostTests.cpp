@@ -1465,3 +1465,115 @@ TEST_F(PluginHostTests, AppVersionCompatibilityAndUpdateDetection) {
     DeleteDirTree(root);
     RemoveDirectoryW(root.c_str());
 }
+
+TEST_F(PluginHostTests, AbiVersionZipSafetyAndIndexerSplitAssets) {
+    using QuickView::PluginRegistry;
+    using QuickView::IArchive;
+
+    // 1. Strict ABI v3.0 validation (no trailing garbage, exact minor <= 0)
+    EXPECT_TRUE(PluginRegistry::IsSupportedAbiVersion("3.0.0"));
+    EXPECT_TRUE(PluginRegistry::IsSupportedAbiVersion("3.0"));
+    EXPECT_FALSE(PluginRegistry::IsSupportedAbiVersion(""));
+    EXPECT_FALSE(PluginRegistry::IsSupportedAbiVersion("2.0.0"));
+    EXPECT_FALSE(PluginRegistry::IsSupportedAbiVersion("3.1.0"));
+    EXPECT_FALSE(PluginRegistry::IsSupportedAbiVersion("4.0.0"));
+    EXPECT_FALSE(PluginRegistry::IsSupportedAbiVersion("3.0.0abc"));
+    EXPECT_FALSE(PluginRegistry::IsSupportedAbiVersion("3.bad"));
+
+    // 2. ArchiveVFS ZipSlip path traversal & CRC32 corruption rejection
+    auto buildStoredZip = [](const std::string& entryName, const std::string& data, uint32_t crcOverride, bool useOverride) {
+        std::vector<uint8_t> zip;
+        auto push16 = [&](uint16_t v) {
+            zip.push_back(static_cast<uint8_t>(v & 0xFFu));
+            zip.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+        };
+        auto push32 = [&](uint32_t v) {
+            zip.push_back(static_cast<uint8_t>(v & 0xFFu));
+            zip.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+            zip.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+            zip.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+        };
+        const uint32_t realCrc = data.empty() ? 0u : static_cast<uint32_t>(
+            crc32(0L, reinterpret_cast<const Bytef*>(data.data()), static_cast<uInt>(data.size())));
+        const uint32_t crc = useOverride ? crcOverride : realCrc;
+        const uint32_t sz = static_cast<uint32_t>(data.size());
+        const uint16_t nlen = static_cast<uint16_t>(entryName.size());
+
+        // Local file header
+        push32(0x04034B50u); push16(20u); push16(0u); push16(0u);
+        push16(0u); push16(0u); push32(crc); push32(sz); push32(sz);
+        push16(nlen); push16(0u);
+        zip.insert(zip.end(), entryName.begin(), entryName.end());
+        zip.insert(zip.end(), data.begin(), data.end());
+
+        // Central directory header
+        const uint32_t cdOffset = static_cast<uint32_t>(zip.size());
+        push32(0x02014B50u); push16(20u); push16(20u); push16(0u); push16(0u);
+        push16(0u); push16(0u); push32(crc); push32(sz); push32(sz);
+        push16(nlen); push16(0u); push16(0u); push16(0u); push16(0u);
+        push32(0u); push32(0u);
+        zip.insert(zip.end(), entryName.begin(), entryName.end());
+        const uint32_t cdSize = static_cast<uint32_t>(zip.size()) - cdOffset;
+
+        // End of central directory
+        push32(0x06054B50u); push16(0u); push16(0u); push16(1u); push16(1u);
+        push32(cdSize); push32(cdOffset); push16(0u);
+        return zip;
+    };
+
+    auto writeBytesFile = [](const std::wstring& path, const std::vector<uint8_t>& bytes) {
+        HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        DWORD written = 0;
+        const BOOL ok = WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
+        CloseHandle(h);
+        return ok && written == bytes.size();
+    };
+
+    wchar_t tempPath[MAX_PATH]{};
+    ASSERT_GT(GetTempPathW(MAX_PATH, tempPath), 0u);
+    const std::wstring zipRoot = std::wstring(tempPath) + L"QVX_ZipSecTest_" + std::to_wstring(GetCurrentProcessId());
+    const std::wstring extractDir = zipRoot + L"\\out";
+    DeleteDirTree(zipRoot);
+    ASSERT_TRUE(SystemInfo::EnsureDirectoryRecursive(extractDir));
+
+    const std::wstring traversalZip = zipRoot + L"\\traversal.zip";
+    ASSERT_TRUE(writeBytesFile(traversalZip, buildStoredZip("../escaped_evil.txt", "BAD", 0u, false)));
+    EXPECT_FALSE(IArchive::ExtractZipToDirectory(traversalZip, extractDir));
+    EXPECT_EQ(GetFileAttributesW((zipRoot + L"\\escaped_evil.txt").c_str()), INVALID_FILE_ATTRIBUTES);
+
+    const std::wstring badCrcZip = zipRoot + L"\\badcrc.zip";
+    ASSERT_TRUE(writeBytesFile(badCrcZip, buildStoredZip("payload.txt", "HELLO_CRC", 0xDEADBEEFu, true)));
+    EXPECT_FALSE(IArchive::ExtractZipToDirectory(badCrcZip, extractDir));
+    EXPECT_EQ(GetFileAttributesW((extractDir + L"\\payload.txt").c_str()), INVALID_FILE_ATTRIBUTES);
+
+    const std::wstring goodZip = zipRoot + L"\\good.zip";
+    ASSERT_TRUE(writeBytesFile(goodZip, buildStoredZip("sub/ok.txt", "OK_DATA", 0u, false)));
+    EXPECT_TRUE(IArchive::ExtractZipToDirectory(goodZip, extractDir));
+    EXPECT_NE(GetFileAttributesW((extractDir + L"\\sub\\ok.txt").c_str()), INVALID_FILE_ATTRIBUTES);
+
+    DeleteDirTree(zipRoot);
+    RemoveDirectoryW(zipRoot.c_str());
+
+    // 3. Indexer similarity plugin exposes separate on-demand model assets
+    auto& host = QuickView::PluginHost::Instance();
+    host.RefreshRegistry();
+    QuickView::PluginRecord idxRec;
+    if (host.FindInstalledPlugin("com.quickview.indexer.similarity_ncnn", idxRec)) {
+        const auto assets = host.GetPluginAssets(idxRec.id);
+        bool hasDino = false;
+        bool hasSscd = false;
+        for (const auto& a : assets) {
+            if (a.assetId == "dinov2_vits14") {
+                hasDino = true;
+                EXPECT_NE(a.downloadUrl.find("dinov2_vits14.zip"), std::string::npos);
+            } else if (a.assetId == "sscd_resnet50") {
+                hasSscd = true;
+                EXPECT_NE(a.downloadUrl.find("sscd_resnet50.zip"), std::string::npos);
+            }
+        }
+        EXPECT_TRUE(hasDino);
+        EXPECT_TRUE(hasSscd);
+    }
+}

@@ -158,6 +158,8 @@ bool TryReadConfigFile(const wchar_t* path, PeekDaemonConfig& outCfg) noexcept {
     return true;
 }
 
+bool ResolveHostExePath(wchar_t* outBuf, size_t outCap) noexcept;
+
 void LoadConfig() noexcept {
     InitDefaultConfig(g_cfg);
 
@@ -191,8 +193,25 @@ void LoadConfig() noexcept {
         if (lastSlash > 0) {
             selfPath[lastSlash] = L'\0';
             size_t pos = lastSlash;
-            if (AppendW(selfPath, MAX_PATH * 2, pos, L"qv_peek.cfg")) {
-                TryReadConfigFile(selfPath, g_cfg);
+            if (AppendW(selfPath, MAX_PATH * 2, pos, L"qv_peek.cfg") &&
+                TryReadConfigFile(selfPath, g_cfg)) {
+                return;
+            }
+        }
+    }
+
+    // Fallback 3: portable plugins_data next to resolved QuickView.exe
+    wchar_t hostExe[MAX_PATH * 2]{};
+    if (ResolveHostExePath(hostExe, MAX_PATH * 2)) {
+        size_t lastSlash = 0;
+        for (size_t i = 0; hostExe[i] != L'\0'; ++i) {
+            if (hostExe[i] == L'\\' || hostExe[i] == L'/') lastSlash = i + 1;
+        }
+        if (lastSlash > 0) {
+            hostExe[lastSlash] = L'\0';
+            size_t pos = lastSlash;
+            if (AppendW(hostExe, MAX_PATH * 2, pos, L"plugins_data\\com.quickview.shell.quick_peek\\qv_peek.cfg")) {
+                TryReadConfigFile(hostExe, g_cfg);
             }
         }
     }
@@ -344,6 +363,30 @@ FocusTarget InspectCurrentFocus() noexcept {
         GUI_INMENUMODE | GUI_INMOVESIZE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE;
     if ((gti.flags & kBlockedGuiFlags) != 0) return out;
 
+    // Cross-thread Win11 XAML Island check (e.g. Explorer search box / address bar runs on an independent input thread).
+    GUITHREADINFO globalGti{};
+    globalGti.cbSize = sizeof(globalGti);
+    if (GetGUIThreadInfo(0, &globalGti)) {
+        if ((globalGti.flags & kBlockedGuiFlags) != 0 || globalGti.hwndCaret != nullptr) {
+            return out;
+        }
+        if (globalGti.hwndFocus && globalGti.hwndFocus != gti.hwndFocus) {
+            wchar_t gfClass[64]{};
+            if (GetClassNameW(globalGti.hwndFocus, gfClass, 64) > 0) {
+                const bool safeGlobalShellFocus =
+                    StrEqW(gfClass, L"DirectUIHWND") ||
+                    StrEqW(gfClass, L"SysListView32") ||
+                    StrEqW(gfClass, L"SHELLDLL_DefView") ||
+                    StrEqW(gfClass, L"ShellTabWindowClass") ||
+                    StrEqW(gfClass, L"CabinetWClass") ||
+                    (isDesktop && (StrEqW(gfClass, L"Progman") || StrEqW(gfClass, L"WorkerW")));
+                if (!safeGlobalShellFocus) {
+                    return out;
+                }
+            }
+        }
+    }
+
     if (!gti.hwndFocus) {
         // Taskbar activation on Win11 often surfaces Explorer before child focus settles.
         // Allow safely only when no caret is active and the active tab/desktop exposes a visible DefView.
@@ -399,13 +442,16 @@ void ReplaySingleKeyViaSendInput(uint32_t vk) noexcept {
     // Penetrates Win11 XAML Island controls (InputSiteWindowClass / DesktopChildSiteBridge),
     // whereas PostMessageW(WM_CHAR) is silently dropped by XAML Islands.
     if (vk == 0u || vk > 0xFFFFu) return;
+    const WORD scanCode = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
     INPUT inputs[2]{};
     inputs[0].type = INPUT_KEYBOARD;
     inputs[0].ki.wVk = static_cast<WORD>(vk);
+    inputs[0].ki.wScan = scanCode;
     inputs[0].ki.dwFlags = 0;
 
     inputs[1].type = INPUT_KEYBOARD;
     inputs[1].ki.wVk = static_cast<WORD>(vk);
+    inputs[1].ki.wScan = scanCode;
     inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
 
     SendInput(2, inputs, sizeof(INPUT));
@@ -632,18 +678,20 @@ void TriggerPeekViewer(HWND hwndTop, HWND hwndTab) noexcept {
 
     wchar_t cmdLine[MAX_PATH * 2 + 128]{};
     size_t pos = 0;
-    AppendW(cmdLine, MAX_PATH * 2 + 128, pos, L"\"");
-    AppendW(cmdLine, MAX_PATH * 2 + 128, pos, hostExe);
-    AppendW(cmdLine, MAX_PATH * 2 + 128, pos, L"\" ");
-    AppendW(cmdLine, MAX_PATH * 2 + 128, pos, kArgPeekViewer);
-    AppendW(cmdLine, MAX_PATH * 2 + 128, pos, L" ");
-    AppendW(cmdLine, MAX_PATH * 2 + 128, pos, kArgTargetTop);
-    AppendW(cmdLine, MAX_PATH * 2 + 128, pos, L" ");
-    AppendW(cmdLine, MAX_PATH * 2 + 128, pos, topHex);
-    AppendW(cmdLine, MAX_PATH * 2 + 128, pos, L" ");
-    AppendW(cmdLine, MAX_PATH * 2 + 128, pos, kArgTargetTab);
-    AppendW(cmdLine, MAX_PATH * 2 + 128, pos, L" ");
-    AppendW(cmdLine, MAX_PATH * 2 + 128, pos, tabHex);
+    if (!AppendW(cmdLine, MAX_PATH * 2 + 128, pos, L"\"") ||
+        !AppendW(cmdLine, MAX_PATH * 2 + 128, pos, hostExe) ||
+        !AppendW(cmdLine, MAX_PATH * 2 + 128, pos, L"\" ") ||
+        !AppendW(cmdLine, MAX_PATH * 2 + 128, pos, kArgPeekViewer) ||
+        !AppendW(cmdLine, MAX_PATH * 2 + 128, pos, L" ") ||
+        !AppendW(cmdLine, MAX_PATH * 2 + 128, pos, kArgTargetTop) ||
+        !AppendW(cmdLine, MAX_PATH * 2 + 128, pos, L" ") ||
+        !AppendW(cmdLine, MAX_PATH * 2 + 128, pos, topHex) ||
+        !AppendW(cmdLine, MAX_PATH * 2 + 128, pos, L" ") ||
+        !AppendW(cmdLine, MAX_PATH * 2 + 128, pos, kArgTargetTab) ||
+        !AppendW(cmdLine, MAX_PATH * 2 + 128, pos, L" ") ||
+        !AppendW(cmdLine, MAX_PATH * 2 + 128, pos, tabHex)) {
+        return;
+    }
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -793,13 +841,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         return 2;
     }
 
+    // Invisible top-level tool window (zero taskbar/Alt-Tab entry) so FindWindowW and
+    // WM_QUERYENDSESSION/WM_ENDSESSION broadcasts both reach the daemon reliably.
     g_msgHwnd = CreateWindowExW(
-        0, wc.lpszClassName, L"", 0,
-        0, 0, 0, 0, HWND_MESSAGE, nullptr, hInst, nullptr);
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"", WS_POPUP,
+        0, 0, 0, 0, nullptr, nullptr, hInst, nullptr);
     if (!g_msgHwnd) {
         CloseHandle(hMutex);
         return 3;
     }
+    ChangeWindowMessageFilterEx(g_msgHwnd, WM_APP_PEEK_RELOAD, MSGFLT_ALLOW, nullptr);
+    ChangeWindowMessageFilterEx(g_msgHwnd, WM_APP_PEEK_SHUTDOWN, MSGFLT_ALLOW, nullptr);
+    ChangeWindowMessageFilterEx(g_msgHwnd, WM_APP_PEEK_PROBE_HOTKEY, MSGFLT_ALLOW, nullptr);
 
     ApplyTriggerConfig();
     SetTimer(g_msgHwnd, kTimerTrimWorkingSet, 500, nullptr);

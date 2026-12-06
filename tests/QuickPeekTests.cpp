@@ -190,3 +190,18 @@ TEST(QuickPeekPlugin, StaticManifestDiscoveryAndMultiLangParamSync) {
     host.SetDataRootOverrideForTesting(L"");
     host.SetLanguage("zh-CN");
 }
+
+TEST(QuickPeekProtocol, FindDaemonWindowAndTimeoutBounds) {
+    EXPECT_EQ(kMinIdleTimeoutSec, 10u);
+    EXPECT_EQ(kMaxIdleTimeoutSec, 300u);
+    EXPECT_EQ(ClampIdleTimeoutSec(0u), 10u);
+    EXPECT_EQ(ClampIdleTimeoutSec(9u), 10u);
+    EXPECT_EQ(ClampIdleTimeoutSec(120u), 120u);
+    EXPECT_EQ(ClampIdleTimeoutSec(999u), 300u);
+
+    // Must never crash when querying unpackaged / packaged daemon message windows safely
+    const HWND hUnpkg = FindDaemonWindow(false);
+    const HWND hPkg = FindDaemonWindow(true);
+    EXPECT_TRUE(hUnpkg == nullptr || IsWindow(hUnpkg));
+    EXPECT_TRUE(hPkg == nullptr || IsWindow(hPkg));
+}

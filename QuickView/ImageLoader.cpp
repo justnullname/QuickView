@@ -1722,13 +1722,15 @@ HRESULT CImageLoader::LoadToFrameFromMemory(const uint8_t *data, size_t size,
               outFrame->iccProfile.assign(decRes.iccData, decRes.iccData + decRes.iccSize);
               outFrame->colorInfo.hasEmbeddedIcc = true;
             }
+            const bool hasGainMapPixels =
+                (decRes.gainmapPixels && decRes.gainmapWidth > 0 && decRes.gainmapHeight > 0 && decRes.gainmapStride > 0);
             switch (decRes.colorPrimaries) {
               case QVX_PRIMARIES_DISPLAY_P3: outFrame->colorInfo.primaries = QuickView::ColorPrimaries::DisplayP3; break;
               case QVX_PRIMARIES_REC2020:    outFrame->colorInfo.primaries = QuickView::ColorPrimaries::Rec2020; break;
               case QVX_PRIMARIES_ADOBE_RGB:  outFrame->colorInfo.primaries = QuickView::ColorPrimaries::AdobeRGB; break;
               default:                       outFrame->colorInfo.primaries = QuickView::ColorPrimaries::SRGB; break;
             }
-            if (decRes.transferFn == QVX_TRANSFER_PQ || decRes.transferFn == QVX_TRANSFER_HLG) {
+            if (!hasGainMapPixels && (decRes.transferFn == QVX_TRANSFER_PQ || decRes.transferFn == QVX_TRANSFER_HLG)) {
               outFrame->colorInfo.transfer = (decRes.transferFn == QVX_TRANSFER_PQ)
                   ? QuickView::TransferFunction::PQ : QuickView::TransferFunction::HLG;
               outFrame->colorInfo.dataSpace = QuickView::PixelDataSpace::EncodedHdr;
@@ -1750,6 +1752,38 @@ HRESULT CImageLoader::LoadToFrameFromMemory(const uint8_t *data, size_t size,
             }
             outFrame->colorInfo.nominalBitDepth = (outFrame->format == PixelFormat::R16G16B16A16_UNORM || outFrame->format == PixelFormat::R16G16B16A16_FLOAT)
                 ? 16u : (decRes.nominalBitDepth > 0 ? decRes.nominalBitDepth : 8u);
+            if (hasGainMapPixels) {
+              outFrame->hdrMetadata.isValid = true;
+              outFrame->hdrMetadata.hasGainMap = true;
+              if (outFrame->hdrMetadata.gainMapAlternateHeadroom <= 0.0f) {
+                outFrame->hdrMetadata.gainMapAlternateHeadroom = (decRes.gainmapHeadroom > 0.0f) ? decRes.gainmapHeadroom : 1.5f;
+              }
+              if (preserveFloat && (targetHdrHeadroomStops != 0.0f)) {
+                auto aux = std::make_unique<QuickView::AuxLayer>();
+                aux->pixels = decRes.DetachGainmapPixels();
+                aux->width = static_cast<int>(decRes.gainmapWidth);
+                aux->height = static_cast<int>(decRes.gainmapHeight);
+                aux->stride = static_cast<int>(decRes.gainmapStride);
+                aux->bytesPerPixel = 1;
+                aux->deleter = QuickView::MemoryDeleter::FromAlignedFree();
+
+                QuickView::GpuShaderPayload payload{};
+                const float headroom = outFrame->hdrMetadata.gainMapAlternateHeadroom;
+                payload.gainMapMin[0] = payload.gainMapMin[1] = payload.gainMapMin[2] = 0.0f;
+                payload.gainMapMax[0] = payload.gainMapMax[1] = payload.gainMapMax[2] = headroom;
+                payload.gamma[0] = payload.gamma[1] = payload.gamma[2] = 1.0f;
+                payload.offsetSdr[0] = payload.offsetSdr[1] = payload.offsetSdr[2] = 0.0f;
+                payload.offsetHdr[0] = payload.offsetHdr[1] = payload.offsetHdr[2] = 0.0f;
+                payload.hdrCapacityMin = 0.0f;
+                payload.hdrCapacityMax = headroom;
+                payload.sdrWidth = decRes.width;
+                payload.sdrHeight = decRes.height;
+
+                outFrame->blendOp = QuickView::GpuBlendOp::UltraHdrGainMap;
+                outFrame->auxLayer = std::move(aux);
+                outFrame->shaderPayload = payload;
+              }
+            }
             if (!decRes.formatDetails.empty()) {
               outFrame->formatDetails = QuickView::Utf8ToWide(decRes.formatDetails);
             }
@@ -1778,6 +1812,7 @@ HRESULT CImageLoader::LoadToFrameFromMemory(const uint8_t *data, size_t size,
             return S_OK;
           }
           if (hrDec == QVX_E_ABORT) return E_ABORT;
+          if (hrDec == QVX_E_PASSWORD) return E_ACCESSDENIED;
         }
       }
     }
@@ -3958,6 +3993,7 @@ HRESULT CImageLoader::LoadRegionToFrame(
               return S_OK;
             }
             if (decHr == QVX_E_ABORT) return E_ABORT;
+            if (decHr == QVX_E_PASSWORD) return E_ACCESSDENIED;
           }
         }
       }
@@ -6745,6 +6781,7 @@ HRESULT CImageLoader::LoadThumbnailFromMappedBuffer(
             passMem ? mappedData : nullptr,
             passMem ? mappedSize : 0);
         if (hrDec == QVX_E_ABORT) return E_ABORT;
+        if (hrDec == QVX_E_PASSWORD) return E_ACCESSDENIED;
         if (hrDec == QVX_OK && decRes.pixels && decRes.width > 0 && decRes.height > 0 &&
             (decRes.format == QVX_PIXFMT_BGRA8888 || decRes.format == QVX_PIXFMT_BGRX8888)) {
           pData->width = static_cast<int>(decRes.width);
@@ -6815,6 +6852,7 @@ HRESULT CImageLoader::LoadThumbnail(LPCWSTR filePath, int targetSize,
         checkCancel ? const_cast<CancelPredicate*>(&checkCancel) : nullptr,
         decRes, memBuf, memLen);
     if (hrDec == QVX_E_ABORT || (checkCancel && checkCancel())) return E_ABORT;
+    if (hrDec == QVX_E_PASSWORD) return E_ACCESSDENIED;
     if (hrDec == QVX_E_DECLINED) return E_NOTIMPL;
     if (hrDec == QVX_OK && decRes.pixels && decRes.width > 0 && decRes.height > 0 &&
         (decRes.format == QVX_PIXFMT_BGRA8888 || decRes.format == QVX_PIXFMT_BGRX8888)) {
@@ -6854,7 +6892,7 @@ HRESULT CImageLoader::LoadThumbnail(LPCWSTR filePath, int targetSize,
     bool matchedPlugin = false;
     const HRESULT hrPlug = tryPluginThumbData(
         pdfTarget, pageIdx, knownFileSize, QVX_DECODER_PRIORITY_OVERRIDE, nullptr, 0, &matchedPlugin);
-    if (hrPlug == S_OK || hrPlug == E_ABORT) return hrPlug;
+    if (hrPlug == S_OK || hrPlug == E_ABORT || hrPlug == E_ACCESSDENIED) return hrPlug;
     if (matchedPlugin && hrPlug == E_FAIL && !QuickView::IsDocumentPath(pdfTarget)) {
       return E_FAIL;
     }
@@ -13074,13 +13112,14 @@ HRESULT CImageLoader::LoadImageUnifiedInternal(LPCWSTR filePath,
       return S_OK;
     }
     if (hrDec == QVX_E_ABORT) return E_ABORT;
+    if (hrDec == QVX_E_PASSWORD) return E_ACCESSDENIED;
     return E_NOTIMPL;
   };
 
   // 2.5 QVX Override Decoder Plugin Dispatch (zero-overhead atomic short-circuit)
   {
     const HRESULT hrPlug = tryDecodeWithPlugin(QVX_DECODER_PRIORITY_OVERRIDE);
-    if (hrPlug == S_OK || hrPlug == E_ABORT) return hrPlug;
+    if (hrPlug == S_OK || hrPlug == E_ABORT || hrPlug == E_ACCESSDENIED) return hrPlug;
   }
 
   HRESULT deferredCodecErrorHr = E_NOTIMPL;
@@ -13505,7 +13544,7 @@ HRESULT CImageLoader::LoadImageUnifiedInternal(LPCWSTR filePath,
   // Unified QVX Fallback Decoder Plugin Dispatch (handles both FALLBACK plugins and deferred OVERRIDE plugins)
   {
     const HRESULT hrPlug = tryDecodeWithPlugin(QVX_DECODER_PRIORITY_FALLBACK);
-    if (hrPlug == S_OK || hrPlug == E_ABORT) return hrPlug;
+    if (hrPlug == S_OK || hrPlug == E_ABORT || hrPlug == E_ACCESSDENIED) return hrPlug;
   }
 
   // Fallback or Unknown (propagate deferred built-in codec hint if present)

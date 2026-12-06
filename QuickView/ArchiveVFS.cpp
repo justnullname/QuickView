@@ -50,6 +50,29 @@ namespace QuickView {
         return true;
     }
 
+    static inline uint16_t ReadLe16(const uint8_t* p) noexcept {
+        uint16_t v = 0;
+        std::memcpy(&v, p, sizeof(v));
+        return v;
+    }
+
+    static inline uint32_t ReadLe32(const uint8_t* p) noexcept {
+        uint32_t v = 0;
+        std::memcpy(&v, p, sizeof(v));
+        return v;
+    }
+
+    static ::std::wstring CanonicalizeFullPath(const ::std::wstring& path) {
+        if (path.empty()) return {};
+        DWORD needed = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+        if (needed == 0) return {};
+        ::std::wstring out(needed, L'\0');
+        DWORD written = GetFullPathNameW(path.c_str(), needed, out.data(), nullptr);
+        if (written == 0 || written >= needed) return {};
+        out.resize(written);
+        return out;
+    }
+
     bool IArchive::ExtractZipToDirectory(
         const ::std::wstring& zipPath,
         const ::std::wstring& destDir,
@@ -68,54 +91,92 @@ namespace QuickView {
         if (totalEntries > kMaxEntries) return false;
         if (totalEntries == 0) return true;
 
-        EnsureParentDirectory(destDir + L"\\dummy.tmp");
+        ::std::wstring canonDestDir = CanonicalizeFullPath(destDir);
+        if (canonDestDir.empty()) return false;
+        while (canonDestDir.size() > 3 && canonDestDir.back() == L'\\') {
+            canonDestDir.pop_back();
+        }
+        ::std::wstring destPrefix = canonDestDir;
+        if (destPrefix.back() != L'\\') destPrefix.push_back(L'\\');
+
+        EnsureParentDirectory(canonDestDir + L"\\dummy.tmp");
 
         ::std::vector<uint8_t> buffer;
+        ::std::vector<::std::wstring> createdFiles;
+        auto cleanupExtracted = [&]() {
+            for (auto it = createdFiles.rbegin(); it != createdFiles.rend(); ++it) {
+                DeleteFileW(it->c_str());
+            }
+        };
 
         uint64_t totalUncompressed = 0;
         for (size_t i = 0; i < totalEntries; ++i) {
+            const ::std::string_view rawName = zip.GetEntryNameView(i);
+            if (rawName.find('\0') != ::std::string_view::npos) {
+                cleanupExtracted();
+                return false;
+            }
+
             ::std::wstring relName = zip.GetEntryName(i);
-            if (relName.empty()) continue;
+            if (relName.empty()) {
+                cleanupExtracted();
+                return false;
+            }
 
             for (auto& ch : relName) {
                 if (ch == L'/') ch = L'\\';
             }
 
-            // Security: Prevent Directory Traversal
+            // Security: Strictly abort and roll back on any directory traversal or non-relative entry
             if (relName.front() == L'\\' || relName.find(L':') != ::std::wstring::npos ||
-                relName.find(L"..\\") != ::std::wstring::npos || relName == L".." || relName.find(L"\\..") != ::std::wstring::npos) {
-                continue;
-            }
-
-            ::std::wstring outPath = destDir + L"\\" + relName;
-            if (relName.back() == L'\\') {
-                EnsureParentDirectory(outPath + L"\\dummy.tmp");
-                continue;
-            }
-            EnsureParentDirectory(outPath);
-
-            const ArchiveEntry& entry = zip.GetEntry(i);
-            if (entry.uncompSize > kMaxEntryBytes || totalUncompressed > kMaxTotalBytes - entry.uncompSize) return false;
-            totalUncompressed += entry.uncompSize;
-
-            if (buffer.size() < entry.uncompSize) {
-                buffer.resize(entry.uncompSize);
-            }
-
-            size_t extractedSize = zip.ExtractEntry(i, buffer.data(), buffer.size());
-            if (extractedSize != entry.uncompSize) {
+                relName.find(L"..\\") != ::std::wstring::npos || relName == L".." ||
+                relName.find(L"\\..") != ::std::wstring::npos || relName.find(L'\0') != ::std::wstring::npos) {
+                cleanupExtracted();
                 return false;
             }
 
-            SetFileAttributesW(outPath.c_str(), FILE_ATTRIBUTE_NORMAL);
-            HANDLE hFile = CreateFileW(outPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            ::std::wstring outPath = destPrefix + relName;
+            ::std::wstring canonOut = CanonicalizeFullPath(outPath);
+            if (canonOut.size() <= destPrefix.size() ||
+                _wcsnicmp(canonOut.c_str(), destPrefix.c_str(), destPrefix.size()) != 0) {
+                cleanupExtracted();
+                return false;
+            }
+
+            if (relName.back() == L'\\') {
+                EnsureParentDirectory(canonOut + L"\\dummy.tmp");
+                continue;
+            }
+            EnsureParentDirectory(canonOut);
+
+            const ArchiveEntry& entry = zip.GetEntry(i);
+            if (entry.uncompSize > kMaxEntryBytes || totalUncompressed > kMaxTotalBytes - entry.uncompSize) {
+                cleanupExtracted();
+                return false;
+            }
+            totalUncompressed += entry.uncompSize;
+
+            if (entry.uncompSize > 0 && buffer.size() < entry.uncompSize) {
+                buffer.resize(entry.uncompSize);
+            }
+
+            uint8_t* dstPtr = (entry.uncompSize > 0) ? buffer.data() : nullptr;
+            if (!zip.ExtractEntryChecked(i, dstPtr, buffer.size())) {
+                cleanupExtracted();
+                return false;
+            }
+
+            SetFileAttributesW(canonOut.c_str(), FILE_ATTRIBUTE_NORMAL);
+            HANDLE hFile = CreateFileW(canonOut.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (hFile == INVALID_HANDLE_VALUE) {
-                DeleteFileW(outPath.c_str());
-                hFile = CreateFileW(outPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                DeleteFileW(canonOut.c_str());
+                hFile = CreateFileW(canonOut.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
                 if (hFile == INVALID_HANDLE_VALUE) {
+                    cleanupExtracted();
                     return false;
                 }
             }
+            createdFiles.push_back(canonOut);
 
             DWORD written = 0;
             BOOL writeOk = TRUE;
@@ -125,7 +186,7 @@ namespace QuickView {
             CloseHandle(hFile);
 
             if (!writeOk || written != entry.uncompSize) {
-                DeleteFileW(outPath.c_str());
+                cleanupExtracted();
                 return false;
             }
 
@@ -180,9 +241,9 @@ namespace QuickView {
 
         if (!foundEocd) return false;
 
-        // 2. Parse EOCD to get Central Directory offset and size
-        uint32_t cdOffset = *(uint32_t*)(data + eocdOffset + 16);
-        uint16_t numEntries = *(uint16_t*)(data + eocdOffset + 10);
+        // 2. Parse EOCD to get Central Directory offset and entry count
+        uint32_t cdOffset = ReadLe32(data + eocdOffset + 16);
+        uint16_t numEntries = ReadLe16(data + eocdOffset + 10);
 
         if (cdOffset >= size) return false;
 
@@ -191,37 +252,47 @@ namespace QuickView {
 
         size_t currentOffset = cdOffset;
         for (uint16_t i = 0; i < numEntries; ++i) {
-            if (currentOffset + 46 > size) break; // CD header is at least 46 bytes
+            if (currentOffset + 46 > size) return false; // Truncated CD
 
             // Check CD signature 0x02014b50
             if (data[currentOffset] != 0x50 || data[currentOffset+1] != 0x4b ||
                 data[currentOffset+2] != 0x01 || data[currentOffset+3] != 0x02) {
-                break;
+                return false;
             }
 
-            uint16_t method = *(uint16_t*)(data + currentOffset + 10);
-            uint32_t compSize = *(uint32_t*)(data + currentOffset + 20);
-            uint32_t uncompSize = *(uint32_t*)(data + currentOffset + 24);
-            uint16_t nameLen = *(uint16_t*)(data + currentOffset + 28);
-            uint16_t extraLen = *(uint16_t*)(data + currentOffset + 30);
-            uint16_t commentLen = *(uint16_t*)(data + currentOffset + 32);
-            uint32_t headerOffset = *(uint32_t*)(data + currentOffset + 42);
+            uint16_t method = ReadLe16(data + currentOffset + 10);
+            uint32_t crc32 = ReadLe32(data + currentOffset + 16);
+            uint32_t compSize = ReadLe32(data + currentOffset + 20);
+            uint32_t uncompSize = ReadLe32(data + currentOffset + 24);
+            uint16_t nameLen = ReadLe16(data + currentOffset + 28);
+            uint16_t extraLen = ReadLe16(data + currentOffset + 30);
+            uint16_t commentLen = ReadLe16(data + currentOffset + 32);
+            uint32_t headerOffset = ReadLe32(data + currentOffset + 42);
 
-            // Filter out directories instantly by looking at the last char of the name
+            if (compSize == 0xFFFFFFFFu || uncompSize == 0xFFFFFFFFu || headerOffset == 0xFFFFFFFFu) {
+                return false; // ZIP64 sentinels are unsupported
+            }
+            const size_t recordTail = static_cast<size_t>(nameLen) + extraLen + commentLen;
+            if (size - currentOffset < 46 + recordTail) {
+                return false;
+            }
+
+            // Filter out directory entries while keeping 0-byte files intact
             bool isFile = false;
-            if (nameLen > 0 && currentOffset + 46 + nameLen <= size) {
-                const char* namePtr = (const char*)(data + currentOffset + 46);
-                if (namePtr[nameLen - 1] != '/') {
+            if (nameLen > 0) {
+                const char* namePtr = reinterpret_cast<const char*>(data + currentOffset + 46);
+                if (namePtr[nameLen - 1] != '/' && namePtr[nameLen - 1] != '\\') {
                     isFile = true;
                 }
             }
 
-            if (isFile && uncompSize > 0) {
-                ArchiveEntry entry;
+            if (isFile) {
+                ArchiveEntry entry{};
                 entry.headerOffset = headerOffset;
-                entry.nameOffset = (uint32_t)(currentOffset + 46); // Absolute offset in mapped file
+                entry.nameOffset = static_cast<uint32_t>(currentOffset + 46); // Absolute offset in mapped file
                 entry.compSize = compSize;
                 entry.uncompSize = uncompSize;
+                entry.crc32 = crc32;
                 entry.nameLen = nameLen;
                 entry.method = method;
 
@@ -229,10 +300,10 @@ namespace QuickView {
             }
 
             // Move to next CD record
-            currentOffset += 46 + nameLen + extraLen + commentLen;
+            currentOffset += 46 + recordTail;
         }
 
-        return !m_entries.empty();
+        return (numEntries == 0) || !m_entries.empty();
     }
 
     ::std::wstring ZipArchive::GetEntryName(size_t index) const {
@@ -258,35 +329,40 @@ namespace QuickView {
     }
 
 
-    size_t ZipArchive::ExtractEntry(size_t index, uint8_t* externalBuffer, size_t bufferSize) const {
-        if (index >= m_entries.size() || !m_mappedFile.IsValid() || !externalBuffer) return 0;
+    bool ZipArchive::ExtractEntryChecked(size_t index, uint8_t* externalBuffer, size_t bufferSize) const {
+        if (index >= m_entries.size() || !m_mappedFile.IsValid()) return false;
 
         const ArchiveEntry& entry = m_entries[index];
-        const uint8_t* data = m_mappedFile.data();
-        size_t size = m_mappedFile.size();
+        if (entry.uncompSize > 0 && (!externalBuffer || bufferSize < entry.uncompSize)) return false;
 
-        if (bufferSize < entry.uncompSize) return false;
+        const uint8_t* data = m_mappedFile.data();
+        const size_t size = m_mappedFile.size();
+
         if (entry.headerOffset + 30 > size) return false;
 
         // Verify Local File Header signature 0x04034b50
-        size_t lfhOffset = entry.headerOffset;
+        const size_t lfhOffset = entry.headerOffset;
         if (data[lfhOffset] != 0x50 || data[lfhOffset+1] != 0x4b ||
             data[lfhOffset+2] != 0x03 || data[lfhOffset+3] != 0x04) {
             return false;
         }
 
-        uint16_t nameLen = *(uint16_t*)(data + lfhOffset + 26);
-        uint16_t extraLen = *(uint16_t*)(data + lfhOffset + 28);
-
-        size_t payloadOffset = lfhOffset + 30 + nameLen + extraLen;
+        const uint16_t nameLen = ReadLe16(data + lfhOffset + 26);
+        const uint16_t extraLen = ReadLe16(data + lfhOffset + 28);
+        const size_t payloadOffset = lfhOffset + 30 + static_cast<size_t>(nameLen) + extraLen;
 
         // Safe integer overflow check
         if (payloadOffset > size || entry.compSize > size - payloadOffset) return false;
 
+        uint8_t dummyEmpty = 0;
+        uint8_t* outPtr = (entry.uncompSize > 0) ? externalBuffer : &dummyEmpty;
+
         if (entry.method == 0) {
             // Store (No compression)
             if (entry.compSize != entry.uncompSize) return false;
-            std::memcpy(externalBuffer, data + payloadOffset, entry.uncompSize);
+            if (entry.uncompSize > 0) {
+                std::memcpy(outPtr, data + payloadOffset, entry.uncompSize);
+            }
         } else if (entry.method == 8) {
             // Deflate (Zero-Allocation Pooling)
             ::std::lock_guard<::std::mutex> lock(m_mutex);
@@ -296,36 +372,50 @@ namespace QuickView {
                 m_zstream_init = false;
             }
 
-            m_zstream->next_in = (Bytef*)(data + payloadOffset);
+            m_zstream->next_in = const_cast<Bytef*>(data + payloadOffset);
             m_zstream->avail_in = entry.compSize;
-            m_zstream->next_out = externalBuffer;
+            m_zstream->next_out = outPtr;
             m_zstream->avail_out = entry.uncompSize;
 
             if (!m_zstream_init) {
-                if (inflateInit2(m_zstream.get(), -MAX_WBITS) != Z_OK) return 0;
+                if (inflateInit2(m_zstream.get(), -MAX_WBITS) != Z_OK) return false;
                 m_zstream_init = true;
             } else {
                 if (inflateReset(m_zstream.get()) != Z_OK) {
                     inflateEnd(m_zstream.get());
                     m_zstream_init = false;
-                    if (inflateInit2(m_zstream.get(), -MAX_WBITS) != Z_OK) return 0;
+                    if (inflateInit2(m_zstream.get(), -MAX_WBITS) != Z_OK) return false;
                     m_zstream_init = true;
                 }
             }
 
-            int ret = inflate(m_zstream.get(), Z_FINISH);
-
-            if (ret != Z_STREAM_END && ret != Z_OK) {
+            const int ret = inflate(m_zstream.get(), Z_FINISH);
+            const uInt remOut = m_zstream->avail_out;
+            if (ret != Z_STREAM_END || remOut != 0) {
                 inflateEnd(m_zstream.get());
                 m_zstream_init = false;
-                return 0;
+                return false;
             }
         } else {
             // Unsupported compression method
             return false;
         }
 
-        return (size_t)entry.uncompSize;
+        // Verify uncompressed payload CRC-32
+        uLong crc = crc32(0L, Z_NULL, 0);
+        if (entry.uncompSize > 0) {
+            crc = crc32(crc, outPtr, static_cast<uInt>(entry.uncompSize));
+        }
+        if (static_cast<uint32_t>(crc) != entry.crc32) {
+            return false;
+        }
+
+        return true;
+    }
+
+    size_t ZipArchive::ExtractEntry(size_t index, uint8_t* externalBuffer, size_t bufferSize) const {
+        if (!ExtractEntryChecked(index, externalBuffer, bufferSize)) return 0;
+        return static_cast<size_t>(m_entries[index].uncompSize);
     }
 
     // --- RarArchive Implementation ---
@@ -390,7 +480,7 @@ namespace QuickView {
                     arc.SeekToNext();
                     continue;
                 }
-                ArchiveEntry entry;
+                ArchiveEntry entry{};
                 std::wstring wideName = arc.FileHead.FileName;
                 entry.headerOffset = (uint32_t)arc.CurBlockPos;
                 entry.compSize = (uint32_t)arc.FileHead.PackSize;

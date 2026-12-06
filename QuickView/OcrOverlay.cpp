@@ -139,17 +139,67 @@ inline void ComputeBarcodeBadgeLayout(
     outCenter = D2D1::Point2F(cx, cy);
 }
 
+inline int ClampOffsetSnapSurrogate(std::wstring_view text, int off, bool preferForward) noexcept {
+    const int len = static_cast<int>(text.size());
+    off = std::clamp(off, 0, len);
+    if (off > 0 && off < len) {
+        const wchar_t prev = text[static_cast<size_t>(off - 1)];
+        const wchar_t cur = text[static_cast<size_t>(off)];
+        if ((prev >= 0xD800 && prev <= 0xDBFF) && (cur >= 0xDC00 && cur <= 0xDFFF)) {
+            off = preferForward ? (off + 1) : (off - 1);
+        }
+    }
+    return off;
+}
+
+inline bool IsPointInQuadImageSpace(
+    const QuickView::Ocr::OcrQuad& q,
+    float visualW,
+    float visualH,
+    float imgX,
+    float imgY,
+    float pad) noexcept
+{
+    float px[4]{};
+    float py[4]{};
+    for (int c = 0; c < 4; ++c) {
+        px[c] = std::clamp(q.x[c], 0.0f, 1.0f) * visualW;
+        py[c] = std::clamp(q.y[c], 0.0f, 1.0f) * visualH;
+    }
+    bool allPosOrPad = true;
+    bool allNegOrPad = true;
+    for (int c = 0; c < 4; ++c) {
+        const int n = (c + 1) & 3;
+        const float ex = px[n] - px[c];
+        const float ey = py[n] - py[c];
+        const float len = std::hypotf(ex, ey);
+        if (len < 1e-3f) {
+            return true; // Degenerate edge: rely on pre-checked AABB
+        }
+        const float cross = ex * (imgY - py[c]) - ey * (imgX - px[c]);
+        const float signedDist = cross / len;
+        if (signedDist < -pad) allPosOrPad = false;
+        if (signedDist > pad)  allNegOrPad = false;
+    }
+    return allPosOrPad || allNegOrPad;
+}
+
 bool WriteTextToClipboardRaw(HWND hwnd, std::wstring_view text) noexcept {
-    if (text.empty() || !OpenClipboard(hwnd)) return false;
+    std::wstring clean;
+    clean.reserve(text.size());
+    for (wchar_t ch : text) {
+        if (ch != L'\0') clean.push_back(ch);
+    }
+    if (clean.empty() || !OpenClipboard(hwnd)) return false;
     bool ok = false;
     if (EmptyClipboard()) {
-        const size_t bytes = (text.size() + 1u) * sizeof(wchar_t);
+        const size_t bytes = (clean.size() + 1u) * sizeof(wchar_t);
         HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
         if (hMem) {
             void* dst = GlobalLock(hMem);
             if (dst) {
-                std::memcpy(dst, text.data(), text.size() * sizeof(wchar_t));
-                static_cast<wchar_t*>(dst)[text.size()] = L'\0';
+                std::memcpy(dst, clean.data(), clean.size() * sizeof(wchar_t));
+                static_cast<wchar_t*>(dst)[clean.size()] = L'\0';
                 GlobalUnlock(hMem);
                 if (SetClipboardData(CF_UNICODETEXT, hMem) != nullptr) {
                     ok = true; // Ownership transferred to clipboard
@@ -327,6 +377,7 @@ QV_OCR_UI_COLD void OcrOverlay::SetDocument(QuickView::Ocr::OcrDocument doc, flo
 
 QV_OCR_UI_COLD void OcrOverlay::OnScanFailed(uint64_t generationId, const std::wstring& message, bool silentAuto) {
     if (generationId != m_activeGenerationId) return;
+    m_silentAuto = false;
     if (!silentAuto) {
         const wchar_t* msg = !message.empty() ? message.c_str() : GetOcrOsdLabel(2);
         ShowOsd(msg);
@@ -336,6 +387,9 @@ QV_OCR_UI_COLD void OcrOverlay::OnScanFailed(uint64_t generationId, const std::w
 }
 
 QV_OCR_UI_COLD void OcrOverlay::DismissAndCancel() {
+    if (m_hwnd && GetCapture() == m_hwnd) {
+        ReleaseCapture();
+    }
     if (m_callbacks.onCancelOcr) {
         m_callbacks.onCancelOcr();
     }
@@ -431,6 +485,32 @@ QV_OCR_UI_COLD void OcrOverlay::BuildCachedGeometry(float visualW, float visualH
     }
 }
 
+QV_OCR_UI_COLD void OcrOverlay::SyncGeometryToViewport(const OcrViewportMetrics& vp) {
+    if (m_state != OcrOverlayState::Active || !vp.valid || vp.visualW <= 0.0f || vp.visualH <= 0.0f) {
+        return;
+    }
+    if (fabsf(vp.visualW - m_cachedVisualW) <= 0.5f && fabsf(vp.visualH - m_cachedVisualH) <= 0.5f) {
+        return;
+    }
+    const bool hadStreamSel = !m_boxSelectionActive && m_streamAnchor.IsValid() && m_streamFocus.IsValid() && !(m_streamAnchor == m_streamFocus);
+    const bool hadBoxSel = m_boxSelectionActive;
+    const OcrTextPosition savedAnchor = m_streamAnchor;
+    const OcrTextPosition savedFocus = m_streamFocus;
+    const float sx = (m_cachedVisualW > 0.0f) ? (vp.visualW / m_cachedVisualW) : 1.0f;
+    const float sy = (m_cachedVisualH > 0.0f) ? (vp.visualH / m_cachedVisualH) : 1.0f;
+    const float bx0 = m_boxImgX0 * sx;
+    const float by0 = m_boxImgY0 * sy;
+    const float bx1 = m_boxImgX1 * sx;
+    const float by1 = m_boxImgY1 * sy;
+
+    BuildCachedGeometry(vp.visualW, vp.visualH);
+    if (hadStreamSel) {
+        SetStreamSelection(savedAnchor, savedFocus);
+    } else if (hadBoxSel) {
+        SetBoxSelection(bx0, by0, bx1, by1);
+    }
+}
+
 QV_OCR_UI_COLD OcrTextPosition OcrOverlay::HitTestImageSpace(float imgX, float imgY) const {
     if (m_cachedLineRects.empty()) return {};
 
@@ -442,6 +522,9 @@ QV_OCR_UI_COLD OcrTextPosition OcrOverlay::HitTestImageSpace(float imgX, float i
             continue;
         }
         const auto& line = m_doc.lines[li];
+        if (!IsPointInQuadImageSpace(line.quad, m_cachedVisualW, m_cachedVisualH, imgX, imgY, pad)) {
+            continue;
+        }
         if (line.tokenCount == 0) {
             return { static_cast<int>(li), 0, 0 };
         }
@@ -465,15 +548,20 @@ QV_OCR_UI_COLD OcrTextPosition OcrOverlay::HitTestImageSpace(float imgX, float i
         }
         if (bestTok >= 0 && static_cast<size_t>(bestTok) < m_cachedTokenRects.size()) {
             const D2D1_RECT_F& tr = m_cachedTokenRects[bestTok];
-            const int len = static_cast<int>(m_doc.tokens[bestTok].text.size());
+            const std::wstring_view tokText = m_doc.tokens[bestTok].text;
+            const int len = static_cast<int>(tokText.size());
             int charOff = 0;
+            bool preferForward = false;
             if (len > 1 && tr.right > tr.left + 1.0f) {
                 const float ratio = std::clamp((imgX - tr.left) / (tr.right - tr.left), 0.0f, 1.0f);
+                preferForward = (ratio >= 0.5f);
                 charOff = std::clamp(static_cast<int>(std::lround(ratio * static_cast<float>(len))), 0, len);
             } else if (len == 1) {
                 const float mid = (tr.left + tr.right) * 0.5f;
                 charOff = (imgX >= mid) ? 1 : 0;
+                preferForward = (charOff > 0);
             }
+            charOff = ClampOffsetSnapSurrogate(tokText, charOff, preferForward);
             return { static_cast<int>(li), bestTok, charOff };
         }
     }
@@ -523,8 +611,10 @@ QV_OCR_UI_COLD void OcrOverlay::RebuildSelectionRectsFromStream() {
             const int len = static_cast<int>(m_doc.tokens[ti].text.size());
             if (len == 0) continue;
 
-            const int cStart = (li == a.lineIdx && ti == a.tokenIdx) ? std::clamp(a.charOffset, 0, len) : 0;
-            const int cEnd = (li == b.lineIdx && ti == b.tokenIdx) ? std::clamp(b.charOffset, 0, len) : len;
+            const int cStart = (li == a.lineIdx && ti == a.tokenIdx)
+                ? ClampOffsetSnapSurrogate(m_doc.tokens[ti].text, a.charOffset, false) : 0;
+            const int cEnd = (li == b.lineIdx && ti == b.tokenIdx)
+                ? ClampOffsetSnapSurrogate(m_doc.tokens[ti].text, b.charOffset, true) : len;
             if (cEnd <= cStart) continue;
 
             const float w = tr.right - tr.left;
@@ -740,8 +830,10 @@ QV_OCR_UI_COLD std::wstring OcrOverlay::GetSelectedText() const {
             if (li == b.lineIdx && ti > b.tokenIdx) continue;
             const auto& tok = m_doc.tokens[ti];
             const int len = static_cast<int>(tok.text.size());
-            const int cStart = (li == a.lineIdx && ti == a.tokenIdx) ? std::clamp(a.charOffset, 0, len) : 0;
-            const int cEnd = (li == b.lineIdx && ti == b.tokenIdx) ? std::clamp(b.charOffset, 0, len) : len;
+            const int cStart = (li == a.lineIdx && ti == a.tokenIdx)
+                ? ClampOffsetSnapSurrogate(tok.text, a.charOffset, false) : 0;
+            const int cEnd = (li == b.lineIdx && ti == b.tokenIdx)
+                ? ClampOffsetSnapSurrogate(tok.text, b.charOffset, true) : len;
             if (cEnd <= cStart) continue;
 
             const std::wstring_view slice = std::wstring_view(tok.text).substr(cStart, cEnd - cStart);
@@ -772,6 +864,7 @@ QV_OCR_UI_COLD std::wstring OcrOverlay::GetAllText() const {
 
 QV_OCR_UI_COLD bool OcrOverlay::CopySelectionOrAllToClipboard(HWND hwnd, size_t* outCharCount) const {
     std::wstring text = HasSelection() ? GetSelectedText() : GetAllText();
+    std::erase(text, L'\0');
     if (text.empty()) return false;
     if (outCharCount) *outCharCount = text.size();
 
@@ -799,6 +892,7 @@ void OcrOverlay::ShowOsd(const wchar_t* text) const noexcept {
 
 QV_OCR_UI_COLD void OcrOverlay::Render(ID2D1DeviceContext* dc, const OcrViewportMetrics& vp) {
     if (!dc || m_state == OcrOverlayState::Hidden || !vp.valid) return;
+    SyncGeometryToViewport(vp);
     CreateDeviceResources(dc);
     if (!m_brushLineFill || !m_brushLineHover || !m_brushLineBorder ||
         !m_brushSelection || !m_brushAccent || !m_brushBadgeBg || !m_brushBadgeFg) {
@@ -820,8 +914,21 @@ QV_OCR_UI_COLD void OcrOverlay::Render(ID2D1DeviceContext* dc, const OcrViewport
         const float invScale = 1.0f / (std::max)(0.05f, vp.totalScale);
         const float borderW = (std::max)(0.6f, 1.0f * invScale);
 
+        float vpImgL = 0.0f, vpImgT = 0.0f, vpImgR = 0.0f, vpImgB = 0.0f;
+        ScreenToImg(0.0f, 0.0f, vp, vpImgL, vpImgT);
+        ScreenToImg(vp.winW, vp.winH, vp, vpImgR, vpImgB);
+        const float cullPad = 8.0f * invScale;
+        const float visL = (std::min)(vpImgL, vpImgR) - cullPad;
+        const float visR = (std::max)(vpImgL, vpImgR) + cullPad;
+        const float visT = (std::min)(vpImgT, vpImgB) - cullPad;
+        const float visB = (std::max)(vpImgT, vpImgB) + cullPad;
+        auto isVisibleRect = [&](const D2D1_RECT_F& r) noexcept {
+            return r.right >= visL && r.left <= visR && r.bottom >= visT && r.top <= visB;
+        };
+
         for (size_t i = 0; i < m_cachedLineRects.size(); ++i) {
             const D2D1_RECT_F& r = m_cachedLineRects[i];
+            if (!isVisibleRect(r)) continue;
             if (i < m_doc.lines.size() && IsBarcodeLine(m_doc.lines[i])) {
                 const bool hovered = (static_cast<int>(i) == m_hoverBarcodeIdx);
                 const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r, 6.0f * invScale, 6.0f * invScale);
@@ -841,6 +948,7 @@ QV_OCR_UI_COLD void OcrOverlay::Render(ID2D1DeviceContext* dc, const OcrViewport
         }
 
         for (const D2D1_RECT_F& sr : m_cachedSelectionRects) {
+            if (!isVisibleRect(sr)) continue;
             dc->FillRectangle(sr, m_brushSelection.Get());
         }
 
@@ -860,6 +968,7 @@ QV_OCR_UI_COLD void OcrOverlay::Render(ID2D1DeviceContext* dc, const OcrViewport
         const size_t lineCount = (std::min)(m_doc.lines.size(), m_cachedLineRects.size());
         for (size_t i = 0; i < lineCount; ++i) {
             if (!IsBarcodeLine(m_doc.lines[i])) continue;
+            if (!isVisibleRect(m_cachedLineRects[i]) && static_cast<int>(i) != m_hoverBarcodeIdx) continue;
             D2D1_POINT_2F center{};
             float radius = 0.0f;
             D2D1_RECT_F screenRect{};
@@ -990,6 +1099,7 @@ QV_OCR_UI_COLD OcrHitZone OcrOverlay::HitTest(float screenX, float screenY, cons
 
 QV_OCR_UI_COLD bool OcrOverlay::OnMouseMove(float screenX, float screenY, const OcrViewportMetrics& vp, bool shiftDown) {
     if (m_state != OcrOverlayState::Active || !vp.valid) return false;
+    SyncGeometryToViewport(vp);
 
     float ix = 0.0f, iy = 0.0f;
     ScreenToImg(screenX, screenY, vp, ix, iy);
@@ -1028,6 +1138,7 @@ QV_OCR_UI_COLD bool OcrOverlay::OnMouseMove(float screenX, float screenY, const 
 
 QV_OCR_UI_COLD bool OcrOverlay::OnLButtonDown(float screenX, float screenY, const OcrViewportMetrics& vp, bool shiftDown) {
     if (m_state != OcrOverlayState::Active || !vp.valid) return false;
+    SyncGeometryToViewport(vp);
 
     if (!shiftDown) {
         const int qrIdx = HitTestBarcodeScreenSpace(screenX, screenY, vp);
@@ -1108,6 +1219,7 @@ QV_OCR_UI_COLD bool OcrOverlay::OnLButtonDown(float screenX, float screenY, cons
 
 QV_OCR_UI_COLD bool OcrOverlay::OnLButtonDblClk(float screenX, float screenY, const OcrViewportMetrics& vp) {
     if (m_state != OcrOverlayState::Active || !vp.valid) return false;
+    SyncGeometryToViewport(vp);
     if (HitTestBarcodeScreenSpace(screenX, screenY, vp) >= 0) {
         return true;
     }

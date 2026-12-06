@@ -135,6 +135,7 @@ private:
     OcrOverlay& operator=(const OcrOverlay&) = delete;
 
     void CreateDeviceResources(ID2D1DeviceContext* dc);
+    void SyncGeometryToViewport(const OcrViewportMetrics& vp);
     void RebuildSelectionRectsFromStream();
     void RebuildSelectionRectsFromBox(float imgX0, float imgY0, float imgX1, float imgY1);
     void NotifyRepaint() const noexcept;

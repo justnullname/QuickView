@@ -708,6 +708,7 @@ GalleryOverlay::DetailMetaEntry GalleryOverlay::GetOrQueueDetailMeta(
     if (path.empty()) return result;
 
     bool needWorker = false;
+    bool workerNeedBasic = false;
     bool workerNeedDim = false;
     bool workerNeedEntropy = false;
 
@@ -737,23 +738,14 @@ GalleryOverlay::DetailMetaEntry GalleryOverlay::GetOrQueueDetailMeta(
                 for (wchar_t& ch : fmt) ch = towupper(ch);
                 entry.formatText = std::move(fmt);
             }
-            WIN32_FILE_ATTRIBUTE_DATA fad{};
-            if (path.find(L'|') == std::wstring::npos && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
-                entry.fileSize = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
-                FILETIME localFt{};
-                SYSTEMTIME st{};
-                if (FileTimeToLocalFileTime(&fad.ftLastWriteTime, &localFt) && FileTimeToSystemTime(&localFt, &st)) {
-                    wchar_t dtBuf[32]{};
-                    swprintf_s(dtBuf, L"%04u-%02u-%02u %02u:%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
-                    entry.modifiedText = dtBuf;
-                }
+            if (path.find(L'|') != std::wstring::npos) {
+                entry.basicReady = true;
             }
-            entry.basicReady = true;
             state->cache.push_back(std::move(entry));
             found = &state->cache.back();
         }
 
-        if (!found->dimReady && m_pThumbMgr) {
+        if (!found->dimReady && !found->failed && m_pThumbMgr) {
             const auto info = m_pThumbMgr->GetImageInfo(imgId);
             if (info.isValid && !info.isFailed && info.origWidth > 0 && info.origHeight > 0) {
                 found->width = static_cast<uint32_t>(info.origWidth);
@@ -763,9 +755,10 @@ GalleryOverlay::DetailMetaEntry GalleryOverlay::GetOrQueueDetailMeta(
             }
         }
 
-        workerNeedDim = !found->dimReady;
-        workerNeedEntropy = wantEntropy && !found->entropyReady;
-        if ((workerNeedDim || workerNeedEntropy) && !found->entropyQueued) {
+        workerNeedBasic = !found->basicReady && !found->failed;
+        workerNeedDim = !found->dimReady && !found->failed;
+        workerNeedEntropy = wantEntropy && !found->entropyReady && !found->failed;
+        if ((workerNeedBasic || workerNeedDim || workerNeedEntropy) && !found->entropyQueued) {
             found->entropyQueued = true;
             needWorker = true;
         }
@@ -773,33 +766,75 @@ GalleryOverlay::DetailMetaEntry GalleryOverlay::GetOrQueueDetailMeta(
     }
 
     if (needWorker && !state->shuttingDown.load(std::memory_order_acquire)) {
-        QuickView::PostThreadPool([state, path, workerNeedDim, workerNeedEntropy]() {
+        QuickView::PostThreadPool([state, path, workerNeedBasic, workerNeedDim, workerNeedEntropy]() {
             if (state->shuttingDown.load(std::memory_order_acquire)) return;
+            uint64_t basicFileSize = 0;
+            bool hasBasicFileSize = false;
+            std::wstring modifiedText;
+            if (workerNeedBasic && path.find(L'|') == std::wstring::npos) {
+                WIN32_FILE_ATTRIBUTE_DATA fad{};
+                if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
+                    basicFileSize = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+                    hasBasicFileSize = true;
+                    FILETIME localFt{};
+                    SYSTEMTIME st{};
+                    if (FileTimeToLocalFileTime(&fad.ftLastWriteTime, &localFt) && FileTimeToSystemTime(&localFt, &st)) {
+                        wchar_t dtBuf[32]{};
+                        swprintf_s(dtBuf, L"%04u-%02u-%02u %02u:%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+                        modifiedText = dtBuf;
+                    }
+                }
+            }
+
             uint32_t w = 0, h = 0;
             double ent = 0.0;
-            const bool ok = ComputeWicDimAndEntropy(path, workerNeedDim, workerNeedEntropy, w, h, ent);
+            bool wicOk = true;
+            if (workerNeedDim || workerNeedEntropy) {
+                wicOk = ComputeWicDimAndEntropy(path, workerNeedDim, workerNeedEntropy, w, h, ent);
+            }
             if (state->shuttingDown.load(std::memory_order_acquire)) return;
+            const bool wicFailed = (workerNeedDim || workerNeedEntropy) && (!wicOk || (workerNeedDim && (w == 0 || h == 0)));
+            bool updated = false;
             {
                 std::lock_guard<std::mutex> lock(state->mutex);
                 for (auto& e : state->cache) {
                     if (_wcsicmp(e.path.c_str(), path.c_str()) == 0) {
                         e.entropyQueued = false;
-                        if (ok && workerNeedDim && w > 0 && h > 0) {
-                            e.width = w;
-                            e.height = h;
-                            e.dimReady = true;
+                        if (workerNeedBasic) {
+                            if (hasBasicFileSize && (e.fileSize == 0 || basicFileSize > 0)) {
+                                e.fileSize = basicFileSize;
+                            }
+                            if (!modifiedText.empty()) {
+                                e.modifiedText = std::move(modifiedText);
+                            }
+                            e.basicReady = true;
+                            updated = true;
                         }
-                        if (ok && workerNeedEntropy) {
-                            e.entropy = ent;
-                            e.entropyReady = true;
+                        if (wicFailed) {
+                            e.failed = true;
+                        } else {
+                            if (workerNeedDim && w > 0 && h > 0) {
+                                e.width = w;
+                                e.height = h;
+                                e.dimReady = true;
+                                updated = true;
+                            }
+                            if (workerNeedEntropy) {
+                                e.entropy = ent;
+                                e.entropyReady = true;
+                                updated = true;
+                            }
                         }
                         break;
                     }
                 }
             }
-            if (ok && !state->shuttingDown.load(std::memory_order_acquire)) {
+            if (updated && !state->shuttingDown.load(std::memory_order_acquire)) {
                 RequestRepaint(QuickView::PaintLayer::Gallery);
-                if (g_mainHwnd) ::PostMessageW(g_mainHwnd, WM_APP + 4, 0, 0);
+                const HWND targetHwnd = g_mainHwnd;
+                if (targetHwnd && ::IsWindow(targetHwnd)) {
+                    ::PostMessageW(targetHwnd, WM_APP + 4, 0, 0);
+                }
             }
         });
     }
@@ -893,10 +928,20 @@ void GalleryOverlay::OpenCustomItems(std::vector<GalleryCustomItem> items, std::
     }
 
     const bool sameSession = (!m_savedCustomTitle.empty() && m_customTitle == m_savedCustomTitle);
-    if (sameSession) {
-        m_collapsedGroups = m_savedCollapsedGroups;
-    } else {
-        m_collapsedGroups.clear();
+    m_collapsedGroups.clear();
+    if (sameSession && !m_savedCollapsedGroupKeys.empty()) {
+        for (const auto& item : m_customItems) {
+            if (item.groupId == 0 || GetGroupTotalCount(item.groupId) < 2u) continue;
+            if (std::find(m_collapsedGroups.begin(), m_collapsedGroups.end(), item.groupId) != m_collapsedGroups.end()) {
+                continue;
+            }
+            for (const auto& savedPath : m_savedCollapsedGroupKeys) {
+                if (_wcsicmp(item.filePath.c_str(), savedPath.c_str()) == 0) {
+                    m_collapsedGroups.push_back(item.groupId);
+                    break;
+                }
+            }
+        }
     }
     RebuildVisibleIndices();
 
@@ -940,7 +985,12 @@ void GalleryOverlay::OpenCustomItems(std::vector<GalleryCustomItem> items, std::
 void GalleryOverlay::Close(bool keepSelection) {
     if (m_customMode && !m_customItems.empty()) {
         m_savedCustomTitle = m_customTitle;
-        m_savedCollapsedGroups = m_collapsedGroups;
+        m_savedCollapsedGroupKeys.clear();
+        for (const auto& item : m_customItems) {
+            if (item.groupId != 0 && IsGroupCollapsed(item.groupId)) {
+                m_savedCollapsedGroupKeys.push_back(item.filePath);
+            }
+        }
         m_savedCustomScrollTop = m_scrollTop;
         m_savedMultiSelectPaths.clear();
         for (size_t i = 0; i < (std::min)(m_customItems.size(), m_multiSelected.size()); ++i) {
@@ -963,6 +1013,9 @@ void GalleryOverlay::Close(bool keepSelection) {
         m_customTitle.clear();
         m_multiSelected.clear();
         m_collapsedGroups.clear();
+        m_savedCollapsedGroupKeys.clear();
+        m_savedMultiSelectPaths.clear();
+        m_savedCustomTitle.clear();
         m_visibleIndices.clear();
         m_visibleGridPos.clear();
         m_visibleTotalRows = 0;

@@ -6,10 +6,12 @@
 // ============================================================================
 
 #include "abi/qvx_core.h"
+#include "abi/qvx_decoder.h"
 #include "abi/qvx_processor.h"
 #include "abi/qvx_analyzer.h"
 #include "abi/qvx_indexer.h"
 #include "abi/qvx_shell_ext.h"
+#include "abi/qvx_peek.h"
 #include <string_view>
 #include <span>
 #include <optional>
@@ -23,6 +25,10 @@ using Microsoft::WRL::ComPtr;
 // Inline helpers to test cancellation tokens
 inline bool IsCancelled(const QVX_CancelToken& token) noexcept {
     return token.check_cancel && token.check_cancel(token.user_data);
+}
+
+inline bool IsCancelled(const QVX_CancelToken* token) noexcept {
+    return token && IsCancelled(*token);
 }
 
 inline bool IsCancelled(const QVX_ProcExecuteParams* params) noexcept {

@@ -25,6 +25,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -276,8 +277,14 @@ using HostThumbDecodeFn = int32_t (*)(
 class PluginHost {
 public:
     static PluginHost& Instance() noexcept {
-        static PluginHost s_instance;
-        return s_instance;
+        // Immortal singleton avoids static-destruction UAF while detached background threads wind down;
+        // atexit triggers idempotent Shutdown() before CRT/DLL teardown cleanly releases GPU/AI runtimes.
+        static PluginHost* s_instance = []() {
+            auto* inst = new PluginHost();
+            std::atexit([]() noexcept { PluginHost::Instance().Shutdown(); });
+            return inst;
+        }();
+        return *s_instance;
     }
 
     using DownloadProgressCallback = void (*)(float progress, bool finished, bool success, void* userData);
@@ -546,6 +553,9 @@ public:
     void InvalidateModelCache();
     std::string GetLastExecutionLog() const;
     double GetLastDurationMs() const;
+    [[nodiscard]] bool IsShuttingDown() const noexcept {
+        return m_shuttingDown.load(std::memory_order_acquire);
+    }
     void Shutdown();
 
 private:
@@ -576,8 +586,22 @@ private:
     };
 
     struct HostServiceContext {
-        std::string pluginDirUtf8;
-        std::string dataDirUtf8;
+        std::atomic<const char*> pluginDirPtr{ "" };
+        std::atomic<const char*> dataDirPtr{ "" };
+        std::mutex storageMutex;
+        std::vector<std::unique_ptr<std::string>> dirStorage;
+
+        void SetDirs(std::string pluginDir, std::string dataDir) {
+            std::lock_guard<std::mutex> lock(storageMutex);
+            auto p = std::make_unique<std::string>(std::move(pluginDir));
+            auto d = std::make_unique<std::string>(std::move(dataDir));
+            const char* pPtr = p->c_str();
+            const char* dPtr = d->c_str();
+            dirStorage.push_back(std::move(p));
+            dirStorage.push_back(std::move(d));
+            pluginDirPtr.store(pPtr, std::memory_order_release);
+            dataDirPtr.store(dPtr, std::memory_order_release);
+        }
     };
 
     struct LoadedPlugin {
@@ -749,6 +773,7 @@ private:
     mutable std::mutex m_decoderCacheMutex;
     std::array<DecoderCacheEntry, 2> m_decoderCache;
     uint64_t m_decoderCacheSeq = 0;
+    std::atomic<uint64_t> m_decoderCacheEpoch{0};
     DecoderConfigChangedCallback m_decoderConfigChangedCb = nullptr;
     void* m_decoderConfigChangedUserData = nullptr;
 

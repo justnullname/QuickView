@@ -220,7 +220,7 @@ bool TryParseManifestFile(const std::wstring& manifestPath, const std::wstring& 
 #endif
         };
 
-        if (schemaVer == 3 && abiVer.starts_with("3.") && !id.empty() &&
+        if (schemaVer == 3 && PluginRegistry::IsSupportedAbiVersion(abiVer) && !id.empty() &&
             IsSafeRelativeEntry(entry) && isMatchingHostArch(arch)) {
             std::wstring entryRel = Utf8ToWide(entry);
             std::replace(entryRel.begin(), entryRel.end(), L'/', L'\\');
@@ -417,8 +417,9 @@ void ScanDirectoryTree(const std::wstring& dir, PluginSourceKind sourceKind, int
                 if (TryParseManifestFile(itemPath, dir, sourceKind, rec)) {
                     outRecords.push_back(std::move(rec));
                 }
-            } else if (nameView.size() > 15 &&
-                       _wcsicmp(ffd.cFileName + (nameView.size() - 15), L".pending_delete") == 0) {
+            } else if (nameView.find(L".pending_delete") != std::wstring_view::npos &&
+                       ((nameView.size() > 15 && _wcsicmp(ffd.cFileName + (nameView.size() - 15), L".pending_delete") == 0) ||
+                        (nameView.find(L".pending_delete.") != std::wstring_view::npos))) {
                 // Opportunistically clean up deferred deletions from previous updates/uninstalls
                 SetFileAttributesW(itemPath.c_str(), FILE_ATTRIBUTE_NORMAL);
                 DeleteFileW(itemPath.c_str());
@@ -475,6 +476,40 @@ std::string PluginRecord::ResolveDesc(std::string_view lang) const {
     return {};
 }
 
+bool PluginRegistry::IsSupportedAbiVersion(std::string_view abi) noexcept {
+    if (abi.empty()) return false;
+    const size_t dot1 = abi.find('.');
+    if (dot1 == std::string_view::npos || dot1 == 0) return false;
+    const std::string_view majStr = abi.substr(0, dot1);
+    std::string_view rest = abi.substr(dot1 + 1);
+    const size_t dot2 = rest.find('.');
+    const std::string_view minStr = (dot2 == std::string_view::npos) ? rest : rest.substr(0, dot2);
+    if (minStr.empty()) return false;
+
+    uint32_t maj = 0;
+    uint32_t min = 0;
+    const auto r1 = std::from_chars(majStr.data(), majStr.data() + majStr.size(), maj);
+    const auto r2 = std::from_chars(minStr.data(), minStr.data() + minStr.size(), min);
+    if (r1.ec != std::errc{} || r1.ptr != majStr.data() + majStr.size() ||
+        r2.ec != std::errc{} || r2.ptr != minStr.data() + minStr.size()) {
+        return false;
+    }
+
+    if (dot2 != std::string_view::npos) {
+        const std::string_view patchStr = rest.substr(dot2 + 1);
+        if (patchStr.empty()) return false;
+        uint32_t patch = 0;
+        const auto r3 = std::from_chars(patchStr.data(), patchStr.data() + patchStr.size(), patch);
+        if (r3.ec != std::errc{} || r3.ptr != patchStr.data() + patchStr.size()) {
+            return false;
+        }
+    }
+
+    constexpr uint32_t kHostMajor = (QVX_ABI_VERSION >> 16) & 0xFFFFu;
+    constexpr uint32_t kHostMinor = QVX_ABI_VERSION & 0xFFFFu;
+    return maj == kHostMajor && min <= kHostMinor;
+}
+
 int PluginRegistry::CompareVersions(std::string_view a, std::string_view b) noexcept {
     auto normalizeSemVer = [](std::string_view& s, std::string_view& outPre) {
         while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == 'v' || s.front() == 'V')) {
@@ -508,7 +543,10 @@ int PluginRegistry::CompareVersions(std::string_view a, std::string_view b) noex
         const std::string_view seg = (dot == std::string_view::npos) ? s : s.substr(0, dot);
         uint64_t val = 0;
         if (!seg.empty()) {
-            std::from_chars(seg.data(), seg.data() + seg.size(), val);
+            const auto res = std::from_chars(seg.data(), seg.data() + seg.size(), val);
+            if (res.ec != std::errc{} || res.ptr != seg.data() + seg.size()) {
+                val = 0;
+            }
         }
         if (dot == std::string_view::npos) {
             s = {};

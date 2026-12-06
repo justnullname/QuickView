@@ -42,7 +42,7 @@ public:
     // State Access
     UpdateStatus GetStatus() const { return m_status.load(std::memory_order_acquire); }
     VersionInfo GetRemoteVersion() const;
-    bool IsUpdatePending() const { return m_isUpdatePending; }
+    bool IsUpdatePending() const { return m_isUpdatePending.load(std::memory_order_acquire); }
 
     // One-shot flags consumed by UI thread on WM_UPDATE_FOUND
     bool ConsumeAutoSwitchedToPreRelease() { return m_autoSwitchedToPreRelease.exchange(false, std::memory_order_acq_rel); }
@@ -70,11 +70,16 @@ private:
     void CheckThread(int delaySeconds, bool allowDowngrade, int channel, std::string lastCheckedVer);
     bool CheckVersion(int initialChannel, std::string_view lastCheckedVer, bool allowDowngrade,
                       VersionInfo& outInfo, bool& outFetchError);
-    bool DownloadUpdate(const std::string& url, const std::wstring& destPath);
+    bool DownloadUpdate(const std::string& url, const std::string& expectedSha256, const std::wstring& destPath);
     
     // Helpers
     void InvokeCallback(bool hasUpdate, const VersionInfo& info);
+    template <typename ChunkFn>
+    bool ExecuteWinHttpGet(const std::wstring& initialHost, const std::wstring& initialPath,
+                           size_t maxBytes, bool allowMirrorHost, ChunkFn&& onChunk);
     std::string HttpGet(const std::wstring& host, const std::wstring& path, size_t maxBytes);
+    bool HttpDownloadToFile(const std::wstring& host, const std::wstring& path,
+                            const std::wstring& destPath, size_t maxBytes, bool allowMirrorHost);
     void CancelActiveHttpRequest();
     VersionInfo ParseJson(const std::string& json);
     std::string CalculateSHA256(const std::wstring& filePath);
@@ -85,8 +90,8 @@ private:
     mutable std::mutex m_dataMutex;
     VersionInfo m_remoteInfo;
     
-    bool m_isUpdatePending = false;     // True if user clicked "Later" or "Restart"
-    bool m_shouldRestartNow = false;    // True if "Restart Now"
+    std::atomic<bool> m_isUpdatePending{ false };     // True if user clicked "Later" or "Restart"
+    std::atomic<bool> m_shouldRestartNow{ false };    // True if "Restart Now"
     std::atomic<bool> m_autoSwitchedToPreRelease{ false };
     std::atomic<bool> m_channelCalibrationCompleted{ false };
     std::atomic<bool> m_cancelCurrentWork{ false };

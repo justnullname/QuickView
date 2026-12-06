@@ -21,7 +21,7 @@
     {
       "id": "com.quickview.shell.thumb",
       "name": "Windows Explorer Thumbnail Provider",
-      "version": "0.3.4",
+      "version": "0.3.5",
       "author": "QuickView Core Team",
       "category": "shell_ext",
       "abi_version": "3.0.0",
@@ -37,7 +37,7 @@
     {
       "id": "com.quickview.shell.quick_peek",
       "name": "Quick Peek",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "author": "QuickView Core Team",
       "category": "shell_ext",
       "abi_version": "3.0.0",
@@ -53,7 +53,7 @@
     {
       "id": "com.quickview.ocr.ppocr_ncnn",
       "name": "PP-OCRv5",
-      "version": "0.3.3",
+      "version": "0.3.4",
       "author": "QuickView Core Team",
       "category": "analyzer",
       "abi_version": "3.0.0",
@@ -69,7 +69,7 @@
     {
       "id": "com.quickview.indexer.similarity_ncnn",
       "name": "Visual Similarity & Duplicate Indexer",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "author": "QuickView Core Team",
       "category": "indexer",
       "abi_version": "3.0.0",
@@ -79,13 +79,13 @@
       "download_url_arm64": "https://justnullname.github.io/QuickView/plugins/indexer_similarity_ncnn_ARM64.zip",
       "file_name": "indexer_similarity_ncnn_AMD64.zip",
       "file_name_arm64": "indexer_similarity_ncnn_ARM64.zip",
-      "file_size": 45000000,
+      "file_size": 9000000,
       "min_app_version": "6.63.0.0"
     },
     {
       "id": "com.quickview.decoder.mupdf",
       "name": "MuPDF Document & E-Book Decoder",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "author": "QuickView Core Team",
       "category": "decoder",
       "abi_version": "3.0.0",
@@ -102,7 +102,7 @@
     {
       "id": "com.quickview.decoder.media_ffmpeg",
       "name": "FFmpeg Media & HEIF Decoder",
-      "version": "0.1.3",
+      "version": "0.1.4",
       "author": "QuickView Core Team",
       "category": "decoder",
       "abi_version": "3.0.0",

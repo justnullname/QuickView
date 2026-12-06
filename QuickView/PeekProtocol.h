@@ -143,6 +143,15 @@ inline const wchar_t* GetViewerWndClass(bool isPackaged) noexcept {
     return isPackaged ? kViewerWndClassPackaged : kViewerWndClassUnpackaged;
 }
 
+inline HWND FindDaemonWindow(bool isPackaged) noexcept {
+    const wchar_t* cls = GetDaemonWndClass(isPackaged);
+    HWND h = FindWindowExW(HWND_MESSAGE, nullptr, cls, nullptr);
+    if (!h) {
+        h = FindWindowW(cls, nullptr);
+    }
+    return h;
+}
+
 inline void FormatSessionScopedName(
     wchar_t* outBuf,
     size_t outCap,

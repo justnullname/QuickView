@@ -1180,3 +1180,87 @@ TEST(QrDetectorTest, DetectsCode128LinearBarcode) {
     plugin.vt->free_result(plugin.ctx, &res);
     EXPECT_TRUE(foundCode128);
 }
+
+TEST(OcrOverlayRegressionTest, SurrogateSelectionNullStripQuadHitAndSilentAutoReset) {
+    auto& overlay = QuickView::UI::OcrOverlay::Instance();
+    overlay.ClearDocumentKeepHidden();
+    overlay.SetUIScale(1.0f);
+
+    // 1. silentAuto scan failed must reset animation / state cleanly
+    overlay.BeginScan(101u, 55u, true);
+    EXPECT_FALSE(overlay.NeedsAnimationTick());
+    overlay.OnScanFailed(55u, L"", true);
+    EXPECT_FALSE(overlay.NeedsAnimationTick());
+    EXPECT_FALSE(overlay.IsVisible());
+
+    // 2. Rotated / slanted quad hit testing rejects AABB exterior corners while hitting interior
+    QuickView::Ocr::OcrDocument doc;
+    doc.imageId = 202u;
+    doc.generationId = 2u;
+    doc.sourceVisualW = 1000;
+    doc.sourceVisualH = 1000;
+
+    QuickView::Ocr::OcrLine slanted;
+    slanted.quad.x[0] = 0.10f; slanted.quad.y[0] = 0.10f;
+    slanted.quad.x[1] = 0.40f; slanted.quad.y[1] = 0.10f;
+    slanted.quad.x[2] = 0.50f; slanted.quad.y[2] = 0.25f;
+    slanted.quad.x[3] = 0.20f; slanted.quad.y[3] = 0.25f;
+    slanted.quad.minX = 0.10f; slanted.quad.maxX = 0.50f;
+    slanted.quad.minY = 0.10f; slanted.quad.maxY = 0.25f;
+    slanted.text = L"A\U0001F600B";
+    slanted.tokenStart = 0;
+    slanted.tokenCount = 1;
+    doc.lines.push_back(slanted);
+
+    QuickView::Ocr::OcrToken tok;
+    tok.text = L"A\U0001F600B";
+    tok.quad = slanted.quad;
+    doc.tokens.push_back(tok);
+
+    // Second line containing embedded NUL for clipboard stripping verification
+    QuickView::Ocr::OcrLine nullLine;
+    nullLine.quad.x[0] = 0.10f; nullLine.quad.y[0] = 0.50f;
+    nullLine.quad.x[1] = 0.30f; nullLine.quad.y[1] = 0.50f;
+    nullLine.quad.x[2] = 0.30f; nullLine.quad.y[2] = 0.60f;
+    nullLine.quad.x[3] = 0.10f; nullLine.quad.y[3] = 0.60f;
+    nullLine.quad.minX = 0.10f; nullLine.quad.maxX = 0.30f;
+    nullLine.quad.minY = 0.50f; nullLine.quad.maxY = 0.60f;
+    nullLine.text.assign(L"XY\0ZW", 5);
+    doc.lines.push_back(nullLine);
+
+    overlay.SetDocument(std::move(doc), 1000.0f, 1000.0f);
+    ASSERT_TRUE(overlay.IsActive());
+
+    // Point (105, 240) is inside the AABB [100..500]x[100..250] but outside the slanted left edge (x ~= 193)
+    EXPECT_FALSE(overlay.HitTestImageSpace(105.0f, 240.0f).IsValid());
+    EXPECT_TRUE(overlay.HitTestImageSpace(300.0f, 175.0f).IsValid());
+
+    // 3. UTF-16 surrogate pair boundary snapping avoids orphaned half-surrogates
+    overlay.SetStreamSelection({ 0, 0, 0 }, { 0, 0, 2 });
+    const std::wstring prefixSel = overlay.GetSelectedText();
+    EXPECT_EQ(prefixSel, L"A\U0001F600");
+
+    overlay.SetStreamSelection({ 0, 0, 2 }, { 0, 0, 4 });
+    const std::wstring suffixSel = overlay.GetSelectedText();
+    EXPECT_EQ(suffixSel, L"\U0001F600B");
+
+    // 4. Embedded NUL stripped before counting/writing CF_UNICODETEXT
+    overlay.SelectAll();
+    size_t copiedChars = 0;
+    const bool clipOk = overlay.CopySelectionOrAllToClipboard(nullptr, &copiedChars);
+    // "A\U0001F600B" (4) + "\r\n" (2) + "XYZW" (4, after '\0' stripped) = 10 wchar_t
+    EXPECT_EQ(copiedChars, 10u);
+    if (clipOk && OpenClipboard(nullptr)) {
+        HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+        if (hData) {
+            const wchar_t* locked = static_cast<const wchar_t*>(GlobalLock(hData));
+            if (locked) {
+                EXPECT_EQ(std::wstring(locked), L"A\U0001F600B\r\nXYZW");
+                GlobalUnlock(hData);
+            }
+        }
+        CloseClipboard();
+    }
+
+    overlay.ClearDocumentKeepHidden();
+}

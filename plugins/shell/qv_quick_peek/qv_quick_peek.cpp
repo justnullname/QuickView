@@ -63,6 +63,8 @@ bool g_hostValid = false;
 bool g_isPackaged = false;
 
 std::mutex g_stateMutex;
+std::mutex g_daemonOpMutex;
+std::mutex g_shellWindowsMutex;
 // Locale order: 0:en-US, 1:zh-CN, 2:zh-TW, 3:ja-JP, 4:ru-RU, 5:de-DE, 6:es-ES, 7:fr-FR
 uint8_t g_localeIdx = 0;
 std::wstring g_pluginDir;
@@ -72,11 +74,15 @@ std::wstring g_lastHostExe;
 // User-configurable parameters synced by PluginHost
 uint32_t g_triggerHotkeyEncoded = kDefaultTriggerHotkeyEncoded;
 bool     g_autoStart = false;
+bool     g_hasSyncedAutoStart = false;
+bool     g_lastSyncedAutoStart = false;
 int32_t  g_idleTimeoutSec = static_cast<int32_t>(kDefaultIdleTimeoutSec);
 bool     g_paramsModifiedInProc = false;
+uint64_t g_lastKnownDiskMtime = 0;
 
-// Cached IShellWindows instance for 4-7 ms warm lookups on the --peek-viewer STA thread
-ComPtr<IShellWindows> g_cachedShellWindows;
+// Cached IShellWindows instance for 4-7 ms warm lookups on the --peek-viewer STA thread.
+// Stored as a raw interface pointer to avoid DLL_PROCESS_DETACH static ComPtr destruction deadlocks.
+IShellWindows* g_cachedShellWindows = nullptr;
 DWORD g_shellWindowsThreadId = 0;
 
 // ─── UTF-8 / Wide / Locale Helpers ───────────────────────────────────────────
@@ -171,12 +177,30 @@ PeekDaemonConfig BuildBinaryConfigLocked(const std::wstring& hostExe) {
     return cfg;
 }
 
-bool TryReadBinaryConfig(const std::wstring& cfgPath, PeekDaemonConfig& outCfg) noexcept {
+uint64_t QueryFileMtimeTicks(const std::wstring& path) noexcept {
+    if (path.empty()) return 0;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return 0;
+    return (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
+           static_cast<uint64_t>(fad.ftLastWriteTime.dwLowDateTime);
+}
+
+bool TryReadBinaryConfig(const std::wstring& cfgPath, PeekDaemonConfig& outCfg, uint64_t* outMtime = nullptr) noexcept {
     if (cfgPath.empty()) return false;
     HANDLE hFile = CreateFileW(
         cfgPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile == INVALID_HANDLE_VALUE) return false;
+
+    FILETIME ftWrite{};
+    if (outMtime) {
+        if (GetFileTime(hFile, nullptr, nullptr, &ftWrite)) {
+            *outMtime = (static_cast<uint64_t>(ftWrite.dwHighDateTime) << 32) |
+                        static_cast<uint64_t>(ftWrite.dwLowDateTime);
+        } else {
+            *outMtime = 0;
+        }
+    }
 
     PeekDaemonConfig tmp{};
     DWORD bytesRead = 0;
@@ -198,7 +222,9 @@ bool WriteConfigFileAtomically(const std::wstring& cfgPath, const PeekDaemonConf
         EnsureDirRecursive(cfgPath.substr(0, slash));
     }
 
-    const std::wstring tmpPath = cfgPath + L".tmp";
+    const std::wstring tmpPath =
+        cfgPath + L"." + std::to_wstring(GetCurrentProcessId()) +
+        L"." + std::to_wstring(GetCurrentThreadId()) + L".tmp";
     HANDLE hFile = CreateFileW(
         tmpPath.c_str(), GENERIC_WRITE, 0, nullptr,
         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -255,8 +281,7 @@ private:
 template <typename OpT, typename HandlerT>
 class WinRtCompletedHandler final : public HandlerT {
 public:
-    WinRtCompletedHandler(HANDLE evt, HRESULT* outHr) noexcept
-        : m_evt(evt), m_outHr(outHr) {}
+    explicit WinRtCompletedHandler(HANDLE evt) noexcept : m_evt(evt) {}
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
@@ -280,20 +305,27 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE Invoke(OpT*, AsyncStatus status) override {
-        if (m_outHr) {
-            if (status == Completed) *m_outHr = S_OK;
-            else if (status == Canceled) *m_outHr = E_ABORT;
-            else *m_outHr = E_FAIL;
-        }
+        HRESULT hrRes = E_FAIL;
+        if (status == Completed) hrRes = S_OK;
+        else if (status == Canceled) hrRes = E_ABORT;
+        m_hr.store(hrRes, std::memory_order_release);
         if (m_evt) SetEvent(m_evt);
         return S_OK;
     }
 
+    HANDLE EventHandle() const noexcept { return m_evt; }
+    HRESULT ResultHr() const noexcept { return m_hr.load(std::memory_order_acquire); }
+
 private:
-    ~WinRtCompletedHandler() = default;
+    ~WinRtCompletedHandler() {
+        if (m_evt) {
+            CloseHandle(m_evt);
+            m_evt = nullptr;
+        }
+    }
     std::atomic<LONG> m_ref{1};
     HANDLE m_evt = nullptr;
-    HRESULT* m_outHr = nullptr;
+    std::atomic<HRESULT> m_hr{E_FAIL};
 };
 
 template <typename OpT, typename HandlerT>
@@ -302,30 +334,35 @@ HRESULT AwaitWinRtAsyncOp(OpT* asyncOp) noexcept {
     HANDLE evt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!evt) return HRESULT_FROM_WIN32(GetLastError());
 
-    HRESULT callbackHr = E_FAIL;
-    ComPtr<HandlerT> handler;
-    handler.Attach(new (std::nothrow) WinRtCompletedHandler<OpT, HandlerT>(evt, &callbackHr));
-    if (!handler) {
+    auto* rawHandler = new (std::nothrow) WinRtCompletedHandler<OpT, HandlerT>(evt);
+    if (!rawHandler) {
         CloseHandle(evt);
         return E_OUTOFMEMORY;
     }
+    ComPtr<WinRtCompletedHandler<OpT, HandlerT>> handler;
+    handler.Attach(rawHandler);
 
     HRESULT hr = asyncOp->put_Completed(handler.Get());
     if (FAILED(hr)) {
-        CloseHandle(evt);
         return hr;
     }
 
+    HANDLE waitHandles[1] = { handler->EventHandle() };
     DWORD waitIdx = 0;
     hr = CoWaitForMultipleHandles(
         COWAIT_DISPATCH_CALLS | COWAIT_DISPATCH_WINDOW_MESSAGES,
         5000,
         1,
-        &evt,
+        waitHandles,
         &waitIdx);
-    CloseHandle(evt);
-    if (FAILED(hr)) return hr;
-    return callbackHr;
+    if (FAILED(hr)) {
+        ComPtr<IAsyncInfo> asyncInfo;
+        if (SUCCEEDED(asyncOp->QueryInterface(IID_PPV_ARGS(&asyncInfo))) && asyncInfo) {
+            asyncInfo->Cancel();
+        }
+        return hr;
+    }
+    return handler->ResultHr();
 }
 
 QVX_PeekAutoStartState MapWinRtStartupState(ABI::Windows::ApplicationModel::StartupTaskState st) noexcept {
@@ -411,32 +448,34 @@ bool SetMsixStartupTaskEnabled(bool enable) noexcept {
            st == StartupTaskState::StartupTaskState_EnabledByPolicy;
 }
 
-void SyncAutoStart(bool enable, const std::wstring& daemonExe, const std::wstring& cfgPath) noexcept {
+bool SyncAutoStart(bool enable, const std::wstring& daemonExe, const std::wstring& cfgPath) noexcept {
     if (g_isPackaged) {
-        SetMsixStartupTaskEnabled(enable);
-        return;
+        return SetMsixStartupTaskEnabled(enable);
     }
 
     HKEY hKey = nullptr;
     if (RegCreateKeyExW(
             HKEY_CURRENT_USER, kAutoStartRegSubkey, 0, nullptr,
             REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
-        return;
+        return false;
     }
 
+    LSTATUS rc = ERROR_SUCCESS;
     if (enable && !daemonExe.empty()) {
         std::wstring cmd = L"\"" + daemonExe + L"\"";
         if (!cfgPath.empty()) {
             cmd += L" --config \"" + cfgPath + L"\"";
         }
         const DWORD cb = static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t));
-        RegSetValueExW(hKey, kAutoStartValueName, 0, REG_SZ,
+        rc = RegSetValueExW(hKey, kAutoStartValueName, 0, REG_SZ,
             reinterpret_cast<const BYTE*>(cmd.c_str()), cb);
     } else {
-        RegDeleteValueW(hKey, kAutoStartValueName);
+        rc = RegDeleteValueW(hKey, kAutoStartValueName);
+        if (rc == ERROR_FILE_NOT_FOUND) rc = ERROR_SUCCESS;
     }
 
     RegCloseKey(hKey);
+    return rc == ERROR_SUCCESS;
 }
 
 QVX_PeekAutoStartState QueryAutoStartDetail() noexcept {
@@ -449,9 +488,23 @@ QVX_PeekAutoStartState QueryAutoStartDetail() noexcept {
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kAutoStartRegSubkey, 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS) {
         DWORD type = 0;
         DWORD cb = 0;
-        const LSTATUS rc = RegQueryValueExW(hKey, kAutoStartValueName, nullptr, &type, nullptr, &cb);
-        if (rc == ERROR_SUCCESS && type == REG_SZ && cb > sizeof(wchar_t)) {
-            state = QVX_PEEK_AUTOSTART_ENABLED;
+        LSTATUS rc = RegQueryValueExW(hKey, kAutoStartValueName, nullptr, &type, nullptr, &cb);
+        if (rc == ERROR_SUCCESS && type == REG_SZ && cb > sizeof(wchar_t) && cb <= 2048) {
+            std::wstring val(cb / sizeof(wchar_t), L'\0');
+            if (RegQueryValueExW(hKey, kAutoStartValueName, nullptr, &type, reinterpret_cast<BYTE*>(val.data()), &cb) == ERROR_SUCCESS) {
+                while (!val.empty() && val.back() == L'\0') val.pop_back();
+                std::wstring exePath;
+                if (!val.empty() && val.front() == L'"') {
+                    const size_t q2 = val.find(L'"', 1);
+                    if (q2 != std::wstring::npos) exePath = val.substr(1, q2 - 1);
+                } else {
+                    const size_t sp = val.find(L' ');
+                    exePath = (sp == std::wstring::npos) ? val : val.substr(0, sp);
+                }
+                if (!exePath.empty() && GetFileAttributesW(exePath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                    state = QVX_PEEK_AUTOSTART_ENABLED;
+                }
+            }
         }
         RegCloseKey(hKey);
     }
@@ -558,7 +611,7 @@ void RebuildLocalizedParamsLocked() {
     d2.tooltip = PickLoc(kTipTimeout);
     d2.type = QVX_PARAM_TYPE_INT;
     d2.int_param.min_val = static_cast<int32_t>(kMinIdleTimeoutSec);
-    d2.int_param.max_val = 180;
+    d2.int_param.max_val = static_cast<int32_t>(kMaxIdleTimeoutSec);
     d2.int_param.step = 5;
     d2.int_param.default_val = static_cast<int32_t>(kDefaultIdleTimeoutSec);
     d2.int_param.format_str = PickLoc(kFmtSec);
@@ -570,16 +623,18 @@ void RebuildLocalizedParamsLocked() {
 
 int32_t Peek_GetDaemonState(int32_t* outState) {
     if (!outState) return QVX_E_INVALIDARG;
-    HWND hDaemon = FindWindowW(GetDaemonWndClass(g_isPackaged), nullptr);
+    HWND hDaemon = FindDaemonWindow(g_isPackaged);
     *outState = (hDaemon && IsWindow(hDaemon)) ? QVX_PEEK_STATE_RUNNING : QVX_PEEK_STATE_STOPPED;
     return QVX_OK;
 }
 
 int32_t Peek_StartOrReload(const char* hostExeUtf8) {
+    std::lock_guard<std::mutex> opLock(g_daemonOpMutex);
     std::wstring daemonExe;
     std::wstring cfgPath;
     PeekDaemonConfig cfg{};
     bool autoStart = false;
+    bool needSyncAutoStart = false;
 
     {
         std::lock_guard<std::mutex> lock(g_stateMutex);
@@ -590,20 +645,31 @@ int32_t Peek_StartOrReload(const char* hostExeUtf8) {
         cfgPath = BuildConfigPathLocked();
         cfg = BuildBinaryConfigLocked(g_lastHostExe);
         autoStart = g_autoStart;
+        needSyncAutoStart = !g_hasSyncedAutoStart || (g_lastSyncedAutoStart != autoStart);
     }
 
     if (daemonExe.empty() || GetFileAttributesW(daemonExe.c_str()) == INVALID_FILE_ATTRIBUTES) {
         return QVX_E_MISSING_ASSET;
     }
 
-    WriteConfigFileAtomically(cfgPath, cfg);
+    if (!WriteConfigFileAtomically(cfgPath, cfg)) {
+        return QVX_E_FAIL;
+    }
+    const uint64_t newMtime = QueryFileMtimeTicks(cfgPath);
     {
         std::lock_guard<std::mutex> lock(g_stateMutex);
         g_paramsModifiedInProc = false;
+        g_lastKnownDiskMtime = newMtime;
     }
-    SyncAutoStart(autoStart, daemonExe, cfgPath);
+    if (needSyncAutoStart) {
+        if (SyncAutoStart(autoStart, daemonExe, cfgPath)) {
+            std::lock_guard<std::mutex> lock(g_stateMutex);
+            g_hasSyncedAutoStart = true;
+            g_lastSyncedAutoStart = autoStart;
+        }
+    }
 
-    HWND hDaemon = FindWindowW(GetDaemonWndClass(g_isPackaged), nullptr);
+    HWND hDaemon = FindDaemonWindow(g_isPackaged);
     if (hDaemon && IsWindow(hDaemon)) {
         PostMessageW(hDaemon, WM_APP_PEEK_RELOAD, 0, 0);
         return QVX_OK;
@@ -628,11 +694,16 @@ int32_t Peek_StartOrReload(const char* hostExeUtf8) {
 }
 
 int32_t Peek_StopDaemon(bool removeAutostart) {
+    std::lock_guard<std::mutex> opLock(g_daemonOpMutex);
     if (removeAutostart) {
-        SyncAutoStart(false, {}, {});
+        if (SyncAutoStart(false, {}, {})) {
+            std::lock_guard<std::mutex> lock(g_stateMutex);
+            g_hasSyncedAutoStart = true;
+            g_lastSyncedAutoStart = false;
+        }
     }
 
-    HWND hDaemon = FindWindowW(GetDaemonWndClass(g_isPackaged), nullptr);
+    HWND hDaemon = FindDaemonWindow(g_isPackaged);
     if (hDaemon && IsWindow(hDaemon)) {
         DWORD pid = 0;
         GetWindowThreadProcessId(hDaemon, &pid);
@@ -694,21 +765,37 @@ int32_t QueryFirstSelectedPathFromBrowser(IShellBrowser* browser, std::wstring& 
     return QVX_OK;
 }
 
+void ReleaseShellWindowsCacheOnOwnerThreadLocked() noexcept {
+    if (g_cachedShellWindows && g_shellWindowsThreadId == GetCurrentThreadId()) {
+        g_cachedShellWindows->Release();
+        g_cachedShellWindows = nullptr;
+        g_shellWindowsThreadId = 0;
+    }
+}
+
 HRESULT EnsureShellWindows(ComPtr<IShellWindows>& outSw) {
+    std::lock_guard<std::mutex> lock(g_shellWindowsMutex);
     const DWORD tid = GetCurrentThreadId();
     if (g_cachedShellWindows && g_shellWindowsThreadId == tid) {
         outSw = g_cachedShellWindows;
         return S_OK;
     }
 
-    g_cachedShellWindows.Reset();
-    g_shellWindowsThreadId = 0;
+    // Never Release() an STA proxy from a different thread; overwrite only on owner thread.
+    if (g_cachedShellWindows && g_shellWindowsThreadId == tid) {
+        g_cachedShellWindows->Release();
+        g_cachedShellWindows = nullptr;
+        g_shellWindowsThreadId = 0;
+    }
 
     ComPtr<IShellWindows> sw;
     HRESULT hr = CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&sw));
     if (SUCCEEDED(hr) && sw) {
-        g_cachedShellWindows = sw;
-        g_shellWindowsThreadId = tid;
+        if (!g_cachedShellWindows || g_shellWindowsThreadId == tid) {
+            g_cachedShellWindows = sw.Get();
+            g_cachedShellWindows->AddRef();
+            g_shellWindowsThreadId = tid;
+        }
         outSw = sw;
     }
     return hr;
@@ -795,7 +882,7 @@ int32_t ResolvePathOnce(IShellWindows* sw, uint64_t targetTop, uint64_t targetTa
 
         HWND hwndTab = nullptr;
         browser->GetWindow(&hwndTab);
-        if (fallbackActiveTab && hwndTab && hwndTab != fallbackActiveTab) {
+        if (fallbackActiveTab && (!hwndTab || hwndTab != fallbackActiveTab)) {
             if (wantTop && hwndTab == wantTop && !topSelfMatchBrowser) {
                 topSelfMatchBrowser = browser;
             }
@@ -833,8 +920,10 @@ int32_t Peek_ResolveSelectedPath(
     bool rpcError = false;
     int32_t rc = ResolvePathOnce(sw.Get(), targetTopHwnd, targetTabHwnd, path, rpcError);
     if (rpcError) {
-        g_cachedShellWindows.Reset();
-        g_shellWindowsThreadId = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_shellWindowsMutex);
+            ReleaseShellWindowsCacheOnOwnerThreadLocked();
+        }
         if (SUCCEEDED(EnsureShellWindows(sw)) && sw) {
             rc = ResolvePathOnce(sw.Get(), targetTopHwnd, targetTabHwnd, path, rpcError);
         }
@@ -859,18 +948,28 @@ int32_t Peek_GetTriggerConfig(
     uint32_t* outIdleTimeoutSec) {
     std::wstring cfgPath;
     bool modifiedInProc = false;
+    uint64_t knownMtime = 0;
     uint32_t encodedFallback = kDefaultTriggerHotkeyEncoded;
     uint32_t fallbackIdle = kDefaultIdleTimeoutSec;
     {
         std::lock_guard<std::mutex> lock(g_stateMutex);
         cfgPath = BuildConfigPathLocked();
         modifiedInProc = g_paramsModifiedInProc;
+        knownMtime = g_lastKnownDiskMtime;
         encodedFallback = SanitizeEncodedHotkey(g_triggerHotkeyEncoded);
         fallbackIdle = ClampIdleTimeoutSec(static_cast<uint32_t>(g_idleTimeoutSec > 0 ? g_idleTimeoutSec : 45));
     }
 
     PeekDaemonConfig diskCfg{};
-    if (!modifiedInProc && TryReadBinaryConfig(cfgPath, diskCfg)) {
+    uint64_t diskMtime = 0;
+    const bool hasDisk = TryReadBinaryConfig(cfgPath, diskCfg, &diskMtime);
+    const bool diskNewerThanInProc = hasDisk && (diskMtime != 0) && (diskMtime != knownMtime);
+    if (hasDisk && (!modifiedInProc || diskNewerThanInProc)) {
+        if (diskNewerThanInProc) {
+            std::lock_guard<std::mutex> lock(g_stateMutex);
+            g_lastKnownDiskMtime = diskMtime;
+            g_paramsModifiedInProc = false;
+        }
         if (outMode) *outMode = diskCfg.triggerMode;
         if (outModifiers) *outModifiers = diskCfg.hotkeyModifiers;
         if (outVk) *outVk = diskCfg.hotkeyVk;
@@ -892,7 +991,7 @@ int32_t Peek_ProbeHotkey(uint32_t modifiers, uint32_t vk) {
     const uint32_t cleanVk = vk & 0xFFu;
     if (cleanVk == 0u) return QVX_E_INVALIDARG;
 
-    HWND hDaemon = FindWindowW(GetDaemonWndClass(g_isPackaged), nullptr);
+    HWND hDaemon = FindDaemonWindow(g_isPackaged);
     if (hDaemon && IsWindow(hDaemon)) {
         DWORD_PTR res = 0;
         if (SendMessageTimeoutW(
@@ -965,6 +1064,9 @@ int32_t Plugin_SetParamNumber(const char* paramId, float value) {
     } else {
         return QVX_E_INVALIDARG;
     }
+    if (!g_paramsModifiedInProc) {
+        g_lastKnownDiskMtime = QueryFileMtimeTicks(BuildConfigPathLocked());
+    }
     g_paramsModifiedInProc = true;
     return QVX_OK;
 }
@@ -1013,6 +1115,8 @@ QVX_API bool qvx_init(const QVX_HostServices* host, const QVX_PluginHeader** out
         if (dd && dd[0] != '\0') g_dataDir = Utf8ToWide(dd);
     }
     g_paramsModifiedInProc = false;
+    g_lastKnownDiskMtime = QueryFileMtimeTicks(BuildConfigPathLocked());
+    g_hasSyncedAutoStart = false;
     if (!g_params.initialized) {
         RebuildLocalizedParamsLocked();
     }
@@ -1022,8 +1126,10 @@ QVX_API bool qvx_init(const QVX_HostServices* host, const QVX_PluginHeader** out
 }
 
 QVX_API void qvx_shutdown(void) {
-    g_cachedShellWindows.Reset();
-    g_shellWindowsThreadId = 0;
+    {
+        std::lock_guard<std::mutex> swLock(g_shellWindowsMutex);
+        ReleaseShellWindowsCacheOnOwnerThreadLocked();
+    }
     std::lock_guard<std::mutex> lock(g_stateMutex);
     g_hostValid = false;
 }

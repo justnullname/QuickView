@@ -36,6 +36,69 @@ constexpr uint32_t kMaxRasterAxis = 8192;
 
 const QVX_HostServices* g_host = nullptr;
 
+// Thread-safety locks for MuPDF global glyph/font/alloc caches across concurrent contexts
+CRITICAL_SECTION g_fzLocks[FZ_LOCK_MAX]{};
+INIT_ONCE g_fzLocksOnce = INIT_ONCE_STATIC_INIT;
+
+BOOL CALLBACK InitFzLocksOnce(PINIT_ONCE, PVOID, PVOID*) noexcept {
+    for (int i = 0; i < FZ_LOCK_MAX; ++i) {
+        InitializeCriticalSection(&g_fzLocks[i]);
+    }
+    return TRUE;
+}
+
+void EnsureFzLocksInitialized() noexcept {
+    InitOnceExecuteOnce(&g_fzLocksOnce, &InitFzLocksOnce, nullptr, nullptr);
+}
+
+void FzLockCallback(void*, int lock) noexcept {
+    if (lock >= 0 && lock < FZ_LOCK_MAX) {
+        EnterCriticalSection(&g_fzLocks[lock]);
+    }
+}
+
+void FzUnlockCallback(void*, int lock) noexcept {
+    if (lock >= 0 && lock < FZ_LOCK_MAX) {
+        LeaveCriticalSection(&g_fzLocks[lock]);
+    }
+}
+
+const fz_locks_context g_fzLocksCtx = { nullptr, &FzLockCallback, &FzUnlockCallback };
+
+struct ScopedFzCancelCookie {
+    fz_cookie cookie{};
+    const QVX_CancelToken* cancel = nullptr;
+    HANDLE timer = nullptr;
+
+    static void CALLBACK OnTimer(PVOID ctx, BOOLEAN) noexcept {
+        auto* self = static_cast<ScopedFzCancelCookie*>(ctx);
+        if (self && self->cancel && self->cancel->check_cancel &&
+            self->cancel->check_cancel(self->cancel->user_data)) {
+            std::atomic_ref<int>(self->cookie.abort).store(1, std::memory_order_relaxed);
+        }
+    }
+
+    explicit ScopedFzCancelCookie(const QVX_CancelToken* tok) noexcept : cancel(tok) {
+        if (cancel && cancel->check_cancel) {
+            CreateTimerQueueTimer(&timer, nullptr, &OnTimer, this, 25, 25, WT_EXECUTEINTIMERTHREAD);
+        }
+    }
+
+    ~ScopedFzCancelCookie() {
+        if (timer) {
+            DeleteTimerQueueTimer(nullptr, timer, INVALID_HANDLE_VALUE);
+            timer = nullptr;
+        }
+    }
+
+    bool IsAborted() const noexcept {
+        if (std::atomic_ref<const int>(cookie.abort).load(std::memory_order_relaxed) != 0) {
+            return true;
+        }
+        return cancel && cancel->check_cancel && cancel->check_cancel(cancel->user_data);
+    }
+};
+
 // Runtime parameters (atomic for lock-free reads)
 std::atomic<float> g_fontSizePt{14.0f};
 std::atomic<float> g_pageWidthPt{600.0f};
@@ -440,6 +503,7 @@ bool IsValidPageBounds(const fz_rect& r) noexcept {
     if (fz_is_empty_rect(r) || fz_is_infinite_rect(r)) return false;
     return std::isfinite(r.x0) && std::isfinite(r.y0) &&
            std::isfinite(r.x1) && std::isfinite(r.y1) &&
+           std::isfinite(r.x1 - r.x0) && std::isfinite(r.y1 - r.y0) &&
            (r.x1 > r.x0) && (r.y1 > r.y0);
 }
 
@@ -564,7 +628,8 @@ int32_t Dec_OpenDocument(
     handle->themeMode = g_themeMode.load(std::memory_order_acquire);
     CopyAsciiStr(handle->formatName, sizeof(handle->formatName), FormatNameFromExt(ext));
 
-    fz_context* ctx = fz_new_context(nullptr, nullptr, 128 * 1024 * 1024);
+    EnsureFzLocksInitialized();
+    fz_context* ctx = fz_new_context(nullptr, &g_fzLocksCtx, 128 * 1024 * 1024);
     if (!ctx) {
         std::free(handle);
         return QVX_E_OUTOFMEMORY;
@@ -581,6 +646,7 @@ int32_t Dec_OpenDocument(
     BuildActiveUserCss(cssBuf, sizeof(cssBuf), handle->themeMode, fontFamily, density);
 
     bool ok = false;
+    bool needsPassword = false;
     fz_try(ctx) {
         fz_install_load_system_font_funcs(ctx, &WinLoadSystemFont, &WinLoadSystemCjkFont, &WinLoadSystemFallbackFont);
         fz_register_document_handlers(ctx);
@@ -601,14 +667,18 @@ int32_t Dec_OpenDocument(
         }
 
         if (handle->doc) {
-            handle->isReflowable = fz_is_document_reflowable(ctx, handle->doc) != 0;
-            if (handle->isReflowable) {
-                fz_layout_document(ctx, handle->doc, pageWidthPt, pageHeightPt, fontSizePt);
-            }
-            const int cnt = fz_count_pages(ctx, handle->doc);
-            if (cnt > 0) {
-                handle->pageCount = static_cast<uint32_t>(cnt);
-                ok = true;
+            if (fz_needs_password(ctx, handle->doc)) {
+                needsPassword = true;
+            } else {
+                handle->isReflowable = fz_is_document_reflowable(ctx, handle->doc) != 0;
+                if (handle->isReflowable) {
+                    fz_layout_document(ctx, handle->doc, pageWidthPt, pageHeightPt, fontSizePt);
+                }
+                const int cnt = fz_count_pages(ctx, handle->doc);
+                if (cnt > 0) {
+                    handle->pageCount = static_cast<uint32_t>(cnt);
+                    ok = true;
+                }
             }
         }
     }
@@ -625,7 +695,7 @@ int32_t Dec_OpenDocument(
         if (handle->memCopy) std::free(handle->memCopy);
         fz_drop_context(ctx);
         std::free(handle);
-        return QVX_E_FAIL;
+        return needsPassword ? QVX_E_PASSWORD : QVX_E_FAIL;
     }
 
     *out_doc = static_cast<QVX_DecoderDoc>(handle);
@@ -722,6 +792,7 @@ int32_t Dec_DecodePage(
     fz_device* dev = nullptr;
     fz_rect bounds = fz_empty_rect;
     bool ok = false;
+    ScopedFzCancelCookie cancelCookie(cancel);
 
     fz_var(page);
     fz_var(pix);
@@ -751,9 +822,9 @@ int32_t Dec_DecodePage(
         FillPixmapBackground(pix, GetActiveThemeBg(handle->themeMode));
 
         dev = fz_new_draw_device(ctx, fz_identity, pix);
-        fz_run_page(ctx, page, dev, ctm, nullptr);
+        fz_run_page(ctx, page, dev, ctm, &cancelCookie.cookie);
         fz_close_device(ctx, dev);
-        ok = true;
+        ok = !cancelCookie.IsAborted();
     }
     fz_always(ctx) {
         if (dev) fz_drop_device(ctx, dev);
@@ -764,6 +835,11 @@ int32_t Dec_DecodePage(
             g_host->log(g_host->host_ctx, QVX_LOG_ERROR, fz_caught_message(ctx));
         }
         ok = false;
+    }
+
+    if (cancelCookie.IsAborted()) {
+        if (pix) fz_drop_pixmap(ctx, pix);
+        return QVX_E_ABORT;
     }
 
     int32_t ret = QVX_E_FAIL;
@@ -827,6 +903,7 @@ int32_t Dec_DecodeRegion(
     fz_device* dev = nullptr;
     fz_rect bounds = fz_empty_rect;
     bool ok = false;
+    ScopedFzCancelCookie cancelCookie(cancel);
 
     fz_var(page);
     fz_var(pix);
@@ -847,6 +924,10 @@ int32_t Dec_DecodeRegion(
 
         const float scaleX = static_cast<float>(outW) / subW;
         const float scaleY = static_cast<float>(outH) / subH;
+        if (!std::isfinite(subX0) || !std::isfinite(subY0) ||
+            !std::isfinite(scaleX) || !std::isfinite(scaleY)) {
+            fz_throw(ctx, FZ_ERROR_GENERIC, "Non-finite ROI transform");
+        }
         // Translate ROI top-left to (0, 0) FIRST, then scale to [0, outW] x [0, outH]:
         // x' = (x - subX0) * scaleX
         fz_matrix ctm = fz_concat(fz_translate(-subX0, -subY0), fz_scale(scaleX, scaleY));
@@ -856,9 +937,9 @@ int32_t Dec_DecodeRegion(
         FillPixmapBackground(pix, GetActiveThemeBg(handle->themeMode));
 
         dev = fz_new_draw_device(ctx, fz_identity, pix);
-        fz_run_page(ctx, page, dev, ctm, nullptr);
+        fz_run_page(ctx, page, dev, ctm, &cancelCookie.cookie);
         fz_close_device(ctx, dev);
-        ok = true;
+        ok = !cancelCookie.IsAborted();
     }
     fz_always(ctx) {
         if (dev) fz_drop_device(ctx, dev);
@@ -869,6 +950,11 @@ int32_t Dec_DecodeRegion(
             g_host->log(g_host->host_ctx, QVX_LOG_ERROR, fz_caught_message(ctx));
         }
         ok = false;
+    }
+
+    if (cancelCookie.IsAborted()) {
+        if (pix) fz_drop_pixmap(ctx, pix);
+        return QVX_E_ABORT;
     }
 
     int32_t ret = QVX_E_FAIL;

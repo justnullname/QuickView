@@ -68,6 +68,20 @@ jobs:
             done
           fi
 
+          # Package independent Visual Similarity Indexer models to public/models/*.zip for CDN download
+          INDEXER_MODELS_DIR="plugins/indexer/indexer_similarity_ncnn/models"
+          if [ -d "$INDEXER_MODELS_DIR" ]; then
+            echo "Packaging Indexer similarity models for GitHub Pages CDN..."
+            for model_stem in dinov2_vits14 sscd_resnet50; do
+              p_f="${INDEXER_MODELS_DIR}/${model_stem}.param"
+              b_f="${INDEXER_MODELS_DIR}/${model_stem}.bin"
+              if [ -f "$p_f" ] && [ -f "$b_f" ]; then
+                zip -j -9 "public/models/${model_stem}.zip" "$p_f" "$b_f"
+                echo "Created public/models/${model_stem}.zip"
+              fi
+            done
+          fi
+
           if [ "$EVENT_NAME" != "release" ] || [ -z "$TAG_NAME" ]; then
             echo "Workflow triggered manually without release tag; skipping version.json / plugin zip sync."
             exit 0
@@ -109,7 +123,7 @@ jobs:
           fi
           
           # Sync all official plugin zip packages from Release to public/plugins/ and auto-populate SHA-256 + size
-          for p_prefix in "sr_ncnn_vulkan" "qv_shell_thumb" "ocr_ppocr_ncnn" "indexer_similarity_ncnn" "decoder_mupdf" "media_ffmpeg"; do
+          for p_prefix in "sr_ncnn_vulkan" "qv_shell_thumb" "qv_quick_peek" "ocr_ppocr_ncnn" "indexer_similarity_ncnn" "decoder_mupdf" "media_ffmpeg"; do
             for p_arch in "AMD64" "ARM64"; do
               P_NAME=$(echo "$ASSETS" | jq -r --arg pre "$p_prefix" --arg a "$p_arch" 'map(select(.name | ascii_downcase | (contains($pre) and contains($a | ascii_downcase) and test("\\.zip$")))) | .[0].name // ""')
               if [ -n "$P_NAME" ] && [ "$P_NAME" != "null" ]; then

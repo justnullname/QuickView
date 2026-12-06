@@ -1609,10 +1609,10 @@ void HeavyLanePool::PerformDecode(int workerId, const JobInfo& job, std::stop_to
                    if (!animResolved) {
                        if (supportsMmfDecode) {
                            hr = m_loader->LoadToFrameFromMemory(job.mmf->data(), job.mmf->size(), &rawFrame, effectiveArena, targetW, targetH, &loaderName, &meta, job.targetHdrHeadroomStops, job.mmf);
-                           if (FAILED(hr)) {
+                           if (FAILED(hr) && hr != E_ABORT && hr != E_ACCESSDENIED) {
                                // Fallback to file if MMF decode fails
                                hr = m_loader->LoadToFrame(job.path.c_str(), &rawFrame, effectiveArena, targetW, targetH, &loaderName, cancelPred, &meta, inlineAllowFakeBase, inlineTitanFlag, job.targetHdrHeadroomStops, job.targetPrimaries, job.mmf);
-                           } else {
+                           } else if (SUCCEEDED(hr)) {
                                // MMF Decode Success -> Trigger Touch-Up Prefetch!
                                TriggerPrefetch(job.mmf);
                            }
@@ -1716,6 +1716,7 @@ void HeavyLanePool::PerformDecode(int workerId, const JobInfo& job, std::stop_to
                        }
                    }
                    
+                    for (bool retriedAfterNotImpl = false; ; ) {
                     // Format-aware strategy matrix:
                     // - JPEG baseline: native ROI is best.
                     // - JPEG progressive: prefer decode-once (ROI often reparses full coefficients).
@@ -1957,6 +1958,16 @@ void HeavyLanePool::PerformDecode(int workerId, const JobInfo& job, std::stop_to
                       // [Titan] Use Shareable Slab Allocator
                       hr = m_loader->LoadRegionToFrame(job.path.c_str(), rect, scale, &rawFrame, &m_tileMemory, nullptr /*arena*/, &loaderName,
                          cancelPred, targetTileSize, targetTileSize);
+                  }
+                  if (hr == E_NOTIMPL && !retriedAfterNotImpl &&
+                      m_titanHasPluginTileRegion.load(std::memory_order_acquire)) {
+                      // Dynamically downgrade when a file (e.g. single-frame HEIC) declines ROI tiling
+                      m_titanHasPluginTileRegion.store(false, std::memory_order_release);
+                      EnsureMasterWarmup(job.path, job.imageId, job.mmf, job.targetSlot, job.generationId);
+                      retriedAfterNotImpl = true;
+                      continue;
+                  }
+                  break;
                   }
              }
               }

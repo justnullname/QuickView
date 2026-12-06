@@ -34,11 +34,15 @@ extern "C" {
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <vector>
 
@@ -55,6 +59,12 @@ constexpr uint64_t kMaxSingleFrameThumbPixels = 67108864ULL; // 64 MiPx (256 MiB
 constexpr size_t   kCodecPoolCapacity = 8;
 
 const QVX_HostServices* g_host = nullptr;
+
+inline void SafeHostFreeBuffer(uint8_t* ptr) noexcept {
+    if (ptr && g_host && g_host->free_buffer) {
+        g_host->free_buffer(g_host->host_ctx, ptr);
+    }
+}
 
 // Runtime settings
 // hw_accel:
@@ -76,28 +86,42 @@ thread_local bool tl_lastUsedHwAccel = false;
 // ============================================================================
 
 std::mutex            g_tpMutex;
+std::condition_variable g_tpCv;
 PTP_CLEANUP_GROUP     g_tpCleanupGroup = nullptr;
 TP_CALLBACK_ENVIRON   g_tpEnv{};
 bool                  g_tpInitialized = false;
+bool                  g_tpShuttingDown = false;
+uint32_t              g_tpActiveCalls = 0;
 
-bool EnsureThreadpoolReady() noexcept {
+bool BeginThreadpoolCall() noexcept {
     std::lock_guard<std::mutex> lock(g_tpMutex);
-    if (g_tpInitialized) return true;
-    InitializeThreadpoolEnvironment(&g_tpEnv);
-    g_tpCleanupGroup = CreateThreadpoolCleanupGroup();
-    if (!g_tpCleanupGroup) {
-        DestroyThreadpoolEnvironment(&g_tpEnv);
-        return false;
+    if (g_tpShuttingDown) return false;
+    if (!g_tpInitialized) {
+        InitializeThreadpoolEnvironment(&g_tpEnv);
+        g_tpCleanupGroup = CreateThreadpoolCleanupGroup();
+        if (!g_tpCleanupGroup) {
+            DestroyThreadpoolEnvironment(&g_tpEnv);
+            return false;
+        }
+        SetThreadpoolCallbackCleanupGroup(&g_tpEnv, g_tpCleanupGroup, nullptr);
+        g_tpInitialized = true;
     }
-    SetThreadpoolCallbackCleanupGroup(&g_tpEnv, g_tpCleanupGroup, nullptr);
-    g_tpInitialized = true;
+    ++g_tpActiveCalls;
     return true;
+}
+
+void EndThreadpoolCall() noexcept {
+    std::lock_guard<std::mutex> lock(g_tpMutex);
+    if (g_tpActiveCalls > 0) --g_tpActiveCalls;
+    g_tpCv.notify_all();
 }
 
 void ShutdownThreadpool() noexcept {
     PTP_CLEANUP_GROUP group = nullptr;
     {
-        std::lock_guard<std::mutex> lock(g_tpMutex);
+        std::unique_lock<std::mutex> lock(g_tpMutex);
+        g_tpShuttingDown = true;
+        g_tpCv.wait(lock, []() { return g_tpActiveCalls == 0; });
         if (!g_tpInitialized) return;
         g_tpInitialized = false;
         group = g_tpCleanupGroup;
@@ -115,10 +139,13 @@ template <typename Fn>
 void ParallelForWin32(uint32_t taskCount, uint32_t maxConcurrency, Fn&& fn) noexcept {
     if (taskCount == 0) return;
     const uint32_t workers = (std::min)(taskCount, (std::max)(1u, maxConcurrency));
-    if (workers <= 1u || !EnsureThreadpoolReady()) {
+    if (workers <= 1u || !BeginThreadpoolCall()) {
         for (uint32_t i = 0; i < taskCount; ++i) fn(i);
         return;
     }
+    struct TpCallGuard {
+        ~TpCallGuard() { EndThreadpoolCall(); }
+    } tpGuard;
 
     struct SharedState {
         std::atomic<uint32_t> nextIdx{0};
@@ -174,7 +201,7 @@ std::mutex   g_hwDevMutex;
 AVBufferRef* g_d3d11DeviceCtx = nullptr;
 bool         g_d3d11InitAttempted = false;
 
-AVBufferRef* GetOrCreateD3D11DeviceCtx() noexcept {
+AVBufferRef* RefOrCreateD3D11DeviceCtx() noexcept {
     std::lock_guard<std::mutex> lock(g_hwDevMutex);
     if (!g_d3d11InitAttempted) {
         g_d3d11InitAttempted = true;
@@ -183,7 +210,15 @@ AVBufferRef* GetOrCreateD3D11DeviceCtx() noexcept {
             g_d3d11DeviceCtx = dev;
         }
     }
-    return g_d3d11DeviceCtx;
+    return g_d3d11DeviceCtx ? av_buffer_ref(g_d3d11DeviceCtx) : nullptr;
+}
+
+bool HasD3D11DeviceCtx() noexcept {
+    if (AVBufferRef* ref = RefOrCreateD3D11DeviceCtx()) {
+        av_buffer_unref(&ref);
+        return true;
+    }
+    return false;
 }
 
 void ReleaseD3D11DeviceCtx() noexcept {
@@ -253,8 +288,8 @@ bool InitCodecSlot(FfmpegCodecSlot& slot, AVCodecID reqCodecId, int reqThreads, 
 
     bool useHw = false;
     if (tryHwAccel) {
-        if (AVBufferRef* hwDev = GetOrCreateD3D11DeviceCtx()) {
-            slot.avctx->hw_device_ctx = av_buffer_ref(hwDev);
+        if (AVBufferRef* hwDev = RefOrCreateD3D11DeviceCtx()) {
+            slot.avctx->hw_device_ctx = hwDev;
             slot.avctx->get_format = &PickD3D11Format;
             slot.avctx->thread_count = 1;
             useHw = true;
@@ -381,16 +416,38 @@ struct ReadOnlyMappedFile {
         if (!utf8Path || utf8Path[0] == '\0') return false;
         const int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Path, -1, nullptr, 0);
         if (wlen <= 1) return false;
-        std::vector<wchar_t> wpath(static_cast<size_t>(wlen));
-        if (MultiByteToWideChar(CP_UTF8, 0, utf8Path, -1, wpath.data(), wlen) <= 0) return false;
+        wchar_t* wpathBuf = new (std::nothrow) wchar_t[static_cast<size_t>(wlen)]{};
+        if (!wpathBuf) return false;
+        struct WPathGuard {
+            wchar_t* ptr;
+            ~WPathGuard() { delete[] ptr; }
+        } wpathGuard{ wpathBuf };
 
-        hFile = CreateFileW(wpath.data(), GENERIC_READ,
+        if (MultiByteToWideChar(CP_UTF8, 0, utf8Path, -1, wpathBuf, wlen) <= 0) return false;
+
+        // Avoid memory-mapping UNC/network paths or removable media (disconnect/eject faults Windows page-in).
+        const bool isExtendedLocal = (wcsncmp(wpathBuf, L"\\\\?\\", 4) == 0) &&
+                                     (_wcsnicmp(wpathBuf + 4, L"UNC\\", 4) != 0);
+        if ((wpathBuf[0] == L'\\' && wpathBuf[1] == L'\\' && !isExtendedLocal) ||
+            _wcsnicmp(wpathBuf, L"\\\\?\\UNC\\", 8) == 0) {
+            return false;
+        }
+        wchar_t volRoot[MAX_PATH]{};
+        if (GetVolumePathNameW(wpathBuf, volRoot, static_cast<DWORD>(std::size(volRoot)))) {
+            const UINT dtype = GetDriveTypeW(volRoot);
+            if (dtype != DRIVE_FIXED && dtype != DRIVE_RAMDISK) {
+                return false;
+            }
+        }
+
+        hFile = CreateFileW(wpathBuf, GENERIC_READ,
                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hFile == INVALID_HANDLE_VALUE) return false;
 
         LARGE_INTEGER li{};
-        if (!GetFileSizeEx(hFile, &li) || li.QuadPart <= 0) {
+        if (!GetFileSizeEx(hFile, &li) || li.QuadPart <= 0 ||
+            static_cast<uint64_t>(li.QuadPart) > (std::numeric_limits<size_t>::max)()) {
             Close();
             return false;
         }
@@ -529,7 +586,7 @@ bool DecodeAnnexBWithFfmpeg(
     }
     const AVCodecID codecId = (fmt == heif_compression_AVC) ? AV_CODEC_ID_H264 : AV_CODEC_ID_HEVC;
     // Avoid invalidating the codec pool on every frame when D3D11VA is unavailable
-    if (tryHwAccel && !GetOrCreateD3D11DeviceCtx()) {
+    if (tryHwAccel && !HasD3D11DeviceCtx()) {
         tryHwAccel = false;
     }
     const unsigned hwCores = std::thread::hardware_concurrency();
@@ -904,10 +961,23 @@ bool ApplyScaledAlphaPlane(
     if (!sws) return false;
 
     const size_t tmpRowBytes = static_cast<size_t>(dstW) * (dstIsRgba16U ? 2u : 1u);
-    std::vector<uint8_t> tmpAlpha(tmpRowBytes * dstH);
+    if (tmpRowBytes == 0 || static_cast<uint64_t>(tmpRowBytes) * dstH > 256ULL * 1024 * 1024) {
+        sws_freeContext(sws);
+        return false;
+    }
+    uint8_t* tmpAlphaBuf = static_cast<uint8_t*>(std::malloc(tmpRowBytes * dstH));
+    if (!tmpAlphaBuf) {
+        sws_freeContext(sws);
+        return false;
+    }
+    struct AlphaBufGuard {
+        uint8_t* ptr;
+        ~AlphaBufGuard() { std::free(ptr); }
+    } alphaGuard{ tmpAlphaBuf };
+
     const uint8_t* sData[4] = { aPlane + static_cast<size_t>(cropY) * aStride + static_cast<size_t>(cropX) * srcSampleBytes };
     int sLines[4] = { aStride, 0, 0, 0 };
-    uint8_t* dData[4] = { tmpAlpha.data(), nullptr, nullptr, nullptr };
+    uint8_t* dData[4] = { tmpAlphaBuf, nullptr, nullptr, nullptr };
     int dLines[4] = { static_cast<int>(tmpRowBytes), 0, 0, 0 };
     const int resH = sws_scale(sws, sData, sLines, 0, aCropH, dData, dLines);
     sws_freeContext(sws);
@@ -915,11 +985,11 @@ bool ApplyScaledAlphaPlane(
 
     for (uint32_t y = 0; y < dstH; ++y) {
         if (dstIsRgba16U) {
-            const uint16_t* aRow = reinterpret_cast<const uint16_t*>(tmpAlpha.data() + static_cast<size_t>(y) * tmpRowBytes);
+            const uint16_t* aRow = reinterpret_cast<const uint16_t*>(tmpAlphaBuf + static_cast<size_t>(y) * tmpRowBytes);
             uint16_t* px = reinterpret_cast<uint16_t*>(dstPixels + static_cast<size_t>(y) * dstStride);
             for (uint32_t x = 0; x < dstW; ++x) px[x * 4 + 3] = aRow[x];
         } else {
-            const uint8_t* aRow = tmpAlpha.data() + static_cast<size_t>(y) * tmpRowBytes;
+            const uint8_t* aRow = tmpAlphaBuf + static_cast<size_t>(y) * tmpRowBytes;
             uint8_t* px = dstPixels + static_cast<size_t>(y) * dstStride;
             for (uint32_t x = 0; x < dstW; ++x) px[x * 4 + 3] = aRow[x];
         }
@@ -957,15 +1027,27 @@ bool ConvertHeifImageRect(
     const heif_chroma ch = heif_image_get_chroma_format(img);
     const int subX = (cs == heif_colorspace_YCbCr && (ch == heif_chroma_420 || ch == heif_chroma_422)) ? 1 : 0;
     const int subY = (cs == heif_colorspace_YCbCr && ch == heif_chroma_420) ? 1 : 0;
-    if (subX) {
+    if (subX && fullW >= 2) {
+        const int origEnd = cropX + cropW;
         cropX &= ~1;
-        cropW = std::max(2, (cropW + 1) & ~1);
-        if (cropX + cropW > fullW) cropW = fullW - cropX;
+        int alignedEnd = (origEnd + 1) & ~1;
+        if (alignedEnd > fullW) alignedEnd = fullW & ~1;
+        if (alignedEnd <= cropX) {
+            cropX = std::max(0, (fullW & ~1) - 2);
+            alignedEnd = cropX + 2;
+        }
+        cropW = std::max(2, alignedEnd - cropX);
     }
-    if (subY) {
+    if (subY && fullH >= 2) {
+        const int origEnd = cropY + cropH;
         cropY &= ~1;
-        cropH = std::max(2, (cropH + 1) & ~1);
-        if (cropY + cropH > fullH) cropH = fullH - cropY;
+        int alignedEnd = (origEnd + 1) & ~1;
+        if (alignedEnd > fullH) alignedEnd = fullH & ~1;
+        if (alignedEnd <= cropY) {
+            cropY = std::max(0, (fullH & ~1) - 2);
+            alignedEnd = cropY + 2;
+        }
+        cropH = std::max(2, alignedEnd - cropY);
     }
 
     const int bpp = (cs == heif_colorspace_RGB) ? 8 : heif_image_get_bits_per_pixel_range(img, heif_channel_Y);
@@ -982,8 +1064,10 @@ bool ConvertHeifImageRect(
         baseData[1] = heif_image_get_plane_readonly(img, heif_channel_Cb, &srcLinesize[1]);
         baseData[2] = heif_image_get_plane_readonly(img, heif_channel_Cr, &srcLinesize[2]);
     }
-    if (!baseData[0]) return false;
-    if (cs == heif_colorspace_YCbCr && (!baseData[1] || !baseData[2])) return false;
+    if (!baseData[0] || srcLinesize[0] <= 0) return false;
+    if (cs == heif_colorspace_YCbCr && (!baseData[1] || !baseData[2] || srcLinesize[1] <= 0 || srcLinesize[2] <= 0)) {
+        return false;
+    }
 
     const AVPixelFormat dstFmt = dstIsRgba16U ? AV_PIX_FMT_RGBA64LE : AV_PIX_FMT_BGRA;
     const bool is1to1Y = (cropH == static_cast<int>(dstH));
@@ -1117,28 +1201,34 @@ void TryExtractAppleGainMap(
             const uint32_t gmW = static_cast<uint32_t>(std::max(0, heif_image_get_width(gmImg, heif_channel_Y)));
             const uint32_t gmH = static_cast<uint32_t>(std::max(0, heif_image_get_height(gmImg, heif_channel_Y)));
             const int gmBpp = heif_image_get_bits_per_pixel_range(gmImg, heif_channel_Y);
-            if (gmSrc && gmW > 0 && gmH > 0) {
-                const uint32_t gmDstStride = (gmW + 63u) & ~63u;
-                if (uint8_t* gmDst = g_host->alloc_buffer(g_host->host_ctx, static_cast<size_t>(gmDstStride) * gmH, 64)) {
-                    if (gmBpp <= 8) {
-                        for (uint32_t y = 0; y < gmH; ++y) {
-                            std::memcpy(gmDst + static_cast<size_t>(y) * gmDstStride, gmSrc + static_cast<size_t>(y) * gmSrcStride, gmW);
-                        }
-                    } else {
-                        const int shift = gmBpp - 8;
-                        for (uint32_t y = 0; y < gmH; ++y) {
-                            const uint16_t* s = reinterpret_cast<const uint16_t*>(gmSrc + static_cast<size_t>(y) * gmSrcStride);
-                            uint8_t* dstRow = gmDst + static_cast<size_t>(y) * gmDstStride;
-                            for (uint32_t x = 0; x < gmW; ++x) {
-                                dstRow[x] = static_cast<uint8_t>(std::min<uint32_t>(255u, s[x] >> shift));
+            const uint64_t minSrcRowBytes = static_cast<uint64_t>(gmW) * (gmBpp > 8 ? 2u : 1u);
+            if (gmSrc && gmW > 0 && gmH > 0 && gmW <= kMaxRasterAxis && gmH <= kMaxRasterAxis &&
+                gmSrcStride > 0 && static_cast<uint64_t>(gmSrcStride) >= minSrcRowBytes) {
+                const uint64_t gmDstStride64 = (static_cast<uint64_t>(gmW) + 63u) & ~63ULL;
+                const uint64_t gmBytes64 = gmDstStride64 * gmH;
+                if (gmDstStride64 <= kMaxRasterAxis + 64u && gmBytes64 <= 64ULL * 1024 * 1024) {
+                    const uint32_t gmDstStride = static_cast<uint32_t>(gmDstStride64);
+                    if (uint8_t* gmDst = g_host->alloc_buffer(g_host->host_ctx, static_cast<size_t>(gmBytes64), 64)) {
+                        if (gmBpp <= 8) {
+                            for (uint32_t y = 0; y < gmH; ++y) {
+                                std::memcpy(gmDst + static_cast<size_t>(y) * gmDstStride, gmSrc + static_cast<size_t>(y) * gmSrcStride, gmW);
+                            }
+                        } else {
+                            const int shift = gmBpp - 8;
+                            for (uint32_t y = 0; y < gmH; ++y) {
+                                const uint16_t* s = reinterpret_cast<const uint16_t*>(gmSrc + static_cast<size_t>(y) * gmSrcStride);
+                                uint8_t* dstRow = gmDst + static_cast<size_t>(y) * gmDstStride;
+                                for (uint32_t x = 0; x < gmW; ++x) {
+                                    dstRow[x] = static_cast<uint8_t>(std::min<uint32_t>(255u, s[x] >> shift));
+                                }
                             }
                         }
+                        outFrame->gainmap_pixels = gmDst;
+                        outFrame->gainmap_width = gmW;
+                        outFrame->gainmap_height = gmH;
+                        outFrame->gainmap_stride = gmDstStride;
+                        outFrame->gainmap_headroom = 0.0f; // Host probes exact Apple/ISO headroom on demand
                     }
-                    outFrame->gainmap_pixels = gmDst;
-                    outFrame->gainmap_width = gmW;
-                    outFrame->gainmap_height = gmH;
-                    outFrame->gainmap_stride = gmDstStride;
-                    outFrame->gainmap_headroom = 0.0f; // Host probes exact Apple/ISO headroom on demand
                 }
             }
             heif_image_release(gmImg);
@@ -1164,9 +1254,16 @@ void ConfigureHeifLimits(heif_context* ctx) noexcept {
 
 struct HeifDocument {
     ReadOnlyMappedFile    mappedFile;
-    std::vector<uint8_t>  memCopy;
+    uint8_t*              memCopy = nullptr;
     const uint8_t*        dataPtr = nullptr;
     size_t                dataSize = 0;
+
+    ~HeifDocument() {
+        if (memCopy) {
+            std::free(memCopy);
+            memCopy = nullptr;
+        }
+    }
 
     heif_context*         ctx = nullptr;
     heif_image_handle*    primaryHandle = nullptr;
@@ -1339,8 +1436,17 @@ int32_t DecodeGridRoiParallel(
     const QVX_CancelToken* cancel,
     QVX_DecoderFrame* outFrame
 ) noexcept {
-    const uint32_t roiW = static_cast<uint32_t>(roiX1 - roiX0);
-    const uint32_t roiH = static_cast<uint32_t>(roiY1 - roiY0);
+    if (!d || roiX1 <= roiX0 || roiY1 <= roiY0 || outW == 0 || outH == 0 ||
+        d->tiling.tile_width == 0 || d->tiling.tile_height == 0 ||
+        d->tiling.num_columns == 0 || d->tiling.num_rows == 0) {
+        return QVX_E_FAIL;
+    }
+    outW = std::min(outW, kMaxRasterAxis);
+    outH = std::min(outH, kMaxRasterAxis);
+
+    const uint64_t roiW64 = static_cast<uint64_t>(roiX1 - roiX0);
+    const uint64_t roiH64 = static_cast<uint64_t>(roiY1 - roiY0);
+    if (roiW64 == 0 || roiH64 == 0) return QVX_E_FAIL;
     const uint32_t bpp = emitRgba16U ? 8u : 4u;
 
     const int64_t leftOff = static_cast<int64_t>(d->tiling.left_offset);
@@ -1353,15 +1459,28 @@ int32_t DecodeGridRoiParallel(
     const uint32_t rowStart = static_cast<uint32_t>(std::clamp<int64_t>((roiY0 + topOff) / tileH, 0, d->tiling.num_rows - 1));
     const uint32_t rowEnd   = static_cast<uint32_t>(std::clamp<int64_t>((roiY1 - 1 + topOff) / tileH, 0, d->tiling.num_rows - 1));
 
-    const bool is1to1 = (roiW == outW && roiH == outH);
-    const uint64_t roiPixels = static_cast<uint64_t>(roiW) * roiH;
+    const uint64_t tileColsCount = static_cast<uint64_t>(colEnd - colStart) + 1u;
+    const uint64_t tileRowsCount = static_cast<uint64_t>(rowEnd - rowStart) + 1u;
+    if (tileColsCount * tileRowsCount > 65536ULL) return QVX_E_FAIL;
+
+    const bool is1to1 = (roiW64 == outW && roiH64 == outH);
+    const uint64_t roiPixels = (roiW64 <= kMaxRasterAxis && roiH64 <= kMaxRasterAxis)
+        ? (roiW64 * roiH64)
+        : (kMaxCoalescedRoiPixels + 1ULL);
     // Coalesce into a contiguous full-res ROI buffer only when scaled AND <= 16MP (prevents OOM on full-frame ROIs).
     const bool useCoalescedScale = (!is1to1) && (roiPixels <= kMaxCoalescedRoiPixels);
 
-    const uint32_t canvasW = useCoalescedScale ? roiW : outW;
-    const uint32_t canvasH = useCoalescedScale ? roiH : outH;
-    const uint32_t canvasStride = (canvasW * bpp + 63u) & ~63u;
-    const size_t   canvasBytes  = static_cast<size_t>(canvasStride) * canvasH;
+    const uint32_t canvasW = useCoalescedScale ? static_cast<uint32_t>(roiW64) : outW;
+    const uint32_t canvasH = useCoalescedScale ? static_cast<uint32_t>(roiH64) : outH;
+    const uint64_t canvasStride64 = (static_cast<uint64_t>(canvasW) * bpp + 63ULL) & ~63ULL;
+    const uint64_t canvasBytes64  = canvasStride64 * canvasH;
+    if (canvasStride64 == 0 ||
+        canvasStride64 > static_cast<uint64_t>((std::numeric_limits<int>::max)()) ||
+        canvasBytes64 > 2ULL * 1024ULL * 1024ULL * 1024ULL) {
+        return QVX_E_OUTOFMEMORY;
+    }
+    const uint32_t canvasStride = static_cast<uint32_t>(canvasStride64);
+    const size_t   canvasBytes  = static_cast<size_t>(canvasBytes64);
 
     uint8_t* canvasBuf = useCoalescedScale
         ? static_cast<uint8_t*>(_aligned_malloc(canvasBytes, 64))
@@ -1369,8 +1488,8 @@ int32_t DecodeGridRoiParallel(
     if (!canvasBuf) return QVX_E_OUTOFMEMORY;
     std::memset(canvasBuf, 0, canvasBytes);
 
-    const double scaleX = static_cast<double>(canvasW) / static_cast<double>(roiW);
-    const double scaleY = static_cast<double>(canvasH) / static_cast<double>(roiH);
+    const double scaleX = static_cast<double>(canvasW) / static_cast<double>(roiW64);
+    const double scaleY = static_cast<double>(canvasH) / static_cast<double>(roiH64);
 
     std::vector<TileTask> tasks;
     tasks.reserve(static_cast<size_t>(colEnd - colStart + 1u) * (rowEnd - rowStart + 1u));
@@ -1398,7 +1517,7 @@ int32_t DecodeGridRoiParallel(
     auto freeCanvas = [&]() noexcept {
         if (!canvasBuf) return;
         if (useCoalescedScale) _aligned_free(canvasBuf);
-        else g_host->free_buffer(g_host->host_ctx, canvasBuf);
+        else SafeHostFreeBuffer(canvasBuf);
         canvasBuf = nullptr;
     };
 
@@ -1492,14 +1611,22 @@ int32_t DecodeGridRoiParallel(
     uint8_t* finalBuf = canvasBuf;
     uint32_t finalStride = canvasStride;
     if (useCoalescedScale) {
-        finalStride = (outW * bpp + 63u) & ~63u;
-        finalBuf = g_host->alloc_buffer(g_host->host_ctx, static_cast<size_t>(finalStride) * outH, 64);
+        const uint64_t finalStride64 = (static_cast<uint64_t>(outW) * bpp + 63ULL) & ~63ULL;
+        const uint64_t finalBytes64 = finalStride64 * outH;
+        if (finalStride64 == 0 ||
+            finalStride64 > static_cast<uint64_t>((std::numeric_limits<int>::max)()) ||
+            finalBytes64 > 2ULL * 1024ULL * 1024ULL * 1024ULL) {
+            freeCanvas();
+            return QVX_E_OUTOFMEMORY;
+        }
+        finalStride = static_cast<uint32_t>(finalStride64);
+        finalBuf = g_host->alloc_buffer(g_host->host_ctx, static_cast<size_t>(finalBytes64), 64);
         if (!finalBuf) {
             freeCanvas();
             return QVX_E_OUTOFMEMORY;
         }
         const AVPixelFormat pixFmt = emitRgba16U ? AV_PIX_FMT_RGBA64LE : AV_PIX_FMT_BGRA;
-        SwsContext* sws = sws_getContext(static_cast<int>(roiW), static_cast<int>(roiH), pixFmt,
+        SwsContext* sws = sws_getContext(static_cast<int>(roiW64), static_cast<int>(roiH64), pixFmt,
                                          static_cast<int>(outW), static_cast<int>(outH), pixFmt,
                                          SWS_AREA, nullptr, nullptr, nullptr);
         bool scaleOk = false;
@@ -1508,12 +1635,12 @@ int32_t DecodeGridRoiParallel(
             int sLines[4] = { static_cast<int>(canvasStride), 0, 0, 0 };
             uint8_t* dData[4] = { finalBuf, nullptr, nullptr, nullptr };
             int dLines[4] = { static_cast<int>(finalStride), 0, 0, 0 };
-            scaleOk = (sws_scale(sws, sData, sLines, 0, static_cast<int>(roiH), dData, dLines) > 0);
+            scaleOk = (sws_scale(sws, sData, sLines, 0, static_cast<int>(roiH64), dData, dLines) > 0);
             sws_freeContext(sws);
         }
         freeCanvas();
         if (!scaleOk) {
-            g_host->free_buffer(g_host->host_ctx, finalBuf);
+            SafeHostFreeBuffer(finalBuf);
             return QVX_E_FAIL;
         }
     }
@@ -1583,9 +1710,15 @@ int32_t Dec_OpenDocument(
 
     heif_error err{};
     if (fromMem) {
-        doc->memCopy.assign(mem_buf, mem_buf + mem_len);
-        doc->dataPtr = doc->memCopy.data();
-        doc->dataSize = doc->memCopy.size();
+        doc->memCopy = static_cast<uint8_t*>(std::malloc(mem_len));
+        if (!doc->memCopy) {
+            heif_context_free(doc->ctx);
+            delete doc;
+            return QVX_E_OUTOFMEMORY;
+        }
+        std::memcpy(doc->memCopy, mem_buf, mem_len);
+        doc->dataPtr = doc->memCopy;
+        doc->dataSize = mem_len;
         err = heif_context_read_from_memory_without_copy(doc->ctx, doc->dataPtr, doc->dataSize, nullptr);
     } else if (doc->mappedFile.OpenUtf8(file_path_utf8)) {
         doc->dataPtr = doc->mappedFile.view;
@@ -1625,9 +1758,11 @@ int32_t Dec_OpenDocument(
     doc->tiling.version = 1;
     if (heif_image_handle_get_image_tiling(doc->primaryHandle, 1, &doc->tiling).code == heif_error_Ok &&
         doc->tiling.num_columns > 0 && doc->tiling.num_rows > 0 &&
-        doc->tiling.tile_width > 0 && doc->tiling.tile_height > 0 &&
-        (doc->tiling.num_columns * doc->tiling.num_rows > 1)) {
-        doc->hasTiling = true;
+        doc->tiling.tile_width > 0 && doc->tiling.tile_height > 0) {
+        const uint64_t totalTiles = static_cast<uint64_t>(doc->tiling.num_columns) * doc->tiling.num_rows;
+        if (totalTiles > 1 && totalTiles <= 1000000ULL) {
+            doc->hasTiling = true;
+        }
     }
 
     PopulateColorMetadata(doc);
@@ -1735,10 +1870,14 @@ int32_t Dec_DecodePage(
                         }
                         heif_nclx_color_profile_free(tNclx);
                     }
+                    tw = std::min(tw, kMaxRasterAxis);
+                    th = std::min(th, kMaxRasterAxis);
                     const uint64_t stride64 = (static_cast<uint64_t>(tw) * 4u + 63u) & ~63ULL;
-                    if (stride64 <= static_cast<uint64_t>((std::numeric_limits<int>::max)())) {
+                    const uint64_t totalBytes64 = stride64 * th;
+                    if (stride64 <= static_cast<uint64_t>((std::numeric_limits<int>::max)()) &&
+                        totalBytes64 <= 256ULL * 1024ULL * 1024ULL) {
                         const uint32_t stride = static_cast<uint32_t>(stride64);
-                        if (uint8_t* buf = g_host->alloc_buffer(g_host->host_ctx, static_cast<size_t>(stride) * th, 64)) {
+                        if (uint8_t* buf = g_host->alloc_buffer(g_host->host_ctx, static_cast<size_t>(totalBytes64), 64)) {
                             if (ConvertHeifImageFull(thumbImg, buf, tw, th, stride, false,
                                                      thumbMatrix, thumbFullRange, thumbIsHdr, false)) {
                                 heif_image_release(thumbImg);
@@ -1749,7 +1888,7 @@ int32_t Dec_DecodePage(
                                 out_frame->nominal_bit_depth = static_cast<uint8_t>(std::clamp(thumbBitDepth, 8, 16));
                                 return QVX_OK;
                             }
-                            g_host->free_buffer(g_host->host_ctx, buf);
+                            SafeHostFreeBuffer(buf);
                         }
                     }
                     heif_image_release(thumbImg);
@@ -1807,10 +1946,11 @@ int32_t Dec_DecodePage(
     }
 
     uint32_t dstW = srcW, dstH = srcH;
-    if (reqMaxEdge > 0 && std::max(srcW, srcH) > reqMaxEdge) {
-        const double s = static_cast<double>(reqMaxEdge) / static_cast<double>(std::max(srcW, srcH));
-        dstW = std::max(1u, static_cast<uint32_t>(std::lround(srcW * s)));
-        dstH = std::max(1u, static_cast<uint32_t>(std::lround(srcH * s)));
+    const uint32_t maxTargetEdge = (reqMaxEdge > 0) ? std::min(reqMaxEdge, kMaxRasterAxis) : kMaxRasterAxis;
+    if (std::max(srcW, srcH) > maxTargetEdge) {
+        const double s = static_cast<double>(maxTargetEdge) / static_cast<double>(std::max(srcW, srcH));
+        dstW = std::clamp(static_cast<uint32_t>(std::lround(srcW * s)), 1u, kMaxRasterAxis);
+        dstH = std::clamp(static_cast<uint32_t>(std::lround(srcH * s)), 1u, kMaxRasterAxis);
     }
 
     const bool isHdrTransfer = d->IsHdrTransfer();
@@ -1836,7 +1976,7 @@ int32_t Dec_DecodePage(
                                          /*allowInternalParallel=*/true);
     heif_image_release(img);
     if (!ok) {
-        g_host->free_buffer(g_host->host_ctx, dstBuf);
+        SafeHostFreeBuffer(dstBuf);
         return QVX_E_FAIL;
     }
 
@@ -2014,10 +2154,15 @@ const QVX_PluginHeader g_pluginHeader = {
 extern "C" {
 
 QVX_API bool qvx_init(const QVX_HostServices* host, const QVX_PluginHeader** out_header) {
-    if (!host || !out_header || host->struct_size < sizeof(QVX_HostServices) || !host->alloc_buffer) {
+    if (!host || !out_header || host->struct_size < sizeof(QVX_HostServices) ||
+        !host->alloc_buffer || !host->free_buffer) {
         return false;
     }
     g_host = host;
+    {
+        std::lock_guard<std::mutex> lock(g_tpMutex);
+        g_tpShuttingDown = false;
+    }
     av_log_set_level(AV_LOG_QUIET);
 
     if (!g_heifInitialized.exchange(true, std::memory_order_acq_rel)) {

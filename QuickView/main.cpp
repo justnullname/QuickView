@@ -202,6 +202,7 @@ constexpr UINT_PTR TIMER_ID_PEEK_IDLE_EXIT = 3008;
 
 // --- Quick Peek Viewer Mode State ---
 static bool g_isPeekViewerMode = false;
+static bool g_suppressNextDpiRectApply = false;
 static HANDLE g_peekViewerMutex = nullptr;
 static ULONGLONG g_peekLastHideTick = 0;
 static ULONGLONG g_peekLastShowTick = 0;
@@ -9977,18 +9978,20 @@ static bool TryRunToolProcessFromCommandLine(int argc, LPWSTR* argv, int* outExi
         case ToolMode::IndexerWorker: *outExitCode = RunIndexerWorkerEntry(argc, argv); break;
         case ToolMode::Uninstall: {
             SettingsOverlay::UnregisterAssociations();
-            // Shut down running QuickViewPeek.exe & delete its HKCU Run entry cleanly without loading QVX DLLs.
-            HWND hPeekDaemon = FindWindowW(QuickView::PeekProto::GetDaemonWndClass(false), nullptr);
-            if (hPeekDaemon && IsWindow(hPeekDaemon)) {
+            // Shut down running QuickViewPeek.exe & warm-standby peek viewer and delete HKCU Run entry cleanly without loading QVX DLLs.
+            auto shutdownWindowWait = [](HWND hTarget) {
+                if (!hTarget || !IsWindow(hTarget)) return;
                 DWORD pid = 0;
-                GetWindowThreadProcessId(hPeekDaemon, &pid);
+                GetWindowThreadProcessId(hTarget, &pid);
                 HANDLE hProc = (pid != 0) ? OpenProcess(SYNCHRONIZE, FALSE, pid) : nullptr;
-                PostMessageW(hPeekDaemon, QuickView::PeekProto::WM_APP_PEEK_SHUTDOWN, 0, 0);
+                PostMessageW(hTarget, QuickView::PeekProto::WM_APP_PEEK_SHUTDOWN, 0, 0);
                 if (hProc) {
                     WaitForSingleObject(hProc, 1500);
                     CloseHandle(hProc);
                 }
-            }
+            };
+            shutdownWindowWait(QuickView::PeekProto::FindDaemonWindow(false));
+            shutdownWindowWait(FindWindowW(QuickView::PeekProto::GetViewerWndClass(false), nullptr));
             HKEY hRunKey = nullptr;
             if (RegOpenKeyExW(
                     HKEY_CURRENT_USER,
@@ -11000,10 +11003,19 @@ static void TriggerIndexerQueryForCurrentImage(HWND hwnd, const std::wstring& pa
     if (physicalPath.empty()) return;
 
     QuickView::RunDetached([hwnd, activeId, gen, path, physicalPath, minSim, allowColorVar]() {
+        if (QuickView::PluginHost::Instance().IsShuttingDown() ||
+            g_indexerQueryGen.load(std::memory_order_acquire) != gen) {
+            return;
+        }
         std::vector<QuickView::IndexerHitItem> hits;
         const int32_t rc = QuickView::PluginHost::Instance().QueryIndexerRelatedByPath(
             activeId, physicalPath, minSim, allowColorVar, 64, hits);
-        if (rc != QVX_OK || !IsWindow(hwnd)) return;
+        if (rc != QVX_OK ||
+            QuickView::PluginHost::Instance().IsShuttingDown() ||
+            g_indexerQueryGen.load(std::memory_order_acquire) != gen ||
+            !IsWindow(hwnd)) {
+            return;
+        }
         auto* payload = new (std::nothrow) IndexerQueryResultPayload{ gen, path, std::move(hits) };
         if (!payload) return;
         if (!PostMessageW(hwnd, WM_APP_INDEXER_QUERY_DONE, 0, reinterpret_cast<LPARAM>(payload))) {
@@ -11041,7 +11053,7 @@ static void OpenGalleryFromIndexerHits(
     for (const auto& hit : hits) {
         if (hit.filePath.empty()) continue;
         if (!includeCurrentPath.empty() && _wcsicmp(hit.filePath.c_str(), includeCurrentPath.c_str()) == 0) continue;
-        const uint32_t gid = (hit.groupId > 0) ? hit.groupId : (includeCurrentPath.empty() ? 0u : 1u);
+        const uint32_t gid = includeCurrentPath.empty() ? hit.groupId : 1u;
         items.push_back({ hit.filePath, QuickView::Utf8ToWide(hit.badgeText), StableGalleryPathHash(hit.filePath), gid, extractDir(hit.filePath) });
     }
     if (!items.empty()) {
@@ -11358,7 +11370,12 @@ static void HidePeekViewer(HWND hwnd) {
     if (QuickView::ExportPanel::GetInstance().IsVisible()) QuickView::ExportPanel::GetInstance().Hide();
     g_cropState.IsActive = false;
 
-    ShowWindow(hwnd, SW_HIDE);
+    if (IsCompareModeActive() && AppContext::GetInstance().CompareCtrl) {
+        AppContext::GetInstance().CompareCtrl->ExitMode(hwnd);
+        GetPaneContext(PaneSlot::Left).Reset();
+    }
+
+    HandoverFocusOnClose(hwnd);
     g_peekLastHideTick = GetTickCount64();
 
     // Thoroughly reset per-preview session state & release large GPU textures / caches
@@ -11434,6 +11451,7 @@ static void HandlePeekTriggerMessage(HWND hwnd, uint64_t targetTop, uint64_t tar
     }
 
     KillTimer(hwnd, TIMER_ID_PEEK_IDLE_EXIT);
+    g_restoreDesktopOnCleanExit = (targetTab == QuickView::PeekProto::kDesktopTabSentinel);
     const bool wasHidden = !IsWindowVisible(hwnd);
 
     if (wasHidden) {
@@ -11451,6 +11469,7 @@ static void HandlePeekTriggerMessage(HWND hwnd, uint64_t targetTop, uint64_t tar
         if (g_config.AutoRotate && (info.exifOrientation >= 5 && info.exifOrientation <= 8)) {
             std::swap(pw, ph);
         }
+        g_suppressNextDpiRectApply = true;
         if (pw > 0 && ph > 0) {
             InitialWindowMetrics m = CalculateInitialWindowMetrics(pw, ph, g_uiScale, workArea);
             SetWindowPos(hwnd, nullptr, m.x, m.y, m.width, m.height, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -11458,6 +11477,9 @@ static void HandlePeekTriggerMessage(HWND hwnd, uint64_t targetTop, uint64_t tar
             CenterPeekWindowForSize(hwnd, workArea, static_cast<int>(std::lround(800.0f * g_uiScale)),
                                     static_cast<int>(std::lround(600.0f * g_uiScale)));
         }
+        g_suppressNextDpiRectApply = false;
+        RefreshWindowDpi(hwnd);
+        RefreshDisplayColorPipeline(hwnd, false);
         SyncWindowDwmTransitions(hwnd);
         ShowWindow(hwnd, SW_SHOW);
     } else if (IsIconic(hwnd)) {
@@ -11530,8 +11552,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
 
         g_peekViewerMutex = CreateMutexW(nullptr, TRUE, peekMutexName);
         if (g_peekViewerMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
-            // Double-launch race guard: forward trigger to existing peek viewer and exit immediately.
-            HWND existingViewer = FindWindowW(QuickView::PeekProto::GetViewerWndClass(isPackaged), nullptr);
+            // Double-launch race guard: wait briefly for peer CreateWindowExW, then forward trigger and exit.
+            const wchar_t* viewerClass = QuickView::PeekProto::GetViewerWndClass(isPackaged);
+            HWND existingViewer = nullptr;
+            for (int attempt = 0; attempt < 10; ++attempt) {
+                existingViewer = FindWindowW(viewerClass, nullptr);
+                if (existingViewer && IsWindow(existingViewer)) break;
+                Sleep(20);
+            }
             if (existingViewer && IsWindow(existingViewer)) {
                 DWORD pid = 0;
                 GetWindowThreadProcessId(existingViewer, &pid);
@@ -11741,13 +11769,22 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
         xPos = metrics.x;
         yPos = metrics.y;
     } else if (hasInitialImage) {
-        float defaultMin = 4.0f * 38.0f * initScale;
-        float minLimit = (std::max)(defaultMin, g_config.WindowMinSize);
-        int fallbackSize = (int)std::lround(minLimit);
-        winW = fallbackSize;
-        winH = fallbackSize;
-        xPos = workArea.left + ((workArea.right - workArea.left) - winW) / 2;
-        yPos = workArea.top + ((workArea.bottom - workArea.top) - winH) / 2;
+        if (g_isPeekViewerMode) {
+            const int availW = (std::max)(200, static_cast<int>(workArea.right - workArea.left));
+            const int availH = (std::max)(200, static_cast<int>(workArea.bottom - workArea.top));
+            winW = std::clamp(defaultW, 320, static_cast<int>(availW * 0.92f));
+            winH = std::clamp(defaultH, 240, static_cast<int>(availH * 0.92f));
+            xPos = workArea.left + (availW - winW) / 2;
+            yPos = workArea.top + (availH - winH) / 2;
+        } else {
+            float defaultMin = 4.0f * 38.0f * initScale;
+            float minLimit = (std::max)(defaultMin, g_config.WindowMinSize);
+            int fallbackSize = (int)std::lround(minLimit);
+            winW = fallbackSize;
+            winH = fallbackSize;
+            xPos = workArea.left + ((workArea.right - workArea.left) - winW) / 2;
+            yPos = workArea.top + ((workArea.bottom - workArea.top) - winH) / 2;
+        }
     }
 
     bool startFullscreen = false;
@@ -11783,8 +11820,33 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
         }
     }
 
+    auto cleanupEarlyStartup = [&](HWND createdHwnd) {
+        QuickView::BootPreloader::Instance().Cancel();
+        if (createdHwnd) DestroyWindow(createdHwnd);
+        if (g_isMasterProcess) {
+            QuickView::ProcessRouter::ShutdownMaster();
+        }
+        QuickView::PluginHost::Instance().Shutdown();
+        UnregisterClassW(g_szClassName, hInstance);
+        CoUninitialize();
+        if (g_peekViewerMutex) {
+            CloseHandle(g_peekViewerMutex);
+            g_peekViewerMutex = nullptr;
+        }
+        if (argv) LocalFree(argv);
+    };
+
     HWND hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, g_szClassName, g_szWindowTitle, WS_OVERLAPPEDWINDOW, xPos, yPos, winW, winH, nullptr, nullptr, hInstance, nullptr);
-    if (!hwnd) return 0;
+    if (!hwnd) {
+        cleanupEarlyStartup(nullptr);
+        return 0;
+    }
+
+    if (g_isPeekViewerMode) {
+        ChangeWindowMessageFilterEx(hwnd, QuickView::PeekProto::WM_APP_PEEK_TRIGGER, MSGFLT_ALLOW, nullptr);
+        ChangeWindowMessageFilterEx(hwnd, QuickView::PeekProto::WM_APP_PEEK_HIDE, MSGFLT_ALLOW, nullptr);
+        ChangeWindowMessageFilterEx(hwnd, QuickView::PeekProto::WM_APP_PEEK_SHUTDOWN, MSGFLT_ALLOW, nullptr);
+    }
 
     g_defaultIMC = ImmAssociateContext(hwnd, nullptr);
 
@@ -11856,10 +11918,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
     if (FAILED(g_renderEngine->Initialize(hwnd))) {
         QV_LOG("Init_Error", TraceLoggingString("RenderEngine initialization failed. Exiting gracefully.", "Action"));
         g_renderEngine.reset();
-        DestroyWindow(hwnd);
-        UnregisterClassW(g_szClassName, hInstance);
-        CoUninitialize();
-        if (argv) LocalFree(argv);
+        cleanupEarlyStartup(hwnd);
         return 0;
     }
     g_imageLoader = std::make_unique<CImageLoader>(); g_imageLoader->Initialize(g_renderEngine->GetWICFactory());
@@ -11920,10 +11979,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
         g_imageEngine.reset();
         g_imageLoader.reset();
         g_renderEngine.reset();
-        DestroyWindow(hwnd);
-        UnregisterClassW(g_szClassName, hInstance);
-        CoUninitialize();
-        if (argv) LocalFree(argv);
+        cleanupEarlyStartup(hwnd);
         return 0;
     }
 
@@ -16105,8 +16161,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
 
     case QuickView::PeekProto::WM_APP_PEEK_HIDE: {
-        if (g_isPeekViewerMode && IsWindowVisible(hwnd) && !g_settingsOverlay.IsCapturingHotkey()) {
+        if (g_isPeekViewerMode && IsWindowVisible(hwnd) &&
+            !g_settingsOverlay.IsCapturingHotkey() && !IsAnyInlineInputFocused()) {
             RequestCloseWindow(hwnd);
+        }
+        return 0;
+    }
+
+    case QuickView::PeekProto::WM_APP_PEEK_SHUTDOWN: {
+        if (g_isPeekViewerMode) {
+            DestroyWindow(hwnd);
         }
         return 0;
     }
@@ -16502,7 +16566,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (wParam == TIMER_ID_PEEK_IDLE_EXIT) {
             KillTimer(hwnd, TIMER_ID_PEEK_IDLE_EXIT);
             if (g_isPeekViewerMode && !IsWindowVisible(hwnd)) {
-                DestroyWindow(hwnd);
+                if (QuickView::PrintManager::GetInstance().HasActiveJobs()) {
+                    SetTimer(hwnd, TIMER_ID_PEEK_IDLE_EXIT, 5000, nullptr);
+                } else {
+                    DestroyWindow(hwnd);
+                }
             }
             return 0;
         }
@@ -17217,15 +17285,19 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         // wParam: LOWORD = new X DPI, HIWORD = new Y DPI
         // lParam: pointer to RECT with suggested new window size/position
         const UINT newDpiX = LOWORD(wParam);
+        const bool suppressRect = g_suppressNextDpiRectApply;
+        g_suppressNextDpiRectApply = false;
         QuickView::DisplayColorInfo::InvalidateHardwareCache();
         RefreshWindowDpi(hwnd, newDpiX);
 
-        RECT* pNewRect = (RECT*)lParam;
-        SetWindowPos(hwnd, nullptr, 
-                     pNewRect->left, pNewRect->top,
-                     pNewRect->right - pNewRect->left,
-                     pNewRect->bottom - pNewRect->top,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
+        if (!suppressRect) {
+            RECT* pNewRect = (RECT*)lParam;
+            SetWindowPos(hwnd, nullptr, 
+                         pNewRect->left, pNewRect->top,
+                         pNewRect->right - pNewRect->left,
+                         pNewRect->bottom - pNewRect->top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         RefreshDisplayColorPipeline(hwnd, false);
         // Ensure toolbar layout & hover state stay synced even if pixel size didn't change (no WM_SIZE).
         RefreshToolbarSafeLayout(hwnd);

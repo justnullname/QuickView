@@ -100,6 +100,16 @@ public:
     } else if (m_selectedIndex > removedIndex) {
       m_selectedIndex--;
     }
+    if (m_hoverIndex == removedIndex) {
+      m_hoverIndex = -1;
+    } else if (m_hoverIndex > removedIndex) {
+      m_hoverIndex--;
+    }
+    if (m_multiAnchor == removedIndex) {
+      m_multiAnchor = -1;
+    } else if (m_multiAnchor > removedIndex) {
+      m_multiAnchor--;
+    }
   }
 
   float GetOpacity() const { return m_transitionProgress; }
@@ -266,7 +276,7 @@ private:
 
   // Session persistence across temporary image inspection
   std::vector<std::wstring> m_savedMultiSelectPaths;
-  std::vector<uint32_t> m_savedCollapsedGroups;
+  std::vector<std::wstring> m_savedCollapsedGroupKeys;
   float m_savedCustomScrollTop = 0.0f;
   std::wstring m_savedCustomTitle;
 
@@ -329,6 +339,7 @@ private:
     bool dimReady = false;
     bool entropyReady = false;
     bool entropyQueued = false;
+    bool failed = false;
   };
   struct DetailMetaState {
     std::mutex mutex;

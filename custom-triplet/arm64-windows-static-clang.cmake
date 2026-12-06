@@ -74,3 +74,8 @@ set(ZLIB_COMPAT ON)
 if(PORT STREQUAL "libjpeg-turbo")
     list(APPEND VCPKG_CMAKE_CONFIGURE_OPTIONS "-DWITH_ARITH_ENC=OFF")
 endif()
+
+if(PORT STREQUAL "freetype")
+    # CMake's cmake_llvm_rc passes CMAKE_RC_FLAGS (/c65001) to clang-cl -E which rejects it.
+    list(APPEND VCPKG_CMAKE_CONFIGURE_OPTIONS "-DCMAKE_RC_FLAGS=")
+endif()

@@ -1100,11 +1100,13 @@ HRESULT WebContentHost::CaptureLiveTilePng(
     void (*onCompleted)(HRESULT hr, void* userData),
     void* userData) {
     if (!webview_ || !targetStream) return E_INVALIDARG;
+    auto alive = aliveToken_;
     return webview_->CapturePreview(
         COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
         targetStream,
         Callback<ICoreWebView2CapturePreviewCompletedHandler>(
-            [onCompleted, userData](HRESULT errorCode) -> HRESULT {
+            [alive, onCompleted, userData](HRESULT errorCode) -> HRESULT {
+                if (!alive || !alive->load(std::memory_order_acquire)) return S_OK;
                 if (onCompleted) {
                     onCompleted(errorCode, userData);
                 }

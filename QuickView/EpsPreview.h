@@ -307,10 +307,11 @@ inline int8_t Base64Value(uint8_t c) noexcept {
         preview.offset > size || preview.length > size - preview.offset || preview.length < 16u) {
         return false;
     }
+    constexpr size_t kMaxDecodedBytes = 4u * 1024u * 1024u;
     const uint8_t* p = data + preview.offset;
     const uint8_t* end = p + preview.length;
 
-    outJpeg.reserve((preview.length / 4u) * 3u + 4u);
+    outJpeg.reserve((std::min)(kMaxDecodedBytes, (preview.length / 4u) * 3u + 4u));
     uint32_t accum = 0;
     int bits = 0;
     while (p < end) {
@@ -332,6 +333,10 @@ inline int8_t Base64Value(uint8_t c) noexcept {
         bits += 6;
         if (bits >= 8) {
             bits -= 8;
+            if (outJpeg.size() >= kMaxDecodedBytes) {
+                outJpeg.clear();
+                return false;
+            }
             outJpeg.push_back(static_cast<uint8_t>((accum >> bits) & 0xFFu));
         }
     }

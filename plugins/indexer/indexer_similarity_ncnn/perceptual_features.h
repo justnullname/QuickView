@@ -64,8 +64,14 @@ inline uint64_t ComputeFastFileHash(const wchar_t* filePath, uint64_t fileSize) 
 
     if (fileSize <= kChunk * 3) {
         DWORD br = 0;
+        uint64_t totalRead = 0;
         while (ReadFile(hFile, buf, static_cast<DWORD>(kChunk), &br, nullptr) && br > 0) {
             h = hashBytes(h, buf, br);
+            totalRead += br;
+        }
+        if (totalRead != fileSize) {
+            CloseHandle(hFile);
+            return 0;
         }
     } else {
         const uint64_t offsets[3] = {
@@ -76,12 +82,16 @@ inline uint64_t ComputeFastFileHash(const wchar_t* filePath, uint64_t fileSize) 
         for (uint64_t off : offsets) {
             LARGE_INTEGER li{};
             li.QuadPart = static_cast<LONGLONG>(off);
-            if (SetFilePointerEx(hFile, li, nullptr, FILE_BEGIN)) {
-                DWORD br = 0;
-                if (ReadFile(hFile, buf, static_cast<DWORD>(kChunk), &br, nullptr) && br > 0) {
-                    h = hashBytes(h, buf, br);
-                }
+            if (!SetFilePointerEx(hFile, li, nullptr, FILE_BEGIN)) {
+                CloseHandle(hFile);
+                return 0;
             }
+            DWORD br = 0;
+            if (!ReadFile(hFile, buf, static_cast<DWORD>(kChunk), &br, nullptr) || br != kChunk) {
+                CloseHandle(hFile);
+                return 0;
+            }
+            h = hashBytes(h, buf, br);
         }
     }
 
@@ -144,7 +154,8 @@ inline bool AreFilesByteIdentical(const wchar_t* pathA, const wchar_t* pathB, ui
 
 // Compute grayscale luma standard deviation on a subsampled grid to detect flat/solid images.
 inline float ComputeGrayStdDev(const uint8_t* bgra, uint32_t w, uint32_t h, uint32_t stride) noexcept {
-    if (!bgra || w == 0 || h == 0 || stride < w * 4) return 0.0f;
+    if (!bgra || w == 0 || h == 0 || w > 65536u || h > 65536u ||
+        static_cast<uint64_t>(stride) < static_cast<uint64_t>(w) * 4u) return 0.0f;
     const uint32_t stepX = (std::max)(1u, w / 32u);
     const uint32_t stepY = (std::max)(1u, h / 32u);
 
@@ -177,16 +188,17 @@ inline void Compute256BitHash(
     uint64_t outHash[4]
 ) noexcept {
     outHash[0] = outHash[1] = outHash[2] = outHash[3] = 0;
-    if (!bgra || w == 0 || h == 0 || stride < w * 4) return;
+    if (!bgra || w == 0 || h == 0 || w > 65536u || h > 65536u ||
+        static_cast<uint64_t>(stride) < static_cast<uint64_t>(w) * 4u) return;
 
     // 1. Area-box downsample to 32x32 grayscale
     float gray32[32][32]{};
     for (uint32_t gy = 0; gy < 32; ++gy) {
-        const uint32_t y0 = (gy * h) / 32;
-        const uint32_t y1 = (std::max)(y0 + 1, ((gy + 1) * h) / 32);
+        const uint32_t y0 = static_cast<uint32_t>((static_cast<uint64_t>(gy) * h) / 32ull);
+        const uint32_t y1 = (std::max)(y0 + 1, static_cast<uint32_t>((static_cast<uint64_t>(gy + 1) * h) / 32ull));
         for (uint32_t gx = 0; gx < 32; ++gx) {
-            const uint32_t x0 = (gx * w) / 32;
-            const uint32_t x1 = (std::max)(x0 + 1, ((gx + 1) * w) / 32);
+            const uint32_t x0 = static_cast<uint32_t>((static_cast<uint64_t>(gx) * w) / 32ull);
+            const uint32_t x1 = (std::max)(x0 + 1, static_cast<uint32_t>((static_cast<uint64_t>(gx + 1) * w) / 32ull));
             double acc = 0.0;
             uint32_t cnt = 0;
             for (uint32_t y = y0; y < y1 && y < h; ++y) {
@@ -304,14 +316,15 @@ inline void ComputeColorLayout32B(
     int8_t outCld[32]
 ) noexcept {
     std::memset(outCld, 0, 32);
-    if (!bgra || w == 0 || h == 0 || stride < w * 4) return;
+    if (!bgra || w == 0 || h == 0 || w > 65536u || h > 65536u ||
+        static_cast<uint64_t>(stride) < static_cast<uint64_t>(w) * 4u) return;
 
     for (uint32_t gy = 0; gy < 4; ++gy) {
-        const uint32_t y0 = (gy * h) / 4;
-        const uint32_t y1 = (std::max)(y0 + 1, ((gy + 1) * h) / 4);
+        const uint32_t y0 = static_cast<uint32_t>((static_cast<uint64_t>(gy) * h) / 4ull);
+        const uint32_t y1 = (std::max)(y0 + 1, static_cast<uint32_t>((static_cast<uint64_t>(gy + 1) * h) / 4ull));
         for (uint32_t gx = 0; gx < 4; ++gx) {
-            const uint32_t x0 = (gx * w) / 4;
-            const uint32_t x1 = (std::max)(x0 + 1, ((gx + 1) * w) / 4);
+            const uint32_t x0 = static_cast<uint32_t>((static_cast<uint64_t>(gx) * w) / 4ull);
+            const uint32_t x1 = (std::max)(x0 + 1, static_cast<uint32_t>((static_cast<uint64_t>(gx + 1) * w) / 4ull));
             double sumRg = 0.0;
             double sumYb = 0.0;
             uint32_t cnt = 0;
@@ -363,6 +376,7 @@ inline float ComputeColorSimilarity32B(const int8_t a[32], const int8_t b[32]) n
 
 // IEEE-754 float32 <-> float16 compact embedding conversion (no intrinsics portability hazard)
 inline uint16_t FloatToFp16(float f) noexcept {
+    if (!std::isfinite(f)) return 0;
     uint32_t x = 0;
     std::memcpy(&x, &f, 4);
     const uint32_t sign = (x >> 16) & 0x8000u;
@@ -421,19 +435,21 @@ inline int BinaryHammingDistance(const uint64_t* a, const uint64_t* b, size_t wo
 }
 
 inline float CosineFp16(const uint16_t* a, const uint16_t* b, size_t dim) noexcept {
-    float dot = 0.0f;
-    float na = 0.0f;
-    float nb = 0.0f;
+    if (!a || !b || dim == 0) return 0.0f;
+    double dot = 0.0;
+    double na = 0.0;
+    double nb = 0.0;
     for (size_t i = 0; i < dim; ++i) {
-        const float va = Fp16ToFloat(a[i]);
-        const float vb = Fp16ToFloat(b[i]);
+        const double va = static_cast<double>(Fp16ToFloat(a[i]));
+        const double vb = static_cast<double>(Fp16ToFloat(b[i]));
+        if (!std::isfinite(va) || !std::isfinite(vb)) continue;
         dot += va * vb;
         na += va * va;
         nb += vb * vb;
     }
-    const float denom = std::sqrt(na * nb);
-    if (!(denom > 1e-8f) || !std::isfinite(dot) || !std::isfinite(denom)) return 0.0f;
-    return std::clamp(dot / denom, -1.0f, 1.0f);
+    const double denom = std::sqrt(na * nb);
+    if (!(denom > 1e-8) || !std::isfinite(dot) || !std::isfinite(denom)) return 0.0f;
+    return std::clamp(static_cast<float>(dot / denom), -1.0f, 1.0f);
 }
 
 } // namespace QuickView::Similarity

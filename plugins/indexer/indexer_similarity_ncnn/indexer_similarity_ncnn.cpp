@@ -66,9 +66,16 @@ QVX_HostServices g_host{};
 bool g_hasHost = false;
 std::mutex g_globalMutex;
 bool g_gpuCreated = false;
+std::atomic<uint32_t> g_liveContextCount{ 0 };
 
+std::atomic<float> g_paramMinSimilarity{ 0.85f };
+std::atomic<bool>  g_paramAllowColorVariant{ false };
 std::atomic<bool>  g_paramUseGpu{ true };
+std::atomic<bool>  g_paramWatchEnabled{ true };
 std::atomic<int>   g_paramMaxEdges{ kEdgeCapPerImage };
+
+constexpr const wchar_t* kWorkerMutexName = L"Local\\QuickView_IndexerWorker_com.quickview.indexer.similarity_ncnn";
+constexpr const wchar_t* kWorkerCancelEventName = L"Local\\QuickView_IndexerCancel_com.quickview.indexer.similarity_ncnn";
 
 // --- UTF-8 / Wide / Path Utilities ---
 std::wstring Utf8ToWide(std::string_view utf8) {
@@ -102,22 +109,48 @@ std::string NormalizeUtf8Path(std::string_view utf8) {
     return WideToUtf8(NormalizeWidePath(Utf8ToWide(utf8)));
 }
 
-std::string ToLowerAscii(std::string_view s) {
-    std::string out(s);
+std::string ToLowerPathUtf8(std::string_view utf8) {
+    std::wstring w = Utf8ToWide(utf8);
+    if (!w.empty()) {
+        CharLowerBuffW(w.data(), static_cast<DWORD>(w.size()));
+        return WideToUtf8(w);
+    }
+    std::string out(utf8);
     for (char& ch : out) {
         if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + 32);
     }
     return out;
 }
 
+std::wstring ToLongPathSafe(const std::wstring& path) {
+    if (path.size() < 248 || path.rfind(L"\\\\?\\", 0) == 0) return path;
+    if (path.rfind(L"\\\\", 0) == 0) return L"\\\\?\\UNC\\" + path.substr(2);
+    return L"\\\\?\\" + path;
+}
+
 bool FileExistsW(const std::wstring& path) {
-    const DWORD attr = GetFileAttributesW(path.c_str());
+    const std::wstring lp = ToLongPathSafe(path);
+    const DWORD attr = GetFileAttributesW(lp.c_str());
     return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
-std::wstring GetPluginDirW() {
-    if (g_hasHost && g_host.get_plugin_dir) {
-        const char* p = g_host.get_plugin_dir(g_host.host_ctx);
+QVX_HostServices SnapshotGlobalHost(bool& outHasHost) {
+    std::lock_guard<std::mutex> lock(g_globalMutex);
+    outHasHost = g_hasHost;
+    return g_host;
+}
+
+std::wstring GetPluginDirW(const QVX_HostServices* host = nullptr) {
+    QVX_HostServices local{};
+    bool hasLocal = false;
+    if (host) {
+        local = *host;
+        hasLocal = true;
+    } else {
+        local = SnapshotGlobalHost(hasLocal);
+    }
+    if (hasLocal && local.get_plugin_dir) {
+        const char* p = local.get_plugin_dir(local.host_ctx);
         if (p && p[0]) return NormalizeWidePath(Utf8ToWide(p));
     }
     HMODULE hMod = nullptr;
@@ -133,12 +166,20 @@ std::wstring GetPluginDirW() {
     return {};
 }
 
-std::wstring GetDataDirW() {
-    if (g_hasHost && g_host.get_data_dir) {
-        const char* p = g_host.get_data_dir(g_host.host_ctx);
+std::wstring GetDataDirW(const QVX_HostServices* host = nullptr) {
+    QVX_HostServices local{};
+    bool hasLocal = false;
+    if (host) {
+        local = *host;
+        hasLocal = true;
+    } else {
+        local = SnapshotGlobalHost(hasLocal);
+    }
+    if (hasLocal && local.get_data_dir) {
+        const char* p = local.get_data_dir(local.host_ctx);
         if (p && p[0]) return NormalizeWidePath(Utf8ToWide(p));
     }
-    return GetPluginDirW();
+    return GetPluginDirW(host);
 }
 
 void EnsureDirRecursiveW(const std::wstring& dir) {
@@ -203,6 +244,9 @@ struct PresetSpec {
     uint32_t embedDim;
     const char* modelTag;
     bool isNeural;
+    const char* assetId;
+    const char* downloadUrl;
+    uint64_t assetSizeBytes;
 };
 
 static constexpr PresetSpec kPresets[] = {
@@ -233,7 +277,10 @@ static constexpr PresetSpec kPresets[] = {
         224,
         384,
         "dinov2_vits14",
-        true
+        true,
+        "dinov2_vits14",
+        "https://justnullname.github.io/QuickView/models/dinov2_vits14.zip",
+        43540748ULL
     },
     {
         "sscd_copy_detect",
@@ -262,7 +309,10 @@ static constexpr PresetSpec kPresets[] = {
         288,
         512,
         "sscd_resnet50",
-        true
+        true,
+        "sscd_resnet50",
+        "https://justnullname.github.io/QuickView/models/sscd_resnet50.zip",
+        49125527ULL
     },
     {
         "fast_perceptual",
@@ -291,27 +341,68 @@ static constexpr PresetSpec kPresets[] = {
         0,
         0,
         "fast_perceptual",
-        false
+        false,
+        nullptr,
+        nullptr,
+        0ULL
     }
 };
 
-bool IsPresetModelPresent(const PresetSpec& spec) {
+bool ResolvePresetModelPaths(
+    const PresetSpec& spec,
+    const QVX_HostServices* host,
+    std::wstring& outParam,
+    std::wstring& outBin
+) {
+    outParam.clear();
+    outBin.clear();
     if (!spec.isNeural) return true;
-    const std::wstring modelsDir = GetPluginDirW() + L"\\models";
-    return FileExistsW(modelsDir + L"\\" + Utf8ToWide(spec.paramFile)) &&
-           FileExistsW(modelsDir + L"\\" + Utf8ToWide(spec.binFile));
+
+    const std::wstring wParam = Utf8ToWide(spec.paramFile);
+    const std::wstring wBin   = Utf8ToWide(spec.binFile);
+
+    // 1. Prefer persistent writable data_dir/models (downloaded assets survive plugin updates)
+    const std::wstring dataDir = GetDataDirW(host);
+    if (!dataDir.empty()) {
+        const std::wstring p = dataDir + L"\\models\\" + wParam;
+        const std::wstring b = dataDir + L"\\models\\" + wBin;
+        if (FileExistsW(p) && FileExistsW(b)) {
+            outParam = p;
+            outBin = b;
+            return true;
+        }
+    }
+
+    // 2. Fallback to plugin_dir/models (dev builds & bundled test fixtures)
+    const std::wstring plugDir = GetPluginDirW(host);
+    if (!plugDir.empty()) {
+        const std::wstring p = plugDir + L"\\models\\" + wParam;
+        const std::wstring b = plugDir + L"\\models\\" + wBin;
+        if (FileExistsW(p) && FileExistsW(b)) {
+            outParam = p;
+            outBin = b;
+            return true;
+        }
+    }
+    return false;
 }
 
-const PresetSpec& ResolveActivePreset(const char* requestedId) {
+bool IsPresetModelPresent(const PresetSpec& spec, const QVX_HostServices* host = nullptr) {
+    if (!spec.isNeural) return true;
+    std::wstring p, b;
+    return ResolvePresetModelPaths(spec, host, p, b);
+}
+
+const PresetSpec& ResolveActivePreset(const char* requestedId, const QVX_HostServices* host = nullptr) {
     if (requestedId && requestedId[0] != '\0') {
         for (const auto& p : kPresets) {
-            if (std::strcmp(p.id, requestedId) == 0 && IsPresetModelPresent(p)) {
+            if (std::strcmp(p.id, requestedId) == 0 && IsPresetModelPresent(p, host)) {
                 return p;
             }
         }
     }
     for (const auto& p : kPresets) {
-        if (IsPresetModelPresent(p)) return p;
+        if (IsPresetModelPresent(p, host)) return p;
     }
     return kPresets[2];
 }
@@ -322,24 +413,26 @@ public:
     NeuralEmbedder() = default;
     ~NeuralEmbedder() { Unload(); }
 
-    bool Init(const PresetSpec& spec, bool wantGpu) {
+    bool Init(const PresetSpec& spec, bool wantGpu, const QVX_HostServices* host = nullptr) {
         Unload();
         m_spec = spec;
         if (!spec.isNeural) return true;
 
-        const std::wstring modelsDir = GetPluginDirW() + L"\\models";
-        const std::wstring paramPathW = modelsDir + L"\\" + Utf8ToWide(spec.paramFile);
-        const std::wstring binPathW   = modelsDir + L"\\" + Utf8ToWide(spec.binFile);
+        std::wstring paramPathW;
+        std::wstring binPathW;
+        if (!ResolvePresetModelPaths(spec, host, paramPathW, binPathW)) {
+            return false;
+        }
 
         auto loadModelWide = [&](ncnn::Net& net) -> bool {
             FILE* fpParam = nullptr;
-            if (_wfopen_s(&fpParam, paramPathW.c_str(), L"rb") != 0 || !fpParam) return false;
+            if (_wfopen_s(&fpParam, ToLongPathSafe(paramPathW).c_str(), L"rb") != 0 || !fpParam) return false;
             const int rcParam = net.load_param(fpParam);
             std::fclose(fpParam);
             if (rcParam != 0) return false;
 
             FILE* fpBin = nullptr;
-            if (_wfopen_s(&fpBin, binPathW.c_str(), L"rb") != 0 || !fpBin) return false;
+            if (_wfopen_s(&fpBin, ToLongPathSafe(binPathW).c_str(), L"rb") != 0 || !fpBin) return false;
             const int rcBin = net.load_model(fpBin);
             std::fclose(fpBin);
             return rcBin == 0;
@@ -360,7 +453,8 @@ public:
         m_net.opt.use_vulkan_compute = m_useVulkan;
         m_net.opt.use_fp16_packed = true;
         m_net.opt.use_fp16_storage = true;
-        m_net.opt.use_fp16_arithmetic = true;
+        // Keep fp32 arithmetic to avoid Vulkan Attention fp16 overflow/NaN on ViT layers (DINOv2).
+        m_net.opt.use_fp16_arithmetic = false;
         m_net.opt.num_threads = m_useVulkan ? 2 : 4;
 
         if (!loadModelWide(m_net)) {
@@ -393,7 +487,10 @@ public:
 
     bool Extract(const uint8_t* bgra, uint32_t w, uint32_t h, uint32_t stride, std::vector<float>& outNormEmb) {
         outNormEmb.clear();
-        if (!m_loaded || !m_spec.isNeural || !bgra || w == 0 || h == 0 || stride < w * 4) {
+        if (!m_loaded || !m_spec.isNeural || !bgra || w == 0 || h == 0 ||
+            w > 65536u || h > 65536u ||
+            static_cast<uint64_t>(stride) < static_cast<uint64_t>(w) * 4ull ||
+            static_cast<uint64_t>(stride) * static_cast<uint64_t>(h) > 0x7FFFFFFFULL) {
             return false;
         }
 
@@ -582,8 +679,8 @@ bool InitializeSchema(sqlite3* db) {
     return ExecSql(db, kSchemaSql);
 }
 
-std::string GetDbPathUtf8() {
-    const std::wstring dir = GetDataDirW();
+std::string GetDbPathUtf8(const QVX_HostServices* host = nullptr) {
+    const std::wstring dir = GetDataDirW(host);
     EnsureDirRecursiveW(dir);
     return WideToUtf8(dir + L"\\similarity_index.db");
 }
@@ -619,6 +716,8 @@ struct DecodedWorkItem {
 };
 
 struct IndexerContextImpl {
+    QVX_HostServices host{};
+    bool hasHost = false;
     PresetSpec preset{};
     bool readOnly = true;
     std::vector<std::wstring> watchRoots;
@@ -639,16 +738,16 @@ struct IndexerResultBuf {
     std::string utf8Pool;
 };
 
-sqlite3* OpenReadWriteDb() {
-    const std::string dbPath = GetDbPathUtf8();
+sqlite3* OpenReadWriteDb(const QVX_HostServices* host) {
+    const std::string dbPath = GetDbPathUtf8(host);
     sqlite3* db = nullptr;
     if (sqlite3_open_v2(dbPath.c_str(), &db,
                         SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK) {
-        if (db) sqlite3_close(db);
+        if (db) sqlite3_close_v2(db);
         return nullptr;
     }
     if (!InitializeSchema(db)) {
-        sqlite3_close(db);
+        sqlite3_close_v2(db);
         return nullptr;
     }
     return db;
@@ -656,18 +755,19 @@ sqlite3* OpenReadWriteDb() {
 
 bool EnsureDbOpenLocked(IndexerContextImpl& ctx) {
     if (ctx.db) return true;
-    const std::string dbPath = GetDbPathUtf8();
+    const QVX_HostServices* hostPtr = ctx.hasHost ? &ctx.host : nullptr;
+    const std::string dbPath = GetDbPathUtf8(hostPtr);
     if (ctx.readOnly) {
         if (!FileExistsW(Utf8ToWide(dbPath))) return false;
         if (sqlite3_open_v2(dbPath.c_str(), &ctx.db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK) {
-            if (ctx.db) { sqlite3_close(ctx.db); ctx.db = nullptr; }
+            if (ctx.db) { sqlite3_close_v2(ctx.db); ctx.db = nullptr; }
             return false;
         }
         ExecSql(ctx.db, "PRAGMA busy_timeout=1500;");
         return true;
     }
 
-    ctx.db = OpenReadWriteDb();
+    ctx.db = OpenReadWriteDb(hostPtr);
     return ctx.db != nullptr;
 }
 
@@ -696,38 +796,57 @@ void DeleteRecordByPathSql(sqlite3* db, const std::string& normPath) {
     }
 }
 
+template <typename AbortFn>
 void EnumerateDirectoryImages(
-    const std::wstring& dir,
+    const std::wstring& rootDir,
     bool skipCloud,
+    AbortFn&& isAborted,
     std::vector<std::tuple<std::wstring, uint64_t, uint64_t>>& outFiles
 ) {
-    WIN32_FIND_DATAW fd{};
-    const std::wstring pattern = dir + L"\\*";
-    HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
-    if (hFind == INVALID_HANDLE_VALUE) return;
-
+    constexpr size_t kMaxTraversalDepth = 128;
     constexpr DWORD kRecallOnOpen = 0x00040000u;
     constexpr DWORD kRecallOnDataAccess = 0x00400000u;
     constexpr DWORD kCloudMask = FILE_ATTRIBUTE_OFFLINE | kRecallOnOpen | kRecallOnDataAccess;
 
-    do {
-        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
-        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) continue; // skip junctions/symlinks
-        const std::wstring full = dir + L"\\" + fd.cFileName;
-        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-            EnumerateDirectoryImages(full, skipCloud, outFiles);
-        } else {
-            if (skipCloud && (fd.dwFileAttributes & kCloudMask) != 0) continue;
-            if (!IsSupportedImageExtension(fd.cFileName)) continue;
-            const uint64_t size = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
-            if (size == 0) continue;
-            const uint64_t mtime = (static_cast<uint64_t>(fd.ftLastWriteTime.dwHighDateTime) << 32) |
-                                   fd.ftLastWriteTime.dwLowDateTime;
-            outFiles.emplace_back(full, size, mtime);
-        }
-    } while (FindNextFileW(hFind, &fd));
+    struct DirFrame {
+        std::wstring path;
+        size_t depth;
+    };
+    std::vector<DirFrame> stack;
+    stack.push_back({ rootDir, 0 });
 
-    FindClose(hFind);
+    while (!stack.empty()) {
+        if (isAborted()) return;
+        DirFrame cur = std::move(stack.back());
+        stack.pop_back();
+
+        WIN32_FIND_DATAW fd{};
+        const std::wstring pattern = ToLongPathSafe(cur.path + L"\\*");
+        HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
+        if (hFind == INVALID_HANDLE_VALUE) continue;
+
+        do {
+            if (isAborted()) break;
+            if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) continue; // skip junctions/symlinks
+            const std::wstring full = cur.path + L"\\" + fd.cFileName;
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                if (cur.depth < kMaxTraversalDepth) {
+                    stack.push_back({ full, cur.depth + 1 });
+                }
+            } else {
+                if (skipCloud && (fd.dwFileAttributes & kCloudMask) != 0) continue;
+                if (!IsSupportedImageExtension(fd.cFileName)) continue;
+                const uint64_t size = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+                if (size == 0) continue;
+                const uint64_t mtime = (static_cast<uint64_t>(fd.ftLastWriteTime.dwHighDateTime) << 32) |
+                                       fd.ftLastWriteTime.dwLowDateTime;
+                outFiles.emplace_back(full, size, mtime);
+            }
+        } while (FindNextFileW(hFind, &fd));
+
+        FindClose(hFind);
+    }
 }
 
 void FormatScoreBadge(float visualScore, uint32_t flags, char* outBuf, size_t bufLen) {
@@ -780,10 +899,10 @@ const QVX_IndexerPresetInfo* Indexer_GetPresetInfo(uint32_t index) {
     info.preset_id = spec.id;
     info.display_name = spec.displayNames[loc];
     info.description = spec.descriptions[loc];
-    info.required_asset_id = nullptr;
+    info.required_asset_id = spec.assetId;
     info.is_installed = IsPresetModelPresent(spec);
-    info.asset_size_bytes = 0;
-    info.asset_download_url = nullptr;
+    info.asset_size_bytes = spec.assetSizeBytes;
+    info.asset_download_url = spec.downloadUrl;
     info.asset_sha256 = nullptr;
     return &info;
 }
@@ -791,8 +910,11 @@ const QVX_IndexerPresetInfo* Indexer_GetPresetInfo(uint32_t index) {
 QVX_IndexerContext Indexer_CreateContext(const char* preset_id, bool read_only) {
     auto* ctx = new (std::nothrow) IndexerContextImpl{};
     if (!ctx) return nullptr;
-    ctx->preset = ResolveActivePreset(preset_id);
+    ctx->host = SnapshotGlobalHost(ctx->hasHost);
+    const QVX_HostServices* hostPtr = ctx->hasHost ? &ctx->host : nullptr;
+    ctx->preset = ResolveActivePreset(preset_id, hostPtr);
     ctx->readOnly = read_only;
+    g_liveContextCount.fetch_add(1, std::memory_order_acq_rel);
     if (!read_only) {
         EnsureDbOpenLocked(*ctx);
     }
@@ -807,12 +929,14 @@ void Indexer_DestroyContext(QVX_IndexerContext ctx) {
         c->destroying = true;
         c->stopRequested.store(true, std::memory_order_release);
         c->workerCv.wait(lock, [c]() { return !c->workerRunning; });
+        c->queryEmbedder.Unload();
         if (c->db) {
-            sqlite3_close(c->db);
+            sqlite3_close_v2(c->db);
             c->db = nullptr;
         }
     }
     delete c;
+    g_liveContextCount.fetch_sub(1, std::memory_order_acq_rel);
 }
 
 int32_t Indexer_SetWatchRoots(QVX_IndexerContext ctx, const char* const* utf8_dirs, uint32_t count) {
@@ -922,7 +1046,7 @@ void Indexer_OnFileEvent(QVX_IndexerContext ctx, const char* file_path_utf8, uin
         }
         return;
     }
-    const std::string dbPath = GetDbPathUtf8();
+    const std::string dbPath = GetDbPathUtf8(c->hasHost ? &c->host : nullptr);
     if (!FileExistsW(Utf8ToWide(dbPath))) return;
     sqlite3* rwDb = nullptr;
     if (sqlite3_open_v2(dbPath.c_str(), &rwDb, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nullptr) == SQLITE_OK) {
@@ -934,7 +1058,7 @@ void Indexer_OnFileEvent(QVX_IndexerContext ctx, const char* file_path_utf8, uin
                 tx.Commit();
             }
         }
-        sqlite3_close(rwDb);
+        sqlite3_close_v2(rwDb);
     }
 }
 
@@ -942,23 +1066,71 @@ int32_t Indexer_ClearIndex(QVX_IndexerContext ctx) {
     auto* c = static_cast<IndexerContextImpl*>(ctx);
     if (!c) return QVX_E_INVALIDARG;
 
-    std::unique_lock<std::mutex> lock(c->mutex);
-    c->clearRequested = true;
-    c->stopRequested.store(true, std::memory_order_release);
-    c->workerCv.wait(lock, [c]() { return !c->workerRunning; });
-    if (c->db) {
-        sqlite3_close(c->db);
-        c->db = nullptr;
+    // Signal any external --indexer-worker process to abort and wait for its mutex to release.
+    HANDLE hCancelEvt = CreateEventW(nullptr, TRUE, FALSE, kWorkerCancelEventName);
+    if (hCancelEvt) {
+        SetEvent(hCancelEvt);
+        const ULONGLONG waitStart = GetTickCount64();
+        while (GetTickCount64() - waitStart < 3500ULL) {
+            HANDLE hWorkerMtx = OpenMutexW(SYNCHRONIZE, FALSE, kWorkerMutexName);
+            if (!hWorkerMtx) break;
+            CloseHandle(hWorkerMtx);
+            Sleep(25);
+        }
     }
-    const std::wstring dbPathW = Utf8ToWide(GetDbPathUtf8());
-    DeleteFileW(dbPathW.c_str());
-    DeleteFileW((dbPathW + L"-wal").c_str());
-    DeleteFileW((dbPathW + L"-shm").c_str());
-    c->clearRequested = false;
-    if (!c->destroying) {
-        c->stopRequested.store(false, std::memory_order_release);
+
+    int32_t rc = QVX_OK;
+    {
+        std::unique_lock<std::mutex> lock(c->mutex);
+        c->clearRequested = true;
+        c->stopRequested.store(true, std::memory_order_release);
+        c->workerCv.wait(lock, [c]() { return !c->workerRunning; });
+        if (c->db) {
+            sqlite3_close_v2(c->db);
+            c->db = nullptr;
+        }
+        const std::wstring dbPathW = Utf8ToWide(GetDbPathUtf8(c->hasHost ? &c->host : nullptr));
+        const BOOL delDb = DeleteFileW(dbPathW.c_str());
+        const bool dbStillExists = (delDb == FALSE) && FileExistsW(dbPathW);
+        if (!dbStillExists) {
+            DeleteFileW((dbPathW + L"-wal").c_str());
+            DeleteFileW((dbPathW + L"-shm").c_str());
+        } else {
+            // Another handle prevented deleting .db; clear logically inside a transaction without corrupting WAL.
+            sqlite3* rwDb = nullptr;
+            const std::string dbPathUtf8 = WideToUtf8(dbPathW);
+            if (sqlite3_open_v2(dbPathUtf8.c_str(), &rwDb, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nullptr) == SQLITE_OK && rwDb) {
+                ExecSql(rwDb, "PRAGMA busy_timeout=3000;");
+                bool cleared = false;
+                {
+                    SqlTransaction tx(rwDb);
+                    if (tx.IsActive()) {
+                        if (ExecSql(rwDb, "DELETE FROM similarity_edges;") &&
+                            ExecSql(rwDb, "DELETE FROM image_records;") &&
+                            ExecSql(rwDb, "DELETE FROM meta_state;")) {
+                            cleared = tx.Commit();
+                        }
+                    }
+                }
+                ExecSql(rwDb, "PRAGMA wal_checkpoint(TRUNCATE);");
+                sqlite3_close_v2(rwDb);
+                if (!cleared) rc = QVX_E_FAIL;
+            } else {
+                if (rwDb) sqlite3_close_v2(rwDb);
+                rc = QVX_E_FAIL;
+            }
+        }
+        c->clearRequested = false;
+        if (!c->destroying) {
+            c->stopRequested.store(false, std::memory_order_release);
+        }
     }
-    return QVX_OK;
+
+    if (hCancelEvt) {
+        ResetEvent(hCancelEvt);
+        CloseHandle(hCancelEvt);
+    }
+    return rc;
 }
 
 int32_t Indexer_Query(QVX_IndexerContext ctx, const QVX_IndexerQuery* query, QVX_IndexerResult* out_result) {
@@ -998,7 +1170,7 @@ int32_t Indexer_Query(QVX_IndexerContext ctx, const QVX_IndexerQuery* query, QVX
         buf->hits.push_back(h);
     };
 
-    const uint32_t maxRes = (query->max_results > 0) ? query->max_results : 64u;
+    const uint32_t maxRes = std::clamp(query->max_results > 0 ? query->max_results : 64u, 1u, 10000u);
     const float minScore = std::clamp(query->min_score, 0.0f, 1.0f);
 
     if (query->kind == QVX_INDEX_QUERY_BY_PATH) {
@@ -1007,49 +1179,48 @@ int32_t Indexer_Query(QVX_IndexerContext ctx, const QVX_IndexerQuery* query, QVX
             return QVX_E_INVALIDARG;
         }
         const std::string normPath = NormalizeUtf8Path(query->file_path_utf8);
-        std::lock_guard<std::mutex> lock(c->mutex);
-        if (EnsureDbOpenLocked(*c)) {
-            int64_t selfId = 0;
-            uint64_t selfSize = 0;
-            uint64_t selfHash = 0;
-            sqlite3_stmt* stSelf = nullptr;
-            if (sqlite3_prepare_v2(c->db, "SELECT id, file_size, fast_hash FROM image_records WHERE file_path = ? AND state = 1;", -1, &stSelf, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(stSelf, 1, normPath.c_str(), static_cast<int>(normPath.size()), SQLITE_TRANSIENT);
-                if (sqlite3_step(stSelf) == SQLITE_ROW) {
-                    selfId = sqlite3_column_int64(stSelf, 0);
-                    selfSize = static_cast<uint64_t>(sqlite3_column_int64(stSelf, 1));
-                    selfHash = static_cast<uint64_t>(sqlite3_column_int64(stSelf, 2));
-                }
-                sqlite3_finalize(stSelf);
-            }
+        int64_t selfId = 0;
+        uint64_t selfSize = 0;
+        uint64_t selfHash = 0;
+        std::vector<std::string> exactCandidates;
+        struct EdgeRow {
+            std::string path;
+            float vScore = 0.0f;
+            float cScore = 1.0f;
+            uint32_t flags = 0;
+        };
+        std::vector<EdgeRow> edgeRows;
 
-            if (selfId > 0) {
-                std::vector<std::string> seenPaths;
-                // 1. L0 Exact hash matches (verified byte-for-byte before marking EXACT_MATCH)
-                if (selfHash != 0 && selfSize > 0) {
-                    const std::wstring selfPathW = Utf8ToWide(normPath);
-                    sqlite3_stmt* stExact = nullptr;
-                    if (sqlite3_prepare_v2(c->db, "SELECT file_path FROM image_records WHERE fast_hash = ? AND file_size = ? AND id != ? AND state = 1 LIMIT ?;", -1, &stExact, nullptr) == SQLITE_OK) {
-                        sqlite3_bind_int64(stExact, 1, static_cast<sqlite3_int64>(selfHash));
-                        sqlite3_bind_int64(stExact, 2, static_cast<sqlite3_int64>(selfSize));
-                        sqlite3_bind_int64(stExact, 3, selfId);
-                        sqlite3_bind_int(stExact, 4, static_cast<int>(maxRes));
-                        while (sqlite3_step(stExact) == SQLITE_ROW && buf->hits.size() < maxRes) {
-                            const char* p = reinterpret_cast<const char*>(sqlite3_column_text(stExact, 0));
-                            if (p && p[0]) {
-                                const std::wstring candPathW = Utf8ToWide(p);
-                                if (QuickView::Similarity::AreFilesByteIdentical(selfPathW.c_str(), candPathW.c_str(), selfSize)) {
-                                    appendHit(p, 1.0f, 1.0f, static_cast<uint32_t>(selfId), QVX_INDEX_HIT_EXACT_MATCH);
-                                    seenPaths.emplace_back(p);
-                                }
-                            }
-                        }
-                        sqlite3_finalize(stExact);
+        {
+            std::lock_guard<std::mutex> lock(c->mutex);
+            if (EnsureDbOpenLocked(*c)) {
+                sqlite3_stmt* stSelf = nullptr;
+                if (sqlite3_prepare_v2(c->db, "SELECT id, file_size, fast_hash FROM image_records WHERE file_path = ? AND state = 1;", -1, &stSelf, nullptr) == SQLITE_OK) {
+                    sqlite3_bind_text(stSelf, 1, normPath.c_str(), static_cast<int>(normPath.size()), SQLITE_TRANSIENT);
+                    if (sqlite3_step(stSelf) == SQLITE_ROW) {
+                        selfId = sqlite3_column_int64(stSelf, 0);
+                        selfSize = static_cast<uint64_t>(sqlite3_column_int64(stSelf, 1));
+                        selfHash = static_cast<uint64_t>(sqlite3_column_int64(stSelf, 2));
                     }
+                    sqlite3_finalize(stSelf);
                 }
 
-                // 2. Visual similarity edges (precomputed Top-K)
-                if (buf->hits.size() < maxRes) {
+                if (selfId > 0) {
+                    if (selfHash != 0 && selfSize > 0) {
+                        sqlite3_stmt* stExact = nullptr;
+                        if (sqlite3_prepare_v2(c->db, "SELECT file_path FROM image_records WHERE fast_hash = ? AND file_size = ? AND id != ? AND state = 1 LIMIT ?;", -1, &stExact, nullptr) == SQLITE_OK) {
+                            sqlite3_bind_int64(stExact, 1, static_cast<sqlite3_int64>(selfHash));
+                            sqlite3_bind_int64(stExact, 2, static_cast<sqlite3_int64>(selfSize));
+                            sqlite3_bind_int64(stExact, 3, selfId);
+                            sqlite3_bind_int(stExact, 4, static_cast<int>(maxRes));
+                            while (sqlite3_step(stExact) == SQLITE_ROW) {
+                                const char* p = reinterpret_cast<const char*>(sqlite3_column_text(stExact, 0));
+                                if (p && p[0]) exactCandidates.emplace_back(p);
+                            }
+                            sqlite3_finalize(stExact);
+                        }
+                    }
+
                     const char* sqlEdges =
                         "SELECT r.file_path, e.visual_score, e.color_score, e.flags "
                         "FROM similarity_edges e "
@@ -1064,28 +1235,52 @@ int32_t Indexer_Query(QVX_IndexerContext ctx, const QVX_IndexerQuery* query, QVX
                         sqlite3_bind_int(stEdge, 3, query->allow_color_variant ? 1 : 0);
                         sqlite3_bind_double(stEdge, 4, static_cast<double>(kDefaultColorSameThresh));
                         sqlite3_bind_int(stEdge, 5, static_cast<int>(maxRes));
-                        while (sqlite3_step(stEdge) == SQLITE_ROW && buf->hits.size() < maxRes) {
+                        while (sqlite3_step(stEdge) == SQLITE_ROW) {
                             const char* p = reinterpret_cast<const char*>(sqlite3_column_text(stEdge, 0));
                             if (!p || p[0] == '\0') continue;
-                            bool dup = false;
-                            for (const auto& s : seenPaths) {
-                                if (_stricmp(s.c_str(), p) == 0) { dup = true; break; }
-                            }
-                            if (dup) continue;
-                            const float vScore = static_cast<float>(sqlite3_column_double(stEdge, 1));
-                            const float cScore = static_cast<float>(sqlite3_column_double(stEdge, 2));
-                            uint32_t flags = static_cast<uint32_t>(sqlite3_column_int(stEdge, 3));
-                            if (cScore < kDefaultColorSameThresh) flags |= QVX_INDEX_HIT_COLOR_VARIANT;
-                            appendHit(p, vScore, cScore, static_cast<uint32_t>(selfId), flags);
-                            seenPaths.emplace_back(p);
+                            EdgeRow er;
+                            er.path = p;
+                            er.vScore = static_cast<float>(sqlite3_column_double(stEdge, 1));
+                            er.cScore = static_cast<float>(sqlite3_column_double(stEdge, 2));
+                            er.flags = static_cast<uint32_t>(sqlite3_column_int(stEdge, 3));
+                            edgeRows.push_back(std::move(er));
                         }
                         sqlite3_finalize(stEdge);
                     }
                 }
             }
         }
+
+        if (selfId > 0) {
+            std::vector<std::string> seenPaths;
+            const std::wstring selfPathW = Utf8ToWide(normPath);
+            for (const auto& candPath : exactCandidates) {
+                if (qvx::IsCancelled(query) || buf->hits.size() >= maxRes) break;
+                const std::wstring candPathW = Utf8ToWide(candPath);
+                if (QuickView::Similarity::AreFilesByteIdentical(selfPathW.c_str(), candPathW.c_str(), selfSize)) {
+                    appendHit(candPath.c_str(), 1.0f, 1.0f, static_cast<uint32_t>(selfId), QVX_INDEX_HIT_EXACT_MATCH);
+                    seenPaths.push_back(candPath);
+                }
+            }
+            for (const auto& er : edgeRows) {
+                if (qvx::IsCancelled(query) || buf->hits.size() >= maxRes) break;
+                bool dup = false;
+                for (const auto& s : seenPaths) {
+                    if (_stricmp(s.c_str(), er.path.c_str()) == 0) { dup = true; break; }
+                }
+                if (dup) continue;
+                uint32_t flags = er.flags;
+                if (er.cScore < kDefaultColorSameThresh) flags |= QVX_INDEX_HIT_COLOR_VARIANT;
+                appendHit(er.path.c_str(), er.vScore, er.cScore, static_cast<uint32_t>(selfId), flags);
+                seenPaths.push_back(er.path);
+            }
+        }
     } else if (query->kind == QVX_INDEX_QUERY_BY_IMAGE) {
-        if (!query->image_pixels || query->image_width == 0 || query->image_height == 0 || query->image_stride < query->image_width * 4) {
+        if (!query->image_pixels || query->image_width == 0 || query->image_height == 0 ||
+            query->image_width > 65536u || query->image_height > 65536u ||
+            query->image_format != QVX_PIXFMT_BGRA8888 ||
+            static_cast<uint64_t>(query->image_stride) < static_cast<uint64_t>(query->image_width) * 4ull ||
+            static_cast<uint64_t>(query->image_stride) * static_cast<uint64_t>(query->image_height) > 0x7FFFFFFFULL) {
             delete buf;
             return QVX_E_INVALIDARG;
         }
@@ -1093,272 +1288,297 @@ int32_t Indexer_Query(QVX_IndexerContext ctx, const QVX_IndexerQuery* query, QVX
         QuickView::Similarity::Compute256BitHash(query->image_pixels, query->image_width, query->image_height, query->image_stride, qEntry.phash);
         QuickView::Similarity::ComputeColorLayout32B(query->image_pixels, query->image_width, query->image_height, query->image_stride, qEntry.cld);
 
-        std::lock_guard<std::mutex> lock(c->mutex);
-        std::vector<float> normEmb;
-        const bool wantGpu = g_paramUseGpu.load(std::memory_order_acquire);
-        if (c->preset.isNeural) {
-            if (!c->queryEmbedder.IsLoaded() ||
-                c->queryEmbedderPresetId != c->preset.id ||
-                c->queryEmbedderGpu != wantGpu) {
-                if (c->queryEmbedder.Init(c->preset, wantGpu)) {
-                    c->queryEmbedderPresetId = c->preset.id;
-                    c->queryEmbedderGpu = wantGpu;
-                } else {
-                    c->queryEmbedderPresetId.clear();
-                }
-            }
-            if (c->queryEmbedder.IsLoaded() &&
-                c->queryEmbedder.Extract(query->image_pixels, query->image_width, query->image_height, query->image_stride, normEmb)) {
-                qEntry.embedFp16.resize(normEmb.size());
-                for (size_t i = 0; i < normEmb.size(); ++i) {
-                    qEntry.embedFp16[i] = QuickView::Similarity::FloatToFp16(normEmb[i]);
-                }
-            }
-        }
-
-        if (EnsureDbOpenLocked(*c)) {
-            struct ScoredCandidate { std::string path; float v; float c; uint32_t flags; };
-            std::vector<ScoredCandidate> cands;
-            MemImageEntry rec;
-            sqlite3_stmt* st = nullptr;
-            if (sqlite3_prepare_v2(c->db, "SELECT file_path, phash, cld, embed_fp16, low_entropy FROM image_records WHERE state = 1;", -1, &st, nullptr) == SQLITE_OK) {
-                while (sqlite3_step(st) == SQLITE_ROW) {
-                    if (sqlite3_column_int(st, 4) != 0) continue;
-                    const char* p = reinterpret_cast<const char*>(sqlite3_column_text(st, 0));
-                    if (!p) continue;
-                    std::memset(rec.phash, 0, sizeof(rec.phash));
-                    std::memset(rec.cld, 0, sizeof(rec.cld));
-                    rec.embedFp16.clear();
-                    const void* pPh = sqlite3_column_blob(st, 1);
-                    const int pPhLen = sqlite3_column_bytes(st, 1);
-                    if (pPh && pPhLen == 32) std::memcpy(rec.phash, pPh, 32);
-                    const void* pCld = sqlite3_column_blob(st, 2);
-                    const int pCldLen = sqlite3_column_bytes(st, 2);
-                    if (pCld && pCldLen == 32) std::memcpy(rec.cld, pCld, 32);
-                    const void* pEmb = sqlite3_column_blob(st, 3);
-                    const int pEmbLen = sqlite3_column_bytes(st, 3);
-                    if (pEmb && pEmbLen >= 2) {
-                        const size_t cnt = static_cast<size_t>(pEmbLen) / 2;
-                        rec.embedFp16.resize(cnt);
-                        std::memcpy(rec.embedFp16.data(), pEmb, cnt * 2);
+        std::vector<MemImageEntry> dbEntries;
+        {
+            std::lock_guard<std::mutex> lock(c->mutex);
+            std::vector<float> normEmb;
+            const bool wantGpu = g_paramUseGpu.load(std::memory_order_acquire);
+            if (c->preset.isNeural) {
+                if (!c->queryEmbedder.IsLoaded() ||
+                    c->queryEmbedderPresetId != c->preset.id ||
+                    c->queryEmbedderGpu != wantGpu) {
+                    const QVX_HostServices* hostPtr = c->hasHost ? &c->host : nullptr;
+                    if (c->queryEmbedder.Init(c->preset, wantGpu, hostPtr)) {
+                        c->queryEmbedderPresetId = c->preset.id;
+                        c->queryEmbedderGpu = wantGpu;
+                    } else {
+                        c->queryEmbedderPresetId.clear();
                     }
-                    float vs = 0.0f, cs = 1.0f;
-                    const bool usedNeural = ComputeVisualAndColorPair(qEntry, rec, !qEntry.embedFp16.empty(), vs, cs);
-                    const float effMinScore = usedNeural ? minScore : (std::max)(minScore, kMinStoreScorePerceptual);
-                    if (vs < effMinScore) continue;
-                    if (!query->allow_color_variant && cs < kDefaultColorSameThresh) continue;
-                    uint32_t flags = QVX_INDEX_HIT_VISUAL_MATCH;
-                    if (cs < kDefaultColorSameThresh) flags |= QVX_INDEX_HIT_COLOR_VARIANT;
-                    cands.push_back({ p, vs, cs, flags });
                 }
-                sqlite3_finalize(st);
+                if (c->queryEmbedder.IsLoaded() &&
+                    c->queryEmbedder.Extract(query->image_pixels, query->image_width, query->image_height, query->image_stride, normEmb)) {
+                    qEntry.embedFp16.resize(normEmb.size());
+                    for (size_t i = 0; i < normEmb.size(); ++i) {
+                        qEntry.embedFp16[i] = QuickView::Similarity::FloatToFp16(normEmb[i]);
+                    }
+                }
             }
-            std::sort(cands.begin(), cands.end(), [](const ScoredCandidate& x, const ScoredCandidate& y) { return x.v > y.v; });
-            if (cands.size() > maxRes) cands.resize(maxRes);
-            for (const auto& sc : cands) {
-                appendHit(sc.path.c_str(), sc.v, sc.c, 0, sc.flags);
-            }
-        }
-    } else if (query->kind == QVX_INDEX_QUERY_ALL_GROUPS) {
-        const uint32_t groupMaxRes = (query->max_results > 0) ? query->max_results : 500u;
-        std::lock_guard<std::mutex> lock(c->mutex);
-        if (EnsureDbOpenLocked(*c)) {
-            struct NodeRec {
-                int64_t id = 0;
-                std::string path;
-                uint64_t fileSize = 0;
-                uint64_t fastHash = 0;
-                float bestScore = 0.0f;
-                float bestColor = 1.0f;
-                uint32_t flags = QVX_INDEX_HIT_NONE;
-            };
-            std::vector<NodeRec> nodes;
-            {
+
+            if (EnsureDbOpenLocked(*c)) {
                 sqlite3_stmt* st = nullptr;
-                if (sqlite3_prepare_v2(c->db, "SELECT id, file_path, file_size, fast_hash FROM image_records WHERE state = 1 ORDER BY id ASC;", -1, &st, nullptr) == SQLITE_OK) {
+                if (sqlite3_prepare_v2(c->db, "SELECT file_path, phash, cld, embed_fp16, low_entropy FROM image_records WHERE state = 1;", -1, &st, nullptr) == SQLITE_OK) {
                     while (sqlite3_step(st) == SQLITE_ROW) {
-                        const char* p = reinterpret_cast<const char*>(sqlite3_column_text(st, 1));
+                        if (sqlite3_column_int(st, 4) != 0) continue;
+                        const char* p = reinterpret_cast<const char*>(sqlite3_column_text(st, 0));
                         if (!p || p[0] == '\0') continue;
-                        NodeRec nr;
-                        nr.id = sqlite3_column_int64(st, 0);
-                        nr.path = p;
-                        nr.fileSize = static_cast<uint64_t>(sqlite3_column_int64(st, 2));
-                        nr.fastHash = static_cast<uint64_t>(sqlite3_column_int64(st, 3));
-                        nodes.push_back(std::move(nr));
+                        MemImageEntry rec;
+                        rec.filePath = p;
+                        const void* pPh = sqlite3_column_blob(st, 1);
+                        if (pPh && sqlite3_column_bytes(st, 1) == 32) std::memcpy(rec.phash, pPh, 32);
+                        const void* pCld = sqlite3_column_blob(st, 2);
+                        if (pCld && sqlite3_column_bytes(st, 2) == 32) std::memcpy(rec.cld, pCld, 32);
+                        const void* pEmb = sqlite3_column_blob(st, 3);
+                        const int pEmbLen = sqlite3_column_bytes(st, 3);
+                        if (pEmb && pEmbLen >= 2) {
+                            const size_t cnt = static_cast<size_t>(pEmbLen) / 2;
+                            rec.embedFp16.resize(cnt);
+                            std::memcpy(rec.embedFp16.data(), pEmb, cnt * 2);
+                        }
+                        dbEntries.push_back(std::move(rec));
                     }
                     sqlite3_finalize(st);
                 }
             }
+        }
 
-            const size_t nCount = nodes.size();
-            if (nCount >= 2) {
-                std::vector<int> parent(nCount);
-                for (size_t i = 0; i < nCount; ++i) parent[i] = static_cast<int>(i);
+        struct ScoredCandidate { std::string path; float v; float c; uint32_t flags; };
+        std::vector<ScoredCandidate> cands;
+        for (const auto& rec : dbEntries) {
+            if (qvx::IsCancelled(query)) break;
+            float vs = 0.0f, cs = 1.0f;
+            const bool usedNeural = ComputeVisualAndColorPair(qEntry, rec, !qEntry.embedFp16.empty(), vs, cs);
+            const float effMinScore = usedNeural ? minScore : (std::max)(minScore, kMinStoreScorePerceptual);
+            if (vs < effMinScore) continue;
+            if (!query->allow_color_variant && cs < kDefaultColorSameThresh) continue;
+            uint32_t flags = QVX_INDEX_HIT_VISUAL_MATCH;
+            if (cs < kDefaultColorSameThresh) flags |= QVX_INDEX_HIT_COLOR_VARIANT;
+            cands.push_back({ rec.filePath, vs, cs, flags });
+        }
+        std::sort(cands.begin(), cands.end(), [](const ScoredCandidate& x, const ScoredCandidate& y) { return x.v > y.v; });
+        if (cands.size() > maxRes) cands.resize(maxRes);
+        for (const auto& sc : cands) {
+            appendHit(sc.path.c_str(), sc.v, sc.c, 0, sc.flags);
+        }
+    } else if (query->kind == QVX_INDEX_QUERY_ALL_GROUPS) {
+        const uint32_t groupMaxRes = std::clamp(query->max_results > 0 ? query->max_results : 500u, 1u, 10000u);
+        struct NodeRec {
+            int64_t id = 0;
+            std::string path;
+            uint64_t fileSize = 0;
+            uint64_t fastHash = 0;
+            float bestScore = 0.0f;
+            float bestColor = 1.0f;
+            uint32_t flags = QVX_INDEX_HIT_NONE;
+        };
+        struct RawEdgeRow {
+            int64_t idA = 0;
+            int64_t idB = 0;
+            float vScore = 0.0f;
+            float cScore = 1.0f;
+            uint32_t flags = 0;
+        };
+        std::vector<NodeRec> nodes;
+        std::vector<RawEdgeRow> rawEdges;
 
-                auto findRoot = [&parent](int x) -> int {
-                    int root = x;
-                    while (parent[root] != root) root = parent[root];
-                    while (parent[x] != root) {
-                        int nxt = parent[x];
-                        parent[x] = root;
-                        x = nxt;
-                    }
-                    return root;
-                };
-                auto unite = [&](int a, int b) {
-                    const int ra = findRoot(a);
-                    const int rb = findRoot(b);
-                    if (ra != rb) parent[rb] = ra;
-                };
-
-                // 1. Merge L0 exact matches by (fastHash, fileSize), verified byte-for-byte per bucket
-                std::vector<int> hashOrder(nCount);
-                for (size_t i = 0; i < nCount; ++i) hashOrder[i] = static_cast<int>(i);
-                std::sort(hashOrder.begin(), hashOrder.end(), [&](int a, int b) {
-                    if (nodes[a].fastHash != nodes[b].fastHash) return nodes[a].fastHash < nodes[b].fastHash;
-                    return nodes[a].fileSize < nodes[b].fileSize;
-                });
-                for (size_t bStart = 0; bStart < nCount; ) {
-                    size_t bEnd = bStart + 1;
-                    const uint64_t hKey = nodes[hashOrder[bStart]].fastHash;
-                    const uint64_t sKey = nodes[hashOrder[bStart]].fileSize;
-                    while (bEnd < nCount &&
-                           nodes[hashOrder[bEnd]].fastHash == hKey &&
-                           nodes[hashOrder[bEnd]].fileSize == sKey) {
-                        ++bEnd;
-                    }
-                    if (hKey != 0 && sKey > 0 && bEnd - bStart >= 2) {
-                        std::vector<std::wstring> bucketPaths;
-                        bucketPaths.reserve(bEnd - bStart);
-                        for (size_t k = bStart; k < bEnd; ++k) {
-                            bucketPaths.push_back(Utf8ToWide(nodes[hashOrder[k]].path));
+        {
+            std::lock_guard<std::mutex> lock(c->mutex);
+            if (EnsureDbOpenLocked(*c)) {
+                {
+                    sqlite3_stmt* st = nullptr;
+                    if (sqlite3_prepare_v2(c->db, "SELECT id, file_path, file_size, fast_hash FROM image_records WHERE state = 1 ORDER BY id ASC;", -1, &st, nullptr) == SQLITE_OK) {
+                        while (sqlite3_step(st) == SQLITE_ROW) {
+                            const char* p = reinterpret_cast<const char*>(sqlite3_column_text(st, 1));
+                            if (!p || p[0] == '\0') continue;
+                            NodeRec nr;
+                            nr.id = sqlite3_column_int64(st, 0);
+                            nr.path = p;
+                            nr.fileSize = static_cast<uint64_t>(sqlite3_column_int64(st, 2));
+                            nr.fastHash = static_cast<uint64_t>(sqlite3_column_int64(st, 3));
+                            nodes.push_back(std::move(nr));
                         }
-                        for (size_t a = 0; a < bucketPaths.size(); ++a) {
-                            const int idxA = hashOrder[bStart + a];
-                            for (size_t b = a + 1; b < bucketPaths.size(); ++b) {
-                                const int idxB = hashOrder[bStart + b];
-                                if (findRoot(idxA) == findRoot(idxB) &&
-                                    (nodes[idxA].flags & QVX_INDEX_HIT_EXACT_MATCH) != 0 &&
-                                    (nodes[idxB].flags & QVX_INDEX_HIT_EXACT_MATCH) != 0) {
-                                    continue;
-                                }
-                                if (QuickView::Similarity::AreFilesByteIdentical(
-                                        bucketPaths[a].c_str(), bucketPaths[b].c_str(), sKey)) {
-                                    unite(idxA, idxB);
-                                    nodes[idxA].bestScore = 1.0f;
-                                    nodes[idxB].bestScore = 1.0f;
-                                    nodes[idxA].flags |= QVX_INDEX_HIT_EXACT_MATCH;
-                                    nodes[idxB].flags |= QVX_INDEX_HIT_EXACT_MATCH;
-                                }
+                        sqlite3_finalize(st);
+                    }
+                }
+                if (nodes.size() >= 2) {
+                    sqlite3_stmt* stEdge = nullptr;
+                    if (sqlite3_prepare_v2(c->db, "SELECT file_a_id, file_b_id, visual_score, color_score, flags FROM similarity_edges WHERE visual_score >= ?;", -1, &stEdge, nullptr) == SQLITE_OK) {
+                        sqlite3_bind_double(stEdge, 1, static_cast<double>(minScore));
+                        while (sqlite3_step(stEdge) == SQLITE_ROW) {
+                            RawEdgeRow re;
+                            re.idA = sqlite3_column_int64(stEdge, 0);
+                            re.idB = sqlite3_column_int64(stEdge, 1);
+                            re.vScore = static_cast<float>(sqlite3_column_double(stEdge, 2));
+                            re.cScore = static_cast<float>(sqlite3_column_double(stEdge, 3));
+                            re.flags = static_cast<uint32_t>(sqlite3_column_int(stEdge, 4));
+                            rawEdges.push_back(re);
+                        }
+                        sqlite3_finalize(stEdge);
+                    }
+                }
+            }
+        }
+
+        const size_t nCount = nodes.size();
+        if (nCount >= 2) {
+            std::vector<int> parent(nCount);
+            for (size_t i = 0; i < nCount; ++i) parent[i] = static_cast<int>(i);
+
+            auto findRoot = [&parent](int x) -> int {
+                int root = x;
+                while (parent[root] != root) root = parent[root];
+                while (parent[x] != root) {
+                    int nxt = parent[x];
+                    parent[x] = root;
+                    x = nxt;
+                }
+                return root;
+            };
+            auto unite = [&](int a, int b) {
+                const int ra = findRoot(a);
+                const int rb = findRoot(b);
+                if (ra != rb) parent[rb] = ra;
+            };
+
+            // 1. Merge L0 exact matches by (fastHash, fileSize) outside c->mutex
+            std::vector<int> hashOrder(nCount);
+            for (size_t i = 0; i < nCount; ++i) hashOrder[i] = static_cast<int>(i);
+            std::sort(hashOrder.begin(), hashOrder.end(), [&](int a, int b) {
+                if (nodes[a].fastHash != nodes[b].fastHash) return nodes[a].fastHash < nodes[b].fastHash;
+                return nodes[a].fileSize < nodes[b].fileSize;
+            });
+            for (size_t bStart = 0; bStart < nCount; ) {
+                if (qvx::IsCancelled(query)) break;
+                size_t bEnd = bStart + 1;
+                const uint64_t hKey = nodes[hashOrder[bStart]].fastHash;
+                const uint64_t sKey = nodes[hashOrder[bStart]].fileSize;
+                while (bEnd < nCount &&
+                       nodes[hashOrder[bEnd]].fastHash == hKey &&
+                       nodes[hashOrder[bEnd]].fileSize == sKey) {
+                    ++bEnd;
+                }
+                if (hKey != 0 && sKey > 0 && bEnd - bStart >= 2) {
+                    std::vector<std::wstring> bucketPaths;
+                    bucketPaths.reserve(bEnd - bStart);
+                    for (size_t k = bStart; k < bEnd; ++k) {
+                        bucketPaths.push_back(Utf8ToWide(nodes[hashOrder[k]].path));
+                    }
+                    for (size_t a = 0; a < bucketPaths.size(); ++a) {
+                        const int idxA = hashOrder[bStart + a];
+                        for (size_t b = a + 1; b < bucketPaths.size(); ++b) {
+                            const int idxB = hashOrder[bStart + b];
+                            if (findRoot(idxA) == findRoot(idxB) &&
+                                (nodes[idxA].flags & QVX_INDEX_HIT_EXACT_MATCH) != 0 &&
+                                (nodes[idxB].flags & QVX_INDEX_HIT_EXACT_MATCH) != 0) {
+                                continue;
+                            }
+                            if (QuickView::Similarity::AreFilesByteIdentical(
+                                    bucketPaths[a].c_str(), bucketPaths[b].c_str(), sKey)) {
+                                unite(idxA, idxB);
+                                nodes[idxA].bestScore = 1.0f;
+                                nodes[idxB].bestScore = 1.0f;
+                                nodes[idxA].flags |= QVX_INDEX_HIT_EXACT_MATCH;
+                                nodes[idxB].flags |= QVX_INDEX_HIT_EXACT_MATCH;
                             }
                         }
                     }
-                    bStart = bEnd;
                 }
+                bStart = bEnd;
+            }
 
-                // 2. Merge similarity edges (nodes is sorted by id ASC)
-                auto findNodeIndexById = [&](int64_t targetId) -> int {
-                    auto it = std::lower_bound(nodes.begin(), nodes.end(), targetId, [](const NodeRec& r, int64_t id) {
-                        return r.id < id;
+            // 2. Merge similarity edges (nodes is sorted by id ASC)
+            auto findNodeIndexById = [&](int64_t targetId) -> int {
+                auto it = std::lower_bound(nodes.begin(), nodes.end(), targetId, [](const NodeRec& r, int64_t id) {
+                    return r.id < id;
+                });
+                if (it != nodes.end() && it->id == targetId) {
+                    return static_cast<int>(std::distance(nodes.begin(), it));
+                }
+                return -1;
+            };
+
+            for (const auto& re : rawEdges) {
+                if (qvx::IsCancelled(query)) break;
+                const bool isExact = (re.flags & QVX_INDEX_HIT_EXACT_MATCH) != 0;
+                if (!isExact && !query->allow_color_variant && re.cScore < kDefaultColorSameThresh) continue;
+
+                const int idxA = findNodeIndexById(re.idA);
+                const int idxB = findNodeIndexById(re.idB);
+                if (idxA < 0 || idxB < 0 || idxA == idxB) continue;
+
+                unite(idxA, idxB);
+                auto updateNode = [&](int idx) {
+                    if (re.vScore > nodes[idx].bestScore) {
+                        nodes[idx].bestScore = re.vScore;
+                        nodes[idx].bestColor = re.cScore;
+                    }
+                    nodes[idx].flags |= QVX_INDEX_HIT_VISUAL_MATCH;
+                    if (isExact) nodes[idx].flags |= QVX_INDEX_HIT_EXACT_MATCH;
+                    if (re.cScore < kDefaultColorSameThresh) nodes[idx].flags |= QVX_INDEX_HIT_COLOR_VARIANT;
+                };
+                updateNode(idxA);
+                updateNode(idxB);
+            }
+
+            // 3. Bucket connected components with >= 2 members
+            std::vector<std::pair<int, int>> rootPairs;
+            rootPairs.reserve(nCount);
+            for (size_t i = 0; i < nCount; ++i) {
+                rootPairs.push_back({ findRoot(static_cast<int>(i)), static_cast<int>(i) });
+            }
+            std::sort(rootPairs.begin(), rootPairs.end(), [](const auto& a, const auto& b) {
+                if (a.first != b.first) return a.first < b.first;
+                return a.second < b.second;
+            });
+
+            struct GroupCluster {
+                std::vector<int> members;
+                uint64_t totalBytes = 0;
+                float maxScore = 0.0f;
+            };
+            std::vector<GroupCluster> clusters;
+            size_t pos = 0;
+            while (pos < rootPairs.size()) {
+                const int r = rootPairs[pos].first;
+                size_t endPos = pos + 1;
+                while (endPos < rootPairs.size() && rootPairs[endPos].first == r) ++endPos;
+                if (endPos - pos >= 2) {
+                    GroupCluster gc;
+                    gc.members.reserve(endPos - pos);
+                    for (size_t k = pos; k < endPos; ++k) {
+                        const int idx = rootPairs[k].second;
+                        gc.members.push_back(idx);
+                        gc.totalBytes += nodes[idx].fileSize;
+                        if (nodes[idx].bestScore > gc.maxScore) gc.maxScore = nodes[idx].bestScore;
+                    }
+                    std::sort(gc.members.begin(), gc.members.end(), [&](int a, int b) {
+                        if (nodes[a].fileSize != nodes[b].fileSize) return nodes[a].fileSize > nodes[b].fileSize;
+                        return nodes[a].bestScore > nodes[b].bestScore;
                     });
-                    if (it != nodes.end() && it->id == targetId) {
-                        return static_cast<int>(std::distance(nodes.begin(), it));
-                    }
-                    return -1;
-                };
-
-                sqlite3_stmt* stEdge = nullptr;
-                if (sqlite3_prepare_v2(c->db, "SELECT file_a_id, file_b_id, visual_score, color_score, flags FROM similarity_edges WHERE visual_score >= ?;", -1, &stEdge, nullptr) == SQLITE_OK) {
-                    sqlite3_bind_double(stEdge, 1, static_cast<double>(minScore));
-                    while (sqlite3_step(stEdge) == SQLITE_ROW) {
-                        if (qvx::IsCancelled(query)) break;
-                        const int64_t idA = sqlite3_column_int64(stEdge, 0);
-                        const int64_t idB = sqlite3_column_int64(stEdge, 1);
-                        const float vScore = static_cast<float>(sqlite3_column_double(stEdge, 2));
-                        const float cScore = static_cast<float>(sqlite3_column_double(stEdge, 3));
-                        const uint32_t eFlags = static_cast<uint32_t>(sqlite3_column_int(stEdge, 4));
-                        const bool isExact = (eFlags & QVX_INDEX_HIT_EXACT_MATCH) != 0;
-                        if (!isExact && !query->allow_color_variant && cScore < kDefaultColorSameThresh) continue;
-
-                        const int idxA = findNodeIndexById(idA);
-                        const int idxB = findNodeIndexById(idB);
-                        if (idxA < 0 || idxB < 0 || idxA == idxB) continue;
-
-                        unite(idxA, idxB);
-                        auto updateNode = [&](int idx) {
-                            if (vScore > nodes[idx].bestScore) {
-                                nodes[idx].bestScore = vScore;
-                                nodes[idx].bestColor = cScore;
-                            }
-                            nodes[idx].flags |= QVX_INDEX_HIT_VISUAL_MATCH;
-                            if (isExact) nodes[idx].flags |= QVX_INDEX_HIT_EXACT_MATCH;
-                            if (cScore < kDefaultColorSameThresh) nodes[idx].flags |= QVX_INDEX_HIT_COLOR_VARIANT;
-                        };
-                        updateNode(idxA);
-                        updateNode(idxB);
-                    }
-                    sqlite3_finalize(stEdge);
+                    clusters.push_back(std::move(gc));
                 }
+                pos = endPos;
+            }
 
-                // 3. Bucket connected components with >= 2 members
-                std::vector<std::pair<int, int>> rootPairs;
-                rootPairs.reserve(nCount);
-                for (size_t i = 0; i < nCount; ++i) {
-                    rootPairs.push_back({ findRoot(static_cast<int>(i)), static_cast<int>(i) });
-                }
-                std::sort(rootPairs.begin(), rootPairs.end(), [](const auto& a, const auto& b) {
-                    if (a.first != b.first) return a.first < b.first;
-                    return a.second < b.second;
-                });
+            std::sort(clusters.begin(), clusters.end(), [](const GroupCluster& a, const GroupCluster& b) {
+                if (a.members.size() != b.members.size()) return a.members.size() > b.members.size();
+                return a.totalBytes > b.totalBytes;
+            });
 
-                struct GroupCluster {
-                    std::vector<int> members;
-                    uint64_t totalBytes = 0;
-                    float maxScore = 0.0f;
-                };
-                std::vector<GroupCluster> clusters;
-                size_t pos = 0;
-                while (pos < rootPairs.size()) {
-                    const int r = rootPairs[pos].first;
-                    size_t endPos = pos + 1;
-                    while (endPos < rootPairs.size() && rootPairs[endPos].first == r) ++endPos;
-                    if (endPos - pos >= 2) {
-                        GroupCluster gc;
-                        gc.members.reserve(endPos - pos);
-                        for (size_t k = pos; k < endPos; ++k) {
-                            const int idx = rootPairs[k].second;
-                            gc.members.push_back(idx);
-                            gc.totalBytes += nodes[idx].fileSize;
-                            if (nodes[idx].bestScore > gc.maxScore) gc.maxScore = nodes[idx].bestScore;
-                        }
-                        std::sort(gc.members.begin(), gc.members.end(), [&](int a, int b) {
-                            if (nodes[a].fileSize != nodes[b].fileSize) return nodes[a].fileSize > nodes[b].fileSize;
-                            return nodes[a].bestScore > nodes[b].bestScore;
-                        });
-                        clusters.push_back(std::move(gc));
-                    }
-                    pos = endPos;
-                }
-
-                std::sort(clusters.begin(), clusters.end(), [](const GroupCluster& a, const GroupCluster& b) {
-                    if (a.members.size() != b.members.size()) return a.members.size() > b.members.size();
-                    return a.totalBytes > b.totalBytes;
-                });
-
-                uint32_t gid = 1;
-                for (const auto& gc : clusters) {
-                    for (int idx : gc.members) {
-                        if (buf->hits.size() >= groupMaxRes) break;
-                        const auto& nr = nodes[idx];
-                        const uint32_t flags = (nr.flags != QVX_INDEX_HIT_NONE) ? nr.flags : QVX_INDEX_HIT_VISUAL_MATCH;
-                        const float score = ((flags & QVX_INDEX_HIT_EXACT_MATCH) != 0)
-                            ? 1.0f
-                            : ((nr.bestScore > 0.0f) ? (std::min)(nr.bestScore, 0.999f) : 0.999f);
-                        appendHit(nr.path.c_str(), score, nr.bestColor, gid, flags);
-                    }
+            uint32_t gid = 1;
+            for (const auto& gc : clusters) {
+                // Ensure we never truncate a cluster down to a 1-member orphan group.
+                if (buf->hits.size() + 2u > groupMaxRes) break;
+                for (int idx : gc.members) {
                     if (buf->hits.size() >= groupMaxRes) break;
-                    ++gid;
+                    const auto& nr = nodes[idx];
+                    const uint32_t flags = (nr.flags != QVX_INDEX_HIT_NONE) ? nr.flags : QVX_INDEX_HIT_VISUAL_MATCH;
+                    const float score = ((flags & QVX_INDEX_HIT_EXACT_MATCH) != 0)
+                        ? 1.0f
+                        : ((nr.bestScore > 0.0f) ? (std::min)(nr.bestScore, 0.999f) : 0.999f);
+                    appendHit(nr.path.c_str(), score, nr.bestColor, gid, flags);
                 }
+                if (buf->hits.size() >= groupMaxRes) break;
+                ++gid;
             }
         }
     }
@@ -1407,13 +1627,20 @@ int32_t Indexer_RunWorker(
         preset = c->preset;
     }
 
+    HANDLE hCancelEvt = OpenEventW(SYNCHRONIZE, FALSE, kWorkerCancelEventName);
+
     struct WorkerScopeGuard {
         IndexerContextImpl* ctx = nullptr;
         sqlite3*& dbRef;
+        HANDLE& evtRef;
         ~WorkerScopeGuard() noexcept {
             if (dbRef) {
-                sqlite3_close(dbRef);
+                sqlite3_close_v2(dbRef);
                 dbRef = nullptr;
+            }
+            if (evtRef) {
+                CloseHandle(evtRef);
+                evtRef = nullptr;
             }
             if (ctx) {
                 std::lock_guard<std::mutex> lock(ctx->mutex);
@@ -1421,13 +1648,16 @@ int32_t Indexer_RunWorker(
                 ctx->workerCv.notify_all();
             }
         }
-    } workerGuard{ c, db };
+    } workerGuard{ c, db, hCancelEvt };
 
-    db = OpenReadWriteDb();
+    const QVX_HostServices* hostPtr = c->hasHost ? &c->host : nullptr;
+    db = OpenReadWriteDb(hostPtr);
     if (!db) return QVX_E_FAIL;
 
     auto isAborted = [&]() noexcept -> bool {
-        return qvx::IsCancelled(cancel) || c->stopRequested.load(std::memory_order_acquire);
+        if (qvx::IsCancelled(cancel) || c->stopRequested.load(std::memory_order_acquire)) return true;
+        if (hCancelEvt && WaitForSingleObject(hCancelEvt, 0) == WAIT_OBJECT_0) return true;
+        return false;
     };
 
     // Write initial scanning heartbeat so UI reflects progress immediately
@@ -1480,7 +1710,7 @@ int32_t Indexer_RunWorker(
             WriteScanProgressMeta(db, 0, 0, 0, 0, 0.0f);
             return QVX_E_ABORT;
         }
-        EnumerateDirectoryImages(root, cfg->skip_cloud_placeholders, diskFiles);
+        EnumerateDirectoryImages(root, cfg->skip_cloud_placeholders, isAborted, diskFiles);
     }
 
     // Load existing DB snapshot
@@ -1507,7 +1737,7 @@ int32_t Indexer_RunWorker(
                 r.id = sqlite3_column_int64(st, 0);
                 const char* p = reinterpret_cast<const char*>(sqlite3_column_text(st, 1));
                 r.path = p ? p : "";
-                r.lowerPath = ToLowerAscii(r.path);
+                r.lowerPath = ToLowerPathUtf8(r.path);
                 r.size = static_cast<uint64_t>(sqlite3_column_int64(st, 2));
                 r.mtime = static_cast<uint64_t>(sqlite3_column_int64(st, 3));
                 r.fastHash = static_cast<uint64_t>(sqlite3_column_int64(st, 4));
@@ -1547,7 +1777,7 @@ int32_t Indexer_RunWorker(
     });
 
     auto findDbByPath = [&dbRows](const std::string& p) -> DbRowSnap* {
-        const std::string key = ToLowerAscii(p);
+        const std::string key = ToLowerPathUtf8(p);
         auto it = std::lower_bound(dbRows.begin(), dbRows.end(), key,
             [](const DbRowSnap& r, const std::string& k) { return r.lowerPath < k; });
         if (it != dbRows.end() && it->lowerPath == key) return &(*it);
@@ -1613,7 +1843,7 @@ int32_t Indexer_RunWorker(
                 if (!r.seenOnDisk && r.state == 1) {
                     missingPool.push_back(r);
                     DeleteRecordByPathSql(db, r.path);
-                } else if (!r.seenOnDisk && r.state == 0) {
+                } else if (!r.seenOnDisk && (r.state == 0 || r.state == -1)) {
                     DeleteRecordByPathSql(db, r.path);
                 }
             }
@@ -1690,7 +1920,7 @@ int32_t Indexer_RunWorker(
     NeuralEmbedder embedder;
     bool embedderReady = false;
     if (!decodeTasks.empty() && preset.isNeural) {
-        embedderReady = embedder.Init(preset, g_paramUseGpu.load(std::memory_order_acquire));
+        embedderReady = embedder.Init(preset, g_paramUseGpu.load(std::memory_order_acquire), hostPtr);
     }
 
     bool hasReusedNeuralEmbed = false;
@@ -1707,9 +1937,11 @@ int32_t Indexer_RunWorker(
     const std::string defaultModelTag = embedderReady ? std::string(preset.modelTag) : std::string("fast_perceptual");
 
     auto commitBatch = [&](std::vector<MemImageEntry>& batchEntries, const std::vector<std::string>& failedPaths) -> bool {
+        const size_t prevMemSize = memIndex.size();
         SqlTransaction tx(db);
         if (!tx.IsActive()) return false;
 
+        bool sqlOk = true;
         // Record failed/poison files
         for (const auto& fp : failedPaths) {
             sqlite3_stmt* stFail = nullptr;
@@ -1720,13 +1952,15 @@ int32_t Indexer_RunWorker(
                 "state = CASE WHEN fail_count + 1 >= 2 THEN -1 ELSE 0 END;",
                 -1, &stFail, nullptr) == SQLITE_OK) {
                 sqlite3_bind_text(stFail, 1, fp.c_str(), static_cast<int>(fp.size()), SQLITE_TRANSIENT);
-                sqlite3_step(stFail);
+                if (sqlite3_step(stFail) != SQLITE_DONE) sqlOk = false;
                 sqlite3_finalize(stFail);
+            } else {
+                sqlOk = false;
             }
         }
 
         sqlite3_stmt* stUpsert = nullptr;
-        sqlite3_prepare_v2(db,
+        if (sqlite3_prepare_v2(db,
             "INSERT INTO image_records(file_path, file_size, mtime, fast_hash, phash, cld, embed_fp16, embed_bin, model_tag, low_entropy, state, fail_count) "
             "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0) "
             "ON CONFLICT(file_path) DO UPDATE SET "
@@ -1734,62 +1968,61 @@ int32_t Indexer_RunWorker(
             "phash=excluded.phash, cld=excluded.cld, embed_fp16=excluded.embed_fp16, "
             "embed_bin=excluded.embed_bin, model_tag=excluded.model_tag, low_entropy=excluded.low_entropy, "
             "state=1, fail_count=0;",
-            -1, &stUpsert, nullptr);
+            -1, &stUpsert, nullptr) != SQLITE_OK) sqlOk = false;
 
         sqlite3_stmt* stGetId = nullptr;
-        sqlite3_prepare_v2(db, "SELECT id FROM image_records WHERE file_path = ?;", -1, &stGetId, nullptr);
+        if (sqlite3_prepare_v2(db, "SELECT id FROM image_records WHERE file_path = ?;", -1, &stGetId, nullptr) != SQLITE_OK) sqlOk = false;
 
         sqlite3_stmt* stDelOldEdge = nullptr;
-        sqlite3_prepare_v2(db, "DELETE FROM similarity_edges WHERE file_a_id = ? OR file_b_id = ?;", -1, &stDelOldEdge, nullptr);
+        if (sqlite3_prepare_v2(db, "DELETE FROM similarity_edges WHERE file_a_id = ? OR file_b_id = ?;", -1, &stDelOldEdge, nullptr) != SQLITE_OK) sqlOk = false;
 
         sqlite3_stmt* stInsEdge = nullptr;
-        sqlite3_prepare_v2(db,
+        if (sqlite3_prepare_v2(db,
             "INSERT OR REPLACE INTO similarity_edges(file_a_id, file_b_id, visual_score, color_score, flags) "
             "VALUES(?, ?, ?, ?, ?);",
-            -1, &stInsEdge, nullptr);
+            -1, &stInsEdge, nullptr) != SQLITE_OK) sqlOk = false;
 
         sqlite3_stmt* stTrimEdge = nullptr;
-        sqlite3_prepare_v2(db,
+        if (sqlite3_prepare_v2(db,
             "DELETE FROM similarity_edges WHERE file_a_id = ? AND file_b_id NOT IN "
             "(SELECT file_b_id FROM similarity_edges WHERE file_a_id = ? ORDER BY visual_score DESC LIMIT ?);",
-            -1, &stTrimEdge, nullptr);
+            -1, &stTrimEdge, nullptr) != SQLITE_OK) sqlOk = false;
 
         for (auto& e : batchEntries) {
-            if (stUpsert) {
-                sqlite3_reset(stUpsert);
-                sqlite3_bind_text(stUpsert, 1, e.filePath.c_str(), static_cast<int>(e.filePath.size()), SQLITE_TRANSIENT);
-                sqlite3_bind_int64(stUpsert, 2, static_cast<sqlite3_int64>(e.fileSize));
-                sqlite3_bind_int64(stUpsert, 3, static_cast<sqlite3_int64>(e.mtime));
-                sqlite3_bind_int64(stUpsert, 4, static_cast<sqlite3_int64>(e.fastHash));
-                sqlite3_bind_blob(stUpsert, 5, e.phash, 32, SQLITE_TRANSIENT);
-                sqlite3_bind_blob(stUpsert, 6, e.cld, 32, SQLITE_TRANSIENT);
-                if (!e.embedFp16.empty()) {
-                    sqlite3_bind_blob(stUpsert, 7, e.embedFp16.data(), static_cast<int>(e.embedFp16.size() * 2), SQLITE_TRANSIENT);
-                    sqlite3_bind_blob(stUpsert, 8, e.embedBin, static_cast<int>(e.binWords * 8), SQLITE_TRANSIENT);
-                } else {
-                    sqlite3_bind_null(stUpsert, 7);
-                    sqlite3_bind_null(stUpsert, 8);
-                }
-                const std::string& rowTag = e.modelTag.empty() ? defaultModelTag : e.modelTag;
-                sqlite3_bind_text(stUpsert, 9, rowTag.c_str(), static_cast<int>(rowTag.size()), SQLITE_TRANSIENT);
-                sqlite3_bind_int(stUpsert, 10, e.lowEntropy ? 1 : 0);
-                sqlite3_step(stUpsert);
+            if (!sqlOk) break;
+            sqlite3_reset(stUpsert);
+            sqlite3_bind_text(stUpsert, 1, e.filePath.c_str(), static_cast<int>(e.filePath.size()), SQLITE_TRANSIENT);
+            sqlite3_bind_int64(stUpsert, 2, static_cast<sqlite3_int64>(e.fileSize));
+            sqlite3_bind_int64(stUpsert, 3, static_cast<sqlite3_int64>(e.mtime));
+            sqlite3_bind_int64(stUpsert, 4, static_cast<sqlite3_int64>(e.fastHash));
+            sqlite3_bind_blob(stUpsert, 5, e.phash, 32, SQLITE_TRANSIENT);
+            sqlite3_bind_blob(stUpsert, 6, e.cld, 32, SQLITE_TRANSIENT);
+            if (!e.embedFp16.empty()) {
+                sqlite3_bind_blob(stUpsert, 7, e.embedFp16.data(), static_cast<int>(e.embedFp16.size() * 2), SQLITE_TRANSIENT);
+                sqlite3_bind_blob(stUpsert, 8, e.embedBin, static_cast<int>(e.binWords * 8), SQLITE_TRANSIENT);
+            } else {
+                sqlite3_bind_null(stUpsert, 7);
+                sqlite3_bind_null(stUpsert, 8);
             }
-            if (stGetId) {
-                sqlite3_reset(stGetId);
-                sqlite3_bind_text(stGetId, 1, e.filePath.c_str(), static_cast<int>(e.filePath.size()), SQLITE_TRANSIENT);
-                if (sqlite3_step(stGetId) == SQLITE_ROW) {
-                    e.id = sqlite3_column_int64(stGetId, 0);
-                }
-            }
-            if (e.id <= 0) continue;
+            const std::string& rowTag = e.modelTag.empty() ? defaultModelTag : e.modelTag;
+            sqlite3_bind_text(stUpsert, 9, rowTag.c_str(), static_cast<int>(rowTag.size()), SQLITE_TRANSIENT);
+            sqlite3_bind_int(stUpsert, 10, e.lowEntropy ? 1 : 0);
+            if (sqlite3_step(stUpsert) != SQLITE_DONE) { sqlOk = false; break; }
 
-            if (stDelOldEdge) {
-                sqlite3_reset(stDelOldEdge);
-                sqlite3_bind_int64(stDelOldEdge, 1, e.id);
-                sqlite3_bind_int64(stDelOldEdge, 2, e.id);
-                sqlite3_step(stDelOldEdge);
+            sqlite3_reset(stGetId);
+            sqlite3_bind_text(stGetId, 1, e.filePath.c_str(), static_cast<int>(e.filePath.size()), SQLITE_TRANSIENT);
+            if (sqlite3_step(stGetId) == SQLITE_ROW) {
+                e.id = sqlite3_column_int64(stGetId, 0);
+            } else {
+                sqlOk = false;
+                break;
             }
+            if (e.id <= 0) { sqlOk = false; break; }
+
+            sqlite3_reset(stDelOldEdge);
+            sqlite3_bind_int64(stDelOldEdge, 1, e.id);
+            sqlite3_bind_int64(stDelOldEdge, 2, e.id);
+            if (sqlite3_step(stDelOldEdge) != SQLITE_DONE) { sqlOk = false; break; }
 
             // Build Top-K edges unless low-entropy hub guard triggered
             if (!e.lowEntropy && !memIndex.empty()) {
@@ -1846,35 +2079,31 @@ int32_t Indexer_RunWorker(
                 std::sort(cands.begin(), cands.end(), [](const EdgeCand& x, const EdgeCand& y) { return x.v > y.v; });
                 if (cands.size() > static_cast<size_t>(edgeCap)) cands.resize(static_cast<size_t>(edgeCap));
 
-                if (stInsEdge) {
-                    for (const auto& ec : cands) {
-                        sqlite3_reset(stInsEdge);
-                        sqlite3_bind_int64(stInsEdge, 1, e.id);
-                        sqlite3_bind_int64(stInsEdge, 2, ec.otherId);
-                        sqlite3_bind_double(stInsEdge, 3, static_cast<double>(ec.v));
-                        sqlite3_bind_double(stInsEdge, 4, static_cast<double>(ec.c));
-                        sqlite3_bind_int(stInsEdge, 5, static_cast<int>(ec.flags));
-                        sqlite3_step(stInsEdge);
+                for (const auto& ec : cands) {
+                    sqlite3_reset(stInsEdge);
+                    sqlite3_bind_int64(stInsEdge, 1, e.id);
+                    sqlite3_bind_int64(stInsEdge, 2, ec.otherId);
+                    sqlite3_bind_double(stInsEdge, 3, static_cast<double>(ec.v));
+                    sqlite3_bind_double(stInsEdge, 4, static_cast<double>(ec.c));
+                    sqlite3_bind_int(stInsEdge, 5, static_cast<int>(ec.flags));
+                    if (sqlite3_step(stInsEdge) != SQLITE_DONE) { sqlOk = false; break; }
 
-                        sqlite3_reset(stInsEdge);
-                        sqlite3_bind_int64(stInsEdge, 1, ec.otherId);
-                        sqlite3_bind_int64(stInsEdge, 2, e.id);
-                        sqlite3_bind_double(stInsEdge, 3, static_cast<double>(ec.v));
-                        sqlite3_bind_double(stInsEdge, 4, static_cast<double>(ec.c));
-                        sqlite3_bind_int(stInsEdge, 5, static_cast<int>(ec.flags));
-                        sqlite3_step(stInsEdge);
+                    sqlite3_reset(stInsEdge);
+                    sqlite3_bind_int64(stInsEdge, 1, ec.otherId);
+                    sqlite3_bind_int64(stInsEdge, 2, e.id);
+                    sqlite3_bind_double(stInsEdge, 3, static_cast<double>(ec.v));
+                    sqlite3_bind_double(stInsEdge, 4, static_cast<double>(ec.c));
+                    sqlite3_bind_int(stInsEdge, 5, static_cast<int>(ec.flags));
+                    if (sqlite3_step(stInsEdge) != SQLITE_DONE) { sqlOk = false; break; }
 
-                        if (stTrimEdge) {
-                            sqlite3_reset(stTrimEdge);
-                            sqlite3_bind_int64(stTrimEdge, 1, ec.otherId);
-                            sqlite3_bind_int64(stTrimEdge, 2, ec.otherId);
-                            sqlite3_bind_int(stTrimEdge, 3, edgeCap);
-                            sqlite3_step(stTrimEdge);
-                        }
-                    }
+                    sqlite3_reset(stTrimEdge);
+                    sqlite3_bind_int64(stTrimEdge, 1, ec.otherId);
+                    sqlite3_bind_int64(stTrimEdge, 2, ec.otherId);
+                    sqlite3_bind_int(stTrimEdge, 3, edgeCap);
+                    if (sqlite3_step(stTrimEdge) != SQLITE_DONE) { sqlOk = false; break; }
                 }
+                if (!sqlOk) break;
             }
-            // Stage into memIndex only after tx.Commit() succeeds (prevents desync on rollback)
             memIndex.push_back(e);
         }
 
@@ -1884,12 +2113,13 @@ int32_t Indexer_RunWorker(
         if (stInsEdge) sqlite3_finalize(stInsEdge);
         if (stTrimEdge) sqlite3_finalize(stTrimEdge);
 
+        if (!sqlOk) {
+            memIndex.resize(prevMemSize);
+            return false;
+        }
         ExecSql(db, "DELETE FROM meta_state WHERE k = 'inflight_path';");
         if (!tx.Commit()) {
-            // Roll back memIndex additions on DB commit failure
-            if (memIndex.size() >= batchEntries.size()) {
-                memIndex.resize(memIndex.size() - batchEntries.size());
-            }
+            memIndex.resize(prevMemSize);
             return false;
         }
         return true;
@@ -1954,21 +2184,23 @@ int32_t Indexer_RunWorker(
                         ? pt.fastHash
                         : QuickView::Similarity::ComputeFastFileHash(pt.widePath.c_str(), pt.size);
 
-                    if (g_hasHost && g_host.decode_thumbnail) {
+                    if (c->hasHost && c->host.decode_thumbnail) {
                         const uint32_t maxEdge = preset.isNeural ? (std::max)(preset.inputSize, 256u) : 256u;
-                        const int32_t dr = g_host.decode_thumbnail(
-                            g_host.host_ctx, pt.utf8Path.c_str(), maxEdge,
+                        const int32_t dr = c->host.decode_thumbnail(
+                            c->host.host_ctx, pt.utf8Path.c_str(), maxEdge,
                             &item.bgra, &item.width, &item.height, &item.stride);
-                        if (dr == QVX_OK && item.bgra && item.width > 0 && item.height > 0 && item.stride >= item.width * 4) {
+                        if (dr == QVX_OK && item.bgra && item.width > 0 && item.height > 0 &&
+                            item.width <= 65536u && item.height <= 65536u &&
+                            static_cast<uint64_t>(item.stride) >= static_cast<uint64_t>(item.width) * 4ull) {
                             item.decodeOk = true;
                         } else if (dr == QVX_S_FALSE) {
                             item.skippedCloud = true;
-                            if (item.bgra && g_host.free_buffer) {
-                                g_host.free_buffer(g_host.host_ctx, item.bgra);
+                            if (item.bgra && c->host.free_buffer) {
+                                c->host.free_buffer(c->host.host_ctx, item.bgra);
                                 item.bgra = nullptr;
                             }
-                        } else if (item.bgra && g_host.free_buffer) {
-                            g_host.free_buffer(g_host.host_ctx, item.bgra);
+                        } else if (item.bgra && c->host.free_buffer) {
+                            c->host.free_buffer(c->host.host_ctx, item.bgra);
                             item.bgra = nullptr;
                         }
                     }
@@ -1976,7 +2208,7 @@ int32_t Indexer_RunWorker(
                     std::unique_lock<std::mutex> ql(qMtx);
                     qCvNotFull.wait(ql, [&]() { return decodedQueue.size() < kMaxQueue || isAborted(); });
                     if (isAborted()) {
-                        if (item.bgra && g_host.free_buffer) g_host.free_buffer(g_host.host_ctx, item.bgra);
+                        if (item.bgra && c->hasHost && c->host.free_buffer) c->host.free_buffer(c->host.host_ctx, item.bgra);
                         break;
                     }
                     decodedQueue.push_back(std::move(item));
@@ -2019,7 +2251,7 @@ int32_t Indexer_RunWorker(
             }
 
             if (isAborted()) {
-                if (item.bgra && g_host.free_buffer) g_host.free_buffer(g_host.host_ctx, item.bgra);
+                if (item.bgra && c->hasHost && c->host.free_buffer) c->host.free_buffer(c->host.host_ctx, item.bgra);
                 continue;
             }
             if (item.skippedCloud) {
@@ -2057,7 +2289,7 @@ int32_t Indexer_RunWorker(
                     }
                 }
 
-                if (g_host.free_buffer) g_host.free_buffer(g_host.host_ctx, item.bgra);
+                if (c->hasHost && c->host.free_buffer) c->host.free_buffer(c->host.host_ctx, item.bgra);
                 item.bgra = nullptr;
 
                 entry.modelTag = defaultModelTag;
@@ -2085,19 +2317,27 @@ int32_t Indexer_RunWorker(
         for (auto& t : producers) {
             if (t.joinable()) t.join();
         }
-        if (!batchEntries.empty() || !failedPaths.empty()) {
+        if (!isAborted() && (!batchEntries.empty() || !failedPaths.empty())) {
             commitBatch(batchEntries, failedPaths);
         }
     }
 
     embedder.Unload();
 
+    if (isAborted()) {
+        stReport.state = QVX_INDEX_STATE_IDLE;
+        WriteScanProgressMeta(db, 0, stReport.indexed_files, stReport.total_files, stReport.failed_files, stReport.progress);
+        ExecSql(db, "PRAGMA wal_checkpoint(TRUNCATE);");
+        return QVX_E_ABORT;
+    }
+
     stReport.state = QVX_INDEX_STATE_IDLE;
     stReport.pending_files = 0;
     stReport.progress = 1.0f;
     WriteScanProgressMeta(db, 0, stReport.indexed_files, stReport.total_files, stReport.failed_files, 1.0f);
+    ExecSql(db, "PRAGMA wal_checkpoint(TRUNCATE);");
     if (on_event) on_event(2, &stReport, user_data);
-    return isAborted() ? QVX_E_ABORT : QVX_OK;
+    return QVX_OK;
 }
 
 // --- Dynamic Parameters & Assets ---
@@ -2195,9 +2435,11 @@ const QVX_ParamDesc* Common_GetParamDesc(uint32_t index) {
 int32_t Common_SetParamNumber(const char* param_id, float value) {
     if (!param_id) return QVX_E_INVALIDARG;
     if (std::strcmp(param_id, "min_similarity") == 0) {
+        g_paramMinSimilarity.store(std::clamp(value, 0.35f, 1.00f), std::memory_order_release);
         return QVX_OK;
     }
     if (std::strcmp(param_id, "allow_color_variant") == 0) {
+        g_paramAllowColorVariant.store(value != 0.0f, std::memory_order_release);
         return QVX_OK;
     }
     if (std::strcmp(param_id, "use_gpu") == 0) {
@@ -2205,6 +2447,7 @@ int32_t Common_SetParamNumber(const char* param_id, float value) {
         return QVX_OK;
     }
     if (std::strcmp(param_id, "watch_enabled") == 0) {
+        g_paramWatchEnabled.store(value != 0.0f, std::memory_order_release);
         return QVX_OK;
     }
     if (std::strcmp(param_id, "max_edges_per_image") == 0) {
@@ -2212,6 +2455,45 @@ int32_t Common_SetParamNumber(const char* param_id, float value) {
         return QVX_OK;
     }
     return QVX_E_INVALIDARG;
+}
+
+uint32_t Common_GetAssetCount(void) {
+    uint32_t cnt = 0;
+    for (const auto& p : kPresets) {
+        if (p.assetId && p.downloadUrl) ++cnt;
+    }
+    return cnt;
+}
+
+const QVX_AssetDesc* Common_GetAssetDesc(uint32_t index) {
+    uint32_t cur = 0;
+    for (const auto& p : kPresets) {
+        if (p.assetId && p.downloadUrl) {
+            if (cur == index) {
+                static thread_local QVX_AssetDesc tl_desc{};
+                const size_t rawLoc = g_localeIdx.load(std::memory_order_acquire);
+                const size_t loc = (rawLoc < 8u) ? rawLoc : 0u;
+                tl_desc = {};
+                tl_desc.struct_size = sizeof(QVX_AssetDesc);
+                tl_desc.asset_id = p.assetId;
+                tl_desc.display_name = p.displayNames[loc];
+                tl_desc.description = p.descriptions[loc];
+                tl_desc.extract_subdir = "models";
+                tl_desc.download_url = p.downloadUrl;
+                tl_desc.sha256 = "";
+                tl_desc.file_size_bytes = p.assetSizeBytes;
+                tl_desc.is_installed = IsPresetModelPresent(p);
+                tl_desc.is_required = false;
+                return &tl_desc;
+            }
+            ++cur;
+        }
+    }
+    return nullptr;
+}
+
+void Common_NotifyAssetsChanged(void) {
+    // Models are checked dynamically on PresetInfo/AssetDesc/Init; nothing cached to invalidate globally.
 }
 
 constexpr QVX_Indexer_VTable g_indexerVTable = {
@@ -2257,18 +2539,21 @@ constexpr QVX_PluginHeader g_pluginHeader = {
     &Common_GetParamDesc,
     &Common_SetParamNumber,
     nullptr,
-    nullptr,
-    nullptr,
-    nullptr
+    &Common_GetAssetCount,
+    &Common_GetAssetDesc,
+    &Common_NotifyAssetsChanged
 };
 
 } // namespace
 
 extern "C" QVX_API bool qvx_init(const QVX_HostServices* host, const QVX_PluginHeader** outHeader) {
     if (!outHeader) return false;
-    if (host && host->struct_size >= sizeof(QVX_HostServices)) {
-        g_host = *host;
-        g_hasHost = true;
+    {
+        std::lock_guard<std::mutex> lock(g_globalMutex);
+        if (host && host->struct_size >= sizeof(QVX_HostServices)) {
+            g_host = *host;
+            g_hasHost = true;
+        }
     }
     *outHeader = &g_pluginHeader;
     return true;
@@ -2276,7 +2561,7 @@ extern "C" QVX_API bool qvx_init(const QVX_HostServices* host, const QVX_PluginH
 
 extern "C" QVX_API void qvx_shutdown(void) {
     std::lock_guard<std::mutex> lock(g_globalMutex);
-    if (g_gpuCreated) {
+    if (g_liveContextCount.load(std::memory_order_acquire) == 0u && g_gpuCreated) {
         ncnn::destroy_gpu_instance();
         g_gpuCreated = false;
     }

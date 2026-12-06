@@ -42,7 +42,7 @@ jobs:
             out/build/${{ matrix.preset }}/vcpkg_installed
             ${{ github.workspace }}/third_party/vcpkg/installed
             ${{ github.workspace }}/vcpkg-archives
-          key: vcpkg-${{ matrix.platform }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-${{ matrix.platform }}-${{ hashFiles('vcpkg.json', 'custom-ports/**', 'custom-triplet/**') }}
           restore-keys: |
             vcpkg-${{ matrix.platform }}-
 
@@ -134,8 +134,9 @@ jobs:
           $indexerDir = "${{ github.workspace }}/out/build/${{ matrix.preset }}/plugins/indexer/indexer_similarity_ncnn"
           if (Test-Path "$indexerDir/indexer_similarity_ncnn.qvx") {
               $indexerZip = "Release/dist/indexer_similarity_ncnn_${archUpper}.zip"
-              Write-Host "[CI-Package] Packaging plugin $indexerDir -> $indexerZip"
-              Compress-Archive -Path "$indexerDir/*" -DestinationPath $indexerZip -Force
+              Write-Host "[CI-Package] Packaging plugin $indexerDir -> $indexerZip (excluding models)"
+              $indexerFiles = Get-ChildItem -Path $indexerDir | Where-Object { $_.Name -ne "models" } | ForEach-Object { $_.FullName }
+              Compress-Archive -Path $indexerFiles -DestinationPath $indexerZip -Force
           } else {
               Write-Warning "[CI-Package] Warning: indexer_similarity_ncnn.qvx not found at $indexerDir!"
           }

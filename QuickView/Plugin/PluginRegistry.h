@@ -99,6 +99,7 @@ public:
     [[nodiscard]] bool HasAnyDecoders() const noexcept { return m_hasAnyDecoders; }
 
     static int CompareVersions(std::string_view a, std::string_view b) noexcept;
+    static bool IsSupportedAbiVersion(std::string_view abi) noexcept;
 
 private:
     std::vector<PluginRecord> m_records;

@@ -42,6 +42,16 @@ set(VCPKG_CXX_FLAGS_DEBUG "/Z7 /Ob0 /Od")
 set(VCPKG_C_FLAGS_RELEASE "/O1 /Oi /Ob1 /DNDEBUG")
 set(VCPKG_CXX_FLAGS_RELEASE "/O1 /Oi /Ob1 /DNDEBUG")
 
+# LibRaw requires C++ exceptions (/EHsc), and libheif uses RTTI (/GR) + exceptions (/EHsc).
+if(NOT PORT STREQUAL "libheif")
+    string(APPEND VCPKG_C_FLAGS_RELEASE " /GR-")
+    string(APPEND VCPKG_CXX_FLAGS_RELEASE " /GR-")
+endif()
+if(NOT PORT STREQUAL "libraw" AND NOT PORT STREQUAL "libheif")
+    string(APPEND VCPKG_C_FLAGS_RELEASE " /EHs-c-")
+    string(APPEND VCPKG_CXX_FLAGS_RELEASE " /EHs-c-")
+endif()
+
 # Pure Linker flags for lld-link
 # For ASan with lld-link, we must manually link the ASan runtime and thunks
 set(ASAN_LIBS "clang_rt.asan_dynamic-x86_64.lib clang_rt.asan_dynamic_runtime_thunk-x86_64.lib")
@@ -67,5 +77,10 @@ set(VCPKG_CMAKE_CONFIGURE_OPTIONS
     "-DLIBRAW_NO_JASPER=ON"
     "-DWEBP_ENABLE_ENCODE=OFF"
 )
+
+if(PORT STREQUAL "freetype")
+    # CMake's cmake_llvm_rc passes CMAKE_RC_FLAGS (/c65001) to clang-cl -E which rejects it.
+    list(APPEND VCPKG_CMAKE_CONFIGURE_OPTIONS "-DCMAKE_RC_FLAGS=")
+endif()
 
 set(ZLIB_COMPAT ON)

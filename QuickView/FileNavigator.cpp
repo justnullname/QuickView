@@ -1413,7 +1413,8 @@ bool CollectFolderEntriesWithCancel(const std::wstring& dir,
         }
 
         const std::wstring_view ext = QuickView::ExtensionOf(name);
-        if (outContainers && QuickView::IsArchiveExtension(ext)) {
+        if (outContainers && QuickView::IsArchiveExtension(ext) &&
+            !QuickView::ThumbIpc::IsCloudPlaceholderAttributes(ffd.dwFileAttributes)) {
             SortEntry ce;
             ce.p = QuickView::JoinPath(dir, name);
             ce.s = (static_cast<uintmax_t>(ffd.nFileSizeHigh) << 32) | static_cast<uintmax_t>(ffd.nFileSizeLow);
@@ -3925,6 +3926,10 @@ std::wstring FileNavigator::PickEdgeImageInFolder(const std::wstring& dirPath, b
 
 std::wstring FileNavigator::PickEdgeImageInArchive(const std::wstring& archivePath, bool wantLast) {
     if (archivePath.empty()) return {};
+    const DWORD attrs = GetFileAttributesW(archivePath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || QuickView::ThumbIpc::IsCloudPlaceholderAttributes(attrs)) {
+        return {};
+    }
 
     std::unique_ptr<QuickView::IArchive> archive;
     const std::wstring_view archExt = QuickView::ExtensionOf(archivePath);

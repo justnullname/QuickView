@@ -4303,6 +4303,7 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
         bool shellRegProbed = false;
         QVX_ShellRegState shellRegState = QVX_SHELL_REG_UNREGISTERED;
         bool peekProbed = false;
+        bool peekProbing = false;
         QVX_PeekDaemonState peekDaemonState = QVX_PEEK_STATE_STOPPED;
         QVX_PeekAutoStartState peekAutoStartState = QVX_PEEK_AUTOSTART_DISABLED;
         std::vector<QuickView::PluginPresetEntry> presets;
@@ -4406,7 +4407,7 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
         if (!needThread) return;
 
         QuickView::RunDetached([overlay, pluginId]() {
-            while (IsWindow(::g_mainHwnd)) {
+            while (IsWindow(::g_mainHwnd) && !QuickView::PluginHost::Instance().IsShuttingDown()) {
                 QVX_IndexerStatus st{};
                 const bool ok = QuickView::PluginHost::Instance().GetIndexerStatus(pluginId, st);
                 const bool isScanning = (ok && st.state == QVX_INDEX_STATE_SCANNING);
@@ -4427,12 +4428,13 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                         }
                     }
                 }
+                if (QuickView::PluginHost::Instance().IsShuttingDown() || !IsWindow(::g_mainHwnd)) break;
                 auto* payload = new PluginUiPayload{ overlay, true, {}, false };
                 PostSettingsUiEvent(SettingsUiEventKind::PluginProgress, payload);
                 if (shouldStop) break;
                 Sleep(250);
             }
-            if (!IsWindow(::g_mainHwnd)) {
+            if (!IsWindow(::g_mainHwnd) || QuickView::PluginHost::Instance().IsShuttingDown()) {
                 std::lock_guard<std::mutex> lock(s_indexerScanMutex);
                 for (auto& s : s_indexerScans) {
                     if (s.pluginId == pluginId) {
@@ -4446,6 +4448,15 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
     };
 
     static std::vector<QuickView::PluginRecord> s_installedRecords;
+    struct PeekProbeEntry {
+        std::string pluginId;
+        uint64_t seq = 0;
+        QVX_PeekDaemonState daemonState = QVX_PEEK_STATE_STOPPED;
+        QVX_PeekAutoStartState autoStartState = QVX_PEEK_AUTOSTART_DISABLED;
+        bool ready = false;
+    };
+    static std::mutex s_peekProbeMutex;
+    static std::vector<PeekProbeEntry> s_peekProbeResults;
     static std::vector<PluginCardCache> s_cardCaches;
     static std::vector<std::string> s_indexerModelDirtyIds;
     static auto s_setIndexerModelDirty = [](const std::string& id, bool dirty) {
@@ -4470,10 +4481,10 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
         for (auto& c : s_cardCaches) {
             if (c.pluginId == id) return c;
         }
-        s_cardCaches.push_back(PluginCardCache{
-            id, defaultExpanded, false, false, QVX_SHELL_REG_UNREGISTERED,
-            false, QVX_PEEK_STATE_STOPPED, QVX_PEEK_AUTOSTART_DISABLED, {}, {}, {}
-        });
+        PluginCardCache cache{};
+        cache.pluginId = id;
+        cache.expanded = defaultExpanded;
+        s_cardCaches.push_back(std::move(cache));
         return s_cardCaches.back();
     };
 
@@ -4493,6 +4504,7 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
             cc.probedDetails = false;
             cc.shellRegProbed = false;
             cc.peekProbed = false;
+            cc.peekProbing = false;
         }
         s_probeInitialized = true;
         s_lastProbedLang = curLang;
@@ -4562,6 +4574,10 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
     (void)refreshImageIfWindow;
 
     static auto s_startPackageDownload = [](SettingsOverlay* overlay, const ActionBinding& act) {
+        if (s_uninstallBusy.load(std::memory_order_acquire) ||
+            QuickView::PluginHost::Instance().IsShuttingDown()) {
+            return;
+        }
         {
             std::lock_guard<std::mutex> lock(s_dlMutex);
             ActiveDownloadEntry* found = nullptr;
@@ -4613,9 +4629,14 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                 PostSettingsUiEvent(SettingsUiEventKind::PluginProgress, payload);
             };
 
+            if (QuickView::PluginHost::Instance().IsShuttingDown()) {
+                delete ctx;
+                return;
+            }
             const bool ok = QuickView::PluginHost::Instance().DownloadPluginPackage(
                 act.pluginId, act.fileName, act.downloadUrl, act.sha256, progressCb, ctx);
             delete ctx;
+            if (QuickView::PluginHost::Instance().IsShuttingDown() || !IsWindow(::g_mainHwnd)) return;
             bool refreshImg = false;
             if (ok) {
                 QuickView::PluginRecord rec;
@@ -4628,6 +4649,10 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
     };
 
     static auto s_startAssetDownload = [](SettingsOverlay* overlay, const ActionBinding& act) {
+        if (s_uninstallBusy.load(std::memory_order_acquire) ||
+            QuickView::PluginHost::Instance().IsShuttingDown()) {
+            return;
+        }
         {
             std::lock_guard<std::mutex> lock(s_dlMutex);
             ActiveDownloadEntry* found = nullptr;
@@ -4678,16 +4703,25 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                 PostSettingsUiEvent(SettingsUiEventKind::PluginProgress, payload);
             };
 
+            if (QuickView::PluginHost::Instance().IsShuttingDown()) {
+                delete ctx;
+                return;
+            }
             const bool ok = QuickView::PluginHost::Instance().DownloadPluginAsset(
                 act.pluginId, act.assetId, progressCb, ctx);
             delete ctx;
+            if (QuickView::PluginHost::Instance().IsShuttingDown() || !IsWindow(::g_mainHwnd)) return;
             auto* done = new PluginUiPayload{ overlay, ok, {}, ok };
             PostSettingsUiEvent(SettingsUiEventKind::PluginDone, done);
         });
     };
 
     static auto s_startUpdateAll = [](SettingsOverlay* overlay, std::vector<QuickView::AvailablePluginUpdate> updates) {
-        if (updates.empty() || QuickView::PluginHost::Instance().IsAnyPackageDownloading()) return;
+        if (s_uninstallBusy.load(std::memory_order_acquire) ||
+            QuickView::PluginHost::Instance().IsShuttingDown() ||
+            updates.empty() || QuickView::PluginHost::Instance().IsAnyPackageDownloading()) {
+            return;
+        }
         const std::string batchKey = "pkg:__all__";
         {
             std::lock_guard<std::mutex> lock(s_dlMutex);
@@ -4961,8 +4995,13 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                             const std::string pluginId = cb->pluginId;
                             const bool wasProc = cb->isImageProcessor;
                             QuickView::RunDetached([overlay, pluginId, wasProc]() {
+                                if (QuickView::PluginHost::Instance().IsShuttingDown()) {
+                                    s_uninstallBusy.store(false, std::memory_order_release);
+                                    return;
+                                }
                                 const bool ok = QuickView::PluginHost::Instance().UninstallPlugin(pluginId);
                                 s_uninstallBusy.store(false, std::memory_order_release);
+                                if (QuickView::PluginHost::Instance().IsShuttingDown() || !IsWindow(::g_mainHwnd)) return;
                                 auto* done = new PluginUiPayload{ overlay, ok, {}, ok && wasProc };
                                 PostSettingsUiEvent(SettingsUiEventKind::PluginDone, done);
                             });
@@ -4983,6 +5022,8 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                                 if (cache.expanded) {
                                     cache.probedDetails = false;
                                     cache.shellRegProbed = false;
+                                    cache.peekProbed = false;
+                                    cache.peekProbing = false;
                                 }
                                 break;
                             }
@@ -5001,7 +5042,9 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                         const bool isAnalyzer = cb->isAnalyzer;
                         if (isShell || isPeek) {
                             QuickView::RunDetached([overlay, pluginId, newVal, isProc]() {
+                                if (QuickView::PluginHost::Instance().IsShuttingDown()) return;
                                 QuickView::PluginHost::Instance().SetPluginEnabled(pluginId, newVal);
+                                if (QuickView::PluginHost::Instance().IsShuttingDown() || !IsWindow(::g_mainHwnd)) return;
                                 SaveConfig();
                                 auto* done = new PluginUiPayload{ overlay, true, {}, isProc };
                                 PostSettingsUiEvent(SettingsUiEventKind::PluginDone, done);
@@ -5366,12 +5409,6 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                                 }
                             }
                         };
-                        itemParam.onLiveUpdate = [](SettingsOverlay*, SettingsItem* item) {
-                            if (!item || !item->pFloatVal) return;
-                            if (auto* b = s_findParamByPtr(item->pFloatVal)) {
-                                QuickView::PluginHost::Instance().SetPluginParamNumber(b->pluginId, b->paramId, *item->pFloatVal);
-                            }
-                        };
                         itemParam.onReset = [](SettingsOverlay* overlay, SettingsItem* item) {
                             if (!item || !item->pFloatVal) return;
                             if (auto* b = s_findParamByPtr(item->pFloatVal)) {
@@ -5435,13 +5472,6 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                                 }
                             }
                         };
-                        itemParam.onLiveUpdate = [](SettingsOverlay*, SettingsItem* item) {
-                            if (!item || !item->pFloatVal) return;
-                            if (auto* b = s_findParamByPtr(item->pFloatVal)) {
-                                const float q = static_cast<float>(std::lround(*item->pFloatVal));
-                                QuickView::PluginHost::Instance().SetPluginParamNumber(b->pluginId, b->paramId, q);
-                            }
-                        };
                         itemParam.onReset = [](SettingsOverlay* overlay, SettingsItem* item) {
                             if (!item || !item->pFloatVal) return;
                             if (auto* b = s_findParamByPtr(item->pFloatVal)) {
@@ -5480,7 +5510,9 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                                                                paramId == "auto_start");
                                 if (triggersRegistry) {
                                     QuickView::RunDetached([overlay, pluginId, paramId, numVal, isProc]() {
+                                        if (QuickView::PluginHost::Instance().IsShuttingDown()) return;
                                         QuickView::PluginHost::Instance().SetPluginParamNumber(pluginId, paramId, numVal);
+                                        if (QuickView::PluginHost::Instance().IsShuttingDown() || !IsWindow(::g_mainHwnd)) return;
                                         SaveConfig();
                                         auto* done = new PluginUiPayload{ overlay, true, {}, isProc };
                                         PostSettingsUiEvent(SettingsUiEventKind::PluginDone, done);
@@ -5603,12 +5635,15 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                             const std::string pluginId = a->pluginId;
                             const bool doRegister = a->isUpdate;
                             QuickView::RunDetached([overlay, pluginId, doRegister]() {
-                                if (doRegister) {
-                                    QuickView::PluginHost::Instance().SyncShellExtRegistration(pluginId);
-                                } else {
-                                    QuickView::PluginHost::Instance().RefreshShellExtCache(pluginId);
+                                if (!QuickView::PluginHost::Instance().IsShuttingDown()) {
+                                    if (doRegister) {
+                                        QuickView::PluginHost::Instance().SyncShellExtRegistration(pluginId);
+                                    } else {
+                                        QuickView::PluginHost::Instance().RefreshShellExtCache(pluginId);
+                                    }
                                 }
                                 s_shellTaskBusy.store(false, std::memory_order_release);
+                                if (QuickView::PluginHost::Instance().IsShuttingDown() || !IsWindow(::g_mainHwnd)) return;
                                 auto* done = new PluginUiPayload{ overlay, true, {}, false };
                                 PostSettingsUiEvent(SettingsUiEventKind::PluginDone, done);
                             });
@@ -5620,12 +5655,64 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
 
                 // Generic Quick Peek Resident Daemon status & restart row (QVX_IFACE_PEEK)
                 if (rec.HasInterface(QVX_IFACE_PEEK)) {
-                    if (!cc.peekProbed) {
-                        cc.peekDaemonState = pluginHost.GetPeekDaemonState(rec.id);
-                        cc.peekAutoStartState = isPackaged
-                            ? pluginHost.GetPeekAutoStartDetail(rec.id)
-                            : QVX_PEEK_AUTOSTART_DISABLED;
-                        cc.peekProbed = true;
+                    {
+                        bool needLaunchProbe = false;
+                        uint64_t launchSeq = 0;
+                        {
+                            std::lock_guard<std::mutex> lock(s_peekProbeMutex);
+                            PeekProbeEntry* probeEntry = nullptr;
+                            for (auto& pe : s_peekProbeResults) {
+                                if (pe.pluginId == rec.id) {
+                                    probeEntry = &pe;
+                                    break;
+                                }
+                            }
+                            if (!probeEntry) {
+                                s_peekProbeResults.push_back(PeekProbeEntry{ rec.id });
+                                probeEntry = &s_peekProbeResults.back();
+                            }
+                            if (cc.peekProbing && probeEntry->ready) {
+                                cc.peekDaemonState = probeEntry->daemonState;
+                                cc.peekAutoStartState = probeEntry->autoStartState;
+                                cc.peekProbed = true;
+                                cc.peekProbing = false;
+                            } else if (!cc.peekProbed && !cc.peekProbing) {
+                                cc.peekProbing = true;
+                                launchSeq = ++probeEntry->seq;
+                                probeEntry->ready = false;
+                                needLaunchProbe = true;
+                            }
+                        }
+                        if (needLaunchProbe) {
+                            SettingsOverlay* ov = this;
+                            const std::string probePluginId = rec.id;
+                            QuickView::RunDetached([ov, probePluginId, isPackaged, launchSeq]() {
+                                if (QuickView::PluginHost::Instance().IsShuttingDown() || !IsWindow(::g_mainHwnd)) {
+                                    return;
+                                }
+                                auto& ph = QuickView::PluginHost::Instance();
+                                const QVX_PeekDaemonState dState = ph.GetPeekDaemonState(probePluginId);
+                                const QVX_PeekAutoStartState aState = isPackaged
+                                    ? ph.GetPeekAutoStartDetail(probePluginId)
+                                    : QVX_PEEK_AUTOSTART_DISABLED;
+                                if (ph.IsShuttingDown() || !IsWindow(::g_mainHwnd)) {
+                                    return;
+                                }
+                                {
+                                    std::lock_guard<std::mutex> lock(s_peekProbeMutex);
+                                    for (auto& pe : s_peekProbeResults) {
+                                        if (pe.pluginId == probePluginId && pe.seq == launchSeq) {
+                                            pe.daemonState = dState;
+                                            pe.autoStartState = aState;
+                                            pe.ready = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                auto* payload = new PluginUiPayload{ ov, false, {} };
+                                PostSettingsUiEvent(SettingsUiEventKind::PluginProgress, payload);
+                            });
+                        }
                     }
                     const QVX_PeekDaemonState daemonState = cc.peekDaemonState;
                     const QVX_PeekAutoStartState autoStartState = cc.peekAutoStartState;
@@ -5694,8 +5781,11 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                             if (s_shellTaskBusy.exchange(true, std::memory_order_acq_rel)) return;
                             const std::string pluginId = a->pluginId;
                             QuickView::RunDetached([overlay, pluginId]() {
-                                QuickView::PluginHost::Instance().SyncPeekDaemon(pluginId);
+                                if (!QuickView::PluginHost::Instance().IsShuttingDown()) {
+                                    QuickView::PluginHost::Instance().SyncPeekDaemon(pluginId);
+                                }
                                 s_shellTaskBusy.store(false, std::memory_order_release);
+                                if (QuickView::PluginHost::Instance().IsShuttingDown() || !IsWindow(::g_mainHwnd)) return;
                                 auto* done = new PluginUiPayload{ overlay, true, {}, false };
                                 PostSettingsUiEvent(SettingsUiEventKind::PluginDone, done);
                             });

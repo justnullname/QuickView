@@ -24,6 +24,7 @@ namespace QuickView {
         uint32_t nameOffset; // Absolute offset in mapped file to UTF-8 name
         uint32_t compSize;
         uint32_t uncompSize;
+        uint32_t crc32;
         uint16_t nameLen;    // Length of the UTF-8 name
         uint16_t method;     // Compression method
     };
@@ -74,6 +75,7 @@ namespace QuickView {
         // Extract a specific entry directly into the provided external buffer.
         // Requires externalBuffer to be pre-allocated with a size >= entry.uncompSize
         size_t ExtractEntry(size_t index, uint8_t* externalBuffer, size_t bufferSize) const override;
+        bool ExtractEntryChecked(size_t index, uint8_t* externalBuffer, size_t bufferSize) const;
 
         void PurgeState() const override;
 

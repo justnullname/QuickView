@@ -5,6 +5,7 @@
 #include <charconv>
 #include <ctime>
 #include "UpdateManager.h"
+#include "Plugin/PluginRegistry.h"
 #include "yyjson.h"
 #include "ArchiveVFS.h"
 #include <shellapi.h>
@@ -181,28 +182,36 @@ void UpdateManager::CheckThread(int delaySeconds, bool allowDowngrade, int chann
         const bool isZip = urlPathEndsWithZip(candidateInfo.downloadUrl);
         const std::wstring dest = std::wstring(tempPath, tempLen) + filename + (isZip ? L".zip" : L".exe");
 
+        const bool hasValidSha = [&]() {
+            if (candidateInfo.expectedSha256.size() != 64u) return false;
+            for (char c : candidateInfo.expectedSha256) {
+                const bool isHex = (c >= '0' && c <= '9') ||
+                                   (c >= 'a' && c <= 'f') ||
+                                   (c >= 'A' && c <= 'F');
+                if (!isHex) return false;
+            }
+            return true;
+        }();
+
+        if (!hasValidSha) {
+            {
+                std::lock_guard<std::mutex> lock(m_pendingMutex);
+                if (consumePendingLocked(allowDowngrade, channel, lastCheckedVer)) {
+                    continue;
+                }
+                m_status.store(UpdateStatus::Error, std::memory_order_release);
+                m_workerActive = false;
+                activeGuard.armed = false;
+            }
+            InvokeCallback(false, VersionInfo());
+            return;
+        }
+
         // Check if already downloaded (Atomic: Check FINAL file)
         bool cached = false;
         if (GetFileAttributesW(dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            bool valid = true;
-            if (!candidateInfo.expectedSha256.empty()) {
-                std::string fileHash = CalculateSHA256(dest);
-                if (_stricmp(fileHash.c_str(), candidateInfo.expectedSha256.c_str()) != 0) {
-                    valid = false;
-                }
-            } else {
-                HANDLE hFile = CreateFileW(dest.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-                if (hFile == INVALID_HANDLE_VALUE) {
-                    valid = false;
-                } else {
-                    LARGE_INTEGER size;
-                    if (!GetFileSizeEx(hFile, &size) || size.QuadPart < 100000) {
-                        valid = false;
-                    }
-                    CloseHandle(hFile);
-                }
-            }
-            if (valid) {
+            std::string fileHash = CalculateSHA256(dest);
+            if (_stricmp(fileHash.c_str(), candidateInfo.expectedSha256.c_str()) == 0) {
                 cached = true;
             } else {
                 DeleteFileW(dest.c_str()); // Invalid or partial, delete it
@@ -227,16 +236,10 @@ void UpdateManager::CheckThread(int delaySeconds, bool allowDowngrade, int chann
             std::wstring partPath = dest + L".part";
             DeleteFileW(partPath.c_str());
 
-            if (DownloadUpdate(candidateInfo.downloadUrl, partPath)) {
-                bool validHash = true;
-                if (!candidateInfo.expectedSha256.empty()) {
-                    std::string partHash = CalculateSHA256(partPath);
-                    if (_stricmp(partHash.c_str(), candidateInfo.expectedSha256.c_str()) != 0) {
-                        validHash = false;
-                    }
-                }
-                if (validHash) {
-                    if (MoveFileW(partPath.c_str(), dest.c_str())) {
+            if (DownloadUpdate(candidateInfo.downloadUrl, candidateInfo.expectedSha256, partPath)) {
+                std::string partHash = CalculateSHA256(partPath);
+                if (_stricmp(partHash.c_str(), candidateInfo.expectedSha256.c_str()) == 0) {
+                    if (MoveFileExW(partPath.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING)) {
                         downloadSuccess = true;
                     }
                 } else {
@@ -260,14 +263,34 @@ void UpdateManager::CheckThread(int delaySeconds, bool allowDowngrade, int chann
         if (downloadSuccess) {
             if (isZip) {
                 std::wstring extractDir = dest + L"_extracted";
+                // Always wipe stale extracted directory before extracting a verified archive
+                auto deleteDirRecursive = [](auto& self, const std::wstring& dir) -> void {
+                    WIN32_FIND_DATAW ffd{};
+                    HANDLE hFind = FindFirstFileW((dir + L"\\*").c_str(), &ffd);
+                    if (hFind == INVALID_HANDLE_VALUE) {
+                        RemoveDirectoryW(dir.c_str());
+                        return;
+                    }
+                    do {
+                        if (wcscmp(ffd.cFileName, L".") == 0 || wcscmp(ffd.cFileName, L"..") == 0) continue;
+                        const std::wstring child = dir + L"\\" + ffd.cFileName;
+                        if (ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                            self(self, child);
+                        } else {
+                            SetFileAttributesW(child.c_str(), FILE_ATTRIBUTE_NORMAL);
+                            DeleteFileW(child.c_str());
+                        }
+                    } while (FindNextFileW(hFind, &ffd));
+                    FindClose(hFind);
+                    SetFileAttributesW(dir.c_str(), FILE_ATTRIBUTE_NORMAL);
+                    RemoveDirectoryW(dir.c_str());
+                };
+                deleteDirRecursive(deleteDirRecursive, extractDir);
                 CreateDirectoryW(extractDir.c_str(), NULL);
 
                 std::wstring exeInZip = extractDir + L"\\QuickView.exe";
-                if (GetFileAttributesW(exeInZip.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                    finalTempPath = exeInZip;
-                    ready = true;
-                } else if (QuickView::IArchive::ExtractZipToDirectory(dest, extractDir) &&
-                           GetFileAttributesW(exeInZip.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                if (QuickView::IArchive::ExtractZipToDirectory(dest, extractDir) &&
+                    GetFileAttributesW(exeInZip.c_str()) != INVALID_FILE_ATTRIBUTES) {
                     finalTempPath = exeInZip;
                     ready = true;
                 }
@@ -353,158 +376,261 @@ bool UpdateManager::CheckVersion(int initialChannel, std::string_view lastChecke
     return false;
 }
 
-bool UpdateManager::DownloadUpdate(const std::string& url, const std::wstring& destPath) {
-    if (url.empty()) return false;
+static bool IsValidSha256HexString(std::string_view hex) noexcept {
+    if (hex.size() != 64u) return false;
+    for (char c : hex) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool IsAllowedUpdateHost(std::wstring_view host, bool allowMirrorHost) noexcept {
+    auto ieq = [](std::wstring_view a, std::wstring_view b) noexcept -> bool {
+        return a.size() == b.size() && _wcsnicmp(a.data(), b.data(), a.size()) == 0;
+    };
+    auto endsWithCI = [](std::wstring_view s, std::wstring_view suffix) noexcept -> bool {
+        return s.size() >= suffix.size() &&
+               _wcsnicmp(s.data() + s.size() - suffix.size(), suffix.data(), suffix.size()) == 0;
+    };
+    if (ieq(host, L"justnullname.github.io") ||
+        ieq(host, L"github.com") ||
+        ieq(host, L"objects.githubusercontent.com") ||
+        ieq(host, L"release-assets.githubusercontent.com") ||
+        endsWithCI(host, L".githubusercontent.com")) {
+        return true;
+    }
+    if (allowMirrorHost && ieq(host, L"ghfast.top")) {
+        return true;
+    }
+    return false;
+}
+
+bool UpdateManager::DownloadUpdate(const std::string& url, const std::string& expectedSha256, const std::wstring& destPath) {
+    if (url.empty() || !IsValidSha256HexString(expectedSha256)) return false;
 
     std::vector<std::string> candidates;
     candidates.push_back(url);
 
-    // Multi-source fallback with ghfast.top mirror acceleration
+    // Multi-source fallback with ghfast.top mirror acceleration (only with verified SHA-256)
     if (url.find("github.com") != std::string::npos || url.find("githubusercontent.com") != std::string::npos) {
         candidates.push_back("https://ghfast.top/" + url);
     }
 
     for (const auto& candUrl : candidates) {
         if (m_cancelCurrentWork.load(std::memory_order_acquire)) return false;
-        size_t protocolPos = candUrl.find("://");
-        if (protocolPos == std::string::npos) continue;
-        
-        std::string domainPath = candUrl.substr(protocolPos + 3);
+        if (candUrl.rfind("https://", 0) != 0) continue;
+
+        std::string domainPath = candUrl.substr(8);
         size_t slashPos = domainPath.find('/');
         if (slashPos == std::string::npos) continue;
 
         std::string hostStr = domainPath.substr(0, slashPos);
         std::string pathStr = domainPath.substr(slashPos);
-        
+
         std::wstring host(hostStr.begin(), hostStr.end());
         std::wstring path(pathStr.begin(), pathStr.end());
 
+        if (!IsAllowedUpdateHost(host, true)) continue;
+
         constexpr size_t kMaxUpdatePackageBytes = 256u * 1024u * 1024u;
-        std::string data = HttpGet(host, path, kMaxUpdatePackageBytes); 
-        if (m_cancelCurrentWork.load(std::memory_order_acquire)) return false;
-        if (data.size() < 2) continue;
-
-        bool isExe = (data[0] == 'M' && data[1] == 'Z');
-        bool isZip = (data[0] == 'P' && data[1] == 'K');
-
-        if (!isExe && !isZip) {
-            continue;
-        }
-
-        HANDLE hFile = CreateFileW(destPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (hFile == INVALID_HANDLE_VALUE) continue;
-
-        DWORD written = 0;
-        BOOL res = WriteFile(hFile, data.data(), static_cast<DWORD>(data.size()), &written, nullptr);
-        CloseHandle(hFile);
-
-        if (res && (written == data.size())) {
+        if (HttpDownloadToFile(host, path, destPath, kMaxUpdatePackageBytes, true)) {
             return true;
-        } else {
-            DeleteFileW(destPath.c_str());
         }
+        DeleteFileW(destPath.c_str());
     }
 
     return false;
 }
 
 void UpdateManager::CancelActiveHttpRequest() {
-    HINTERNET reqToClose = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(m_httpMutex);
-        reqToClose = m_activeRequest;
-        m_activeRequest = nullptr;
-    }
+    std::lock_guard<std::mutex> lock(m_httpMutex);
+    HINTERNET reqToClose = m_activeRequest;
+    m_activeRequest = nullptr;
     if (reqToClose) {
         WinHttpCloseHandle(reqToClose);
     }
 }
 
-std::string UpdateManager::HttpGet(const std::wstring& host, const std::wstring& path, size_t maxBytes) {
+template <typename ChunkFn>
+bool UpdateManager::ExecuteWinHttpGet(const std::wstring& initialHost, const std::wstring& initialPath,
+                                    size_t maxBytes, bool allowMirrorHost, ChunkFn&& onChunk) {
     if (maxBytes == 0 ||
         m_cancelCurrentWork.load(std::memory_order_acquire) ||
-        m_exiting.load(std::memory_order_acquire)) {
-        return "";
+        m_exiting.load(std::memory_order_acquire) ||
+        !IsAllowedUpdateHost(initialHost, allowMirrorHost)) {
+        return false;
     }
 
-    HINTERNET hSession = WinHttpOpen(L"QuickView/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSession) return "";
+    std::wstring curHost = initialHost;
+    std::wstring curPath = initialPath;
 
-    // Bounded network timeouts: resolve 10s, connect 10s, send 15s, receive 30s
-    WinHttpSetTimeouts(hSession, 10000, 10000, 15000, 30000);
-
-    HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
-    if (!hConnect) { WinHttpCloseHandle(hSession); return ""; }
-
-    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", path.c_str(), NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
-    if (!hRequest) { WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession); return ""; }
-
-    {
-        std::lock_guard<std::mutex> lock(m_httpMutex);
+    for (int hop = 0; hop < 6; ++hop) {
         if (m_cancelCurrentWork.load(std::memory_order_acquire) ||
             m_exiting.load(std::memory_order_acquire)) {
-            WinHttpCloseHandle(hRequest);
-            WinHttpCloseHandle(hConnect);
-            WinHttpCloseHandle(hSession);
-            return "";
+            return false;
         }
-        m_activeRequest = hRequest;
-    }
 
-    std::string result;
-    if (WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
-        if (WinHttpReceiveResponse(hRequest, NULL)) {
-            // Check Status Code
+        HINTERNET hSession = WinHttpOpen(L"QuickView/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (!hSession) return false;
+
+        WinHttpSetTimeouts(hSession, 10000, 10000, 15000, 30000);
+
+        HINTERNET hConnect = WinHttpConnect(hSession, curHost.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
+        if (!hConnect) { WinHttpCloseHandle(hSession); return false; }
+
+        HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", curPath.c_str(), NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+        if (!hRequest) { WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession); return false; }
+
+        // Enforce explicit redirect host validation
+        DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+
+        {
+            std::lock_guard<std::mutex> lock(m_httpMutex);
+            if (m_cancelCurrentWork.load(std::memory_order_acquire) ||
+                m_exiting.load(std::memory_order_acquire)) {
+                WinHttpCloseHandle(hRequest);
+                WinHttpCloseHandle(hConnect);
+                WinHttpCloseHandle(hSession);
+                return false;
+            }
+            m_activeRequest = hRequest;
+        }
+
+        bool transferOk = false;
+        bool followedRedirect = false;
+        if (WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(hRequest, NULL)) {
             DWORD statusCode = 0;
             DWORD dwSize = sizeof(statusCode);
-            WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, 
-                                WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &dwSize, WINHTTP_NO_HEADER_INDEX);
-                                
-            if (statusCode == 200) {
-                DWORD dwDownloaded = 0;
-                do {
-                    if (m_cancelCurrentWork.load(std::memory_order_acquire) ||
-                        m_exiting.load(std::memory_order_acquire)) {
-                        result.clear();
-                        break;
-                    }
-                    dwSize = 0;
-                    if (!WinHttpQueryDataAvailable(hRequest, &dwSize)) {
-                        result.clear();
-                        break;
-                    }
-                    if (!dwSize) break;
+            if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                    WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &dwSize, WINHTTP_NO_HEADER_INDEX)) {
+                if (statusCode == 200) {
+                    size_t totalRead = 0;
+                    transferOk = true;
+                    DWORD avail = 0;
+                    std::vector<uint8_t> ioBuf(64u * 1024u);
+                    do {
+                        if (m_cancelCurrentWork.load(std::memory_order_acquire) ||
+                            m_exiting.load(std::memory_order_acquire)) {
+                            transferOk = false;
+                            break;
+                        }
+                        avail = 0;
+                        if (!WinHttpQueryDataAvailable(hRequest, &avail)) {
+                            transferOk = false;
+                            break;
+                        }
+                        if (avail == 0) break;
 
-                    const size_t oldSize = result.size();
-                    if (static_cast<size_t>(dwSize) > maxBytes - oldSize) {
-                        result.clear();
-                        break;
+                        DWORD remainingInAvail = avail;
+                        while (remainingInAvail > 0) {
+                            const DWORD toRead = (remainingInAvail > ioBuf.size()) ? static_cast<DWORD>(ioBuf.size()) : remainingInAvail;
+                            if (static_cast<size_t>(toRead) > maxBytes - totalRead) {
+                                transferOk = false;
+                                break;
+                            }
+                            DWORD dwDownloaded = 0;
+                            if (!WinHttpReadData(hRequest, ioBuf.data(), toRead, &dwDownloaded)) {
+                                transferOk = false;
+                                break;
+                            }
+                            if (dwDownloaded == 0) {
+                                remainingInAvail = 0;
+                                break;
+                            }
+                            totalRead += dwDownloaded;
+                            remainingInAvail -= dwDownloaded;
+                            if (!onChunk(ioBuf.data(), dwDownloaded)) {
+                                transferOk = false;
+                                break;
+                            }
+                        }
+                        if (!transferOk) break;
+                    } while (avail > 0);
+                } else if (statusCode == 301 || statusCode == 302 || statusCode == 303 ||
+                           statusCode == 307 || statusCode == 308) {
+                    wchar_t locBuf[2048]{};
+                    DWORD locBytes = sizeof(locBuf) - sizeof(wchar_t);
+                    if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
+                                            locBuf, &locBytes, WINHTTP_NO_HEADER_INDEX)) {
+                        std::wstring locStr(locBuf, locBytes / sizeof(wchar_t));
+                        if (!locStr.empty() && locStr.front() == L'/') {
+                            curPath = locStr;
+                            followedRedirect = true;
+                        } else if (locStr.rfind(L"https://", 0) == 0) {
+                            std::wstring rest = locStr.substr(8);
+                            const size_t slash = rest.find(L'/');
+                            std::wstring nextHost = (slash == std::wstring::npos) ? rest : rest.substr(0, slash);
+                            std::wstring nextPath = (slash == std::wstring::npos) ? L"/" : rest.substr(slash);
+                            if (IsAllowedUpdateHost(nextHost, allowMirrorHost)) {
+                                curHost = std::move(nextHost);
+                                curPath = std::move(nextPath);
+                                followedRedirect = true;
+                            }
+                        }
                     }
-                    result.resize(oldSize + dwSize);
-                    if (!WinHttpReadData(hRequest, result.data() + oldSize, dwSize, &dwDownloaded)) {
-                        result.clear();
-                        break;
-                    }
-                    result.resize(oldSize + dwDownloaded);
-                } while (dwSize > 0);
+                }
             }
         }
+
+        {
+            std::lock_guard<std::mutex> lock(m_httpMutex);
+            if (m_activeRequest == hRequest) {
+                m_activeRequest = nullptr;
+                WinHttpCloseHandle(hRequest);
+            }
+            // Wait inside m_httpMutex if CancelActiveHttpRequest was concurrently closing hRequest
+        }
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+
+        if (followedRedirect) continue;
+        return transferOk;
     }
 
-    HINTERNET reqToClose = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(m_httpMutex);
-        if (m_activeRequest == hRequest) {
-            reqToClose = m_activeRequest;
-            m_activeRequest = nullptr;
-        }
-    }
-    if (reqToClose) {
-        WinHttpCloseHandle(reqToClose);
-    }
-    WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
+    return false;
+}
+
+std::string UpdateManager::HttpGet(const std::wstring& host, const std::wstring& path, size_t maxBytes) {
+    std::string result;
+    const bool ok = ExecuteWinHttpGet(host, path, maxBytes, false, [&](const uint8_t* data, DWORD len) -> bool {
+        result.append(reinterpret_cast<const char*>(data), len);
+        return true;
+    });
+    if (!ok) result.clear();
     return result;
+}
+
+bool UpdateManager::HttpDownloadToFile(const std::wstring& host, const std::wstring& path,
+                                       const std::wstring& destPath, size_t maxBytes, bool allowMirrorHost) {
+    HANDLE hFile = CreateFileW(destPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return false;
+
+    uint8_t headerMagic[2]{};
+    size_t magicBytes = 0;
+
+    const bool ok = ExecuteWinHttpGet(host, path, maxBytes, allowMirrorHost, [&](const uint8_t* data, DWORD len) -> bool {
+        for (DWORD i = 0; i < len && magicBytes < 2; ++i) {
+            headerMagic[magicBytes++] = data[i];
+        }
+        if (magicBytes == 2) {
+            const bool isExe = (headerMagic[0] == 'M' && headerMagic[1] == 'Z');
+            const bool isZip = (headerMagic[0] == 'P' && headerMagic[1] == 'K');
+            if (!isExe && !isZip) return false;
+        }
+        DWORD written = 0;
+        return WriteFile(hFile, data, len, &written, nullptr) && written == len;
+    });
+
+    CloseHandle(hFile);
+    if (!ok || magicBytes < 2) {
+        DeleteFileW(destPath.c_str());
+        return false;
+    }
+    return true;
 }
 
 VersionInfo UpdateManager::ParseJson(const std::string& json) {
@@ -590,43 +716,7 @@ std::string UpdateManager::CalculateSHA256(const std::wstring& filePath) {
 }
 
 int UpdateManager::CompareVersionStrings(std::string_view a, std::string_view b) {
-    auto stripPrefix = [](std::string_view& s) {
-        if (!s.empty() && (s.front() == 'v' || s.front() == 'V')) {
-            s.remove_prefix(1);
-        }
-    };
-    stripPrefix(a);
-    stripPrefix(b);
-
-    auto nextPart = [](std::string_view& s, int& outVal) -> bool {
-        if (s.empty()) {
-            outVal = 0;
-            return false;
-        }
-        size_t dot = s.find('.');
-        std::string_view seg = (dot == std::string_view::npos) ? s : s.substr(0, dot);
-        outVal = 0;
-        if (!seg.empty()) {
-            std::from_chars(seg.data(), seg.data() + seg.size(), outVal);
-        }
-        if (dot == std::string_view::npos) {
-            s = {};
-        } else {
-            s.remove_prefix(dot + 1);
-        }
-        return true;
-    };
-
-    while (!a.empty() || !b.empty()) {
-        int ia = 0;
-        int ib = 0;
-        nextPart(a, ia);
-        nextPart(b, ib);
-        if (ia != ib) {
-            return (ia > ib) ? 1 : -1;
-        }
-    }
-    return 0;
+    return QuickView::PluginRegistry::CompareVersions(a, b);
 }
 
 bool UpdateManager::ShouldOfferUpdate(std::string_view current, std::string_view remote, bool allowDowngrade) {
@@ -645,20 +735,14 @@ bool UpdateManager::ShouldAutoSwitchToPreRelease(int currentChannel, std::string
 }
 
 void UpdateManager::OnUserRestart() {
-    if (m_status != UpdateStatus::ReadyToInstall) return; // Ignore if not ready
-    m_shouldRestartNow = true;
-    m_isUpdatePending = true;
-    // Trigger Main Window Close?
-    // The main window loop should handle this via polling or message?
-    // Or just post quit message here? 
-    // It's a detached thread usually calling UI, wait.
-    // This function is called FROM UI thread.
+    if (m_status.load(std::memory_order_acquire) != UpdateStatus::ReadyToInstall) return; // Ignore if not ready
+    m_shouldRestartNow.store(true, std::memory_order_release);
+    m_isUpdatePending.store(true, std::memory_order_release);
     PostQuitMessage(0); 
 }
 
 void UpdateManager::OnUserLater() {
-    m_isUpdatePending = true; // Install on exit
-    // Hide UI
+    m_isUpdatePending.store(true, std::memory_order_release); // Install on exit
 }
 
 void UpdateManager::HandleExit() {
@@ -684,38 +768,57 @@ void UpdateManager::HandleExit() {
 
     if (IsUpdatePending() && !tempPath.empty() && m_status.load(std::memory_order_acquire) == UpdateStatus::ReadyToInstall) {
         // [Modern Self-Update Logic: "The Great Swap"]
-        // 1. Get current executable path and PID
-        wchar_t currentExe[MAX_PATH];
-        GetModuleFileNameW(NULL, currentExe, MAX_PATH);
+        // 1. Get current executable path dynamically for long paths (> MAX_PATH)
+        std::wstring currentExe(512, L'\0');
+        for (;;) {
+            const DWORD copied = GetModuleFileNameW(NULL, currentExe.data(), static_cast<DWORD>(currentExe.size()));
+            if (copied == 0) {
+                currentExe.clear();
+                break;
+            }
+            if (copied < currentExe.size()) {
+                currentExe.resize(copied);
+                break;
+            }
+            if (currentExe.size() >= 32768u) {
+                currentExe.clear();
+                break;
+            }
+            currentExe.resize(currentExe.size() * 2);
+        }
+        if (currentExe.empty()) return;
+
         DWORD currentPid = GetCurrentProcessId();
 
         // 2. Prepare the ".old" path
-        std::wstring oldExe = std::wstring(currentExe) + L".old";
+        std::wstring oldExe = currentExe + L".old";
 
         // 3. Rename current running EXE to .old (permitted on Windows)
         // This releases the 'QuickView.exe' name for the new file.
-        if (MoveFileExW(currentExe, oldExe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        if (MoveFileExW(currentExe.c_str(), oldExe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
             // 4. Move the new update file to the original EXE path
             // [CRITICAL FIX] Added MOVEFILE_COPY_ALLOWED to support cross-volume updates 
             // (e.g., from C:\Temp to E:\AppDir).
-            if (MoveFileExW(tempPath.c_str(), currentExe, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
+            if (MoveFileExW(tempPath.c_str(), currentExe.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
                 // 5. Build command line with cleanup instructions for the new process
-                std::wstring cmdLine = L"\"" + std::wstring(currentExe) + L"\" --cleanup-pid " + std::to_wstring(currentPid);
+                std::wstring cmdLine = L"\"" + currentExe + L"\" --cleanup-pid " + std::to_wstring(currentPid);
 
                 STARTUPINFOW si = {};
                 si.cb = sizeof(si);
                 PROCESS_INFORMATION pi = {};
 
                 // 6. Spawn the NEW process
-                if (CreateProcessW(NULL, const_cast<LPWSTR>(cmdLine.c_str()), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+                if (CreateProcessW(currentExe.c_str(), const_cast<LPWSTR>(cmdLine.c_str()), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
                     CloseHandle(pi.hProcess);
                     CloseHandle(pi.hThread);
                 } else {
-                    // Fail-safe: If new process failed to start, try to restore (best effort)
+                    // Fail-safe rollback: delete failing replacement and restore original .old binary
+                    DeleteFileW(currentExe.c_str());
+                    MoveFileExW(oldExe.c_str(), currentExe.c_str(), MOVEFILE_REPLACE_EXISTING);
                 }
             } else {
                 // [ROLLBACK] If moving the new update failed, restore the original EXE from .old
-                MoveFileExW(oldExe.c_str(), currentExe, MOVEFILE_REPLACE_EXISTING);
+                MoveFileExW(oldExe.c_str(), currentExe.c_str(), MOVEFILE_REPLACE_EXISTING);
             }
         }
     }

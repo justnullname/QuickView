@@ -217,6 +217,13 @@ bool RegReadDword(HKEY root, const wchar_t* subKey, const wchar_t* valName, DWOR
     return RegGetValueW(root, subKey, valName, RRF_RT_REG_DWORD, nullptr, outVal, &cb) == ERROR_SUCCESS;
 }
 
+bool HasTestOverrideExts() noexcept {
+    AcquireSRWLockShared(&g_stateLock);
+    const bool has = (g_testOverrideExts[0] != L'\0');
+    ReleaseSRWLockShared(&g_stateLock);
+    return has;
+}
+
 template <typename Fn>
 void ForEachExtensionGroup(Fn&& cb) noexcept {
     const bool enModern = g_grpModern.load(std::memory_order_relaxed);
@@ -226,9 +233,16 @@ void ForEachExtensionGroup(Fn&& cb) noexcept {
     const bool enStd = g_grpStandard.load(std::memory_order_relaxed);
     const bool enPdf = g_grpPdf.load(std::memory_order_relaxed);
 
-    if (g_testOverrideExts[0] != L'\0') {
+    wchar_t localOverride[512]{};
+    {
+        AcquireSRWLockShared(&g_stateLock);
+        CopyWideSafe(localOverride, _countof(localOverride), g_testOverrideExts);
+        ReleaseSRWLockShared(&g_stateLock);
+    }
+
+    if (localOverride[0] != L'\0') {
         // Parse comma-separated isolated override list (for clean unit testing)
-        const wchar_t* p = g_testOverrideExts;
+        const wchar_t* p = localOverride;
         while (*p) {
             while (*p == L',' || *p == L' ') ++p;
             if (!*p) break;
@@ -478,6 +492,7 @@ HANDLE ConnectOrLaunchWorkerPipe(DWORD deadlineTick) noexcept {
     };
 
     const bool isIsolated = IsProcessIsolatedOrLowIL();
+    const DWORD startTick = GetTickCount();
 
     for (;;) {
         HANDLE hPipe = tryOpen();
@@ -502,7 +517,7 @@ HANDLE ConnectOrLaunchWorkerPipe(DWORD deadlineTick) noexcept {
         // Fail fast after a short bounded grace window so Explorer thumbnail threads never stall for seconds.
         if (isIsolated) {
             static constexpr DWORD kIsolatedMaxWaitMs = 180u;
-            if (static_cast<DWORD>(GetTickCount() - (deadlineTick - (IsDllHostProcess() ? 7000u : 4500u))) >= kIsolatedMaxWaitMs) {
+            if (static_cast<DWORD>(GetTickCount() - startTick) >= kIsolatedMaxWaitMs) {
                 return INVALID_HANDLE_VALUE;
             }
             Sleep(30);
@@ -525,16 +540,16 @@ HANDLE ConnectOrLaunchWorkerPipe(DWORD deadlineTick) noexcept {
             bool launched = false;
             if (ResolveHostExePath(nullptr, exePath, _countof(exePath))) {
                 wchar_t cmdLine[MAX_PATH * 3]{};
-                CopyWideSafe(cmdLine, _countof(cmdLine), L"\"");
-                CopyWideSafe(cmdLine + wcslen(cmdLine), _countof(cmdLine) - wcslen(cmdLine), exePath);
-                CopyWideSafe(cmdLine + wcslen(cmdLine), _countof(cmdLine) - wcslen(cmdLine), L"\" --thumb-worker --pipe \"");
-                CopyWideSafe(cmdLine + wcslen(cmdLine), _countof(cmdLine) - wcslen(cmdLine), pipeName);
-                CopyWideSafe(cmdLine + wcslen(cmdLine), _countof(cmdLine) - wcslen(cmdLine), L"\"");
+                bool cmdOk = CopyWideSafe(cmdLine, _countof(cmdLine), L"\"");
+                if (cmdOk) cmdOk = CopyWideSafe(cmdLine + wcslen(cmdLine), _countof(cmdLine) - wcslen(cmdLine), exePath);
+                if (cmdOk) cmdOk = CopyWideSafe(cmdLine + wcslen(cmdLine), _countof(cmdLine) - wcslen(cmdLine), L"\" --thumb-worker --pipe \"");
+                if (cmdOk) cmdOk = CopyWideSafe(cmdLine + wcslen(cmdLine), _countof(cmdLine) - wcslen(cmdLine), pipeName);
+                if (cmdOk) cmdOk = CopyWideSafe(cmdLine + wcslen(cmdLine), _countof(cmdLine) - wcslen(cmdLine), L"\"");
 
                 STARTUPINFOW si{};
                 si.cb = sizeof(si);
                 PROCESS_INFORMATION pi{};
-                if (CreateProcessW(
+                if (cmdOk && CreateProcessW(
                         exePath,
                         cmdLine,
                         nullptr,
@@ -1778,7 +1793,7 @@ int32_t ShellExt_GetRegistrationState(const char* hostExeUtf8, int32_t* outState
         }
     }
 
-    const bool respectWic = g_respectNativeWic.load(std::memory_order_relaxed) && (g_testOverrideExts[0] == L'\0');
+    const bool respectWic = g_respectNativeWic.load(std::memory_order_relaxed) && !HasTestOverrideExts();
     NativeWicExtSet* pNativeWic = nullptr;
     if (respectWic) {
         pNativeWic = static_cast<NativeWicExtSet*>(
@@ -1842,7 +1857,7 @@ int32_t ShellExt_RegisterShell(const char* hostExeUtf8) noexcept {
     ResolveHostExePath(hostExeUtf8, hostExe, _countof(hostExe));
     PersistEnabledSettingsToRegistry(hostExe);
 
-    const bool respectWic = g_respectNativeWic.load(std::memory_order_relaxed) && (g_testOverrideExts[0] == L'\0');
+    const bool respectWic = g_respectNativeWic.load(std::memory_order_relaxed) && !HasTestOverrideExts();
     NativeWicExtSet* pNativeWic = nullptr;
     if (respectWic) {
         pNativeWic = static_cast<NativeWicExtSet*>(
@@ -1873,7 +1888,7 @@ int32_t ShellExt_UnregisterShell() noexcept {
     });
 
     // Only delete the CLSID subtree if no remaining overrides or when unregistering fully
-    if (g_testOverrideExts[0] == L'\0') {
+    if (!HasTestOverrideExts()) {
         wchar_t clsidKey[128]{};
         CopyWideSafe(clsidKey, _countof(clsidKey), L"Software\\Classes\\CLSID\\");
         CopyWideSafe(clsidKey + wcslen(clsidKey), _countof(clsidKey) - wcslen(clsidKey), kClsidStr);

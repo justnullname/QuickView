@@ -97,12 +97,17 @@ bool WinHttpDownloadSingleUrl(
     const std::string& initialUrl,
     const std::wstring& targetPath,
     PluginHost::DownloadProgressCallback onProgress,
-    void* userData
+    void* userData,
+    const std::atomic<bool>* cancelFlag,
+    uint64_t maxBytes,
+    bool allowThirdPartyMirrors
 ) {
-    if (initialUrl.empty()) return false;
+    if (initialUrl.empty() || maxBytes == 0) return false;
+    if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) return false;
     std::string currentUrl = initialUrl;
 
     for (int hop = 0; hop < 8; ++hop) {
+        if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) return false;
         if (currentUrl.rfind("https://", 0) != 0) return false;
         const size_t protoPos = currentUrl.find("://");
         if (protoPos == std::string::npos) return false;
@@ -114,7 +119,7 @@ bool WinHttpDownloadSingleUrl(
         std::string hostStr = domainPath.substr(0, slashPos);
         const std::string pathStr = domainPath.substr(slashPos);
 
-        auto isTrustedHost = [](std::string& h) -> bool {
+        auto isTrustedHost = [allowThirdPartyMirrors](std::string& h) -> bool {
             for (char& c : h) {
                 if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
             }
@@ -122,18 +127,23 @@ bool WinHttpDownloadSingleUrl(
                 h.resize(h.size() - 4);
             }
             if (h.empty() || h.find(':') != std::string::npos) return false;
-            return h == "justnullname.github.io" ||
-                   h == "raw.githubusercontent.com" ||
-                   h == "github.com" ||
-                   h == "objects.githubusercontent.com" ||
-                   h == "codeload.github.com" ||
-                   h == "release-assets.githubusercontent.com" ||
-                   h == "ghfast.top" ||
-                   h == "ghproxy.net" ||
-                   h == "ghproxy.cn" ||
-                   h == "gh-proxy.com" ||
-                   h == "fastly.jsdelivr.net" ||
-                   h == "cdn.jsdelivr.net";
+            if (h == "justnullname.github.io" ||
+                h == "raw.githubusercontent.com" ||
+                h == "github.com" ||
+                h == "objects.githubusercontent.com" ||
+                h == "codeload.github.com" ||
+                h == "release-assets.githubusercontent.com") {
+                return true;
+            }
+            if (allowThirdPartyMirrors) {
+                return h == "ghfast.top" ||
+                       h == "ghproxy.net" ||
+                       h == "ghproxy.cn" ||
+                       h == "gh-proxy.com" ||
+                       h == "fastly.jsdelivr.net" ||
+                       h == "cdn.jsdelivr.net";
+            }
+            return false;
         };
         if (!isTrustedHost(hostStr)) return false;
 
@@ -195,54 +205,64 @@ bool WinHttpDownloadSingleUrl(
                     }
                 }
 
-                const std::wstring parentDir(ParentPathView(targetPath));
-                if (!parentDir.empty()) SystemInfo::EnsureDirectoryRecursive(parentDir);
+                if (!hasContentLength || contentLength <= maxBytes) {
+                    const std::wstring parentDir(ParentPathView(targetPath));
+                    if (!parentDir.empty()) SystemInfo::EnsureDirectoryRecursive(parentDir);
 
-                HANDLE hFile = CreateFileW(targetPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-                if (hFile != INVALID_HANDLE_VALUE) {
-                    DWORD bytesRead = 0;
-                    uint64_t totalDownloaded = 0;
-                    char buffer[65536];
-                    success = true;
-                    while (true) {
-                        if (!WinHttpReadData(hRequest, buffer, sizeof(buffer), &bytesRead)) {
-                            success = false;
-                            break;
-                        }
-                        if (bytesRead == 0) break;
-                        DWORD written = 0;
-                        if (!WriteFile(hFile, buffer, bytesRead, &written, nullptr) || written != bytesRead) {
-                            success = false;
-                            break;
-                        }
-                        totalDownloaded += bytesRead;
-                        if (onProgress) {
-                            const float progress = (hasContentLength && contentLength > 0)
-                                ? (static_cast<float>(totalDownloaded) / static_cast<float>(contentLength))
-                                : 0.5f;
-                            onProgress(progress, false, false, userData);
-                        }
-                    }
-                    CloseHandle(hFile);
-
-                    if (hasContentLength && contentLength > 0 && totalDownloaded != contentLength) {
-                        success = false;
-                    }
-                    if (success && (targetPath.ends_with(L".zip") || currentUrl.find(".zip") != std::string::npos)) {
-                        if (totalDownloaded < 22) {
-                            success = false;
-                        } else {
-                            HANDLE hVerify = CreateFileW(targetPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-                            if (hVerify != INVALID_HANDLE_VALUE) {
-                                char magic[4]{};
-                                DWORD readMagic = 0;
-                                ReadFile(hVerify, magic, 4, &readMagic, nullptr);
-                                CloseHandle(hVerify);
-                                if (readMagic < 4 || magic[0] != 'P' || magic[1] != 'K') success = false;
+                    HANDLE hFile = CreateFileW(targetPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    if (hFile != INVALID_HANDLE_VALUE) {
+                        DWORD bytesRead = 0;
+                        uint64_t totalDownloaded = 0;
+                        char buffer[65536];
+                        success = true;
+                        while (true) {
+                            if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
+                                success = false;
+                                break;
+                            }
+                            if (!WinHttpReadData(hRequest, buffer, sizeof(buffer), &bytesRead)) {
+                                success = false;
+                                break;
+                            }
+                            if (bytesRead == 0) break;
+                            if (bytesRead > maxBytes - totalDownloaded) {
+                                success = false;
+                                break;
+                            }
+                            DWORD written = 0;
+                            if (!WriteFile(hFile, buffer, bytesRead, &written, nullptr) || written != bytesRead) {
+                                success = false;
+                                break;
+                            }
+                            totalDownloaded += bytesRead;
+                            if (onProgress) {
+                                const float progress = (hasContentLength && contentLength > 0)
+                                    ? (static_cast<float>(totalDownloaded) / static_cast<float>(contentLength))
+                                    : 0.5f;
+                                onProgress(progress, false, false, userData);
                             }
                         }
+                        CloseHandle(hFile);
+
+                        if (hasContentLength && contentLength > 0 && totalDownloaded != contentLength) {
+                            success = false;
+                        }
+                        if (success && (targetPath.ends_with(L".zip") || currentUrl.find(".zip") != std::string::npos)) {
+                            if (totalDownloaded < 22) {
+                                success = false;
+                            } else {
+                                HANDLE hVerify = CreateFileW(targetPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                                if (hVerify != INVALID_HANDLE_VALUE) {
+                                    char magic[4]{};
+                                    DWORD readMagic = 0;
+                                    ReadFile(hVerify, magic, 4, &readMagic, nullptr);
+                                    CloseHandle(hVerify);
+                                    if (readMagic < 4 || magic[0] != 'P' || magic[1] != 'K') success = false;
+                                }
+                            }
+                        }
+                        if (!success) DeleteFileW(targetPath.c_str());
                     }
-                    if (!success) DeleteFileW(targetPath.c_str());
                 }
             }
         }
@@ -260,9 +280,13 @@ bool WinHttpDownloadFile(
     const std::string& url,
     const std::wstring& targetPath,
     PluginHost::DownloadProgressCallback onProgress = nullptr,
-    void* userData = nullptr
+    void* userData = nullptr,
+    const std::atomic<bool>* cancelFlag = nullptr,
+    uint64_t maxBytes = 512ull * 1024 * 1024,
+    bool allowThirdPartyMirrors = false
 ) {
     if (url.empty()) return false;
+    if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) return false;
     std::string rawUrl = url;
     if (rawUrl.rfind("https://ghfast.top/", 0) == 0) rawUrl = rawUrl.substr(19);
     else if (rawUrl.rfind("https://ghproxy.net/", 0) == 0) rawUrl = rawUrl.substr(20);
@@ -272,18 +296,23 @@ bool WinHttpDownloadFile(
         const std::string suffix = rawUrl.substr(pos + 33);
         candidates.push_back(rawUrl);
         candidates.push_back("https://raw.githubusercontent.com/justnullname/QuickView/gh-pages/" + suffix);
-        candidates.push_back("https://ghfast.top/https://raw.githubusercontent.com/justnullname/QuickView/gh-pages/" + suffix);
-        candidates.push_back("https://ghproxy.net/https://raw.githubusercontent.com/justnullname/QuickView/gh-pages/" + suffix);
+        if (allowThirdPartyMirrors) {
+            candidates.push_back("https://ghfast.top/https://raw.githubusercontent.com/justnullname/QuickView/gh-pages/" + suffix);
+            candidates.push_back("https://ghproxy.net/https://raw.githubusercontent.com/justnullname/QuickView/gh-pages/" + suffix);
+        }
     } else if (rawUrl.find("raw.githubusercontent.com") != std::string::npos || rawUrl.find("github.com") != std::string::npos) {
         candidates.push_back(rawUrl);
-        candidates.push_back("https://ghfast.top/" + rawUrl);
-        candidates.push_back("https://ghproxy.net/" + rawUrl);
+        if (allowThirdPartyMirrors) {
+            candidates.push_back("https://ghfast.top/" + rawUrl);
+            candidates.push_back("https://ghproxy.net/" + rawUrl);
+        }
     } else {
         candidates.push_back(rawUrl);
     }
 
     for (const auto& cand : candidates) {
-        if (WinHttpDownloadSingleUrl(cand, targetPath, onProgress, userData)) {
+        if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) break;
+        if (WinHttpDownloadSingleUrl(cand, targetPath, onProgress, userData, cancelFlag, maxBytes, allowThirdPartyMirrors)) {
             if (onProgress) onProgress(1.0f, true, true, userData);
             return true;
         }
@@ -438,12 +467,12 @@ std::atomic<uint64_t> g_pkgVersionSeq{0};
 // --- Host Service Static Accessors ---
 const char* PluginHost::QvxHost_GetPluginDir(void* ctx) noexcept {
     if (!ctx) return "";
-    return static_cast<const HostServiceContext*>(ctx)->pluginDirUtf8.c_str();
+    return static_cast<const HostServiceContext*>(ctx)->pluginDirPtr.load(std::memory_order_acquire);
 }
 
 const char* PluginHost::QvxHost_GetDataDir(void* ctx) noexcept {
     if (!ctx) return "";
-    return static_cast<const HostServiceContext*>(ctx)->dataDirUtf8.c_str();
+    return static_cast<const HostServiceContext*>(ctx)->dataDirPtr.load(std::memory_order_acquire);
 }
 
 int32_t PluginHost::QvxHost_DecodeThumbnail(
@@ -517,11 +546,12 @@ void PluginHost::RefreshRegistry(const std::wstring& customRoot) {
             if (lp->serviceCtx) {
                 const std::string newPluginDir = NormalizeUtf8Path(rec->pluginDir);
                 const std::string newDataDir = NormalizeUtf8Path(GetWritablePluginDataDirectory(rec->id));
-                if (lp->serviceCtx->pluginDirUtf8 != newPluginDir ||
-                    lp->serviceCtx->dataDirUtf8 != newDataDir) {
+                const char* curPluginDir = lp->serviceCtx->pluginDirPtr.load(std::memory_order_acquire);
+                const char* curDataDir = lp->serviceCtx->dataDirPtr.load(std::memory_order_acquire);
+                if (newPluginDir != (curPluginDir ? curPluginDir : "") ||
+                    newDataDir != (curDataDir ? curDataDir : "")) {
                     ReleasePluginContextLocked(*lp);
-                    lp->serviceCtx->pluginDirUtf8 = newPluginDir;
-                    lp->serviceCtx->dataDirUtf8 = newDataDir;
+                    lp->serviceCtx->SetDirs(newPluginDir, newDataDir);
                 }
             }
             if (lp->header && lp->header->notify_assets_changed) {
@@ -616,6 +646,7 @@ void PluginHost::ReleasePluginContextLocked(LoadedPlugin& lp) {
 }
 
 void PluginHost::RetirePluginLocked(std::string_view pluginId) {
+    static std::atomic<uint64_t> g_pendingDeleteSeq{1};
     for (const auto& lp : m_loadedPlugins) {
         if (!lp || lp->pluginId != pluginId || lp->retired) continue;
         if (lp->shellExtVTable && lp->shellExtVTable->struct_size >= sizeof(QVX_ShellExt_VTable) &&
@@ -627,7 +658,8 @@ void PluginHost::RetirePluginLocked(std::string_view pluginId) {
         // Rename the mapped DLL so updates/uninstalls never fail with sharing violation
         // and never crash Vulkan/NCNN static destructors via FreeLibrary.
         if (!lp->entryFullPath.empty() && IsExistingRegularFile(lp->entryFullPath.c_str())) {
-            const std::wstring pendingPath = lp->entryFullPath + L".pending_delete";
+            const uint64_t seq = g_pendingDeleteSeq.fetch_add(1, std::memory_order_relaxed);
+            const std::wstring pendingPath = lp->entryFullPath + L".pending_delete." + std::to_wstring(seq);
             SetFileAttributesW(lp->entryFullPath.c_str(), FILE_ATTRIBUTE_NORMAL);
             if (MoveFileExW(lp->entryFullPath.c_str(), pendingPath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
                 MoveFileExW(pendingPath.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
@@ -695,10 +727,11 @@ PluginHost::LoadedPlugin* PluginHost::EnsurePluginLoadedLocked(std::string_view 
     lp->entryFullPath = rec->entryFullPath;
     lp->hModule = hMod;
     lp->serviceCtx = std::make_unique<HostServiceContext>();
-    lp->serviceCtx->pluginDirUtf8 = NormalizeUtf8Path(rec->pluginDir);
-    lp->serviceCtx->dataDirUtf8 = NormalizeUtf8Path(GetWritablePluginDataDirectory(rec->id));
-    if (!lp->serviceCtx->dataDirUtf8.empty()) {
-        SystemInfo::EnsureDirectoryRecursive(Utf8ToWide(lp->serviceCtx->dataDirUtf8));
+    const std::string initPluginDir = NormalizeUtf8Path(rec->pluginDir);
+    const std::string initDataDir = NormalizeUtf8Path(GetWritablePluginDataDirectory(rec->id));
+    lp->serviceCtx->SetDirs(initPluginDir, initDataDir);
+    if (!initDataDir.empty()) {
+        SystemInfo::EnsureDirectoryRecursive(Utf8ToWide(initDataDir));
     }
 
     lp->services.struct_size = sizeof(QVX_HostServices);
@@ -716,6 +749,7 @@ PluginHost::LoadedPlugin* PluginHost::EnsurePluginLoadedLocked(std::string_view 
     const bool validHeader = initOk && header &&
         header->struct_size >= sizeof(QVX_PluginHeader) &&
         ((header->abi_version >> 16) == (QVX_ABI_VERSION >> 16)) &&
+        ((header->abi_version & 0xFFFFu) <= (QVX_ABI_VERSION & 0xFFFFu)) &&
         header->get_interface;
     if (!validHeader) {
         if (initOk && pfnShutdown) pfnShutdown();
@@ -1298,9 +1332,14 @@ void PluginHost::SetDataRootOverrideForTesting(const std::wstring& rootDir) {
     m_testDataRootOverride = rootDir;
     for (auto& lp : m_loadedPlugins) {
         if (!lp || lp->retired || !lp->serviceCtx) continue;
-        lp->serviceCtx->dataDirUtf8 = NormalizeUtf8Path(GetWritablePluginDataDirectory(lp->pluginId));
-        if (!lp->serviceCtx->dataDirUtf8.empty()) {
-            SystemInfo::EnsureDirectoryRecursive(Utf8ToWide(lp->serviceCtx->dataDirUtf8));
+        const std::string newDataDir = NormalizeUtf8Path(GetWritablePluginDataDirectory(lp->pluginId));
+        const char* curDataDir = lp->serviceCtx->dataDirPtr.load(std::memory_order_acquire);
+        if (newDataDir != (curDataDir ? curDataDir : "")) {
+            const char* curPluginDir = lp->serviceCtx->pluginDirPtr.load(std::memory_order_acquire);
+            lp->serviceCtx->SetDirs(curPluginDir ? curPluginDir : "", newDataDir);
+        }
+        if (!newDataDir.empty()) {
+            SystemInfo::EnsureDirectoryRecursive(Utf8ToWide(newDataDir));
         }
         if (lp->header && lp->header->notify_assets_changed) {
             lp->header->notify_assets_changed();
@@ -1428,12 +1467,37 @@ bool PluginHost::DownloadPluginPackage(
         return false;
     }
 
-    const std::string dlKey = "pkg:" + pluginId;
     {
-        std::lock_guard<std::mutex> dlLock(m_downloadMutex);
-        if (std::find(m_activeDownloads.begin(), m_activeDownloads.end(), dlKey) != m_activeDownloads.end()) {
+        std::lock_guard<std::mutex> bgLock(m_bgMutex);
+        if (m_shuttingDown.load(std::memory_order_acquire)) {
             if (onProgress) onProgress(0.0f, true, false, userData);
             return false;
+        }
+        ++m_bgTaskCount;
+    }
+    struct PkgBgGuard {
+        std::mutex& mtx;
+        std::condition_variable& cv;
+        uint32_t& count;
+        ~PkgBgGuard() {
+            {
+                std::lock_guard<std::mutex> l(mtx);
+                if (count > 0) --count;
+            }
+            cv.notify_all();
+        }
+    } pkgBgGuard{ m_bgMutex, m_bgCv, m_bgTaskCount };
+
+    const std::string dlKey = "pkg:" + pluginId;
+    const std::string uninstallKey = "uninstall:" + pluginId;
+    const std::string assetPrefix = "asset:" + pluginId + ":";
+    {
+        std::lock_guard<std::mutex> dlLock(m_downloadMutex);
+        for (const auto& active : m_activeDownloads) {
+            if (active == dlKey || active == uninstallKey || active.starts_with(assetPrefix)) {
+                if (onProgress) onProgress(0.0f, true, false, userData);
+                return false;
+            }
         }
         m_activeDownloads.push_back(dlKey);
         m_activePackageDownloads.fetch_add(1, std::memory_order_acq_rel);
@@ -1470,6 +1534,7 @@ bool PluginHost::DownloadPluginPackage(
     };
 
     const bool isZip = downloadUrl.find(".zip") != std::string::npos || fileName.ends_with(L".zip");
+    const bool allowMirrors = IsValidSha256Hex(expectedSha256);
     bool ok = false;
 
     if (isZip) {
@@ -1482,7 +1547,8 @@ bool PluginHost::DownloadPluginPackage(
         const std::wstring destDir = JoinPath(pkgRootDir, verDirName);
         const std::wstring tempZip = JoinPath(pluginsRoot, L"temp_pkg_" + safeId + L"_" + std::to_wstring(seq) + L".zip");
 
-        if (WinHttpDownloadFile(downloadUrl, tempZip, onProgress ? stageCb : nullptr, onProgress ? &stageCtx : nullptr)) {
+        if (WinHttpDownloadFile(downloadUrl, tempZip, onProgress ? stageCb : nullptr, onProgress ? &stageCtx : nullptr,
+                                &m_shuttingDown, 512ull * 1024 * 1024, allowMirrors)) {
             if (!expectedSha256.empty() && _stricmp(CalculateSHA256(tempZip).c_str(), expectedSha256.c_str()) != 0) {
                 DeleteFileW(tempZip.c_str());
                 if (onProgress) onProgress(0.0f, true, false, userData);
@@ -1495,6 +1561,14 @@ bool PluginHost::DownloadPluginPackage(
             DeleteFileW(tempZip.c_str());
             if (ok) {
                 FlattenSingleNestedDirectory(destDir, L"manifest.json");
+                PluginRegistry stagedCheck;
+                stagedCheck.Scan(destDir);
+                const PluginRecord* stagedRec = stagedCheck.FindById(pluginId);
+                if (!stagedRec || !IsExistingRegularFile(stagedRec->entryFullPath.c_str())) {
+                    ok = false;
+                }
+            }
+            if (ok) {
                 ClearDecoderCache(pluginId);
                 bool wasPeekPlugin = false;
                 {
@@ -1541,7 +1615,8 @@ bool PluginHost::DownloadPluginPackage(
             return false;
         }
         const std::wstring tempFile = destFile + L".tmp";
-        if (WinHttpDownloadFile(downloadUrl, tempFile, onProgress ? stageCb : nullptr, onProgress ? &stageCtx : nullptr)) {
+        if (WinHttpDownloadFile(downloadUrl, tempFile, onProgress ? stageCb : nullptr, onProgress ? &stageCtx : nullptr,
+                                &m_shuttingDown, 512ull * 1024 * 1024, allowMirrors)) {
             if (!expectedSha256.empty() && _stricmp(CalculateSHA256(tempFile).c_str(), expectedSha256.c_str()) != 0) {
                 DeleteFileW(tempFile.c_str());
                 if (onProgress) onProgress(0.0f, true, false, userData);
@@ -1553,6 +1628,9 @@ bool PluginHost::DownloadPluginPackage(
                 RetirePluginLocked(pluginId);
             }
             ok = (MoveFileExW(tempFile.c_str(), destFile.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE);
+            if (!ok) {
+                DeleteFileW(tempFile.c_str());
+            }
         }
     }
 
@@ -1612,12 +1690,37 @@ bool PluginHost::DownloadPluginAsset(
         return false;
     }
 
-    const std::string dlKey = "asset:" + pluginId + ":" + assetId;
     {
-        std::lock_guard<std::mutex> dlLock(m_downloadMutex);
-        if (std::find(m_activeDownloads.begin(), m_activeDownloads.end(), dlKey) != m_activeDownloads.end()) {
+        std::lock_guard<std::mutex> bgLock(m_bgMutex);
+        if (m_shuttingDown.load(std::memory_order_acquire)) {
             if (onProgress) onProgress(0.0f, true, false, userData);
             return false;
+        }
+        ++m_bgTaskCount;
+    }
+    struct AssetBgGuard {
+        std::mutex& mtx;
+        std::condition_variable& cv;
+        uint32_t& count;
+        ~AssetBgGuard() {
+            {
+                std::lock_guard<std::mutex> l(mtx);
+                if (count > 0) --count;
+            }
+            cv.notify_all();
+        }
+    } assetBgGuard{ m_bgMutex, m_bgCv, m_bgTaskCount };
+
+    const std::string dlKey = "asset:" + pluginId + ":" + assetId;
+    const std::string pkgKey = "pkg:" + pluginId;
+    const std::string uninstallKey = "uninstall:" + pluginId;
+    {
+        std::lock_guard<std::mutex> dlLock(m_downloadMutex);
+        for (const auto& active : m_activeDownloads) {
+            if (active == dlKey || active == pkgKey || active == uninstallKey) {
+                if (onProgress) onProgress(0.0f, true, false, userData);
+                return false;
+            }
         }
         m_activeDownloads.push_back(dlKey);
     }
@@ -1705,7 +1808,9 @@ bool PluginHost::DownloadPluginAsset(
             }
         };
 
-        if (!WinHttpDownloadFile(urls[i], tempZip, onProgress ? subProg : nullptr, onProgress ? &subCtx : nullptr)) {
+        if (!WinHttpDownloadFile(urls[i], tempZip, onProgress ? subProg : nullptr, onProgress ? &subCtx : nullptr,
+                                 &m_shuttingDown, 512ull * 1024 * 1024, !shaLines.empty())) {
+            DeleteFileW(tempZip.c_str());
             allOk = false;
             break;
         }
@@ -1739,6 +1844,46 @@ bool PluginHost::DownloadPluginAsset(
 
 bool PluginHost::UninstallPlugin(const std::string& pluginId) {
     if (SystemInfo::IsPackagedApp() || pluginId.empty()) return false;
+
+    {
+        std::lock_guard<std::mutex> bgLock(m_bgMutex);
+        if (m_shuttingDown.load(std::memory_order_acquire)) return false;
+        ++m_bgTaskCount;
+    }
+    struct UninstBgGuard {
+        std::mutex& mtx;
+        std::condition_variable& cv;
+        uint32_t& count;
+        ~UninstBgGuard() {
+            {
+                std::lock_guard<std::mutex> l(mtx);
+                if (count > 0) --count;
+            }
+            cv.notify_all();
+        }
+    } bgGuard{ m_bgMutex, m_bgCv, m_bgTaskCount };
+
+    const std::string uninstallKey = "uninstall:" + pluginId;
+    const std::string pkgKey = "pkg:" + pluginId;
+    const std::string assetPrefix = "asset:" + pluginId + ":";
+    {
+        std::lock_guard<std::mutex> dlLock(m_downloadMutex);
+        for (const auto& active : m_activeDownloads) {
+            if (active == uninstallKey || active == pkgKey || active.starts_with(assetPrefix)) {
+                return false;
+            }
+        }
+        m_activeDownloads.push_back(uninstallKey);
+    }
+    struct UninstallDlGuard {
+        std::mutex& mtx;
+        std::vector<std::string>& list;
+        const std::string& key;
+        ~UninstallDlGuard() {
+            std::lock_guard<std::mutex> l(mtx);
+            std::erase(list, key);
+        }
+    } dlGuard{ m_downloadMutex, m_activeDownloads, uninstallKey };
 
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     EnsureRegistryScannedLocked();
@@ -2330,7 +2475,8 @@ QVX_PeekAutoStartState PluginHost::GetPeekAutoStartDetail(const std::string& plu
     if (!lp || !lp->peekVTable) {
         return QVX_PEEK_AUTOSTART_DISABLED;
     }
-    if (lp->peekVTable->struct_size >= sizeof(QVX_Peek_VTable) &&
+    if (lp->peekVTable->struct_size >=
+            offsetof(QVX_Peek_VTable, get_autostart_detail) + sizeof(lp->peekVTable->get_autostart_detail) &&
         lp->peekVTable->get_autostart_detail) {
         int32_t state = QVX_PEEK_AUTOSTART_DISABLED;
         if (lp->peekVTable->get_autostart_detail(&state) == QVX_OK) {
@@ -2623,7 +2769,7 @@ void PluginHost::FetchRemoteManifestAsync(ManifestCallback callback, void* userD
         std::vector<RemotePluginItem> items;
         for (const char* candUrl : candidates) {
             if (m_shuttingDown.load(std::memory_order_acquire)) break;
-            if (!WinHttpDownloadFile(candUrl, tempPath, nullptr, nullptr)) continue;
+            if (!WinHttpDownloadFile(candUrl, tempPath, nullptr, nullptr, &m_shuttingDown, 1024ull * 1024, false)) continue;
             HANDLE hFile = CreateFileW(tempPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (hFile == INVALID_HANDLE_VALUE) continue;
 
@@ -2654,7 +2800,7 @@ void PluginHost::FetchRemoteManifestAsync(ManifestCallback callback, void* userD
                             };
                             RemotePluginItem r;
                             r.abiVersion = readStr("abi_version");
-                            if (!r.abiVersion.empty() && !r.abiVersion.starts_with("3.")) continue;
+                            if (!PluginRegistry::IsSupportedAbiVersion(r.abiVersion)) continue;
                             r.id = readStr("id");
                             r.name = readStr("name");
                             r.version = readStr("version");
@@ -3697,8 +3843,54 @@ bool QueryFileStamp(const std::wstring& filePath, uint64_t& outSize, uint64_t& o
     return true;
 }
 
-void CopyFrameToResult(const QVX_DecoderFrame& frame, const std::string& pluginId, uint32_t caps, PluginDecoderResult& out) {
+template <size_t N>
+std::string CopyFixedCString(const char (&arr)[N]) {
+    const size_t len = strnlen(arr, N);
+    return std::string(arr, len);
+}
+
+uint32_t PixelFormatBpp(QVX_PixelFormat fmt) noexcept {
+    switch (fmt) {
+        case QVX_PIXFMT_BGRA8888:
+        case QVX_PIXFMT_BGRX8888:
+        case QVX_PIXFMT_RGBA8888:
+            return 4u;
+        case QVX_PIXFMT_RGBA16F:
+        case QVX_PIXFMT_RGBA16U:
+            return 8u;
+        case QVX_PIXFMT_RGBA32F:
+            return 16u;
+        case QVX_PIXFMT_NV12:
+            return 1u;
+        case QVX_PIXFMT_P010:
+            return 2u;
+        default:
+            return 0u;
+    }
+}
+
+bool CopyFrameToResult(const QVX_DecoderFrame& frame, const std::string& pluginId, uint32_t caps, PluginDecoderResult& out) {
     out.Reset();
+    if (!frame.pixels || frame.width == 0 || frame.height == 0 ||
+        frame.width > 65536u || frame.height > 65536u) {
+        return false;
+    }
+    const uint32_t bpp = PixelFormatBpp(frame.format);
+    if (bpp == 0u) return false;
+    const uint64_t minStride = static_cast<uint64_t>(frame.width) * bpp;
+    const uint64_t actualStride = frame.stride;
+    if (actualStride < minStride || actualStride > 65536ull * 16ull) return false;
+    if (actualStride * frame.height > 1024ull * 1024 * 1024) return false;
+
+    if (frame.struct_size >= sizeof(QVX_DecoderFrame) && frame.gainmap_pixels != nullptr) {
+        if (frame.gainmap_width == 0 || frame.gainmap_height == 0 ||
+            frame.gainmap_width > 65536u || frame.gainmap_height > 65536u ||
+            frame.gainmap_stride < frame.gainmap_width ||
+            static_cast<uint64_t>(frame.gainmap_stride) * frame.gainmap_height > 256ull * 1024 * 1024) {
+            return false;
+        }
+    }
+
     out.pixels = frame.pixels;
     out.width = frame.width;
     out.height = frame.height;
@@ -3724,11 +3916,12 @@ void CopyFrameToResult(const QVX_DecoderFrame& frame, const std::string& pluginI
         out.gainmapStride = frame.gainmap_stride;
         out.gainmapHeadroom = frame.gainmap_headroom;
     }
-    out.formatName = frame.format_name;
-    out.formatDetails = frame.format_details;
-    out.loaderName = frame.loader_name;
+    out.formatName = CopyFixedCString(frame.format_name);
+    out.formatDetails = CopyFixedCString(frame.format_details);
+    out.loaderName = CopyFixedCString(frame.loader_name);
     out.pluginId = pluginId;
     out.decoderCaps = caps;
+    return true;
 }
 
 } // namespace
@@ -3961,6 +4154,7 @@ PluginHost::DecoderDocLease PluginHost::AcquireDecoderDoc(
     }
 
     // Open document outside m_decoderCacheMutex so cache lookups & ClearDecoderCache never stall.
+    const uint64_t openEpoch = m_decoderCacheEpoch.load(std::memory_order_acquire);
     const std::string utf8Path = WideToUtf8(filePath);
     QVX_DecoderDoc newDoc = nullptr;
     const int32_t openHr = vtable->open_document(
@@ -3996,7 +4190,8 @@ PluginHost::DecoderDocLease PluginHost::AcquireDecoderDoc(
         DecoderDocLease evicted;
         {
             std::lock_guard<std::mutex> cacheLock(m_decoderCacheMutex);
-            if (!m_shuttingDown.load(std::memory_order_acquire)) {
+            if (!m_shuttingDown.load(std::memory_order_acquire) &&
+                m_decoderCacheEpoch.load(std::memory_order_acquire) == openEpoch) {
                 size_t targetIdx = 0;
                 for (size_t i = 0; i < m_decoderCache.size(); ++i) {
                     if (!m_decoderCache[i].doc) {
@@ -4046,8 +4241,8 @@ int32_t PluginHost::QueryPluginPageInfo(
         outInfo.pageHeightDip = info.page_height_dip;
         outInfo.nativeWidth = info.native_width_px;
         outInfo.nativeHeight = info.native_height_px;
-        outInfo.formatName = info.format_name;
-        outInfo.formatDetails = info.format_details;
+        outInfo.formatName = CopyFixedCString(info.format_name);
+        outInfo.formatDetails = CopyFixedCString(info.format_details);
         outInfo.decoderCaps = lease->decoderCaps;
     }
     return hr;
@@ -4106,7 +4301,7 @@ int32_t PluginHost::DecodePluginPage(
         hr = lease->vtable->decode_page(lease->doc, pageIndex, &params, &cancel, &frame);
     }
 
-    if (hr != QVX_OK || !frame.pixels || frame.width == 0 || frame.height == 0) {
+    if (hr != QVX_OK || !CopyFrameToResult(frame, pluginId, lease->decoderCaps, outResult)) {
         if (frame.pixels) _aligned_free(frame.pixels);
         if (frame.icc_data) _aligned_free(frame.icc_data);
         if (frame.struct_size >= sizeof(QVX_DecoderFrame) && frame.gainmap_pixels) {
@@ -4114,8 +4309,6 @@ int32_t PluginHost::DecodePluginPage(
         }
         return (hr != QVX_OK) ? hr : QVX_E_FAIL;
     }
-
-    CopyFrameToResult(frame, pluginId, lease->decoderCaps, outResult);
     return QVX_OK;
 }
 
@@ -4151,7 +4344,7 @@ int32_t PluginHost::DecodePluginRegion(
         hr = lease->vtable->decode_region(lease->doc, pageIndex, normRect, dstWidth, dstHeight, &cancel, &frame);
     }
 
-    if (hr != QVX_OK || !frame.pixels || frame.width == 0 || frame.height == 0) {
+    if (hr != QVX_OK || !CopyFrameToResult(frame, pluginId, lease->decoderCaps, outResult)) {
         if (frame.pixels) _aligned_free(frame.pixels);
         if (frame.icc_data) _aligned_free(frame.icc_data);
         if (frame.struct_size >= sizeof(QVX_DecoderFrame) && frame.gainmap_pixels) {
@@ -4159,8 +4352,6 @@ int32_t PluginHost::DecodePluginRegion(
         }
         return (hr != QVX_OK) ? hr : QVX_E_FAIL;
     }
-
-    CopyFrameToResult(frame, pluginId, lease->decoderCaps, outResult);
     return QVX_OK;
 }
 
@@ -4171,6 +4362,7 @@ void PluginHost::ClearDecoderCache(std::string_view pluginId) {
     std::array<DecoderDocLease, 2> evicted;
     {
         std::lock_guard<std::mutex> cacheLock(m_decoderCacheMutex);
+        m_decoderCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
         for (size_t i = 0; i < m_decoderCache.size(); ++i) {
             CachedDecoderDoc* entry = m_decoderCache[i].doc.Get();
             if (!entry) continue;

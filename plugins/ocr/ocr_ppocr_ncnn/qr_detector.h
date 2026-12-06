@@ -162,7 +162,12 @@ inline void CollectBarcodesFromView(
     std::vector<DetectedQrCode>& results)
 {
     if (IsQrCancelled(cancel)) return;
-    const ZXing::Barcodes barcodes = ZXing::ReadBarcodes(view, opts);
+    ZXing::Barcodes barcodes;
+    try {
+        barcodes = ZXing::ReadBarcodes(view, opts);
+    } catch (...) {
+        return;
+    }
     if (IsQrCancelled(cancel) || barcodes.empty()) return;
 
     const float invW = 1.0f / static_cast<float>(view.width());
@@ -223,69 +228,126 @@ inline std::vector<DetectedQrCode> DetectQrCodesBgra(
     const QVX_CancelToken& cancel)
 {
     std::vector<DetectedQrCode> results;
-    if (!bgra || width < 16u || height < 16u || stride < width * 4u) return results;
+    if (!bgra || width < 16u || height < 16u ||
+        static_cast<uint64_t>(stride) < static_cast<uint64_t>(width) * 4u) {
+        return results;
+    }
     if (detail::IsQrCancelled(cancel)) return results;
 
-    const ZXing::BarcodeFormats kPrimaryFormats =
-        ZXing::BarcodeFormat::QRCode |
-        ZXing::BarcodeFormat::MicroQRCode |
-        ZXing::BarcodeFormat::DataMatrix |
-        ZXing::BarcodeFormat::EAN13 |
-        ZXing::BarcodeFormat::EAN8 |
-        ZXing::BarcodeFormat::UPCA |
-        ZXing::BarcodeFormat::UPCE |
-        ZXing::BarcodeFormat::Code128 |
-        ZXing::BarcodeFormat::Code39;
+    try {
+        const uint8_t* scanBgra = bgra;
+        uint32_t scanW = width;
+        uint32_t scanH = height;
+        uint32_t scanStride = stride;
+        std::vector<uint8_t> downsampledBgra;
 
-    ZXing::ReaderOptions primaryOpts;
-    primaryOpts.setFormats(kPrimaryFormats);
-    primaryOpts.setTryHarder(true);
-    primaryOpts.setTryRotate(true);
-    primaryOpts.setTryInvert(true);
-    primaryOpts.setTryDownscale(true);
-    primaryOpts.setBinarizer(ZXing::Binarizer::LocalAverage);
-    primaryOpts.setMinLineCount(3);
-    primaryOpts.setMaxNumberOfSymbols(0xff);
-
-    ZXing::ImageView view(
-        bgra,
-        static_cast<int>(width),
-        static_cast<int>(height),
-        ZXing::ImageFormat::BGRA,
-        static_cast<int>(stride));
-    detail::CollectBarcodesFromView(view, primaryOpts, cancel, results);
-    if (detail::IsQrCancelled(cancel)) return results;
-
-    // Pass 2: QR-only max(R,G,B) luminance suppresses colored annotation boxes touching quiet zones;
-    // skip when Pass 1 already detected barcodes/QR codes to avoid redundant full-frame work.
-    const uint64_t pixelCount = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
-    if (results.empty() && pixelCount <= 4096ULL * 4096ULL) {
-        ZXing::ReaderOptions qrOnlyOpts = primaryOpts;
-        qrOnlyOpts.setFormats(ZXing::BarcodeFormat::QRCode | ZXing::BarcodeFormat::MicroQRCode);
-
-        const bool do2x = (std::min)(width, height) <= 640u && pixelCount <= 2560ULL * 1600ULL;
-        std::vector<uint8_t> max1x;
-        std::vector<uint8_t> max2x;
-        detail::ExtractMaxChannelAndUpsample2x(bgra, width, height, stride, do2x, max1x, max2x);
-
-        if (!detail::IsQrCancelled(cancel)) {
-            ZXing::ImageView viewMax1x(
-                max1x.data(),
-                static_cast<int>(width),
-                static_cast<int>(height),
-                ZXing::ImageFormat::Lum);
-            detail::CollectBarcodesFromView(viewMax1x, qrOnlyOpts, cancel, results);
+        constexpr uint32_t kMaxZxAxis = 65535u;
+        constexpr uint64_t kMaxIntBytes = 0x7FFFFFFFULL;
+        if (width > kMaxZxAxis || height > kMaxZxAxis ||
+            stride > kMaxZxAxis * 4u ||
+            static_cast<uint64_t>(stride) * static_cast<uint64_t>(height) > kMaxIntBytes) {
+            uint32_t dstW = width;
+            uint32_t dstH = height;
+            uint32_t div = 1u;
+            while (dstW > 8192u || dstH > 8192u ||
+                   static_cast<uint64_t>(dstW) * 4ULL * static_cast<uint64_t>(dstH) > kMaxIntBytes) {
+                ++div;
+                dstW = width / div;
+                dstH = height / div;
+                if (dstW < 16u || dstH < 16u) break;
+            }
+            dstW = std::clamp(width / div, 16u, 8192u);
+            dstH = std::clamp(height / div, 16u, 8192u);
+            while (static_cast<uint64_t>(dstW) * 4ULL * static_cast<uint64_t>(dstH) > kMaxIntBytes) {
+                if (dstW >= dstH && dstW > 16u) dstW /= 2u;
+                else if (dstH > 16u) dstH /= 2u;
+                else break;
+            }
+            const size_t dstStride = static_cast<size_t>(dstW) * 4u;
+            downsampledBgra.resize(dstStride * static_cast<size_t>(dstH));
+            for (uint32_t y = 0; y < dstH; ++y) {
+                const uint32_t srcY = (std::min)(
+                    height - 1u,
+                    static_cast<uint32_t>((static_cast<uint64_t>(y) * height) / dstH));
+                const uint8_t* srcRow = bgra + static_cast<size_t>(srcY) * stride;
+                uint8_t* dstRow = downsampledBgra.data() + static_cast<size_t>(y) * dstStride;
+                for (uint32_t x = 0; x < dstW; ++x) {
+                    const uint32_t srcX = (std::min)(
+                        width - 1u,
+                        static_cast<uint32_t>((static_cast<uint64_t>(x) * width) / dstW));
+                    std::memcpy(dstRow + static_cast<size_t>(x) * 4u,
+                                srcRow + static_cast<size_t>(srcX) * 4u, 4u);
+                }
+            }
+            scanBgra = downsampledBgra.data();
+            scanW = dstW;
+            scanH = dstH;
+            scanStride = static_cast<uint32_t>(dstStride);
         }
-        if (do2x && !max2x.empty() && !detail::IsQrCancelled(cancel)) {
-            ZXing::ImageView viewMax2x(
-                max2x.data(),
-                static_cast<int>(width * 2u),
-                static_cast<int>(height * 2u),
-                ZXing::ImageFormat::Lum);
-            ZXing::ReaderOptions upsampleOpts = qrOnlyOpts;
-            upsampleOpts.setTryDownscale(false);
-            detail::CollectBarcodesFromView(viewMax2x, upsampleOpts, cancel, results);
+
+        const ZXing::BarcodeFormats kPrimaryFormats =
+            ZXing::BarcodeFormat::QRCode |
+            ZXing::BarcodeFormat::MicroQRCode |
+            ZXing::BarcodeFormat::DataMatrix |
+            ZXing::BarcodeFormat::EAN13 |
+            ZXing::BarcodeFormat::EAN8 |
+            ZXing::BarcodeFormat::UPCA |
+            ZXing::BarcodeFormat::UPCE |
+            ZXing::BarcodeFormat::Code128 |
+            ZXing::BarcodeFormat::Code39;
+
+        ZXing::ReaderOptions primaryOpts;
+        primaryOpts.setFormats(kPrimaryFormats);
+        primaryOpts.setTryHarder(true);
+        primaryOpts.setTryRotate(true);
+        primaryOpts.setTryInvert(true);
+        primaryOpts.setTryDownscale(true);
+        primaryOpts.setBinarizer(ZXing::Binarizer::LocalAverage);
+        primaryOpts.setMinLineCount(3);
+        primaryOpts.setMaxNumberOfSymbols(0xff);
+
+        ZXing::ImageView view(
+            scanBgra,
+            static_cast<int>(scanW),
+            static_cast<int>(scanH),
+            ZXing::ImageFormat::BGRA,
+            static_cast<int>(scanStride));
+        detail::CollectBarcodesFromView(view, primaryOpts, cancel, results);
+        if (detail::IsQrCancelled(cancel)) return results;
+
+        // Pass 2: QR-only max(R,G,B) luminance suppresses colored annotation boxes touching quiet zones;
+        // skip when Pass 1 already detected barcodes/QR codes to avoid redundant full-frame work.
+        const uint64_t pixelCount = static_cast<uint64_t>(scanW) * static_cast<uint64_t>(scanH);
+        if (results.empty() && pixelCount <= 4096ULL * 4096ULL) {
+            ZXing::ReaderOptions qrOnlyOpts = primaryOpts;
+            qrOnlyOpts.setFormats(ZXing::BarcodeFormat::QRCode | ZXing::BarcodeFormat::MicroQRCode);
+
+            const bool do2x = (std::min)(scanW, scanH) <= 640u && pixelCount <= 2560ULL * 1600ULL;
+            std::vector<uint8_t> max1x;
+            std::vector<uint8_t> max2x;
+            detail::ExtractMaxChannelAndUpsample2x(scanBgra, scanW, scanH, scanStride, do2x, max1x, max2x);
+
+            if (!detail::IsQrCancelled(cancel)) {
+                ZXing::ImageView viewMax1x(
+                    max1x.data(),
+                    static_cast<int>(scanW),
+                    static_cast<int>(scanH),
+                    ZXing::ImageFormat::Lum);
+                detail::CollectBarcodesFromView(viewMax1x, qrOnlyOpts, cancel, results);
+            }
+            if (do2x && !max2x.empty() && !detail::IsQrCancelled(cancel)) {
+                ZXing::ImageView viewMax2x(
+                    max2x.data(),
+                    static_cast<int>(scanW * 2u),
+                    static_cast<int>(scanH * 2u),
+                    ZXing::ImageFormat::Lum);
+                ZXing::ReaderOptions upsampleOpts = qrOnlyOpts;
+                upsampleOpts.setTryDownscale(false);
+                detail::CollectBarcodesFromView(viewMax2x, upsampleOpts, cancel, results);
+            }
         }
+    } catch (...) {
+        // Keep plugin exception-safe across the QVX C ABI boundary.
     }
 
     return results;
