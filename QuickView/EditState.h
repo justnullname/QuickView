@@ -1889,6 +1889,7 @@ struct AppConfig {
     bool DisableEdgeNavInCompare = true;
     int NavIndicator = 0;               // 0=Arrow, 1=Cursor, 2=None
     int GalleryTriggerMode = 1;         // 0=Hover Auto, 1=Hover Hotspot Delay, 2=Click Hotspot
+    bool AlwaysShowFilmstrip = false;  // Keep top filmstrip permanently pinned/visible on startup and image open
     bool GalleryExpandOnClickOnly = true; // Require click on expand arrow to avoid accidental hover
     bool GalleryKeepVisibleOnThumbnailClick = false;
     float GalleryTriggerAreaHeight = 20.0f; // Auto hover trigger zone height in logical pixels (5 ~ 100)

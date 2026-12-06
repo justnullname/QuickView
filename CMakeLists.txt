@@ -1061,6 +1061,7 @@ add_executable(QuickViewTests
     tests/ViewPanTests.cpp
     tests/GestureWheelTests.cpp
     tests/OcrTests.cpp
+    tests/FilmstripPolicyTests.cpp
     QuickView/ViewPanController.cpp
     QuickView/GestureWheelController.cpp
     QuickView/TileManager.cpp

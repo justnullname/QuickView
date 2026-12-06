@@ -2636,6 +2636,13 @@ bool GalleryOverlay::OnKeyDown(UINT key) {
                 (GetKeyState(VK_MENU) & 0x8000) != 0) {
                 return false;
             }
+            if (m_mode == GalleryMode::FullGrid && m_isPinned && !m_customMode) {
+                SetMode(GalleryMode::Filmstrip);
+                return true;
+            }
+            if (m_mode == GalleryMode::Filmstrip && m_isPinned) {
+                return false;
+            }
             Close();
             return true;
             

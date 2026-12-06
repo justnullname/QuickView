@@ -2,6 +2,7 @@
 #include "StringUtils.h"
 #include "AsyncJob.h"
 #include "SettingsOverlay.h"
+#include "FilmstripPolicy.h"
 #include "SettingsSliderMath.h"
 #include "ThemeSystem.h"
 #include "ThemePalette.h"
@@ -3760,22 +3761,44 @@ void SettingsOverlay::BuildControlTab(SettingsTab& tabControl) {
             };
             tabControl.items.push_back(std::move(itemGalleryTrigger));
 
-            SettingsItem itemKeepVisible = { AppStrings::g.Settings_Label_KeepGalleryVisibleOnThumbnailClick, OptionType::Toggle, &g_config.GalleryKeepVisibleOnThumbnailClick };
-            itemKeepVisible.tooltipText = AppStrings::g.Settings_Tooltip_KeepGalleryVisibleOnThumbnailClick;
-            itemKeepVisible.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
-                if (g_config.GalleryKeepVisibleOnThumbnailClick) {
+            SettingsItem itemAlwaysShowFilmstrip = { AppStrings::g.Settings_Label_AlwaysShowFilmstrip, OptionType::Toggle, &g_config.AlwaysShowFilmstrip };
+            itemAlwaysShowFilmstrip.isNewOption = true; // [NEW-Badge] Always-visible pinned filmstrip (#294)
+            itemAlwaysShowFilmstrip.tooltipText = AppStrings::g.Settings_Tooltip_AlwaysShowFilmstrip;
+            itemAlwaysShowFilmstrip.onChange = [](SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
+                extern void SetLockWindowSize(HWND hwnd, bool locked);
+                extern void ApplyAlwaysShowFilmstripConfig(HWND hwnd, bool enabled);
+                extern HWND g_mainHwnd;
+                if (g_config.AlwaysShowFilmstrip) {
                     g_config.LockWindowSize = true;
-                    extern void SetLockWindowSize(HWND hwnd, bool locked);
-                    extern HWND g_mainHwnd;
                     SetLockWindowSize(g_mainHwnd, true);
                     g_config.KeepWindowSizeOnNav = true;
-                    if (overlay) {
-                        overlay->BuildMenu();
-                    }
                 }
+                ApplyAlwaysShowFilmstripConfig(g_mainHwnd, g_config.AlwaysShowFilmstrip);
                 SaveConfig();
+                if (overlay) {
+                    overlay->BuildMenu();
+                }
             };
-            tabControl.items.push_back(std::move(itemKeepVisible));
+            tabControl.items.push_back(std::move(itemAlwaysShowFilmstrip));
+
+            if (!g_config.AlwaysShowFilmstrip) {
+                SettingsItem itemKeepVisible = { AppStrings::g.Settings_Label_KeepGalleryVisibleOnThumbnailClick, OptionType::Toggle, &g_config.GalleryKeepVisibleOnThumbnailClick };
+                itemKeepVisible.tooltipText = AppStrings::g.Settings_Tooltip_KeepGalleryVisibleOnThumbnailClick;
+                itemKeepVisible.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
+                    if (g_config.GalleryKeepVisibleOnThumbnailClick) {
+                        g_config.LockWindowSize = true;
+                        extern void SetLockWindowSize(HWND hwnd, bool locked);
+                        extern HWND g_mainHwnd;
+                        SetLockWindowSize(g_mainHwnd, true);
+                        g_config.KeepWindowSizeOnNav = true;
+                        if (overlay) {
+                            overlay->BuildMenu();
+                        }
+                    }
+                    SaveConfig();
+                };
+                tabControl.items.push_back(std::move(itemKeepVisible));
+            }
 
             m_galleryExpandTriggerIndex = g_config.GalleryExpandOnClickOnly ? 0 : 1;
             SettingsItem itemExpandTrigger = {
@@ -7442,12 +7465,11 @@ void SettingsOverlay::SetVisible(bool visible) {
         
         // Hide toolbar and filmstrip gallery when settings pop up
         g_toolbar.SetVisible(false);
+        extern void SuspendFilmstripForMode(HWND hwnd, QuickView::FilmstripSuspendReason reason);
+        extern void NotifyGallerySessionEnded();
+        SuspendFilmstripForMode(m_hwnd, QuickView::FilmstripSuspendReason::Settings);
+        NotifyGallerySessionEnded();
         extern GalleryOverlay g_gallery;
-        if (g_gallery.IsVisible()) {
-            g_gallery.Close(true);
-            extern void NotifyGallerySessionEnded();
-            NotifyGallerySessionEnded();
-        }
         g_gallery.SetHoveringHotspot(false);
         
         // Auto-Resize if window is too small
@@ -7471,6 +7493,10 @@ void SettingsOverlay::SetVisible(bool visible) {
         if (m_hwnd) {
              extern void AdjustWindowForOverlay(HWND hwnd, bool isClosed);
              if (!m_showUpdateToast) AdjustWindowForOverlay(m_hwnd, true);
+        }
+        if (m_hwnd && !m_showUpdateToast) {
+            extern void ResumeFilmstripFromMode(HWND hwnd, QuickView::FilmstripSuspendReason reason);
+            ResumeFilmstripFromMode(m_hwnd, QuickView::FilmstripSuspendReason::Settings);
         }
         extern void RequestRepaint(QuickView::PaintLayer layer);
         RequestRepaint(QuickView::PaintLayer::All);

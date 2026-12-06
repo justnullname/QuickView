@@ -281,6 +281,8 @@ namespace AppStrings {
         // Gallery Trigger Mode (Top Hover Gallery)
         const wchar_t* Settings_Header_GalleryTrigger = nullptr;
         const wchar_t* Settings_Label_GalleryTriggerMode = nullptr;
+        const wchar_t* Settings_Label_AlwaysShowFilmstrip = nullptr;
+        const wchar_t* Settings_Tooltip_AlwaysShowFilmstrip = nullptr;
         const wchar_t* Settings_Label_KeepGalleryVisibleOnThumbnailClick = nullptr;
         const wchar_t* Settings_Tooltip_KeepGalleryVisibleOnThumbnailClick = nullptr;
         const wchar_t* Settings_Label_GalleryExpandOnClickOnly = nullptr;

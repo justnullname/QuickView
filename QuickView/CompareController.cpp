@@ -9,6 +9,7 @@
 #include "ImageResource.h"
 #include "SupportedExtensions.h"
 #include "StringUtils.h"
+#include "FilmstripPolicy.h"
 
 
 extern bool g_isLeftPaneDecoding;
@@ -34,6 +35,8 @@ extern void DeactivateWebContentForCompare(HWND hwnd);
 extern void RasterizeComplexSvgForComparePane(HWND hwnd, PaneSlot slot);
 extern std::atomic<bool> g_forceTitanTileReseed;
 extern bool g_animPlaying;
+extern void SuspendFilmstripForMode(HWND hwnd, QuickView::FilmstripSuspendReason reason);
+extern void ResumeFilmstripFromMode(HWND hwnd, QuickView::FilmstripSuspendReason reason);
 
 #include "QuickView.h"
 
@@ -535,6 +538,7 @@ void CompareController::EnterMode(HWND hwnd) {
         g_toolbar.SetSlideshowMode(false, false);
     }
     DeactivateWebContentForCompare(hwnd);
+    SuspendFilmstripForMode(hwnd, QuickView::FilmstripSuspendReason::Compare);
     if (!GetPaneContext(PaneSlot::Primary).resource.IsAnimated()) {
         g_animPlaying = true;
     }
@@ -711,6 +715,7 @@ void CompareController::EnterSrCompareMode(HWND hwnd) {
         g_toolbar.SetSlideshowMode(false, false);
     }
     DeactivateWebContentForCompare(hwnd);
+    SuspendFilmstripForMode(hwnd, QuickView::FilmstripSuspendReason::Compare);
     if (g_imageEngine) {
         g_imageEngine->SetCompareMode(true);
     }
@@ -821,6 +826,7 @@ void CompareController::ExitMode(HWND hwnd) {
         }
     }
     SyncAnimationPlaybackTimers(hwnd);
+    ResumeFilmstripFromMode(hwnd, QuickView::FilmstripSuspendReason::Compare);
 }
 
 

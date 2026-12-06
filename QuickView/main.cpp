@@ -50,6 +50,7 @@ static UINT GetSvgSurfaceSizeLimit();
 #include "GestureWheelController.h" // Radial 4/8-direction gesture wheel
 #include "LosslessTransform.h"
 #include "EditState.h"
+#include "FilmstripPolicy.h"
 #include "ThemePalette.h"
 #include "FileAssociationManager.h"
 #include "StringUtils.h"
@@ -703,6 +704,12 @@ void NotifyGallerySessionEnded() {
     g_gallerySession = {};
 }
 
+static QuickView::FilmstripAutoState g_filmstripAutoState;
+static void SyncAutoFilmstripState(HWND hwnd, bool immediateTransition = false);
+void ApplyAlwaysShowFilmstripConfig(HWND hwnd, bool enabled);
+void SuspendFilmstripForMode(HWND hwnd, QuickView::FilmstripSuspendReason reason);
+void ResumeFilmstripFromMode(HWND hwnd, QuickView::FilmstripSuspendReason reason);
+
 static bool GalleryMinApplies() {
     // IsVisible() stays true during fade-out. Min-track must drop the instant
     // Close() sets Hidden, or shrink is clamped to GalleryMinSize on one axis.
@@ -729,8 +736,10 @@ static float GetMinWindowWidth() {
     if (QuickView::ExportPanel::GetInstance().IsVisible()) {
         defaultMinW = std::max(defaultMinW, 490.0f * g_uiScale + 30.0f * g_uiScale);
     }
-    if (GalleryMinApplies()) {
+    if (GalleryMinApplies() && (g_gallery.GetMode() == GalleryMode::FullGrid || g_gallerySession.intent != GalleryIntent::None)) {
         defaultMinW = std::max(defaultMinW, GetEffectiveGalleryMinSize());
+    } else if (g_gallery.GetMode() == GalleryMode::Filmstrip) {
+        defaultMinW = std::max(defaultMinW, QuickView::FilmstripAutoState::kMinLogicalWidth * g_uiScale);
     }
     if (AppContext::GetInstance().Dialog.IsVisible) {
         defaultMinW = std::max(defaultMinW, 420.0f * g_uiScale + 24.0f * g_uiScale);
@@ -2462,6 +2471,7 @@ static void EnterOverlayMode(HWND hwnd) {
     if (IsCompareModeActive()) {
         AppContext::GetInstance().CompareCtrl->ExitMode(hwnd);
     }
+    SuspendFilmstripForMode(hwnd, QuickView::FilmstripSuspendReason::Overlay);
 
     // Save current topmost state for restoration
     g_runtime.WasAlwaysOnTopBeforeOverlay = g_config.AlwaysOnTop;
@@ -2539,6 +2549,7 @@ static void ExitOverlayMode(HWND hwnd) {
     SyncDCompState(hwnd, (float)bgRc.right, (float)bgRc.bottom);
 
     g_osd.Show(hwnd, AppStrings::g.OSD_OverlayModeOff, false);
+    ResumeFilmstripFromMode(hwnd, QuickView::FilmstripSuspendReason::Overlay);
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
@@ -4251,6 +4262,7 @@ static void FinishGallery(HWND hwnd, GalleryFinishKind kind, int commitIndex) {
                 }
             }
             g_gallerySession = {};
+            SyncAutoFilmstripState(hwnd);
             return;
         }
         if (commitIndex >= 0 && commitIndex < (int)pane.navigator.Count()) {
@@ -4297,6 +4309,10 @@ static void FinishGallery(HWND hwnd, GalleryFinishKind kind, int commitIndex) {
                 }
             }
         }
+        if (g_gallery.IsPinned() && g_gallery.GetMode() == GalleryMode::Filmstrip) {
+            g_gallerySession = {};
+            return;
+        }
         if (g_config.GalleryKeepVisibleOnThumbnailClick && g_gallery.GetMode() != GalleryMode::Hidden) {
             g_gallerySession.restorePath.clear();
             g_gallerySession.restoreFolder.clear();
@@ -4305,6 +4321,9 @@ static void FinishGallery(HWND hwnd, GalleryFinishKind kind, int commitIndex) {
             return;
         }
         g_gallerySession = {};
+        if (g_gallery.GetMode() == GalleryMode::Hidden) {
+            SyncAutoFilmstripState(hwnd);
+        }
         return;
     }
 
@@ -4317,6 +4336,9 @@ static void FinishGallery(HWND hwnd, GalleryFinishKind kind, int commitIndex) {
     g_gallerySession = {};
     AdjustWindowForOverlay(hwnd, true);
     g_savedState.isValid = false;
+    if (g_gallery.GetMode() == GalleryMode::Hidden) {
+        SyncAutoFilmstripState(hwnd);
+    }
 }
 
 static void ShowGallery(HWND hwnd) {
@@ -4417,6 +4439,7 @@ static bool OpenPathOrDirectory(HWND hwnd, const std::wstring& path, bool clearT
         pane.editState.Reset();
         pane.view.Reset();
         LoadImageAsync(hwnd, pane.navigator.GetResolvedPath(path).c_str());
+        SyncAutoFilmstripState(hwnd);
         RequestRepaint(PaintLayer::All);
         return true;
     }
@@ -4428,6 +4451,7 @@ static bool OpenPathOrDirectory(HWND hwnd, const std::wstring& path, bool clearT
         g_thumbMgr.ClearCache();
     }
     LoadImageAsync(hwnd, pane.navigator.GetResolvedPath(path).c_str());
+    SyncAutoFilmstripState(hwnd);
 
     RequestRepaint(PaintLayer::All);
     return true;
@@ -6149,6 +6173,7 @@ void FlushConfigSnapshotToDiskLocked(
     sec.AddInt(L"ClickNavZone", cfg.ClickNavZone);
     sec.AddInt(L"SplitNavDblClickDelayMs", cfg.SplitNavDblClickDelayMs);
     sec.AddInt(L"GalleryTriggerMode", cfg.GalleryTriggerMode);
+    sec.AddBool(L"AlwaysShowFilmstrip", cfg.AlwaysShowFilmstrip);
     sec.AddBool(L"GalleryKeepVisibleOnThumbnailClick", cfg.GalleryKeepVisibleOnThumbnailClick);
     sec.AddBool(L"GalleryExpandOnClickOnly", cfg.GalleryExpandOnClickOnly);
     sec.AddFloat(L"GalleryTriggerAreaHeight", cfg.GalleryTriggerAreaHeight);
@@ -6497,6 +6522,7 @@ void LoadConfig() {
         { L"Controls", L"RightButtonDragZoom",                &AppConfig::RightButtonDragZoom,                true },
         { L"Controls", L"EdgeNavClick",                       &AppConfig::EdgeNavClick,                       true },
         { L"Controls", L"EscExitInFullscreen",                &AppConfig::EscExitInFullscreen,                false },
+        { L"Controls", L"AlwaysShowFilmstrip",                &AppConfig::AlwaysShowFilmstrip,                false },
         { L"Controls", L"GalleryKeepVisibleOnThumbnailClick", &AppConfig::GalleryKeepVisibleOnThumbnailClick, false },
         { L"Controls", L"GalleryExpandOnClickOnly",           &AppConfig::GalleryExpandOnClickOnly,           true },
         { L"Controls", L"LoupeEnabled",                       &AppConfig::LoupeEnabled,                       true },
@@ -11460,6 +11486,126 @@ static void EnsureBootHydrated(HWND hwnd) {
     if (!SystemInfo::IsPackagedApp() && !g_isPeekViewerMode && g_config.CheckUpdates && IsWindow(hwnd)) {
         SetTimer(hwnd, TIMER_ID_UPDATE_CHECK, 5000, nullptr);
     }
+
+    SyncAutoFilmstripState(hwnd);
+}
+
+static void SyncAutoFilmstripState(HWND hwnd, bool immediateTransition) {
+    if (!hwnd || !IsWindow(hwnd) || !g_bootHydrated) return;
+
+    auto& pane = GetPaneContext(PaneSlot::Primary);
+    if (g_config.AlwaysShowFilmstrip && !g_isPeekViewerMode && !pane.path.empty() && pane.navigator.Count() == 0) {
+        pane.navigator.EnsureMaterialized();
+    }
+
+    const bool isFullGrid = (g_gallery.GetMode() == GalleryMode::FullGrid);
+    if (!g_filmstripAutoState.ShouldAutoShow(
+            g_config.AlwaysShowFilmstrip,
+            g_isPeekViewerMode,
+            !pane.path.empty(),
+            pane.navigator.Count(),
+            isFullGrid)) {
+        return;
+    }
+
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const float winW = static_cast<float>(rc.right - rc.left);
+    const float winH = static_cast<float>(rc.bottom - rc.top);
+    if (!QuickView::FilmstripAutoState::IsWindowLargeEnough(winW, winH, g_uiScale)) {
+        g_filmstripAutoState.BeginSuspend(
+            QuickView::FilmstripSuspendReason::WindowTooSmall,
+            g_gallery.GetMode() == GalleryMode::Filmstrip,
+            g_gallery.IsPinned());
+        return;
+    }
+
+    if (g_gallery.IsVisible() && g_gallery.GetMode() == GalleryMode::Filmstrip && g_gallery.IsPinned()) {
+        return;
+    }
+
+    EnsureThumbMgrInitialized(hwnd);
+    pane.navigator.EnsureMaterialized();
+    if (pane.navigator.Count() == 0) return;
+
+    g_gallery.SetPinned(true);
+    g_gallery.Open((std::max)(pane.navigator.Index(), 0), GalleryMode::Filmstrip, true);
+    if (immediateTransition) {
+        g_gallery.ForceFinishTransition();
+    } else {
+        SetTimer(hwnd, 998, 16, nullptr);
+    }
+    SyncDCompState(hwnd, winW, winH);
+    RequestRepaint(PaintLayer::All);
+}
+
+void ApplyAlwaysShowFilmstripConfig(HWND hwnd, bool enabled) {
+    g_filmstripAutoState.dismissedByUser = false;
+    if (!hwnd || !IsWindow(hwnd)) return;
+
+    if (enabled) {
+        EnsureBootHydrated(hwnd);
+        SyncAutoFilmstripState(hwnd, false);
+        return;
+    }
+
+    g_filmstripAutoState.ClearSavedSuspendState();
+    bool dummy = false;
+    g_filmstripAutoState.EndSuspend(QuickView::FilmstripSuspendReason::WindowTooSmall, false, dummy);
+    if (g_gallery.IsVisible() && g_gallery.GetMode() == GalleryMode::Filmstrip && g_gallery.IsPinned()) {
+        g_gallery.SetPinned(false);
+        g_gallery.Close(true);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        SyncDCompState(hwnd, static_cast<float>(rc.right - rc.left), static_cast<float>(rc.bottom - rc.top));
+        RequestRepaint(PaintLayer::All);
+    }
+}
+
+void SuspendFilmstripForMode(HWND hwnd, QuickView::FilmstripSuspendReason reason) {
+    const bool isFilmstrip = (g_gallery.GetMode() == GalleryMode::Filmstrip);
+    const bool isPinned = g_gallery.IsPinned();
+    g_filmstripAutoState.BeginSuspend(reason, isFilmstrip, isPinned);
+    if (g_gallery.IsVisible() && (isFilmstrip || g_gallery.GetMode() == GalleryMode::FullGrid)) {
+        g_gallery.SetPinned(false);
+        g_gallery.Close(true);
+        if (hwnd && IsWindow(hwnd)) {
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            SyncDCompState(hwnd, static_cast<float>(rc.right - rc.left), static_cast<float>(rc.bottom - rc.top));
+            RequestRepaint(PaintLayer::All);
+        }
+    }
+}
+
+void ResumeFilmstripFromMode(HWND hwnd, QuickView::FilmstripSuspendReason reason) {
+    bool shouldRestore = false;
+    if (!g_filmstripAutoState.EndSuspend(reason, g_config.AlwaysShowFilmstrip, shouldRestore)) {
+        return;
+    }
+    if (!hwnd || !IsWindow(hwnd) || g_isPeekViewerMode) return;
+
+    auto& pane = GetPaneContext(PaneSlot::Primary);
+    if (pane.path.empty() || g_gallery.GetMode() == GalleryMode::FullGrid) return;
+
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const float winW = static_cast<float>(rc.right - rc.left);
+    const float winH = static_cast<float>(rc.bottom - rc.top);
+    if (!QuickView::FilmstripAutoState::IsWindowLargeEnough(winW, winH, g_uiScale)) {
+        g_filmstripAutoState.BeginSuspend(QuickView::FilmstripSuspendReason::WindowTooSmall, true, true);
+        return;
+    }
+
+    EnsureThumbMgrInitialized(hwnd);
+    pane.navigator.EnsureMaterialized();
+    if (pane.navigator.Count() == 0) return;
+
+    g_gallery.SetPinned(true);
+    g_gallery.Open((std::max)(pane.navigator.Index(), 0), GalleryMode::Filmstrip, true);
+    SetTimer(hwnd, 998, 16, nullptr);
+    SyncDCompState(hwnd, winW, winH);
+    RequestRepaint(PaintLayer::All);
 }
 
 static bool IsSamePathIgnoreCase(std::wstring_view a, std::wstring_view b) noexcept {
@@ -12893,6 +13039,9 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
         case IDM_GALLERY_OPEN_COMPARE: {
             const std::wstring path = g_gallery.GetItemPath(g_galleryContextMenuIndex);
             if (!path.empty()) {
+                if (!IsCompareModeActive()) {
+                    SuspendFilmstripForMode(hwnd, QuickView::FilmstripSuspendReason::Compare);
+                }
                 g_gallery.Close();
                 NotifyGallerySessionEnded();
                 RestoreOverlayWindowState(hwnd);
@@ -14242,7 +14391,7 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
             if (g_settingsOverlay.IsVisible()) {
                 g_settingsOverlay.OpenTab(0);
             } else {
-                if (g_gallery.IsVisible()) {
+                if (g_gallery.IsVisible() && !(g_gallery.IsPinned() && g_gallery.GetMode() == GalleryMode::Filmstrip)) {
                     g_gallery.Close();
                     NotifyGallerySessionEnded();
                     RestoreOverlayWindowState(hwnd);
@@ -14974,6 +15123,7 @@ static void StopSlideshow(HWND hwnd) {
             NotifyGallerySessionEnded();
         }
     }
+    ResumeFilmstripFromMode(hwnd, QuickView::FilmstripSuspendReason::Slideshow);
     g_osd.Show(hwnd, AppStrings::g.OSD_SlideshowStopped, true);
     g_toolbar.SetSlideshowMode(false, false);
     ApplyWindowTheme(hwnd); // Restore normal window theme
@@ -19663,10 +19813,15 @@ SKIP_EDGE_NAV:;
             float winW = (float)(rcClient.right - rcClient.left);
             float winH = (float)(rcClient.bottom - rcClient.top);
             if (g_gallery.HitTestArea(pt.x, pt.y, winW, winH)) {
+                const bool wasPinned = g_gallery.IsPinned();
                 if (g_gallery.OnLButtonDown(pt.x, pt.y)) {
                     if (g_gallery.GetMode() == GalleryMode::Hidden) {
                         SetCursor(LoadCursor(nullptr, IDC_ARROW));
                         FinishGallery(hwnd, GalleryFinishKind::Dismiss);
+                        RequestRepaint(PaintLayer::All);
+                    } else if (wasPinned != g_gallery.IsPinned()) {
+                        g_filmstripAutoState.dismissedByUser = (!g_gallery.IsPinned() && g_config.AlwaysShowFilmstrip);
+                        SyncDCompState(hwnd, winW, winH);
                         RequestRepaint(PaintLayer::All);
                     } else {
                         RequestRepaint(PaintLayer::Gallery);
@@ -20417,12 +20572,13 @@ SKIP_EDGE_NAV:;
                     if (g_slideshowState.IsActive) {
                         g_config.SlideshowImmersiveMode = (g_config.SlideshowImmersiveMode == 0) ? 1 : 0;
                         if (g_config.SlideshowImmersiveMode == 1) {
+                            bool dummy = false;
+                            g_filmstripAutoState.EndSuspend(QuickView::FilmstripSuspendReason::Slideshow, false, dummy);
                             EnsureThumbMgrInitialized(hwnd);
                             g_gallery.SetPinned(true);
                             g_gallery.Open(GetPaneContext(PaneSlot::Primary).navigator.Index(), GalleryMode::Filmstrip);
                         } else {
-                            g_gallery.SetPinned(false);
-                            g_gallery.Close();
+                            SuspendFilmstripForMode(hwnd, QuickView::FilmstripSuspendReason::Slideshow);
                             NotifyGallerySessionEnded();
                         }
                         SaveConfig();
@@ -21696,6 +21852,13 @@ void OnResize(HWND hwnd, UINT width, UINT height) {
         g_gallery.Close(true);
         RestoreOverlayWindowState(hwnd);
         RequestRepaint(PaintLayer::All);
+    }
+    const bool largeEnoughForPinned = QuickView::FilmstripAutoState::IsWindowLargeEnough(
+        static_cast<float>(width), static_cast<float>(height), g_uiScale);
+    if (!largeEnoughForPinned && g_gallery.IsPinned() && g_gallery.GetMode() == GalleryMode::Filmstrip && !g_programmaticResize) {
+        SuspendFilmstripForMode(hwnd, QuickView::FilmstripSuspendReason::WindowTooSmall);
+    } else if (largeEnoughForPinned && g_filmstripAutoState.HasReason(QuickView::FilmstripSuspendReason::WindowTooSmall)) {
+        ResumeFilmstripFromMode(hwnd, QuickView::FilmstripSuspendReason::WindowTooSmall);
     }
     if (g_compEngine) {
         // ResizeSurfaces: Updates UI layer backing stores (re-created with new dimensions, without premature Commit).
@@ -25903,12 +26066,26 @@ bool HandleHotkeyAction(HWND hwnd, HotkeyAction action) {
         return true;
 
     case HotkeyAction::ToggleGallery:
-        if (g_gallery.GetMode() != GalleryMode::Hidden) {
-            g_gallery.Close();
-            FinishGallery(hwnd, GalleryFinishKind::Dismiss);
-            g_lastOverlayCloseTime = GetTickCount();
-            g_gallery.SuppressHoverUntilMouseLeave();
-            RequestRepaint(PaintLayer::All);
+        if (g_gallery.GetMode() == GalleryMode::FullGrid) {
+            if (!g_gallery.IsCustomItemsMode() &&
+                (g_gallery.IsPinned() ||
+                 (g_config.AlwaysShowFilmstrip && !g_filmstripAutoState.dismissedByUser && !g_filmstripAutoState.IsSuspended()))) {
+                g_gallery.SetPinned(true);
+                g_gallery.SetMode(GalleryMode::Filmstrip);
+                g_gallerySession = {};
+                AdjustWindowForOverlay(hwnd, true);
+                g_savedState.isValid = false;
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                SyncDCompState(hwnd, static_cast<float>(rc.right - rc.left), static_cast<float>(rc.bottom - rc.top));
+                RequestRepaint(PaintLayer::All);
+            } else {
+                g_gallery.Close();
+                FinishGallery(hwnd, GalleryFinishKind::Dismiss);
+                g_lastOverlayCloseTime = GetTickCount();
+                g_gallery.SuppressHoverUntilMouseLeave();
+                RequestRepaint(PaintLayer::All);
+            }
         } else {
             g_gallery.ClearHoverSuppression();
             ShowGallery(hwnd);
@@ -25917,14 +26094,24 @@ bool HandleHotkeyAction(HWND hwnd, HotkeyAction action) {
 
     case HotkeyAction::ToggleFilmstrip:
         if (g_gallery.GetMode() != GalleryMode::Hidden) {
+            g_gallery.SetPinned(false);
+            g_filmstripAutoState.dismissedByUser = true;
             g_gallery.Close(true);
             FinishGallery(hwnd, GalleryFinishKind::Dismiss);
             g_lastOverlayCloseTime = GetTickCount();
             g_gallery.SuppressHoverUntilMouseLeave();
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            SyncDCompState(hwnd, static_cast<float>(rc.right - rc.left), static_cast<float>(rc.bottom - rc.top));
             RequestRepaint(PaintLayer::All);
         } else {
             g_gallery.ClearHoverSuppression();
-            ShowFilmstrip(hwnd);
+            g_filmstripAutoState.dismissedByUser = false;
+            if (g_config.AlwaysShowFilmstrip && !g_filmstripAutoState.IsSuspended()) {
+                SyncAutoFilmstripState(hwnd);
+            } else {
+                ShowFilmstrip(hwnd);
+            }
         }
         return true;
 
@@ -25933,7 +26120,7 @@ bool HandleHotkeyAction(HWND hwnd, HotkeyAction action) {
             ToggleCompareHUD(hwnd, 0);
         } else {
             if (!g_runtime.ShowInfoPanel) {
-                if (g_gallery.IsVisible()) {
+                if (g_gallery.IsVisible() && !(g_gallery.IsPinned() && g_gallery.GetMode() == GalleryMode::Filmstrip)) {
                     g_gallery.Close();
                     NotifyGallerySessionEnded();
                     RestoreOverlayWindowState(hwnd);
@@ -25962,7 +26149,7 @@ bool HandleHotkeyAction(HWND hwnd, HotkeyAction action) {
             ToggleCompareHUD(hwnd, 1);
         } else {
             if (!g_runtime.ShowInfoPanel) {
-                if (g_gallery.IsVisible()) {
+                if (g_gallery.IsVisible() && !(g_gallery.IsPinned() && g_gallery.GetMode() == GalleryMode::Filmstrip)) {
                     g_gallery.Close();
                     NotifyGallerySessionEnded();
                     RestoreOverlayWindowState(hwnd);
@@ -26174,6 +26361,7 @@ bool HandleHotkeyAction(HWND hwnd, HotkeyAction action) {
                 }
 
                 g_gallery.SetHoveringHotspot(false);
+                SuspendFilmstripForMode(hwnd, QuickView::FilmstripSuspendReason::Crop);
                 DismissOcrOverlay(hwnd);
                 g_toolbar.SetCropMode(true);
                 AdjustCropModeWindowAndZoom(hwnd);
@@ -26348,7 +26536,7 @@ bool HandleHotkeyAction(HWND hwnd, HotkeyAction action) {
     case HotkeyAction::Help:
         EnsureHelpInitialized(hwnd);
         if (!g_helpOverlay.IsVisible()) {
-            if (g_gallery.IsVisible()) {
+            if (g_gallery.IsVisible() && !(g_gallery.IsPinned() && g_gallery.GetMode() == GalleryMode::Filmstrip)) {
                 g_gallery.Close();
                 NotifyGallerySessionEnded();
                 RestoreOverlayWindowState(hwnd);
@@ -26377,6 +26565,8 @@ bool HandleHotkeyAction(HWND hwnd, HotkeyAction action) {
                 EnsureThumbMgrInitialized(hwnd);
                 g_gallery.SetPinned(true);
                 g_gallery.Open(GetPaneContext(PaneSlot::Primary).navigator.Index(), GalleryMode::Filmstrip);
+            } else {
+                SuspendFilmstripForMode(hwnd, QuickView::FilmstripSuspendReason::Slideshow);
             }
             int interval = (int)(g_config.SlideshowIntervalMs / g_toolbar.GetAnimSpeedMult());
             SetTimer(hwnd, IDT_SLIDESHOW, interval, nullptr);
@@ -26685,6 +26875,7 @@ static bool ApplyCurrentCropSelection(HWND hwnd) {
 
     g_osd.Show(hwnd, AppStrings::g.OSD_CropApplied ? AppStrings::g.OSD_CropApplied : L"Crop applied (unsaved)", true);
     SyncDCompState(hwnd, vpW, vpH);
+    ResumeFilmstripFromMode(hwnd, QuickView::FilmstripSuspendReason::Crop);
     RequestRepaint(PaintLayer::All);
     return true;
 }
@@ -26718,5 +26909,6 @@ void TryExitCropMode(HWND hwnd, bool forceQuit) {
         SyncDCompState(hwnd, static_cast<float>(rc.right - rc.left), static_cast<float>(rc.bottom - rc.top));
     }
     g_toolbar.SetCropMode(false);
+    ResumeFilmstripFromMode(hwnd, QuickView::FilmstripSuspendReason::Crop);
     RequestRepaint(PaintLayer::All);
 }

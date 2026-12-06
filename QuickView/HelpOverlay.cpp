@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "HelpOverlay.h"
 #include "GalleryOverlay.h"
+#include "FilmstripPolicy.h"
 #include "AppStrings.h"
 #include "EditState.h"
 #include "GeekIconRenderer.h"
@@ -103,12 +104,11 @@ void HelpOverlay::SetVisible(bool visible) {
         if (visible) {
             RebuildList(); // Refresh text in case language changed
             m_scrollOffset = 0;
+            extern void SuspendFilmstripForMode(HWND hwnd, QuickView::FilmstripSuspendReason reason);
+            extern void NotifyGallerySessionEnded();
+            SuspendFilmstripForMode(m_hwnd, QuickView::FilmstripSuspendReason::Help);
+            NotifyGallerySessionEnded();
             extern GalleryOverlay g_gallery;
-            if (g_gallery.IsVisible()) {
-                g_gallery.Close(true);
-                extern void NotifyGallerySessionEnded();
-                NotifyGallerySessionEnded();
-            }
             g_gallery.SetHoveringHotspot(false);
             if (m_hwnd) {
                 extern void AdjustWindowForOverlay(HWND hwnd, bool isClosed);
@@ -118,6 +118,8 @@ void HelpOverlay::SetVisible(bool visible) {
             if (m_hwnd) {
                 extern void AdjustWindowForOverlay(HWND hwnd, bool isClosed);
                 AdjustWindowForOverlay(m_hwnd, true);
+                extern void ResumeFilmstripFromMode(HWND hwnd, QuickView::FilmstripSuspendReason reason);
+                ResumeFilmstripFromMode(m_hwnd, QuickView::FilmstripSuspendReason::Help);
             }
         }
     }
