@@ -159,6 +159,9 @@ public:
     
     // [Memory Management] Force manual memory reclamation
     void TryReclaimMemory();
+
+    // [Quick Peek Standby] Cancel pending jobs, clear caches/queues, and shrink arenas
+    void PurgeForStandby();
     
     // === Phase 3: Prefetch API ===
     struct PrefetchPolicy {

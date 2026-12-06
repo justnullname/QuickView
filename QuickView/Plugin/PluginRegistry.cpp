@@ -45,6 +45,7 @@ uint32_t ParseInterfaceName(std::string_view name) noexcept {
     if (name == "analyzer") return 1u << QVX_IFACE_ANALYZER;
     if (name == "indexer") return 1u << QVX_IFACE_INDEXER;
     if (name == "shell_ext") return 1u << QVX_IFACE_SHELL_EXT;
+    if (name == "peek") return 1u << QVX_IFACE_PEEK;
     return 0u;
 }
 

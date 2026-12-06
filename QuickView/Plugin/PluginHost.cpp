@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <bit>
 #include <charconv>
+#include <cstddef>
 #include <cstdlib>
 #include <shellapi.h>
 #include <shlwapi.h>
@@ -767,6 +768,13 @@ PluginHost::LoadedPlugin* PluginHost::EnsurePluginLoadedLocked(std::string_view 
             lp->shellExtVTable->set_inproc_thumb_provider(m_inProcThumbLookup, m_inProcThumbUserData);
         }
     }
+    if (header->supported_interfaces & (1u << QVX_IFACE_PEEK)) {
+        const auto* peekVt = static_cast<const QVX_Peek_VTable*>(
+            header->get_interface(QVX_IFACE_PEEK, QVX_PEEK_INTERFACE_VERSION));
+        if (peekVt && peekVt->struct_size >= offsetof(QVX_Peek_VTable, get_autostart_detail)) {
+            lp->peekVTable = peekVt;
+        }
+    }
     if (header->set_language && !m_currentLanguage.empty()) {
         header->set_language(m_currentLanguage.c_str());
     }
@@ -788,6 +796,9 @@ void PluginHost::SetPluginEnabled(const std::string& pluginId, bool enable) {
     bool notifyDecoderChanged = false;
     DecoderConfigChangedCallback cb = nullptr;
     void* cbUserData = nullptr;
+    int32_t (*pfnPeekStartOrReload)(const char*) = nullptr;
+    int32_t (*pfnPeekStop)(bool) = nullptr;
+    std::string peekHostExeUtf8;
     {
         std::lock_guard<std::recursive_mutex> lock(m_mutex);
         auto& st = GetOrCreateConfigStateLocked(pluginId);
@@ -804,11 +815,20 @@ void PluginHost::SetPluginEnabled(const std::string& pluginId, bool enable) {
                 if (!SystemInfo::IsPackagedApp() && lp->shellExtVTable && lp->shellExtVTable->unregister_shell) {
                     lp->shellExtVTable->unregister_shell();
                 }
+                if (lp->peekVTable && lp->peekVTable->stop_daemon) {
+                    pfnPeekStop = lp->peekVTable->stop_daemon;
+                }
                 ReleasePluginContextLocked(*lp);
             } else if (!SystemInfo::IsPackagedApp() && rec && rec->HasInterface(QVX_IFACE_SHELL_EXT)) {
                 if (LoadedPlugin* loaded = EnsurePluginLoadedLocked(pluginId)) {
                     if (loaded->shellExtVTable && loaded->shellExtVTable->unregister_shell) {
                         loaded->shellExtVTable->unregister_shell();
+                    }
+                }
+            } else if (rec && rec->HasInterface(QVX_IFACE_PEEK)) {
+                if (LoadedPlugin* loaded = EnsurePluginLoadedLocked(pluginId)) {
+                    if (loaded->peekVTable && loaded->peekVTable->stop_daemon) {
+                        pfnPeekStop = loaded->peekVTable->stop_daemon;
                     }
                 }
             }
@@ -827,8 +847,21 @@ void PluginHost::SetPluginEnabled(const std::string& pluginId, bool enable) {
                     }
                 }
             }
+            if (rec->HasInterface(QVX_IFACE_PEEK)) {
+                if (LoadedPlugin* loaded = EnsurePluginLoadedLocked(pluginId)) {
+                    if (loaded->peekVTable && loaded->peekVTable->start_or_reload) {
+                        pfnPeekStartOrReload = loaded->peekVTable->start_or_reload;
+                        peekHostExeUtf8 = WideToUtf8(GetCurrentExeFullPath());
+                    }
+                }
+            }
         }
         RefreshDecoderShortCircuitFlagsLocked();
+    }
+    if (pfnPeekStop) {
+        pfnPeekStop(true);
+    } else if (pfnPeekStartOrReload) {
+        pfnPeekStartOrReload(peekHostExeUtf8.c_str());
     }
     if (notifyDecoderChanged) {
         ClearDecoderCache(pluginId);
@@ -1116,7 +1149,9 @@ float PluginHost::GetPluginParamNumber(std::string_view pluginId, std::string_vi
 void PluginHost::SetPluginParamNumber(const std::string& pluginId, const std::string& paramId, float val) {
     if (pluginId.empty() || paramId.empty()) return;
     int32_t (*pfnRegisterShell)(const char*) = nullptr;
+    int32_t (*pfnPeekStartOrReload)(const char*) = nullptr;
     std::string hostExeUtf8;
+    std::string peekHostExeUtf8;
     bool notifyDecoderChanged = false;
     DecoderConfigChangedCallback decCb = nullptr;
     void* decCbUserData = nullptr;
@@ -1154,10 +1189,17 @@ void PluginHost::SetPluginParamNumber(const std::string& pluginId, const std::st
                 pfnRegisterShell = lp->shellExtVTable->register_shell;
                 hostExeUtf8 = WideToUtf8(GetCurrentExeFullPath());
             }
+            if (st.enabled && lp->peekVTable && lp->peekVTable->start_or_reload) {
+                pfnPeekStartOrReload = lp->peekVTable->start_or_reload;
+                peekHostExeUtf8 = WideToUtf8(GetCurrentExeFullPath());
+            }
         }
     }
     if (pfnRegisterShell) {
         pfnRegisterShell(hostExeUtf8.c_str());
+    }
+    if (pfnPeekStartOrReload) {
+        pfnPeekStartOrReload(peekHostExeUtf8.c_str());
     }
     if (notifyDecoderChanged) {
         ClearDecoderCache(pluginId);
@@ -1177,25 +1219,36 @@ std::string PluginHost::GetPluginParamString(std::string_view pluginId, std::str
 
 void PluginHost::SetPluginParamString(const std::string& pluginId, const std::string& paramId, const std::string& val) {
     if (pluginId.empty() || paramId.empty()) return;
-    std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    auto& st = GetOrCreateConfigStateLocked(pluginId);
-    bool updated = false;
-    for (auto& kv : st.strParams) {
-        if (kv.first == paramId) {
-            kv.second = val;
-            updated = true;
-            break;
+    int32_t (*pfnPeekStartOrReload)(const char*) = nullptr;
+    std::string peekHostExeUtf8;
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        auto& st = GetOrCreateConfigStateLocked(pluginId);
+        bool updated = false;
+        for (auto& kv : st.strParams) {
+            if (kv.first == paramId) {
+                kv.second = val;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) st.strParams.emplace_back(paramId, val);
+
+        if (LoadedPlugin* lp = FindLoadedLocked(pluginId)) {
+            if (lp->header && lp->header->set_param_string) {
+                lp->header->set_param_string(paramId.c_str(), val.c_str());
+            }
+            if (lp->analyzerVTable && lp->analyzerContext && lp->analyzerVTable->set_param_string) {
+                lp->analyzerVTable->set_param_string(lp->analyzerContext, paramId.c_str(), val.c_str());
+            }
+            if (st.enabled && lp->peekVTable && lp->peekVTable->start_or_reload) {
+                pfnPeekStartOrReload = lp->peekVTable->start_or_reload;
+                peekHostExeUtf8 = WideToUtf8(GetCurrentExeFullPath());
+            }
         }
     }
-    if (!updated) st.strParams.emplace_back(paramId, val);
-
-    if (LoadedPlugin* lp = FindLoadedLocked(pluginId)) {
-        if (lp->header && lp->header->set_param_string) {
-            lp->header->set_param_string(paramId.c_str(), val.c_str());
-        }
-        if (lp->analyzerVTable && lp->analyzerContext && lp->analyzerVTable->set_param_string) {
-            lp->analyzerVTable->set_param_string(lp->analyzerContext, paramId.c_str(), val.c_str());
-        }
+    if (pfnPeekStartOrReload) {
+        pfnPeekStartOrReload(peekHostExeUtf8.c_str());
     }
 }
 
@@ -1443,6 +1496,17 @@ bool PluginHost::DownloadPluginPackage(
             if (ok) {
                 FlattenSingleNestedDirectory(destDir, L"manifest.json");
                 ClearDecoderCache(pluginId);
+                bool wasPeekPlugin = false;
+                {
+                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                    if (const PluginRecord* oldRec = m_registry.FindById(pluginId)) {
+                        wasPeekPlugin = oldRec->HasInterface(QVX_IFACE_PEEK);
+                    }
+                }
+                if (wasPeekPlugin) {
+                    // Shut down running QuickViewPeek.exe before removing old pkg_* directory to avoid file locks.
+                    StopPeekDaemon(pluginId, false);
+                }
                 {
                     std::lock_guard<std::recursive_mutex> lock(m_mutex);
                     RetirePluginLocked(pluginId);
@@ -1494,6 +1558,7 @@ bool PluginHost::DownloadPluginPackage(
 
     if (ok) {
         bool needsShellSync = false;
+        bool needsPeekSync = false;
         bool isDecoderPlugin = false;
         DecoderConfigChangedCallback decoderCb = nullptr;
         void* decoderUd = nullptr;
@@ -1506,6 +1571,9 @@ bool PluginHost::DownloadPluginPackage(
             if (const PluginRecord* rec = m_registry.FindById(pluginId)) {
                 if (rec->HasInterface(QVX_IFACE_SHELL_EXT) && IsPluginEnabled(pluginId)) {
                     needsShellSync = true;
+                }
+                if (rec->HasInterface(QVX_IFACE_PEEK) && IsPluginEnabled(pluginId)) {
+                    needsPeekSync = true;
                 }
                 if (rec->HasInterface(QVX_IFACE_DECODER)) {
                     isDecoderPlugin = true;
@@ -1523,6 +1591,10 @@ bool PluginHost::DownloadPluginPackage(
         if (needsShellSync) {
             // Re-point Explorer COM InprocServer32 to the newly extracted versioned directory
             SyncShellExtRegistration(pluginId);
+        }
+        if (needsPeekSync) {
+            // Start QuickViewPeek.exe from the newly installed version directory and refresh HKCU\Run path
+            SyncPeekDaemon(pluginId);
         }
     }
     if (onProgress) onProgress(ok ? 1.0f : 0.0f, true, ok, userData);
@@ -1718,6 +1790,13 @@ bool PluginHost::UninstallPlugin(const std::string& pluginId) {
             if (lp->shellExtVTable && lp->shellExtVTable->struct_size >= sizeof(QVX_ShellExt_VTable) &&
                 lp->shellExtVTable->unregister_shell) {
                 lp->shellExtVTable->unregister_shell();
+            }
+        }
+    }
+    if (rec->HasInterface(QVX_IFACE_PEEK)) {
+        if (LoadedPlugin* lp = EnsurePluginLoadedLocked(pluginId)) {
+            if (lp->peekVTable && lp->peekVTable->stop_daemon) {
+                lp->peekVTable->stop_daemon(true);
             }
         }
     }
@@ -2230,6 +2309,134 @@ bool PluginHost::RefreshShellExtCache(const std::string& pluginId) {
     LoadedPlugin* lp = EnsurePluginLoadedLocked(pluginId);
     if (!lp || !lp->shellExtVTable || !lp->shellExtVTable->refresh_shell_cache) return false;
     return lp->shellExtVTable->refresh_shell_cache() == QVX_OK;
+}
+
+QVX_PeekDaemonState PluginHost::GetPeekDaemonState(const std::string& pluginId) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    LoadedPlugin* lp = EnsurePluginLoadedLocked(pluginId);
+    if (!lp || !lp->peekVTable || !lp->peekVTable->get_daemon_state) {
+        return QVX_PEEK_STATE_STOPPED;
+    }
+    int32_t state = QVX_PEEK_STATE_STOPPED;
+    if (lp->peekVTable->get_daemon_state(&state) == QVX_OK) {
+        return static_cast<QVX_PeekDaemonState>(state);
+    }
+    return QVX_PEEK_STATE_STOPPED;
+}
+
+QVX_PeekAutoStartState PluginHost::GetPeekAutoStartDetail(const std::string& pluginId) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    LoadedPlugin* lp = EnsurePluginLoadedLocked(pluginId);
+    if (!lp || !lp->peekVTable) {
+        return QVX_PEEK_AUTOSTART_DISABLED;
+    }
+    if (lp->peekVTable->struct_size >= sizeof(QVX_Peek_VTable) &&
+        lp->peekVTable->get_autostart_detail) {
+        int32_t state = QVX_PEEK_AUTOSTART_DISABLED;
+        if (lp->peekVTable->get_autostart_detail(&state) == QVX_OK) {
+            return static_cast<QVX_PeekAutoStartState>(state);
+        }
+    }
+    if (lp->peekVTable->get_autostart_state) {
+        bool enabled = false;
+        if (lp->peekVTable->get_autostart_state(&enabled) == QVX_OK) {
+            return enabled ? QVX_PEEK_AUTOSTART_ENABLED : QVX_PEEK_AUTOSTART_DISABLED;
+        }
+    }
+    return QVX_PEEK_AUTOSTART_DISABLED;
+}
+
+bool PluginHost::SyncPeekDaemon(const std::string& pluginId) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    LoadedPlugin* lp = EnsurePluginLoadedLocked(pluginId);
+    if (!lp || !lp->peekVTable) return false;
+    const auto* st = FindConfigStateLocked(pluginId);
+    if (st && st->enabled) {
+        if (!lp->peekVTable->start_or_reload) return false;
+        const std::string hostExeUtf8 = WideToUtf8(GetCurrentExeFullPath());
+        return lp->peekVTable->start_or_reload(hostExeUtf8.c_str()) == QVX_OK;
+    }
+    if (!lp->peekVTable->stop_daemon) return false;
+    return lp->peekVTable->stop_daemon(true) == QVX_OK;
+}
+
+bool PluginHost::StopPeekDaemon(const std::string& pluginId, bool removeAutostart) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    LoadedPlugin* lp = EnsurePluginLoadedLocked(pluginId);
+    if (!lp || !lp->peekVTable || !lp->peekVTable->stop_daemon) return false;
+    return lp->peekVTable->stop_daemon(removeAutostart) == QVX_OK;
+}
+
+int32_t PluginHost::ResolvePeekSelectedPath(uint64_t targetTopHwnd, uint64_t targetTabHwnd, std::wstring& outPath) {
+    outPath.clear();
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    EnsureRegistryScannedLocked();
+    std::string chosenId;
+    for (const auto& rec : m_registry.GetAll()) {
+        if (!rec.HasInterface(QVX_IFACE_PEEK)) continue;
+        if (IsPluginEnabled(rec.id)) {
+            chosenId = rec.id;
+            break;
+        }
+        if (chosenId.empty()) chosenId = rec.id;
+    }
+    if (chosenId.empty()) return QVX_E_MISSING_ASSET;
+
+    LoadedPlugin* lp = EnsurePluginLoadedLocked(chosenId);
+    if (!lp || !lp->peekVTable || !lp->peekVTable->resolve_selected_path) return QVX_E_NOTIMPL;
+
+    char utf8Buf[4096]{};
+    const int32_t rc = lp->peekVTable->resolve_selected_path(
+        targetTopHwnd, targetTabHwnd, utf8Buf, static_cast<uint32_t>(sizeof(utf8Buf)));
+    if (rc == QVX_OK && utf8Buf[0] != '\0') {
+        outPath = Utf8ToWide(utf8Buf);
+    }
+    return rc;
+}
+
+bool PluginHost::GetPeekTriggerConfig(
+    uint32_t& outMode,
+    uint32_t& outModifiers,
+    uint32_t& outVk,
+    uint32_t& outIdleTimeoutSec) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    EnsureRegistryScannedLocked();
+    std::string chosenId;
+    for (const auto& rec : m_registry.GetAll()) {
+        if (!rec.HasInterface(QVX_IFACE_PEEK)) continue;
+        if (IsPluginEnabled(rec.id)) {
+            chosenId = rec.id;
+            break;
+        }
+        if (chosenId.empty()) chosenId = rec.id;
+    }
+    if (chosenId.empty()) return false;
+
+    LoadedPlugin* lp = EnsurePluginLoadedLocked(chosenId);
+    if (!lp || !lp->peekVTable || !lp->peekVTable->get_trigger_config) return false;
+    return lp->peekVTable->get_trigger_config(&outMode, &outModifiers, &outVk, &outIdleTimeoutSec) == QVX_OK;
+}
+
+bool PluginHost::ProbePeekHotkey(const std::string& pluginId, uint32_t win32Mods, uint32_t vk) {
+    int32_t (*pfnProbe)(uint32_t, uint32_t) = nullptr;
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        LoadedPlugin* lp = EnsurePluginLoadedLocked(pluginId);
+        if (lp && lp->peekVTable &&
+            lp->peekVTable->struct_size >= offsetof(QVX_Peek_VTable, probe_hotkey) + sizeof(lp->peekVTable->probe_hotkey) &&
+            lp->peekVTable->probe_hotkey) {
+            pfnProbe = lp->peekVTable->probe_hotkey;
+        }
+    }
+    if (pfnProbe) {
+        return pfnProbe(win32Mods, vk) == QVX_OK;
+    }
+    constexpr int kFallbackProbeId = 0x5157;
+    if (!RegisterHotKey(nullptr, kFallbackProbeId, (win32Mods & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN)) | MOD_NOREPEAT, vk & 0xFFu)) {
+        return false;
+    }
+    UnregisterHotKey(nullptr, kFallbackProbeId);
+    return true;
 }
 
 bool PluginHost::ShouldWarmupSystemThumbCache(std::wstring_view filePath) {

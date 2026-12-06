@@ -18,6 +18,7 @@
 #include "abi/qvx_analyzer.h"
 #include "abi/qvx_indexer.h"
 #include "abi/qvx_shell_ext.h"
+#include "abi/qvx_peek.h"
 #include <windows.h>
 #include <d3d11.h>
 #include <array>
@@ -468,6 +469,15 @@ public:
     bool RefreshShellExtCache(const std::string& pluginId);
     bool ShouldWarmupSystemThumbCache(std::wstring_view filePath);
 
+    // --- Quick Peek Service (QVX_IFACE_PEEK) ---
+    QVX_PeekDaemonState GetPeekDaemonState(const std::string& pluginId);
+    QVX_PeekAutoStartState GetPeekAutoStartDetail(const std::string& pluginId);
+    bool SyncPeekDaemon(const std::string& pluginId);
+    bool StopPeekDaemon(const std::string& pluginId, bool removeAutostart = false);
+    int32_t ResolvePeekSelectedPath(uint64_t targetTopHwnd, uint64_t targetTabHwnd, std::wstring& outPath);
+    bool GetPeekTriggerConfig(uint32_t& outMode, uint32_t& outModifiers, uint32_t& outVk, uint32_t& outIdleTimeoutSec);
+    bool ProbePeekHotkey(const std::string& pluginId, uint32_t win32Mods, uint32_t vk);
+
     // --- Remote Marketplace & Update Engine ---
     using ManifestFetchedCallback = void (*)(bool success, void* userData);
     void FetchRemoteManifestAsync(ManifestCallback callback, void* userData = nullptr);
@@ -582,6 +592,7 @@ private:
         const QVX_Analyzer_VTable* analyzerVTable = nullptr;
         const QVX_Indexer_VTable* indexerVTable = nullptr;
         const QVX_ShellExt_VTable* shellExtVTable = nullptr;
+        const QVX_Peek_VTable* peekVTable = nullptr;
         QVX_ProcContext procContext = nullptr;
         QVX_AnalyzerContext analyzerContext = nullptr;
         QVX_IndexerContext indexerReaderCtx = nullptr;

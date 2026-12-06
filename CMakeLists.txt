@@ -756,6 +756,109 @@ add_custom_command(TARGET qv_shell_thumb POST_BUILD
 add_dependencies(QuickView qv_shell_thumb)
 
 # ============================================================================
+# Quick Peek Plugin (Ultra-Lightweight Resident Trigger + COM Tab Resolver)
+# ============================================================================
+set(_qv_peek_manifest "${CMAKE_CURRENT_SOURCE_DIR}/plugins/shell/qv_quick_peek/manifest.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_qv_peek_manifest}")
+file(READ "${_qv_peek_manifest}" _qv_peek_manifest_json)
+string(JSON _qv_peek_version ERROR_VARIABLE _qv_peek_ver_err GET "${_qv_peek_manifest_json}" "version")
+if(NOT _qv_peek_version OR _qv_peek_ver_err)
+    message(FATAL_ERROR "Failed to read single-source version from ${_qv_peek_manifest}: ${_qv_peek_ver_err}")
+endif()
+string(REPLACE "." ";" _qv_peek_ver_parts "${_qv_peek_version}")
+list(LENGTH _qv_peek_ver_parts _qv_peek_ver_len)
+set(_qv_peek_ver_major 0)
+set(_qv_peek_ver_minor 1)
+set(_qv_peek_ver_patch 0)
+if(_qv_peek_ver_len GREATER 0)
+    list(GET _qv_peek_ver_parts 0 _qv_peek_ver_major)
+endif()
+if(_qv_peek_ver_len GREATER 1)
+    list(GET _qv_peek_ver_parts 1 _qv_peek_ver_minor)
+endif()
+if(_qv_peek_ver_len GREATER 2)
+    list(GET _qv_peek_ver_parts 2 _qv_peek_ver_patch)
+endif()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|ARM64")
+    set(_qv_peek_arch "arm64")
+else()
+    set(_qv_peek_arch "x64")
+endif()
+
+add_executable(QuickViewPeek WIN32
+    plugins/shell/qv_quick_peek/QuickViewPeek.cpp
+    plugins/shell/qv_quick_peek/QuickViewPeek.rc
+)
+set_target_properties(QuickViewPeek PROPERTIES
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/shell/qv_quick_peek"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/plugins/shell/qv_quick_peek"
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/plugins/shell/qv_quick_peek"
+)
+target_compile_definitions(QuickViewPeek PRIVATE
+    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+    QVX_PLUGIN_VERSION_STR="${_qv_peek_version}"
+    QV_PEEK_VER_MAJOR=${_qv_peek_ver_major}
+    QV_PEEK_VER_MINOR=${_qv_peek_ver_minor}
+    QV_PEEK_VER_PATCH=${_qv_peek_ver_patch}
+)
+if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(QuickViewPeek PRIVATE
+        /W4 /WX /utf-8 /Gw /Gy /GR- /EHs-c- /GS
+        /clang:-fno-exceptions /clang:-fno-ident
+        $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/clang:-Oz>
+    )
+    target_link_options(QuickViewPeek PRIVATE
+        /SUBSYSTEM:WINDOWS /DYNAMICBASE /NXCOMPAT
+        $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/OPT:REF;/OPT:ICF>
+    )
+endif()
+target_include_directories(QuickViewPeek PRIVATE QuickView)
+# Hard import invariant: QuickViewPeek.exe links ONLY kernel32.lib and user32.lib.
+target_link_libraries(QuickViewPeek PRIVATE kernel32.lib user32.lib)
+
+add_library(qv_quick_peek SHARED
+    plugins/shell/qv_quick_peek/qv_quick_peek.cpp
+)
+set_target_properties(qv_quick_peek PROPERTIES
+    SUFFIX ".qvx"
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/shell/qv_quick_peek"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/plugins/shell/qv_quick_peek"
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/plugins/shell/qv_quick_peek"
+)
+target_compile_definitions(qv_quick_peek PRIVATE UNICODE _UNICODE NOMINMAX QVX_BUILDING_PLUGIN QVX_PLUGIN_VERSION_STR="${_qv_peek_version}")
+if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(qv_quick_peek PRIVATE
+        /W4 /WX /utf-8 /Gw /Gy /GR- /EHs-c- /GS
+        /clang:-fno-exceptions /clang:-fno-ident
+        $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/clang:-Oz>
+    )
+    target_link_options(qv_quick_peek PRIVATE
+        /DYNAMICBASE /NXCOMPAT
+        $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/OPT:REF;/OPT:ICF>
+    )
+endif()
+target_include_directories(qv_quick_peek PRIVATE QuickView)
+target_link_libraries(qv_quick_peek PRIVATE kernel32.lib user32.lib advapi32.lib ole32.lib oleaut32.lib shell32.lib shlwapi.lib uuid.lib runtimeobject.lib)
+add_dependencies(qv_quick_peek QuickViewPeek)
+add_custom_command(TARGET qv_quick_peek POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/plugins/shell/qv_quick_peek/README.md"
+        "${CMAKE_BINARY_DIR}/plugins/shell/qv_quick_peek/README.md"
+    COMMAND ${CMAKE_COMMAND}
+        -DIN=${CMAKE_CURRENT_SOURCE_DIR}/plugins/shell/qv_quick_peek/manifest.json
+        -DOUT=${CMAKE_BINARY_DIR}/plugins/shell/qv_quick_peek/manifest.json
+        -DARCH=${_qv_peek_arch}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/StagePluginManifest.cmake"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/plugins/plugins_manifest.json"
+        "${CMAKE_BINARY_DIR}/plugins/plugins_manifest.json"
+    COMMENT "Deploying qv_quick_peek README, manifest, & resident trigger daemon..."
+)
+add_dependencies(QuickView qv_quick_peek)
+
+# ============================================================================
 # Document & E-Book Decoder Plugin (MuPDF - Optional via vcpkg libmupdf)
 # ============================================================================
 find_package(unofficial-libmupdf CONFIG QUIET)
@@ -944,6 +1047,7 @@ add_executable(QuickViewTests
     tests/GeekWidgetsTests.cpp
     tests/PluginHostTests.cpp
     tests/ShellThumbTests.cpp
+    tests/QuickPeekTests.cpp
     tests/RatingMetadataTests.cpp
     tests/TileJpegTests.cpp
     tests/AiActionManagerTests.cpp
@@ -1005,6 +1109,9 @@ if(TARGET ocr_ppocr_ncnn)
 endif()
 if(TARGET qv_shell_thumb)
     add_dependencies(QuickViewTests qv_shell_thumb)
+endif()
+if(TARGET qv_quick_peek)
+    add_dependencies(QuickViewTests qv_quick_peek)
 endif()
 if(TARGET qv_mock_ocr_test)
     add_dependencies(QuickViewTests qv_mock_ocr_test)

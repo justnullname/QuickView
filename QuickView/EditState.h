@@ -960,7 +960,7 @@ constexpr HotkeyAction MouseActionToHotkeyAction(MouseActionTarget act) noexcept
 
 struct KeyCombo {
     uint16_t virtualKey = 0;
-    uint8_t modifiers = 0; // Bit 0: Ctrl, Bit 1: Shift, Bit 2: Alt
+    uint8_t modifiers = 0; // Bit 0: Ctrl, Bit 1: Shift, Bit 2: Alt, Bit 3: Win
 
     bool IsEmpty() const noexcept {
         return virtualKey == 0 ||
@@ -972,13 +972,33 @@ struct KeyCombo {
                virtualKey == VK_LSHIFT ||
                virtualKey == VK_RSHIFT ||
                virtualKey == VK_LMENU ||
-               virtualKey == VK_RMENU;
+               virtualKey == VK_RMENU ||
+               virtualKey == VK_LWIN ||
+               virtualKey == VK_RWIN;
     }
 
     bool operator==(const KeyCombo& other) const noexcept {
         return virtualKey == other.virtualKey && modifiers == other.modifiers;
     }
 };
+
+inline constexpr uint32_t KeyComboModsToWin32Mods(uint8_t comboMods) noexcept {
+    uint32_t m = 0u;
+    if (comboMods & 1u) m |= MOD_CONTROL;
+    if (comboMods & 2u) m |= MOD_SHIFT;
+    if (comboMods & 4u) m |= MOD_ALT;
+    if (comboMods & 8u) m |= MOD_WIN;
+    return m;
+}
+
+inline constexpr uint8_t Win32ModsToKeyComboMods(uint32_t win32Mods) noexcept {
+    uint8_t m = 0u;
+    if (win32Mods & MOD_CONTROL) m |= 1u;
+    if (win32Mods & MOD_SHIFT)   m |= 2u;
+    if (win32Mods & MOD_ALT)     m |= 4u;
+    if (win32Mods & MOD_WIN)     m |= 8u;
+    return m;
+}
 
 struct HotkeyBinding {
     HotkeyAction action;
@@ -1032,8 +1052,13 @@ inline std::wstring_view VKToString(uint16_t vk) noexcept {
         case VK_OEM_MINUS: return L"-";
         case VK_OEM_COMMA: return L",";
         case VK_OEM_PERIOD: return L".";
+        case VK_OEM_1: return L";";
+        case VK_OEM_2: return L"/";
+        case VK_OEM_3: return L"`";
         case VK_OEM_4: return L"[";
+        case VK_OEM_5: return L"\\";
         case VK_OEM_6: return L"]";
+        case VK_OEM_7: return L"'";
         case VK_ADD: return L"Numpad+";
         case VK_SUBTRACT: return L"Numpad-";
         case VK_MULTIPLY: return L"Numpad*";
@@ -1125,7 +1150,10 @@ inline uint16_t StringToVK(std::wstring_view sv) noexcept {
 inline KeyCombo StringToKeyCombo(std::wstring_view sv) noexcept {
     KeyCombo combo;
     while (!sv.empty()) {
-        if (sv.starts_with(L"Ctrl+")) {
+        if (sv.starts_with(L"Win+")) {
+            combo.modifiers |= 8;
+            sv.remove_prefix(4);
+        } else if (sv.starts_with(L"Ctrl+")) {
             combo.modifiers |= 1;
             sv.remove_prefix(5);
         } else if (sv.starts_with(L"Shift+")) {
@@ -1145,6 +1173,7 @@ inline KeyCombo StringToKeyCombo(std::wstring_view sv) noexcept {
 inline std::wstring KeyComboToString(const KeyCombo& combo) {
     if (combo.IsEmpty()) return L"None";
     std::wstring s;
+    if (combo.modifiers & 8) s += L"Win+";
     if (combo.modifiers & 1) s += L"Ctrl+";
     if (combo.modifiers & 2) s += L"Shift+";
     if (combo.modifiers & 4) s += L"Alt+";

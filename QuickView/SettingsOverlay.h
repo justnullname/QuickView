@@ -104,6 +104,9 @@ struct SettingsItem {
     
     HotkeyAction hotkeyAction = HotkeyAction::None;
     int gestureIndex = -1;
+    std::string peekHotkeyPluginId{};
+    uint32_t peekHotkeyEncoded = 0;
+    uint32_t peekHotkeyDefault = 0;
     std::vector<D2D1_RECT_F> optionRects = {}; 
     bool isNewOption = false; // Flag to indicate if this is a newly added option in this version
     float step = 0.0f; // If 0.0f, defaults to 1% of the (maxVal - minVal) range.
@@ -202,10 +205,12 @@ public:
     static void HandleUiEventMessage(WPARAM wParam, LPARAM lParam);
 
     bool IsCapturingHotkey() const { return m_capturingHotkey; }
+    bool IsCapturingPeekHotkey() const { return m_capturingHotkey && !m_capturingPeekPluginId.empty(); }
     void ResetHotkeyCapture(bool rebuild = true) {
-        if (m_capturingHotkey || m_capturingAction != HotkeyAction::None) {
+        if (m_capturingHotkey || m_capturingAction != HotkeyAction::None || !m_capturingPeekPluginId.empty()) {
             m_capturingHotkey = false;
             m_capturingAction = HotkeyAction::None;
+            m_capturingPeekPluginId.clear();
             if (rebuild) RequestRebuild();
         }
     }
@@ -383,8 +388,17 @@ private:
     std::atomic<bool> m_pendingRebuild{false};
     bool m_pendingResetFeedback = false; 
     
+    float MeasurePeekHotkeyRowExtraHeight(const SettingsItem& item, float s) const noexcept;
+    void ApplyPeekTriggerHotkey(const std::string& pluginId, uint32_t encodedHotkey,
+                                const std::wstring& customStatusText = {},
+                                D2D1_COLOR_F customStatusColor = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+
     bool m_capturingHotkey = false;
     HotkeyAction m_capturingAction = HotkeyAction::None;
+    std::string m_capturingPeekPluginId{};
+    std::wstring m_peekHotkeyStatusText{};
+    D2D1_COLOR_F m_peekHotkeyStatusColor = D2D1::ColorF(D2D1::ColorF::White);
+    DWORD m_peekHotkeyStatusTime = 0;
     HotkeyAction m_lastConflictAction = HotkeyAction::None;
     std::wstring m_lastConflictMsg = L"";
     DWORD m_lastConflictTime = 0;

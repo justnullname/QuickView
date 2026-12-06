@@ -106,6 +106,21 @@ jobs:
               Write-Warning "[CI-Package] Warning: qv_shell_thumb.qvx not found at $thumbDir!"
           }
 
+          $peekDir = "${{ github.workspace }}/out/build/${{ matrix.preset }}/plugins/shell/qv_quick_peek"
+          if ((Test-Path "$peekDir/qv_quick_peek.qvx") -and (Test-Path "$peekDir/QuickViewPeek.exe")) {
+              $peekZip = "Release/dist/qv_quick_peek_${archUpper}.zip"
+              Write-Host "[CI-Package] Packaging plugin $peekDir -> $peekZip"
+              $peekFiles = @(
+                  "$peekDir/qv_quick_peek.qvx",
+                  "$peekDir/QuickViewPeek.exe",
+                  "$peekDir/manifest.json",
+                  "$peekDir/README.md"
+              ) | Where-Object { Test-Path $_ }
+              Compress-Archive -Path $peekFiles -DestinationPath $peekZip -Force
+          } else {
+              Write-Warning "[CI-Package] Warning: qv_quick_peek.qvx or QuickViewPeek.exe not found at $peekDir!"
+          }
+
           $ocrDir = "${{ github.workspace }}/out/build/${{ matrix.preset }}/plugins/ocr/ocr_ppocr_ncnn"
           if (Test-Path "$ocrDir/ocr_ppocr_ncnn.qvx") {
               $ocrZip = "Release/dist/ocr_ppocr_ncnn_${archUpper}.zip"

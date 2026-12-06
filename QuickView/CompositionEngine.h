@@ -55,6 +55,9 @@ public:
     
     // HideActiveImage: Instantly set all image layer opacities to 0.0f and commit, used during transitions.
     HRESULT HideActiveImage();
+
+    // ReleaseImageSurfaces: Release ping-pong image & overlay GPU surfaces while keeping DComp/D3D device warm.
+    HRESULT ReleaseImageSurfaces();
     
     // [Infinity Engine] Cascade Rendering
     // Draws visible tiles into the context, falling back to lower LODs if needed.

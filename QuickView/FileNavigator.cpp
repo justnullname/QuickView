@@ -2,6 +2,7 @@
 #include "FileNavigator.h"
 #include "RatingMetadata.h"
 #include "Plugin/PluginHost.h"
+#include "ThumbWorkerProtocol.h"
 #include <shlobj.h>
 #include <exdisp.h>
 #include <shobjidl.h>
@@ -3090,6 +3091,15 @@ void FileNavigator::StartPairVerification() {
         bool anyUnpaired = false;
         for (const auto& item : todo) {
             if (token->cancelled.load(std::memory_order_acquire)) return;
+
+            // Never pull OneDrive/iCloud cloud-only files during background RAW+JPEG verification.
+            const DWORD rAttrs = GetFileAttributesW(item.renderedPath.c_str());
+            const DWORD wAttrs = GetFileAttributesW(item.rawPath.c_str());
+            if (QuickView::ThumbIpc::IsCloudPlaceholderAttributes(rAttrs) ||
+                QuickView::ThumbIpc::IsCloudPlaceholderAttributes(wAttrs)) {
+                checkedIds.push_back(item.renderedId);
+                continue;
+            }
 
             // Rendered side: fast streaming container/EXIF parser first (covers
             // JPEG, WebP, PNG, HEIC/HEIF/HIF/AVIF, JXL, TIFF without WIC),

@@ -10,6 +10,7 @@ static constexpr const char* CURRENT_MODULE = "ImageEngine";
 #include "AsyncJob.h"
 #include "SupportedExtensions.h"
 #include "Plugin/PluginHost.h"
+#include "ThumbWorkerProtocol.h"
 
 #include <algorithm>
 #include <array>
@@ -117,6 +118,30 @@ void QuickView_TryReclaimMemory() {
     if (g_pImageEngine) {
         g_pImageEngine->TryReclaimMemory();
     }
+}
+
+void ImageEngine::PurgeForStandby() {
+    m_currentImageId.fetch_add(1, std::memory_order_acq_rel);
+    CancelHeavy();
+    m_fastLane.Clear();
+    m_prefetchQueue.clear();
+    m_mmf.reset();
+    m_tileManager.reset();
+    {
+        std::lock_guard lock(m_pendingMutex);
+        m_pendingPaths.clear();
+    }
+    {
+        std::lock_guard lock(m_cacheMutex);
+        m_cache.clear();
+        m_lruOrder.clear();
+        m_currentCacheBytes = 0;
+    }
+    {
+        std::lock_guard lock(m_manualQueueMutex);
+        m_manualEventQueue.clear();
+    }
+    TryReclaimMemory();
 }
 
 void ImageEngine::SetHighPriorityMode(bool enabled) {
@@ -1641,6 +1666,15 @@ void ImageEngine::ScheduleJob(int index, QuickView::Priority pri) {
     // Critical job (Current Image) is allowed always.
     if (!m_startupPrefetchAllowed && pri != QuickView::Priority::Critical) {
         return;
+    }
+
+    // Never trigger OneDrive/iCloud cloud downloads for non-current background prefetch items.
+    // Current image (Critical) is allowed to hydrate on demand; neighbors remain untouched.
+    if (pri != QuickView::Priority::Critical && path.find(L'|') == std::wstring::npos) {
+        const DWORD attrs = GetFileAttributesW(path.c_str());
+        if (QuickView::ThumbIpc::IsCloudPlaceholderAttributes(attrs)) {
+            return;
+        }
     }
     
     // [v4.1] Smart Prefetch logic re-enabled (Unified Dispatch Integration)

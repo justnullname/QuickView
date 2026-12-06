@@ -881,6 +881,35 @@ HRESULT CompositionEngine::HideActiveImage() {
     return Commit();
 }
 
+HRESULT CompositionEngine::ReleaseImageSurfaces() {
+    auto clearLayer = [](ImageLayer& layer) {
+        if (layer.visual) {
+            ComPtr<IDCompositionVisual3> v3;
+            if (SUCCEEDED(layer.visual.As(&v3))) v3->SetOpacity(0.0f);
+            layer.visual->SetContent(nullptr);
+            layer.visual->RemoveAllVisuals();
+        }
+        layer.surface.Reset();
+        if (layer.baseVisual) layer.baseVisual->SetContent(nullptr);
+        layer.baseSurface.Reset();
+        for (int i = 0; i <= QuickView::MAX_LOD_LEVELS; ++i) {
+            if (layer.lodVisuals[i]) layer.lodVisuals[i]->SetContent(nullptr);
+            layer.virtualSurfaces[i].Reset();
+        }
+        layer.isTitan = false;
+        layer.width = 0;
+        layer.height = 0;
+        layer.surfaceFormat = DXGI_FORMAT_UNKNOWN;
+        layer.hasAlpha = true;
+    };
+    clearLayer(m_imageA);
+    clearLayer(m_imageB);
+    m_pendingContext.Reset();
+    ClearImageOverlay();
+    HidePdfRoiOverlay(true);
+    return Commit();
+}
+
 void CompositionEngine::SetImageInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE mode) {
     if (m_imageA.visual) m_imageA.visual->SetBitmapInterpolationMode(mode);
     if (m_imageA.baseVisual) m_imageA.baseVisual->SetBitmapInterpolationMode(mode);

@@ -47,7 +47,8 @@ typedef enum QVX_InterfaceID {
     QVX_IFACE_IMAGE_PROCESSOR = 3, // Pixel/GPU Image Processor (SR, Matting, Filter)
     QVX_IFACE_ANALYZER        = 4, // Image -> Structured Boxes/Text (OCR, Barcode)
     QVX_IFACE_INDEXER         = 5, // Persistent Library Indexer (Duplicate/Search)
-    QVX_IFACE_SHELL_EXT       = 6  // OS Shell Integration (Thumbnail Provider, etc.)
+    QVX_IFACE_SHELL_EXT       = 6, // OS Shell Integration (Thumbnail Provider, etc.)
+    QVX_IFACE_PEEK            = 7  // Resident Quick Peek Trigger & Selection Resolver
 } QVX_InterfaceID;
 
 // Plugin capability and execution flags

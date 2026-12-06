@@ -58,6 +58,7 @@ static UINT GetSvgSurfaceSizeLimit();
 #include "GeekContextMenu.h"
 #include "UndoManager.h"
 #include "Plugin/PluginHost.h"
+#include "PeekProtocol.h"
 #include <shlobj.h>
 #pragma comment(lib, "shlwapi.lib")
 #include "SupportedExtensions.h"
@@ -197,6 +198,16 @@ constexpr UINT_PTR TIMER_ID_PDF_ROI_DEBOUNCE = 3004;
 constexpr UINT_PTR TIMER_ID_OCR_SCAN = 3005;
 constexpr UINT_PTR TIMER_ID_OCR_AUTO = 3006;
 constexpr UINT_PTR TIMER_ID_LEFT_CLICK_NAV = 3007;
+constexpr UINT_PTR TIMER_ID_PEEK_IDLE_EXIT = 3008;
+
+// --- Quick Peek Viewer Mode State ---
+static bool g_isPeekViewerMode = false;
+static HANDLE g_peekViewerMutex = nullptr;
+static ULONGLONG g_peekLastHideTick = 0;
+static ULONGLONG g_peekLastShowTick = 0;
+static uint32_t g_peekHotkeyMods = 0u;
+static uint32_t g_peekHotkeyVk = VK_SPACE;
+static uint32_t g_peekIdleTimeoutSec = QuickView::PeekProto::kDefaultIdleTimeoutSec;
 
 bool g_isBootingWithImage = false;
 bool g_waitingBootFrame = false;
@@ -9964,10 +9975,31 @@ static bool TryRunToolProcessFromCommandLine(int argc, LPWSTR* argv, int* outExi
         case ToolMode::DecodeWorker:  *outExitCode = RunDecodeWorker(argc, argv); break;
         case ToolMode::ThumbWorker:   *outExitCode = RunThumbWorkerEntry(argc, argv); break;
         case ToolMode::IndexerWorker: *outExitCode = RunIndexerWorkerEntry(argc, argv); break;
-        case ToolMode::Uninstall:
+        case ToolMode::Uninstall: {
             SettingsOverlay::UnregisterAssociations();
+            // Shut down running QuickViewPeek.exe & delete its HKCU Run entry cleanly without loading QVX DLLs.
+            HWND hPeekDaemon = FindWindowW(QuickView::PeekProto::GetDaemonWndClass(false), nullptr);
+            if (hPeekDaemon && IsWindow(hPeekDaemon)) {
+                DWORD pid = 0;
+                GetWindowThreadProcessId(hPeekDaemon, &pid);
+                HANDLE hProc = (pid != 0) ? OpenProcess(SYNCHRONIZE, FALSE, pid) : nullptr;
+                PostMessageW(hPeekDaemon, QuickView::PeekProto::WM_APP_PEEK_SHUTDOWN, 0, 0);
+                if (hProc) {
+                    WaitForSingleObject(hProc, 1500);
+                    CloseHandle(hProc);
+                }
+            }
+            HKEY hRunKey = nullptr;
+            if (RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                    0, KEY_SET_VALUE, &hRunKey) == ERROR_SUCCESS) {
+                RegDeleteValueW(hRunKey, L"QuickViewPeek");
+                RegCloseKey(hRunKey);
+            }
             *outExitCode = 0;
             break;
+        }
         default:                      *outExitCode = 2; break;
     }
     return true;
@@ -11198,9 +11230,205 @@ static void EnsureBootHydrated(HWND hwnd) {
         RequestRepaint(PaintLayer::Static);
     }
 
-    if (!SystemInfo::IsPackagedApp() && g_config.CheckUpdates && IsWindow(hwnd)) {
+    if (!SystemInfo::IsPackagedApp() && !g_isPeekViewerMode && g_config.CheckUpdates && IsWindow(hwnd)) {
         SetTimer(hwnd, TIMER_ID_UPDATE_CHECK, 5000, nullptr);
     }
+}
+
+static bool IsSamePathIgnoreCase(std::wstring_view a, std::wstring_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    return _wcsnicmp(a.data(), b.data(), a.size()) == 0;
+}
+
+static void RefreshPeekTriggerSettingsFromPlugin() noexcept {
+    uint32_t mode = QuickView::PeekProto::kTriggerModeSpace;
+    uint32_t mods = 0u;
+    uint32_t vk = VK_SPACE;
+    uint32_t idleSec = QuickView::PeekProto::kDefaultIdleTimeoutSec;
+    if (QuickView::PluginHost::Instance().GetPeekTriggerConfig(mode, mods, vk, idleSec)) {
+        g_peekHotkeyMods = mods & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN);
+        g_peekHotkeyVk = vk & 0xFFu;
+        if (g_peekHotkeyVk == 0u) g_peekHotkeyVk = VK_SPACE;
+        g_peekIdleTimeoutSec = QuickView::PeekProto::ClampIdleTimeoutSec(idleSec);
+    }
+}
+
+static void CenterPeekWindowForSize(HWND hwnd, int winW, int winH) noexcept {
+    POINT ptCursor{};
+    GetCursorPos(&ptCursor);
+    HMONITOR hMon = MonitorFromPoint(ptCursor, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    RECT workArea = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    if (GetMonitorInfoW(hMon, &mi)) {
+        workArea = mi.rcWork;
+    }
+    const int availW = (std::max)(200, static_cast<int>(workArea.right - workArea.left));
+    const int availH = (std::max)(200, static_cast<int>(workArea.bottom - workArea.top));
+    const int finalW = std::clamp(winW, 320, static_cast<int>(availW * 0.92f));
+    const int finalH = std::clamp(winH, 240, static_cast<int>(availH * 0.92f));
+    const int x = workArea.left + (availW - finalW) / 2;
+    const int y = workArea.top + (availH - finalH) / 2;
+    SetWindowPos(hwnd, nullptr, x, y, finalW, finalH, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static bool IsPeekDecodableFilePath(std::wstring_view path) noexcept {
+    if (path.empty()) return false;
+    const std::wstring_view ext = QuickView::ExtensionOf(path);
+    if (ext.empty()) return false;
+    if (QuickView::IsSupportedExtension(ext) || QuickView::IsDocumentExtension(ext) || QuickView::IsRawExtension(ext)) {
+        return true;
+    }
+    auto& ph = QuickView::PluginHost::Instance();
+    return ph.IsPluginImageExtension(ext) || ph.IsPluginDocumentExtension(ext);
+}
+
+static void HidePeekViewer(HWND hwnd) {
+    if (!g_isPeekViewerMode || !hwnd) return;
+
+    KillTimer(hwnd, TIMER_ID_STARTUP_SHOW);
+    KillTimer(hwnd, TIMER_ID_SR_DEBOUNCE);
+    KillTimer(hwnd, TIMER_ID_PDF_ROI_DEBOUNCE);
+    KillTimer(hwnd, TIMER_ID_MARQUEE);
+    KillTimer(hwnd, TIMER_ID_OCR_SCAN);
+    KillTimer(hwnd, TIMER_ID_OCR_AUTO);
+    KillTimer(hwnd, TIMER_ID_LEFT_CLICK_NAV);
+    KillTimer(hwnd, TIMER_ID_UPDATE_CHECK);
+    KillTimer(hwnd, TIMER_ID_REGISTRY_CHECK);
+    KillTimer(hwnd, IDT_ANIMATION);
+    KillTimer(hwnd, IDT_ANIMATION_LEFT);
+    KillTimer(hwnd, IDT_SVG_RERENDER);
+    KillTimer(hwnd, IDT_INTERACTION);
+    KillTimer(hwnd, IDT_SMOOTH_ZOOM);
+    KillTimer(hwnd, GAMUT_DEBOUNCE_TIMER_ID);
+    KillTimer(hwnd, BORDER_GLOW_TIMER_ID);
+    KillTimer(hwnd, 995);
+    KillTimer(hwnd, 997);
+    g_toolbarHideDeadlineMs = 0;
+    g_toolbarTimerActive = false;
+
+    if (g_isFullScreen) {
+        SetFullscreenMode(hwnd, false, false);
+    }
+    if (g_slideshowState.IsActive) {
+        StopSlideshow(hwnd);
+    }
+    if (g_settingsOverlay.IsVisible()) g_settingsOverlay.SetVisible(false);
+    if (g_helpOverlay.IsVisible()) g_helpOverlay.SetVisible(false);
+    if (g_gallery.IsVisible()) g_gallery.Close(false);
+    if (QuickView::UI::OcrOverlay::Instance().IsVisible()) DismissOcrOverlay(hwnd);
+    if (QuickView::UI::AiActionOverlay::Instance().IsVisible()) QuickView::UI::AiActionOverlay::Instance().Hide();
+    if (QuickView::ExportPanel::GetInstance().IsVisible()) QuickView::ExportPanel::GetInstance().Hide();
+    g_cropState.IsActive = false;
+
+    ShowWindow(hwnd, SW_HIDE);
+    g_peekLastHideTick = GetTickCount64();
+
+    // Thoroughly reset per-preview session state & release large GPU textures / caches
+    g_imagePath.clear();
+    g_waitingBootFrame = false;
+    g_isBootingWithImage = false;
+    QuickView::BootPreloader::Instance().Cancel();
+
+    auto& pane = GetPaneContext(PaneSlot::Primary);
+    pane.editState.Reset();
+    pane.view.Reset();
+    pane.navigator.Clear();
+
+    if (g_webContentHost) {
+        g_webContentHost->SetSurfaceOpacity(0.0f);
+        g_webContentHost->NotifySurfaceInactive(hwnd, 0);
+    }
+    if (g_compEngine) {
+        g_compEngine->UnmountWebViewVisual();
+        g_compEngine->SetWebViewMode(false);
+        g_compEngine->ReleaseImageSurfaces();
+    }
+    if (g_imageEngine) {
+        g_imageEngine->PurgeForStandby();
+    }
+    g_thumbMgr.ClearCache();
+    QuickView::PluginHost::Instance().ClearDecoderCache();
+
+    // Arm 45s (or user-configured) idle self-termination timer
+    const UINT idleMs = QuickView::PeekProto::ClampIdleTimeoutSec(g_peekIdleTimeoutSec) * 1000u;
+    SetTimer(hwnd, TIMER_ID_PEEK_IDLE_EXIT, idleMs, nullptr);
+
+    // Trim resident working set while waiting in warm standby
+    SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
+}
+
+static void HandlePeekTriggerMessage(HWND hwnd, uint64_t targetTop, uint64_t targetTab) {
+    if (!g_isPeekViewerMode || !hwnd) return;
+
+    const ULONGLONG now = GetTickCount64();
+    if (!IsWindowVisible(hwnd) && (now - g_peekLastHideTick) < QuickView::PeekProto::kDebounceHideMs) {
+        return;
+    }
+
+    RefreshPeekTriggerSettingsFromPlugin();
+
+    std::wstring resolvedPath;
+    const int32_t rc = QuickView::PluginHost::Instance().ResolvePeekSelectedPath(targetTop, targetTab, resolvedPath);
+    if (rc != QVX_OK || resolvedPath.empty()) {
+        // Empty selection or virtual non-filesystem shell item: remain silent.
+        return;
+    }
+
+    // If viewer is already visible on the exact same file, toggle it closed (QuickLook feel).
+    // Uses g_imagePath as single source of truth (stays accurate even after user navigates with arrow keys).
+    if (IsWindowVisible(hwnd) && !g_imagePath.empty() && IsSamePathIgnoreCase(g_imagePath, resolvedPath)) {
+        RequestCloseWindow(hwnd);
+        return;
+    }
+
+    const DWORD attrs = GetFileAttributesW(resolvedPath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return;
+
+    const bool isDir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    // Cloud-only current image is allowed to be hydrated on demand; unsupported files & folders are silently ignored.
+    if (isDir || !IsPeekDecodableFilePath(resolvedPath)) {
+        return;
+    }
+
+    if (IsWindowVisible(hwnd) && !CheckUnsavedChanges(hwnd)) {
+        ForceForegroundWindow(hwnd);
+        return;
+    }
+
+    KillTimer(hwnd, TIMER_ID_PEEK_IDLE_EXIT);
+    const bool wasHidden = !IsWindowVisible(hwnd);
+
+    if (wasHidden) {
+        CImageLoader preLoader;
+        auto info = preLoader.PeekHeader(resolvedPath.c_str());
+        int pw = info.width;
+        int ph = info.height;
+        if (g_config.AutoRotate && (info.exifOrientation >= 5 && info.exifOrientation <= 8)) {
+            std::swap(pw, ph);
+        }
+        if (pw > 0 && ph > 0) {
+            POINT ptCursor{};
+            GetCursorPos(&ptCursor);
+            HMONITOR hMon = MonitorFromPoint(ptCursor, MONITOR_DEFAULTTOPRIMARY);
+            MONITORINFO mi{}; mi.cbSize = sizeof(mi);
+            RECT workArea = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+            if (GetMonitorInfoW(hMon, &mi)) workArea = mi.rcWork;
+            InitialWindowMetrics m = CalculateInitialWindowMetrics(pw, ph, g_uiScale, workArea);
+            SetWindowPos(hwnd, nullptr, m.x, m.y, m.width, m.height, SWP_NOZORDER | SWP_NOACTIVATE);
+        } else {
+            CenterPeekWindowForSize(hwnd, static_cast<int>(std::lround(800.0f * g_uiScale)),
+                                          static_cast<int>(std::lround(600.0f * g_uiScale)));
+        }
+        SyncWindowDwmTransitions(hwnd);
+        ShowWindow(hwnd, SW_SHOW);
+    } else if (IsIconic(hwnd)) {
+        ShowWindow(hwnd, SW_RESTORE);
+    }
+
+    OpenPathOrDirectory(hwnd, resolvedPath, true);
+    ForceForegroundWindow(hwnd);
+    g_peekLastShowTick = GetTickCount64();
 }
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCmdLine, int nCmdShow) {
@@ -11235,12 +11463,61 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
         TryCleanupOldVersion(argc, argv);
     }
 
-    // === Priority 1: Viewer-child bypass (spawned by Master, skip routing) ===
+    // === Priority 1: Peek-viewer mode detection (bypasses ProcessRouter completely) ===
+    uint64_t peekTargetTop = 0;
+    uint64_t peekTargetTab = 0;
+    if (argv && argc > 1) {
+        for (int i = 1; i < argc; ++i) {
+            if (!argv[i]) continue;
+            if (_wcsicmp(argv[i], QuickView::PeekProto::kArgPeekViewer) == 0) {
+                g_isPeekViewerMode = true;
+            } else if (_wcsicmp(argv[i], QuickView::PeekProto::kArgTargetTop) == 0 && i + 1 < argc) {
+                QuickView::PeekProto::ParseHexU64(argv[++i], peekTargetTop);
+            } else if (_wcsicmp(argv[i], QuickView::PeekProto::kArgTargetTab) == 0 && i + 1 < argc) {
+                QuickView::PeekProto::ParseHexU64(argv[++i], peekTargetTab);
+            }
+        }
+    }
+
+    if (g_isPeekViewerMode) {
+        const bool isPackaged = SystemInfo::IsPackagedApp();
+        DWORD sessionId = 0;
+        ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
+        wchar_t peekMutexName[96]{};
+        QuickView::PeekProto::FormatSessionScopedName(
+            peekMutexName, 96,
+            isPackaged ? QuickView::PeekProto::kViewerMutexPrefixPackaged
+                       : QuickView::PeekProto::kViewerMutexPrefixUnpackaged,
+            sessionId);
+
+        g_peekViewerMutex = CreateMutexW(nullptr, TRUE, peekMutexName);
+        if (g_peekViewerMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+            // Double-launch race guard: forward trigger to existing peek viewer and exit immediately.
+            HWND existingViewer = FindWindowW(QuickView::PeekProto::GetViewerWndClass(isPackaged), nullptr);
+            if (existingViewer && IsWindow(existingViewer)) {
+                DWORD pid = 0;
+                GetWindowThreadProcessId(existingViewer, &pid);
+                if (pid != 0) AllowSetForegroundWindow(pid);
+                PostMessageW(
+                    existingViewer,
+                    QuickView::PeekProto::WM_APP_PEEK_TRIGGER,
+                    static_cast<WPARAM>(peekTargetTop),
+                    static_cast<LPARAM>(peekTargetTab));
+            }
+            CloseHandle(g_peekViewerMutex);
+            g_peekViewerMutex = nullptr;
+            if (argv) LocalFree(argv);
+            return 0;
+        }
+        g_szClassName = QuickView::PeekProto::GetViewerWndClass(isPackaged);
+    }
+
+    // === Priority 1b: Viewer-child bypass (spawned by Master, skip routing) ===
     const bool isViewerChild = QuickView::ProcessRouter::IsViewerChild();
 
     // === Priority 2: Chrome-level process routing ===
     // Happens BEFORE LoadConfig / COM / D2D initialization.
-    if (!isViewerChild) {
+    if (!g_isPeekViewerMode && !isViewerChild) {
         auto routeResult = QuickView::ProcessRouter::TryRoute(true);
         if (routeResult == QuickView::ProcessRouter::RouteResult::RoutedToMaster) {
             if (argv) LocalFree(argv);
@@ -11252,14 +11529,60 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
     // Load config before BootPreloader::Start and ETW so both inspect settled g_config.
     LoadConfig();
 
-    std::wstring initialImagePath = QuickView::ProcessRouter::ParseImagePath();
+    bool comInitializedEarly = false;
+    std::wstring initialImagePath;
     bool hasInitialImage = false;
-    if (!initialImagePath.empty()) {
-        if (!QuickView::IsExistingDirectory(initialImagePath.c_str())) {
-            hasInitialImage = true;
-            g_imagePath = initialImagePath;
-            // [Boot Architecture] Kick off overlapped decoding pipeline before DX/window init
-            QuickView::BootPreloader::Instance().Start(initialImagePath);
+
+    if (g_isPeekViewerMode) {
+        if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
+            comInitializedEarly = true;
+        }
+        RefreshPeekTriggerSettingsFromPlugin();
+
+        std::wstring peekPath;
+        const int32_t rc = QuickView::PluginHost::Instance().ResolvePeekSelectedPath(
+            peekTargetTop, peekTargetTab, peekPath);
+        if (rc != QVX_OK || peekPath.empty()) {
+            // Blank area (zero selection) or virtual shell item: exit cleanly with zero GPU init.
+            QuickView::PluginHost::Instance().Shutdown();
+            if (comInitializedEarly) CoUninitialize();
+            if (g_peekViewerMutex) {
+                CloseHandle(g_peekViewerMutex);
+                g_peekViewerMutex = nullptr;
+            }
+            if (argv) LocalFree(argv);
+            return 0;
+        }
+
+        const DWORD attrs = GetFileAttributesW(peekPath.c_str());
+        const bool isDir = (attrs != INVALID_FILE_ATTRIBUTES) && ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
+        const bool canDecode = (attrs != INVALID_FILE_ATTRIBUTES) && !isDir && IsPeekDecodableFilePath(peekPath);
+
+        if (!canDecode) {
+            // Unsupported file or folder: silently ignore without creating a window or GPU context.
+            QuickView::PluginHost::Instance().Shutdown();
+            if (comInitializedEarly) CoUninitialize();
+            if (g_peekViewerMutex) {
+                CloseHandle(g_peekViewerMutex);
+                g_peekViewerMutex = nullptr;
+            }
+            if (argv) LocalFree(argv);
+            return 0;
+        }
+
+        g_imagePath = peekPath;
+        initialImagePath = peekPath;
+        hasInitialImage = true;
+        QuickView::BootPreloader::Instance().Start(initialImagePath);
+    } else {
+        initialImagePath = QuickView::ProcessRouter::ParseImagePath();
+        if (!initialImagePath.empty()) {
+            if (!QuickView::IsExistingDirectory(initialImagePath.c_str())) {
+                hasInitialImage = true;
+                g_imagePath = initialImagePath;
+                // [Boot Architecture] Kick off overlapped decoding pipeline before DX/window init
+                QuickView::BootPreloader::Instance().Start(initialImagePath);
+            }
         }
     }
     g_isBootingWithImage = hasInitialImage;
@@ -11280,8 +11603,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
     EtwScope etwScope;
 
     // [The Golden Path] Smart Lazy Registration: Check and self-repair user-selected associations.
-    // Bypass logic: Skip if MSIX/Store packaged, Portable Mode, AutoRepair disabled, or already synced.
-    if (!SystemInfo::IsPackagedApp() && !g_config.PortableMode && g_config.FileAssocAutoRepair) {
+    // Bypass logic: Skip if MSIX/Store packaged, Portable Mode, Peek Viewer Mode, AutoRepair disabled, or already synced.
+    if (!SystemInfo::IsPackagedApp() && !g_isPeekViewerMode && !g_config.PortableMode && g_config.FileAssocAutoRepair) {
         std::wstring currentVer = SettingsOverlay::GetAppVersion();
         std::wstring currentPath = QuickView::GetCurrentExecutablePath();
 
@@ -11299,7 +11622,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
         }
     }
     
-    [[maybe_unused]] HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (!comInitializedEarly) {
+        [[maybe_unused]] HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    }
     UINT primaryDpi = GetDpiForSystem();
     if (primaryDpi == 0) primaryDpi = USER_DEFAULT_SCREEN_DPI;
     const int initBigPx = MulDiv(24, static_cast<int>(primaryDpi), USER_DEFAULT_SCREEN_DPI);
@@ -11387,7 +11712,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
     bool startMaximized = false;
 
     // Load last window size and position if RememberLastWindowSizeAndPosition is true
-    if (g_config.RememberLastWindowSizeAndPosition) {
+    // (Skip in --peek-viewer mode so Quick Peek always centers cleanly around the current file)
+    if (!g_isPeekViewerMode && g_config.RememberLastWindowSizeAndPosition) {
         std::wstring iniPath = ResolveSaveIniPath(g_config.PortableMode);
 
         startFullscreen = GetPrivateProfileIntW(L"View", L"LastWindowWasFullscreen", 0, iniPath.c_str()) != 0;
@@ -11642,6 +11968,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
         RequestRepaint(PaintLayer::All);
     }
 
+    if (g_isPeekViewerMode) {
+        g_peekLastShowTick = GetTickCount64();
+    }
+
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     
@@ -11675,6 +12005,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
     
     DiscardChanges(); 
     CoUninitialize(); 
+    if (g_peekViewerMutex) {
+        CloseHandle(g_peekViewerMutex);
+        g_peekViewerMutex = nullptr;
+    }
+    if (argv) LocalFree(argv);
     return (int)msg.wParam;
 }
 
@@ -15719,6 +16054,21 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
 
+    case QuickView::PeekProto::WM_APP_PEEK_TRIGGER: {
+        HandlePeekTriggerMessage(
+            hwnd,
+            static_cast<uint64_t>(wParam),
+            static_cast<uint64_t>(static_cast<uintptr_t>(lParam)));
+        return 0;
+    }
+
+    case QuickView::PeekProto::WM_APP_PEEK_HIDE: {
+        if (g_isPeekViewerMode && IsWindowVisible(hwnd) && !g_settingsOverlay.IsCapturingHotkey()) {
+            RequestCloseWindow(hwnd);
+        }
+        return 0;
+    }
+
     case WM_UPDATE_FOUND: {
         bool found = (wParam != 0);
         const bool autoSwitched = UpdateManager::Get().ConsumeAutoSwitchedToPreRelease();
@@ -16107,6 +16457,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     }
 
     case WM_TIMER: {
+        if (wParam == TIMER_ID_PEEK_IDLE_EXIT) {
+            KillTimer(hwnd, TIMER_ID_PEEK_IDLE_EXIT);
+            if (g_isPeekViewerMode && !IsWindowVisible(hwnd)) {
+                DestroyWindow(hwnd);
+            }
+            return 0;
+        }
         if (wParam == IDT_SLIDESHOW) {
             if (g_slideshowState.IsActive && g_slideshowState.IsPlaying) {
                 if (CheckUnsavedChanges(hwnd, QuickView::PendingAction::NavigateNext)) {
@@ -16857,6 +17214,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
 
         if (!CheckUnsavedChanges(hwnd, QuickView::PendingAction::CloseApp)) return 0;
+
+        if (g_isPeekViewerMode) {
+            HidePeekViewer(hwnd);
+            return 0;
+        }
 
         // Save Last Window Size
         if (g_config.RememberLastWindowSizeAndPosition && !IsIconic(hwnd)) {
@@ -18145,6 +18507,9 @@ SKIP_EDGE_NAV:;
     case WM_MBUTTONDOWN: {
         if (g_settingsOverlay.IsVisible()) {
             if (g_settingsOverlay.IsCapturingHotkey()) {
+                if (g_settingsOverlay.IsCapturingPeekHotkey()) {
+                    return 0;
+                }
                 KeyCombo captured;
                 captured.virtualKey = VK_MBUTTON;
                 captured.modifiers = 0;
@@ -18342,6 +18707,9 @@ SKIP_EDGE_NAV:;
 
         if (g_settingsOverlay.IsVisible()) {
             if (g_settingsOverlay.IsCapturingHotkey()) {
+                if (g_settingsOverlay.IsCapturingPeekHotkey()) {
+                    return TRUE;
+                }
                 KeyCombo captured;
                 captured.virtualKey = vk;
                 captured.modifiers = 0;
@@ -20153,7 +20521,7 @@ SKIP_EDGE_NAV:;
         if (g_settingsOverlay.IsVisible() && g_settingsOverlay.IsCapturingHotkey()) {
             if (wParam == VK_CONTROL || wParam == VK_SHIFT || wParam == VK_MENU ||
                 wParam == VK_LCONTROL || wParam == VK_RCONTROL || wParam == VK_LSHIFT || wParam == VK_RSHIFT ||
-                wParam == VK_LMENU || wParam == VK_RMENU) {
+                wParam == VK_LMENU || wParam == VK_RMENU || wParam == VK_LWIN || wParam == VK_RWIN) {
                 return 0; // Ignore pure modifier key press
             }
             KeyCombo captured;
@@ -20162,6 +20530,10 @@ SKIP_EDGE_NAV:;
             if (GetKeyState(VK_CONTROL) & 0x8000) captured.modifiers |= 1;
             if (GetKeyState(VK_SHIFT) & 0x8000)   captured.modifiers |= 2;
             if (GetKeyState(VK_MENU) & 0x8000)    captured.modifiers |= 4;
+            if (g_settingsOverlay.IsCapturingPeekHotkey() &&
+                ((GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000))) {
+                captured.modifiers |= 8;
+            }
 
             g_settingsOverlay.OnHotkeyCaptured(captured);
             RequestRepaint(PaintLayer::Static);
@@ -20171,6 +20543,28 @@ SKIP_EDGE_NAV:;
         const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+
+        // Quick Peek viewer mode: pressing the configured trigger hotkey (non-Win) closes preview.
+        if (g_isPeekViewerMode &&
+            (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) &&
+            (g_peekHotkeyMods & MOD_WIN) == 0u &&
+            g_peekHotkeyVk != 0u &&
+            !IsAnyInlineInputFocused() &&
+            !g_settingsOverlay.IsVisible()) {
+            const uint32_t win32Mods =
+                (ctrl ? MOD_CONTROL : 0u) |
+                (shift ? MOD_SHIFT : 0u) |
+                (alt ? MOD_ALT : 0u);
+            if (win32Mods == (g_peekHotkeyMods & (MOD_CONTROL | MOD_SHIFT | MOD_ALT)) &&
+                static_cast<uint32_t>(wParam) == g_peekHotkeyVk) {
+                const bool isKeyRepeat = (lParam & (1LL << 30)) != 0;
+                const bool pastBounceWindow = (GetTickCount64() - g_peekLastShowTick) >= QuickView::PeekProto::kDebounceHideMs;
+                if (!isKeyRepeat && pastBounceWindow) {
+                    RequestCloseWindow(hwnd);
+                }
+                return 0;
+            }
+        }
 
         KeyCombo pressed;
         pressed.virtualKey = static_cast<uint16_t>(wParam);
@@ -20193,6 +20587,10 @@ SKIP_EDGE_NAV:;
         }
         if (route == KeyDispatchRoute::PureEscapeDismiss) {
             if (TryHandleEscapeDismiss(hwnd)) {
+                return 0;
+            }
+            if (g_isPeekViewerMode) {
+                RequestCloseWindow(hwnd);
                 return 0;
             }
             const HotkeyAction escAction = FindMatchingHotkeyAction(g_config.HotkeyRules, pressed);

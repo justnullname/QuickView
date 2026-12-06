@@ -97,6 +97,29 @@ public:
     void InitializeForBoot(const std::wstring& currentPath, HWND hwnd = nullptr);
     void HydrateBootNavigator();
 
+    // Stop watchers & clear playlist state (used when --peek-viewer hides into warm standby)
+    void Clear() {
+        StopPairVerification(true);
+        StopDirectoryWatcher();
+        ClearExplorerCursor();
+        m_files.clear();
+        m_sizes.clear();
+        m_ids.clear();
+        m_dirContainers.clear();
+        m_pairedRaws.clear();
+        m_archive.reset();
+        m_bookModeActive = false;
+        m_bookHostPath.clear();
+        m_savedFolderFiles.clear();
+        m_savedFolderSizes.clear();
+        m_savedFolderIds.clear();
+        m_savedDirContainers.clear();
+        m_savedFolderPairedRaws.clear();
+        m_savedFolderIndex = -1;
+        m_currentIndex = -1;
+        m_hitEnd = false;
+    }
+
     // If `path` is already in the current playlist (or is a RAW folded
     // behind a rendered sibling), retarget the index and return true.
     // Used to open another file in the same folder without re-listing.

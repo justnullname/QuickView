@@ -1,6 +1,6 @@
 {
   "schema_version": "3.0",
-  "updated_at": "2026-12-05",
+  "updated_at": "2026-12-06",
   "plugins": [
     {
       "id": "com.quickview.sr.ncnn_vulkan",
@@ -33,6 +33,22 @@
       "file_name_arm64": "qv_shell_thumb_ARM64.zip",
       "file_size": 95000,
       "min_app_version": "0.1.0"
+    },
+    {
+      "id": "com.quickview.shell.quick_peek",
+      "name": "Quick Peek",
+      "version": "0.1.0",
+      "author": "QuickView Core Team",
+      "category": "shell_ext",
+      "abi_version": "3.0.0",
+      "description": "Ultra-lightweight (< 0.5 MB RAM, 0% CPU) QuickLook-style instant file preview for Windows Explorer & Desktop via Spacebar or custom hotkey.",
+      "download_url": "https://justnullname.github.io/QuickView/plugins/qv_quick_peek_AMD64.zip",
+      "download_url_amd64": "https://justnullname.github.io/QuickView/plugins/qv_quick_peek_AMD64.zip",
+      "download_url_arm64": "https://justnullname.github.io/QuickView/plugins/qv_quick_peek_ARM64.zip",
+      "file_name": "qv_quick_peek_AMD64.zip",
+      "file_name_arm64": "qv_quick_peek_ARM64.zip",
+      "file_size": 210000,
+      "min_app_version": "6.77.0.0"
     },
     {
       "id": "com.quickview.ocr.ppocr_ncnn",

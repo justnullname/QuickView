@@ -1,0 +1,44 @@
+{
+  "schema_version": 3,
+  "id": "com.quickview.shell.quick_peek",
+  "version": "0.1.0",
+  "abi_version": "3.0.0",
+  "author": "QuickView Core Team",
+  "interfaces": ["peek"],
+  "entry": "qv_quick_peek.qvx",
+  "arch": "x64",
+  "i18n": {
+    "en-US": {
+      "name": "Quick Peek",
+      "desc": "Ultra-lightweight (< 0.5 MB RAM, 0% CPU) QuickLook-style instant file preview for Windows Explorer & Desktop via Spacebar or custom hotkey."
+    },
+    "zh-CN": {
+      "name": "快速预览 (Quick Peek)",
+      "desc": "极致轻量（< 0.5 MB 内存、0% CPU）的类 QuickLook 预览插件，在资源管理器与桌面按空格或自定义热键秒速预览文件。"
+    },
+    "zh-TW": {
+      "name": "快速預覽 (Quick Peek)",
+      "desc": "極致輕量（< 0.5 MB 記憶體、0% CPU）的類 QuickLook 預覽外掛，在檔案總管與桌面按空白鍵或自訂快捷鍵秒速預覽檔案。"
+    },
+    "ja-JP": {
+      "name": "クイックプレビュー (Quick Peek)",
+      "desc": "超軽量（0.5 MB 未満・CPU 0%）の QuickLook 風プレビュー。エクスプローラーやデスクトップでスペースキーまたはカスタムキーで瞬時にファイルをプレビューします。"
+    },
+    "ru-RU": {
+      "name": "Быстрый просмотр (Quick Peek)",
+      "desc": "Сверхлёгкий (< 0.5 МБ ОЗУ, 0% ЦП) мгновенный предпросмотр файлов в Проводнике и на рабочем столе по клавише Пробел или горячей клавише."
+    },
+    "de-DE": {
+      "name": "Schnellvorschau (Quick Peek)",
+      "desc": "Ultraleichte (< 0,5 MB RAM, 0 % CPU) QuickLook-Sofortvorschau für Windows-Explorer & Desktop per Leertaste oder Kurzbefehl."
+    },
+    "es-ES": {
+      "name": "Vista rápida (Quick Peek)",
+      "desc": "Vista previa instantánea ultraligera (< 0,5 MB RAM, 0 % CPU) estilo QuickLook en el Explorador y el Escritorio con la barra espaciadora o atajo personalizado."
+    },
+    "fr-FR": {
+      "name": "Aperçu rapide (Quick Peek)",
+      "desc": "Aperçu instantané ultraléger (< 0,5 Mo RAM, 0 % CPU) façon QuickLook dans l'Explorateur et le Bureau via Espace ou raccourci personnalisé."
+    }
+  }
+}

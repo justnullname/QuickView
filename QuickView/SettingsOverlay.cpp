@@ -11,6 +11,7 @@
 #include "ImageEngine.h"
 #include "PaneContext.h"
 #include "Plugin/PluginHost.h"
+#include "PeekProtocol.h"
 #include "DialogController.h"
 #include "OSDState.h"
 #include <algorithm>
@@ -119,6 +120,35 @@ SettingsThemePalette GetSettingsThemePalette() {
         .shadow = tp.shadow,
         .tooltipBg = tp.tooltipBg,
     };
+}
+
+// Locale order: 0:en-US, 1:zh-CN, 2:zh-TW, 3:ja-JP, 4:ru-RU, 5:de-DE, 6:es-ES, 7:fr-FR
+size_t GetSettingsLocaleIdx() noexcept {
+    const std::string lang = QuickView::PluginHost::Instance().GetLanguage();
+    if (lang.rfind("zh-TW", 0) == 0 || lang.rfind("zh-HK", 0) == 0 ||
+        lang.rfind("zh-Hant", 0) == 0 || lang.rfind("zh_TW", 0) == 0) {
+        return 2;
+    }
+    if (lang.rfind("zh", 0) == 0) return 1;
+    if (lang.rfind("ja", 0) == 0) return 3;
+    if (lang.rfind("ru", 0) == 0) return 4;
+    if (lang.rfind("de", 0) == 0) return 5;
+    if (lang.rfind("es", 0) == 0) return 6;
+    if (lang.rfind("fr", 0) == 0) return 7;
+    return 0;
+}
+
+const wchar_t* PickSettingsLocW(const wchar_t* const (&tbl)[8]) noexcept {
+    return tbl[GetSettingsLocaleIdx()];
+}
+
+bool IsSystemReservedPeekHotkey(uint32_t win32Mods, uint32_t vk) noexcept {
+    const uint32_t mods = win32Mods & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN);
+    if (mods == MOD_ALT && (vk == VK_F4 || vk == VK_TAB)) return true;
+    if (mods == MOD_WIN && (vk == 'L' || vk == 'D' || vk == 'R' || vk == 'E' || vk == VK_TAB)) return true;
+    if (mods == (MOD_CONTROL | MOD_ALT) && vk == VK_DELETE) return true;
+    if (mods == (MOD_CONTROL | MOD_SHIFT) && vk == VK_ESCAPE) return true;
+    return false;
 }
 
 } // namespace
@@ -4272,6 +4302,9 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
         bool probedDetails = false;
         bool shellRegProbed = false;
         QVX_ShellRegState shellRegState = QVX_SHELL_REG_UNREGISTERED;
+        bool peekProbed = false;
+        QVX_PeekDaemonState peekDaemonState = QVX_PEEK_STATE_STOPPED;
+        QVX_PeekAutoStartState peekAutoStartState = QVX_PEEK_AUTOSTART_DISABLED;
         std::vector<QuickView::PluginPresetEntry> presets;
         std::vector<QuickView::PluginParamEntry> params;
         std::vector<QuickView::PluginAssetEntry> assets;
@@ -4284,6 +4317,7 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
         int presetIdx = 0;
         bool isImageProcessor = false;
         bool isShellExt = false;
+        bool isPeek = false;
         bool isAnalyzer = false;
         bool srAutoTrigger = false;
         float srMaxWidth = 1080.0f;
@@ -4436,7 +4470,10 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
         for (auto& c : s_cardCaches) {
             if (c.pluginId == id) return c;
         }
-        s_cardCaches.push_back(PluginCardCache{ id, defaultExpanded, false, false, QVX_SHELL_REG_UNREGISTERED, {}, {}, {} });
+        s_cardCaches.push_back(PluginCardCache{
+            id, defaultExpanded, false, false, QVX_SHELL_REG_UNREGISTERED,
+            false, QVX_PEEK_STATE_STOPPED, QVX_PEEK_AUTOSTART_DISABLED, {}, {}, {}
+        });
         return s_cardCaches.back();
     };
 
@@ -4455,6 +4492,7 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
             auto& cc = getOrCreateCardCache(s_installedRecords[idx].id, idx == 0);
             cc.probedDetails = false;
             cc.shellRegProbed = false;
+            cc.peekProbed = false;
         }
         s_probeInitialized = true;
         s_lastProbedLang = curLang;
@@ -4826,6 +4864,7 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                 card.enabled = pluginHost.IsPluginEnabled(rec.id);
                 card.isImageProcessor = rec.HasInterface(QVX_IFACE_IMAGE_PROCESSOR);
                 card.isShellExt = rec.HasInterface(QVX_IFACE_SHELL_EXT);
+                card.isPeek = rec.HasInterface(QVX_IFACE_PEEK);
                 card.isAnalyzer = rec.HasInterface(QVX_IFACE_ANALYZER);
 
                 const QuickView::AvailablePluginUpdate* cardUpdate = findAvailableUpdate(rec.id);
@@ -4894,6 +4933,9 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                 } else if (rec.id == "com.quickview.decoder.media_ffmpeg") {
                     // [NEW-Badge] Added in v6.70.0 (FFmpeg Media & HEIF Decoder plugin)
                     itemAccordion.isNewOption = true;
+                } else if (rec.id == "com.quickview.shell.quick_peek") {
+                    // [NEW-Badge] Added in v6.77.0 (Quick Peek resident spacebar preview plugin)
+                    itemAccordion.isNewOption = true;
                 }
                 itemAccordion.headerBtn1Tooltip = AppStrings::g.Settings_Button_OpenModelFolder;
                 itemAccordion.onHeaderBtn1 = [](SettingsOverlay*, SettingsItem* item) {
@@ -4954,9 +4996,10 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                         const std::string pluginId = cb->pluginId;
                         const bool newVal = *item->pBoolVal;
                         const bool isShell = cb->isShellExt;
+                        const bool isPeek = cb->isPeek;
                         const bool isProc = cb->isImageProcessor;
                         const bool isAnalyzer = cb->isAnalyzer;
-                        if (isShell) {
+                        if (isShell || isPeek) {
                             QuickView::RunDetached([overlay, pluginId, newVal, isProc]() {
                                 QuickView::PluginHost::Instance().SetPluginEnabled(pluginId, newVal);
                                 SaveConfig();
@@ -5348,6 +5391,19 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                             }
                         };
                         tabPlugins.items.push_back(std::move(itemParam));
+                    } else if (p.type == QVX_PARAM_TYPE_INT && rec.HasInterface(QVX_IFACE_PEEK) && p.id == "trigger_hotkey") {
+                        SettingsItem itemHotkey = { pb.label, OptionType::HotkeyBindRow };
+                        itemHotkey.tooltipText = pTooltip;
+                        itemHotkey.isDisabled = !uiPluginEnabled;
+                        itemHotkey.peekHotkeyPluginId = rec.id;
+                        const float defEnc = static_cast<float>(
+                            p.intDefault > 0 ? p.intDefault : static_cast<int32_t>(QuickView::PeekProto::kDefaultTriggerHotkeyEncoded));
+                        const int32_t curEnc = static_cast<int32_t>(std::lround(pluginHost.GetPluginParamNumber(rec.id, p.id, defEnc)));
+                        itemHotkey.peekHotkeyEncoded = curEnc >= 0
+                            ? static_cast<uint32_t>(curEnc)
+                            : QuickView::PeekProto::kDefaultTriggerHotkeyEncoded;
+                        itemHotkey.peekHotkeyDefault = QuickView::PeekProto::kDefaultTriggerHotkeyEncoded;
+                        tabPlugins.items.push_back(std::move(itemHotkey));
                     } else if (p.type == QVX_PARAM_TYPE_INT) {
                         pb.fVal = pluginHost.GetPluginParamNumber(rec.id, p.id, static_cast<float>(p.intDefault));
                         SettingsItem itemParam = { pb.label, OptionType::Slider, nullptr, &pb.fVal };
@@ -5419,7 +5475,9 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                                 const float numVal = *item->pBoolVal ? 1.0f : 0.0f;
                                 const bool isProc = b->isImageProcessor;
                                 const bool isAnalyzer = b->isAnalyzer;
-                                const bool triggersRegistry = (paramId.starts_with("grp_") || paramId == "respect_native_wic");
+                                const bool triggersRegistry = (paramId.starts_with("grp_") ||
+                                                               paramId == "respect_native_wic" ||
+                                                               paramId == "auto_start");
                                 if (triggersRegistry) {
                                     QuickView::RunDetached([overlay, pluginId, paramId, numVal, isProc]() {
                                         QuickView::PluginHost::Instance().SetPluginParamNumber(pluginId, paramId, numVal);
@@ -5558,6 +5616,138 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                         }
                     };
                     tabPlugins.items.push_back(std::move(itemShell));
+                }
+
+                // Generic Quick Peek Resident Daemon status & restart row (QVX_IFACE_PEEK)
+                if (rec.HasInterface(QVX_IFACE_PEEK)) {
+                    if (!cc.peekProbed) {
+                        cc.peekDaemonState = pluginHost.GetPeekDaemonState(rec.id);
+                        cc.peekAutoStartState = isPackaged
+                            ? pluginHost.GetPeekAutoStartDetail(rec.id)
+                            : QVX_PEEK_AUTOSTART_DISABLED;
+                        cc.peekProbed = true;
+                    }
+                    const QVX_PeekDaemonState daemonState = cc.peekDaemonState;
+                    const QVX_PeekAutoStartState autoStartState = cc.peekAutoStartState;
+                    auto pickW = [&](const wchar_t* const (&tbl)[8]) -> std::wstring {
+                        return PickSettingsLocW(tbl);
+                    };
+
+                    static constexpr const wchar_t* kPeekLabel[8] = {
+                        L"Resident Trigger Daemon",
+                        L"\u540E\u53F0\u89E6\u53D1\u5B88\u62A4\u8FDB\u7A0B",
+                        L"\u80CC\u666F\u89F8\u767C\u5B88\u8B77\u9032\u7A0B",
+                        L"\u5E38\u99D0\u30C8\u30EA\u30AC\u30FC\u30D7\u30ED\u30BB\u30B9",
+                        L"\u0424\u043E\u043D\u043E\u0432\u044B\u0439 \u0442\u0440\u0438\u0433\u0433\u0435\u0440-\u0434\u0435\u043C\u043E\u043D",
+                        L"Hintergrund-Trigger-Dienst",
+                        L"Servicio residente de activaci\u00F3n",
+                        L"D\u00E9mon de d\u00E9clenchement r\u00E9sident"
+                    };
+                    static constexpr const wchar_t* kPeekRunning[8] = {
+                        L"Running \u00B7 Reload Config",
+                        L"\u8FD0\u884C\u4E2D \u00B7 \u70B9\u51FB\u91CD\u8F7D\u914D\u7F6E",
+                        L"\u904B\u884C\u4E2D \u00B7 \u9EDE\u64CA\u91CD\u8F09\u8A2D\u5B9A",
+                        L"\u5B9F\u884C\u4E2D \u00B7 \u8A2D\u5B9A\u3092\u518D\u8AAD\u8FBC",
+                        L"\u0417\u0430\u043F\u0443\u0449\u0435\u043D \u00B7 \u041F\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C",
+                        L"Aktiv \u00B7 Konfiguration neu laden",
+                        L"En ejecuci\u00F3n \u00B7 Recargar config.",
+                        L"Actif \u00B7 Recharger la config."
+                    };
+                    static constexpr const wchar_t* kPeekStoppedStart[8] = {
+                        L"Stopped \u00B7 Start Now",
+                        L"\u5DF2\u505C\u6B62 \u00B7 \u70B9\u51FB\u7ACB\u5373\u542F\u52A8",
+                        L"\u5DF2\u505C\u6B62 \u00B7 \u9EDE\u64CA\u7ACB\u5373\u555F\u52D5",
+                        L"\u505C\u6B62\u4E2D \u00B7 \u4ECA\u3059\u3050\u8D77\u52D5",
+                        L"\u041E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D \u00B7 \u0417\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u044C",
+                        L"Gestoppt \u00B7 Jetzt starten",
+                        L"Detenido \u00B7 Iniciar ahora",
+                        L"Arr\u00EAt\u00E9 \u00B7 D\u00E9marrer"
+                    };
+                    static constexpr const wchar_t* kPeekEnableAbove[8] = {
+                        L"Stopped (Enable Above)",
+                        L"\u5DF2\u505C\u6B62\uFF08\u5F00\u542F\u4E0A\u65B9\u5F00\u5173\u4EE5\u542F\u7528\uFF09",
+                        L"\u5DF2\u505C\u6B62\uFF08\u958B\u555F\u4E0A\u65B9\u958B\u95DC\u4EE5\u555F\u7528\uFF09",
+                        L"\u505C\u6B62\u4E2D\uFF08\u4E0A\u306E\u30B9\u30A4\u30C3\u30C1\u3067\u6709\u52B9\u5316\uFF09",
+                        L"\u041E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D (\u0432\u043A\u043B\u044E\u0447\u0438\u0442\u0435 \u0432\u044B\u0448\u0435)",
+                        L"Gestoppt (Oben aktivieren)",
+                        L"Detenido (Activar arriba)",
+                        L"Arr\u00EAt\u00E9 (Activer ci-dessus)"
+                    };
+
+                    auto& actPeek = s_actionBindings.emplace_back();
+                    actPeek.pluginId = rec.id;
+
+                    SettingsItem itemPeek = { pickW(kPeekLabel), OptionType::ActionButton, nullptr, nullptr, &actPeek.dummyTag };
+                    if (daemonState == QVX_PEEK_STATE_RUNNING) {
+                        itemPeek.buttonText = pickW(kPeekRunning);
+                        itemPeek.isDisabled = s_shellTaskBusy.load(std::memory_order_acquire);
+                    } else if (card.enabled) {
+                        itemPeek.buttonText = pickW(kPeekStoppedStart);
+                        itemPeek.isDisabled = s_shellTaskBusy.load(std::memory_order_acquire);
+                    } else {
+                        itemPeek.buttonText = pickW(kPeekEnableAbove);
+                        itemPeek.isDisabled = true;
+                    }
+                    itemPeek.onChange = [](SettingsOverlay* overlay, SettingsItem* item) {
+                        if (!item || !item->pIntVal) return;
+                        if (auto* a = s_findActionByInt(item->pIntVal)) {
+                            if (s_shellTaskBusy.exchange(true, std::memory_order_acq_rel)) return;
+                            const std::string pluginId = a->pluginId;
+                            QuickView::RunDetached([overlay, pluginId]() {
+                                QuickView::PluginHost::Instance().SyncPeekDaemon(pluginId);
+                                s_shellTaskBusy.store(false, std::memory_order_release);
+                                auto* done = new PluginUiPayload{ overlay, true, {}, false };
+                                PostSettingsUiEvent(SettingsUiEventKind::PluginDone, done);
+                            });
+                            if (overlay) overlay->RequestRebuild();
+                        }
+                    };
+                    tabPlugins.items.push_back(std::move(itemPeek));
+
+                    if (isPackaged && (autoStartState == QVX_PEEK_AUTOSTART_DISABLED_BY_USER ||
+                                       autoStartState == QVX_PEEK_AUTOSTART_DISABLED_BY_POLICY)) {
+                        static constexpr const wchar_t* kStartupBlockedLabel[8] = {
+                            L"Windows Startup Task",
+                            L"Windows \u5F00\u673A\u542F\u52A8\u4EFB\u52A1",
+                            L"Windows \u958B\u6A5F\u555F\u52D5\u5DE5\u4F5C",
+                            L"Windows \u30B9\u30BF\u30FC\u30C8\u30A2\u30C3\u30D7",
+                            L"\u0410\u0432\u0442\u043E\u0437\u0430\u043F\u0443\u0441\u043A Windows",
+                            L"Windows-Autostart",
+                            L"Inicio de Windows",
+                            L"D\u00E9marrage Windows"
+                        };
+                        static constexpr const wchar_t* kStartupDisabledUser[8] = {
+                            L"Disabled in Windows Settings \u00B7 Open Startup Apps",
+                            L"\u5DF2\u5728 Windows \u8BBE\u7F6E\u4E2D\u7981\u7528 \u00B7 \u70B9\u51FB\u6253\u5F00\u542F\u7528",
+                            L"\u5DF2\u5728 Windows \u8A2D\u5B9A\u4E2D\u505C\u7528 \u00B7 \u9EDE\u64CA\u958B\u555F",
+                            L"Windows \u8A2D\u5B9A\u3067\u7121\u52B9 \u00B7 \u30B9\u30BF\u30FC\u30C8\u30A2\u30C3\u30D7\u3092\u958B\u304F",
+                            L"\u041E\u0442\u043A\u043B\u044E\u0447\u0435\u043D\u043E \u0432 \u043F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u0430\u0445 Windows \u00B7 \u041E\u0442\u043A\u0440\u044B\u0442\u044C",
+                            L"In Windows-Einstellungen deaktiviert \u00B7 \u00D6ffnen",
+                            L"Desactivado en Configuraci\u00F3n de Windows \u00B7 Abrir",
+                            L"D\u00E9sactiv\u00E9 dans Param\u00E8tres Windows \u00B7 Ouvrir"
+                        };
+                        static constexpr const wchar_t* kStartupDisabledPolicy[8] = {
+                            L"Disabled by System Policy",
+                            L"\u5DF2\u88AB\u7CFB\u7EDF\u7B56\u7565\u7981\u7528",
+                            L"\u5DF2\u88AB\u7CFB\u7D71\u539F\u5247\u505C\u7528",
+                            L"\u30B7\u30B9\u30C6\u30E0\u30DD\u30EA\u30B7\u30FC\u3067\u7121\u52B9",
+                            L"\u041E\u0442\u043A\u043B\u044E\u0447\u0435\u043D\u043E \u043F\u043E\u043B\u0438\u0442\u0438\u043A\u043E\u0439 \u0441\u0438\u0441\u0442\u0435\u043C\u044B",
+                            L"Durch Systemrichtlinie deaktiviert",
+                            L"Desactivado por directiva del sistema",
+                            L"D\u00E9sactiv\u00E9 par la strat\u00E9gie syst\u00E8me"
+                        };
+                        auto& actStartup = s_actionBindings.emplace_back();
+                        actStartup.pluginId = rec.id;
+                        SettingsItem itemStartup = { pickW(kStartupBlockedLabel), OptionType::ActionButton, nullptr, nullptr, &actStartup.dummyTag };
+                        itemStartup.buttonText = (autoStartState == QVX_PEEK_AUTOSTART_DISABLED_BY_USER)
+                            ? pickW(kStartupDisabledUser)
+                            : pickW(kStartupDisabledPolicy);
+                        itemStartup.isDisabled = (autoStartState != QVX_PEEK_AUTOSTART_DISABLED_BY_USER);
+                        itemStartup.onChange = [](SettingsOverlay*, SettingsItem*) {
+                            ShellExecuteW(nullptr, L"open", L"ms-settings:startupapps", nullptr, nullptr, SW_SHOWNORMAL);
+                        };
+                        tabPlugins.items.push_back(std::move(itemStartup));
+                    }
                 }
 
                 // Generic Indexer Management Row (QVX_IFACE_INDEXER)
@@ -5826,7 +6016,8 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
             if (!tabPlugins.items.empty() &&
                 (rp.id == "com.quickview.indexer.similarity_ncnn" ||
                  rp.id == "com.quickview.decoder.mupdf" ||
-                 rp.id == "com.quickview.decoder.media_ffmpeg")) {
+                 rp.id == "com.quickview.decoder.media_ffmpeg" ||
+                 rp.id == "com.quickview.shell.quick_peek")) {
                 // [NEW-Badge] Recently added plugins
                 tabPlugins.items.back().isNewOption = true;
             }
@@ -7327,7 +7518,7 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
                 bool isFocused = m_isKeyboardNavActive && (static_cast<int>(itemIdx) == m_focusedItemIdx);
                 float rowHeight = itemH;
                 if (item.type == OptionType::HotkeyBindRow) {
-                    rowHeight = 34.0f * s;
+                    rowHeight = 34.0f * s + MeasurePeekHotkeyRowExtraHeight(item, s);
                 }
                 
                 // Pinned Check
@@ -7445,7 +7636,7 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
                         if (subItem.type == OptionType::TagCloud) {
                             innerH += MeasureTagCloudHeight(subItem, subAvailW, s);
                         } else if (subItem.type == OptionType::HotkeyBindRow) {
-                            innerH += 34.0f * s;
+                            innerH += 34.0f * s + MeasurePeekHotkeyRowExtraHeight(subItem, s);
                         } else {
                             innerH += 36.0f * s;
                         }
@@ -8953,51 +9144,73 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
                     const float gap = 6.0f * s;
                     const float padX = 8.0f * s;
 
-                    bool isThisCapturing = m_capturingHotkey && (m_capturingAction == item.hotkeyAction);
-
-                    // 1. Gather all key combos for this action
-                    std::vector<KeyCombo> combos = g_config.GetCombosForAction(item.hotkeyAction);
-
-                    // 2. Measure pill widths for each combo + add button
-                    struct PillData {
-                        std::wstring text;
-                        float width;
-                        bool isAdd;
-                    };
-                    std::vector<PillData> pills;
-                    pills.reserve(combos.size() + 1);
-
-                    for (const auto& cb : combos) {
-                        std::wstring t = KeyComboToString(cb);
-                        float tw = 24.0f * s;
+                    auto measurePillTextW = [&](const std::wstring& txt, float minW) -> float {
+                        float tw = minW;
                         if (m_dwriteFactory && m_textFormatItem) {
                             ComPtr<IDWriteTextLayout> layout;
-                            if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(t.c_str(), (UINT32)t.length(), m_textFormatItem.Get(), 500.0f, btnH, &layout)) && layout) {
+                            if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                                    txt.c_str(), static_cast<UINT32>(txt.length()),
+                                    m_textFormatItem.Get(), 500.0f, btnH, &layout)) && layout) {
                                 DWRITE_TEXT_METRICS m = {};
                                 if (SUCCEEDED(layout->GetMetrics(&m))) {
                                     tw = std::ceil(m.widthIncludingTrailingWhitespace);
                                 }
                             }
                         }
-                        pills.push_back({ std::move(t), (std::max)(28.0f * s, tw + padX * 2.0f), false });
-                    }
+                        return tw;
+                    };
 
-                    std::wstring addText = isThisCapturing ? AppStrings::g.Settings_Hotkey_PressKey : L"+";
-                    float addTw = 20.0f * s;
-                    if (m_dwriteFactory && m_textFormatItem) {
-                        ComPtr<IDWriteTextLayout> layout;
-                        if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(addText.c_str(), (UINT32)addText.length(), m_textFormatItem.Get(), 500.0f, btnH, &layout)) && layout) {
-                            DWRITE_TEXT_METRICS m = {};
-                            if (SUCCEEDED(layout->GetMetrics(&m))) {
-                                addTw = std::ceil(m.widthIncludingTrailingWhitespace);
-                            }
+                    const bool isPeekRow = !item.peekHotkeyPluginId.empty();
+                    const bool isThisCapturing = m_capturingHotkey &&
+                        (isPeekRow ? (m_capturingPeekPluginId == item.peekHotkeyPluginId)
+                                   : (m_capturingAction == item.hotkeyAction));
+
+                    struct PillData {
+                        std::wstring text;
+                        float width;
+                        bool isAdd;
+                        bool isPeekMain = false;
+                        bool isPeekReset = false;
+                    };
+                    std::vector<PillData> pills;
+
+                    if (isPeekRow) {
+                        static constexpr const wchar_t* kResetLabels[8] = {
+                            L"Default", L"\u9ED8\u8BA4", L"\u9810\u8A2D", L"\u65E2\u5B9A",
+                            L"\u0421\u0431\u0440\u043E\u0441", L"Standard", L"Predet.", L"D\u00E9faut"
+                        };
+                        KeyCombo curCombo{};
+                        curCombo.virtualKey = static_cast<uint16_t>(
+                            QuickView::PeekProto::DecodeTriggerHotkeyVk(item.peekHotkeyEncoded));
+                        curCombo.modifiers = Win32ModsToKeyComboMods(
+                            QuickView::PeekProto::DecodeTriggerHotkeyMods(item.peekHotkeyEncoded));
+                        std::wstring mainTxt = isThisCapturing
+                            ? std::wstring(AppStrings::g.Settings_Hotkey_PressKey)
+                            : KeyComboToString(curCombo);
+                        const float mainTw = measurePillTextW(mainTxt, 28.0f * s);
+                        pills.push_back({ std::move(mainTxt), (std::max)(44.0f * s, mainTw + padX * 2.0f), false, true, false });
+
+                        if (!item.isDisabled && item.peekHotkeyEncoded != item.peekHotkeyDefault) {
+                            std::wstring resetTxt = PickSettingsLocW(kResetLabels);
+                            const float resetTw = measurePillTextW(resetTxt, 24.0f * s);
+                            pills.push_back({ std::move(resetTxt), (std::max)(32.0f * s, resetTw + padX * 2.0f), false, false, true });
                         }
+                    } else {
+                        std::vector<KeyCombo> combos = g_config.GetCombosForAction(item.hotkeyAction);
+                        pills.reserve(combos.size() + 1);
+                        for (const auto& cb : combos) {
+                            std::wstring t = KeyComboToString(cb);
+                            const float tw = measurePillTextW(t, 24.0f * s);
+                            pills.push_back({ std::move(t), (std::max)(28.0f * s, tw + padX * 2.0f), false, false, false });
+                        }
+                        std::wstring addText = isThisCapturing ? AppStrings::g.Settings_Hotkey_PressKey : L"+";
+                        const float addTw = measurePillTextW(addText, 20.0f * s);
+                        pills.push_back({ std::move(addText), (std::max)(24.0f * s, addTw + padX * 2.0f), true, false, false });
                     }
-                    pills.push_back({ std::move(addText), (std::max)(24.0f * s, addTw + padX * 2.0f), true });
 
-                    // 3. Flow wrap layout for pills (prevents truncation when multiple shortcuts bound)
+                    // Flow wrap layout for pills (prevents truncation when multiple shortcuts bound)
                     float availW = (std::max)(60.0f * s, controlW - padRight);
-                    const float lineGap = 3.0f * s; // Very tight gap between folded lines of the same action
+                    const float lineGap = 3.0f * s;
                     struct LayoutLine {
                         std::vector<size_t> indices;
                         float totalW = 0.0f;
@@ -9014,15 +9227,13 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
                         lines.back().totalW += needed;
                     }
 
-                    // Strict Group Proximity Layout:
-                    // Single line: compact 34px total height. Multi-line: tight pills + 12px bottom separation.
+                    const float peekExtraH = MeasurePeekHotkeyRowExtraHeight(item, s);
                     const float padTop = 6.0f * s;
                     float totalPillsH = lines.size() * btnH + (lines.size() - 1) * lineGap;
-                    rowHeight = (lines.size() > 1) ? (padTop + totalPillsH + 12.0f * s) : (34.0f * s);
+                    rowHeight = ((lines.size() > 1) ? (padTop + totalPillsH + 12.0f * s) : (34.0f * s)) + peekExtraH;
                     item.rect = D2D1::RectF(rowContentX, contentY, rowContentX + rowContentW, contentY + rowHeight);
                     const bool hotkeyRowVisible = !(item.rect.bottom < hudY || item.rect.top > hudY + hudH);
 
-                    // Fixed padTop anchor: first row always aligns exactly at contentY + 6px (center-aligned with label at 17px)
                     float startY = contentY + padTop;
                     float curY = startY;
 
@@ -9047,13 +9258,23 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
                             curX += pills[idx].width + gap;
 
                             if (!hotkeyRowVisible) continue;
-                            bool isPillHover = ptIn(rPill);
-                            if (!pills[idx].isAdd) {
+                            bool isPillHover = !item.isDisabled && ptIn(rPill);
+                            if (pills[idx].isPeekMain || pills[idx].isPeekReset) {
+                                ButtonStyle style = (pills[idx].isPeekMain && isThisCapturing)
+                                    ? ButtonStyle::Primary
+                                    : ButtonStyle::Secondary;
+                                ButtonState bState = item.isDisabled
+                                    ? ButtonState::Disabled
+                                    : (isPillHover ? ButtonState::Hovered : ButtonState::Normal);
+                                GeekWidgets::DrawPillButton(pRT, rPill, pills[idx].text, style, bState, m_textFormatItem.Get(), s, ToWidgetPalette(palette));
+                                if (pills[idx].isPeekMain && isThisCapturing) {
+                                    float r = (rPill.bottom - rPill.top) * 0.5f;
+                                    pRT->DrawRoundedRectangle(D2D1::RoundedRect(rPill, r, r), m_brushAccent.Get(), 1.5f * s);
+                                }
+                            } else if (!pills[idx].isAdd) {
                                 if (isPillHover) {
-                                    // Hover state: Warning red background with center delete mark '✕'
                                     GeekWidgets::DrawPillButton(pRT, rPill, L"\u2715", ButtonStyle::Destructive, ButtonState::Hovered, m_textFormatItem.Get(), s, ToWidgetPalette(palette));
                                 } else {
-                                    // Normal state: Clean & minimal, displays only the key combo name without clutter
                                     GeekWidgets::DrawPillButton(pRT, rPill, pills[idx].text, ButtonStyle::Secondary, ButtonState::Normal, m_textFormatItem.Get(), s, ToWidgetPalette(palette));
                                 }
                             } else {
@@ -9070,21 +9291,41 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
                         curY += btnH + lineGap;
                     }
 
-                    item.interactRect = D2D1::RectF(minPillX, startY, maxPillX, (std::max)(startY + btnH, curY - lineGap));
+                    item.interactRect = item.isDisabled
+                        ? D2D1_RECT_F{}
+                        : D2D1::RectF(minPillX, startY, maxPillX, (std::max)(startY + btnH, curY - lineGap));
 
-                    if (!item.statusText.empty() && item.statusSetTime > 0) {
-                        if (GetTickCount() - item.statusSetTime > 3000) {
-                            item.statusText.clear();
-                        }
-                    }
-                    if (!item.statusText.empty() && hotkeyRowVisible) {
+                    if (isPeekRow && peekExtraH > 0.0f && hotkeyRowVisible) {
                         ComPtr<ID2D1SolidColorBrush> statusBrush;
-                        pRT->CreateSolidColorBrush(item.statusColor, &statusBrush);
+                        pRT->CreateSolidColorBrush(m_peekHotkeyStatusColor, &statusBrush);
                         if (statusBrush && m_textFormatItem) {
-                            D2D1_RECT_F statusRect = D2D1::RectF(controlX, contentY, minPillX - 8.0f * s, contentY + rowHeight);
+                            D2D1_RECT_F statusRect = D2D1::RectF(
+                                rowContentX + 12.0f * s,
+                                curY,
+                                controlX + controlW - padRight,
+                                contentY + rowHeight - 2.0f * s);
                             m_textFormatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-                            pRT->DrawText(item.statusText.c_str(), (UINT32)item.statusText.length(), m_textFormatItem.Get(), statusRect, statusBrush.Get());
+                            pRT->DrawText(
+                                m_peekHotkeyStatusText.c_str(),
+                                static_cast<UINT32>(m_peekHotkeyStatusText.length()),
+                                m_textFormatItem.Get(), statusRect, statusBrush.Get());
                             m_textFormatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                        }
+                    } else if (!isPeekRow) {
+                        if (!item.statusText.empty() && item.statusSetTime > 0) {
+                            if (GetTickCount() - item.statusSetTime > 3000) {
+                                item.statusText.clear();
+                            }
+                        }
+                        if (!item.statusText.empty() && hotkeyRowVisible) {
+                            ComPtr<ID2D1SolidColorBrush> statusBrush;
+                            pRT->CreateSolidColorBrush(item.statusColor, &statusBrush);
+                            if (statusBrush && m_textFormatItem) {
+                                D2D1_RECT_F statusRect = D2D1::RectF(controlX, contentY, minPillX - 8.0f * s, contentY + rowHeight);
+                                m_textFormatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                                pRT->DrawText(item.statusText.c_str(), (UINT32)item.statusText.length(), m_textFormatItem.Get(), statusRect, statusBrush.Get());
+                                m_textFormatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                            }
                         }
                     }
 
@@ -9786,6 +10027,18 @@ void SettingsOverlay::HandleItemKeyboardActivation(SettingsItem& item, WPARAM ke
             break;
         }
         case OptionType::HotkeyBindRow: {
+            if (!item.peekHotkeyPluginId.empty()) {
+                if (key == VK_SPACE || key == VK_RETURN) {
+                    m_capturingHotkey = true;
+                    m_capturingAction = HotkeyAction::None;
+                    m_capturingPeekPluginId = item.peekHotkeyPluginId;
+                    m_peekHotkeyStatusText.clear();
+                    m_pendingRebuild = true;
+                } else if (key == VK_DELETE || key == VK_BACK) {
+                    ApplyPeekTriggerHotkey(item.peekHotkeyPluginId, item.peekHotkeyDefault);
+                }
+                break;
+            }
             if (key == VK_SPACE || key == VK_RETURN) {
                 m_capturingHotkey = true;
                 m_capturingAction = item.hotkeyAction;
@@ -11021,9 +11274,12 @@ SettingsAction SettingsOverlay::OnLButtonDown(float x, float y) {
         // Cancel hotkey capture before dispatching any control click, remembering if the same capturing row was clicked
         const bool wasCapturing = m_capturingHotkey;
         const HotkeyAction prevCapturingAction = m_capturingAction;
+        const std::string prevCapturingPeekId = m_capturingPeekPluginId;
         if (wasCapturing) {
             ResetHotkeyCapture(false);
-            if (m_pHoverItem->type == OptionType::HotkeyBindRow && m_pHoverItem->hotkeyAction == prevCapturingAction) {
+            if (m_pHoverItem->type == OptionType::HotkeyBindRow &&
+                ((!prevCapturingPeekId.empty() && m_pHoverItem->peekHotkeyPluginId == prevCapturingPeekId) ||
+                 (prevCapturingPeekId.empty() && m_pHoverItem->hotkeyAction == prevCapturingAction))) {
                 return SettingsAction::RepaintAll;
             }
         }
@@ -11253,17 +11509,31 @@ SettingsAction SettingsOverlay::OnLButtonDown(float x, float y) {
         // Hotkey binding row button
         if (m_pHoverItem->type == OptionType::HotkeyBindRow) {
             if (m_pHoverItem->isDisabled) return SettingsAction::RepaintStatic;
-            
-            auto combos = g_config.GetCombosForAction(m_pHoverItem->hotkeyAction);
 
             int clickedIdx = -1;
             for (size_t i = 0; i < m_pHoverItem->optionRects.size(); ++i) {
                 const auto& r = m_pHoverItem->optionRects[i];
                 if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
-                    clickedIdx = (int)i;
+                    clickedIdx = static_cast<int>(i);
                     break;
                 }
             }
+
+            if (!m_pHoverItem->peekHotkeyPluginId.empty()) {
+                if (clickedIdx == 0) {
+                    m_capturingHotkey = true;
+                    m_capturingAction = HotkeyAction::None;
+                    m_capturingPeekPluginId = m_pHoverItem->peekHotkeyPluginId;
+                    m_peekHotkeyStatusText.clear();
+                    return SettingsAction::RepaintAll;
+                } else if (clickedIdx == 1) {
+                    ApplyPeekTriggerHotkey(m_pHoverItem->peekHotkeyPluginId, m_pHoverItem->peekHotkeyDefault);
+                    return SettingsAction::RepaintAll;
+                }
+                return SettingsAction::RepaintStatic;
+            }
+            
+            auto combos = g_config.GetCombosForAction(m_pHoverItem->hotkeyAction);
 
             if (clickedIdx >= 0 && clickedIdx < (int)combos.size()) {
                 // Clicked an existing key pill: remove this binding!
@@ -11974,8 +12244,166 @@ void SettingsOverlay::RenderTooltip(ID2D1DeviceContext* pRT) {
     pRT->DrawTextLayout(D2D1::Point2F(x + padding, y + padding), layout.Get(), m_brushText.Get());
 }
 
+float SettingsOverlay::MeasurePeekHotkeyRowExtraHeight(const SettingsItem& item, float s) const noexcept {
+    if (item.peekHotkeyPluginId.empty() || m_peekHotkeyStatusText.empty()) {
+        return 0.0f;
+    }
+    if (GetTickCount() - m_peekHotkeyStatusTime > 4000) {
+        return 0.0f;
+    }
+    return 18.0f * s;
+}
+
+void SettingsOverlay::ApplyPeekTriggerHotkey(
+    const std::string& pluginId,
+    uint32_t encodedHotkey,
+    const std::wstring& customStatusText,
+    D2D1_COLOR_F customStatusColor) {
+    if (pluginId.empty()) return;
+
+    QuickView::PluginHost::Instance().SetPluginParamNumber(
+        pluginId, "trigger_hotkey", static_cast<float>(encodedHotkey));
+    SaveConfig();
+
+    for (auto& tab : m_tabs) {
+        for (auto& it : tab.items) {
+            if (it.peekHotkeyPluginId == pluginId) {
+                it.peekHotkeyEncoded = encodedHotkey;
+            }
+        }
+    }
+
+    if (!customStatusText.empty()) {
+        m_peekHotkeyStatusText = customStatusText;
+        m_peekHotkeyStatusColor = customStatusColor;
+        m_peekHotkeyStatusTime = GetTickCount();
+    } else {
+        static constexpr const wchar_t* kSavedOk[8] = {
+            L"Applied",
+            L"\u5DF2\u751F\u6548",
+            L"\u5DF2\u751F\u6548",
+            L"\u9069\u7528\u3057\u307E\u3057\u305F",
+            L"\u041F\u0440\u0438\u043C\u0435\u043D\u0435\u043D\u043E",
+            L"\u00DCbernommen",
+            L"Aplicado",
+            L"Appliqu\u00E9"
+        };
+        m_peekHotkeyStatusText = PickSettingsLocW(kSavedOk);
+        m_peekHotkeyStatusColor = QuickView::UI::Theme::GetThemePalette().success;
+        m_peekHotkeyStatusTime = GetTickCount();
+    }
+    RequestRebuild();
+}
+
 void SettingsOverlay::OnHotkeyCaptured(const KeyCombo& combo) {
-    if (!m_capturingHotkey || m_capturingAction == HotkeyAction::None) return;
+    if (!m_capturingHotkey) return;
+
+    if (!m_capturingPeekPluginId.empty()) {
+        const std::string pluginId = m_capturingPeekPluginId;
+        m_capturingHotkey = false;
+        m_capturingAction = HotkeyAction::None;
+        m_capturingPeekPluginId.clear();
+
+        if (combo.IsEmpty() || (combo.virtualKey == VK_ESCAPE && combo.modifiers == 0)) {
+            if (m_hwnd) InvalidateRect(m_hwnd, NULL, FALSE);
+            return;
+        }
+        // System hotkeys are keyboard-only; ignore mouse buttons.
+        if (combo.virtualKey == VK_LBUTTON || combo.virtualKey == VK_RBUTTON ||
+            combo.virtualKey == VK_MBUTTON || combo.virtualKey == VK_XBUTTON1 || combo.virtualKey == VK_XBUTTON2) {
+            if (m_hwnd) InvalidateRect(m_hwnd, NULL, FALSE);
+            return;
+        }
+
+        const uint32_t win32Mods = KeyComboModsToWin32Mods(combo.modifiers);
+        const uint32_t vk = static_cast<uint32_t>(combo.virtualKey) & 0xFFu;
+        const auto& tp = QuickView::UI::Theme::GetThemePalette();
+
+        auto setError = [&](const wchar_t* const (&tbl)[8]) {
+            m_peekHotkeyStatusText = PickSettingsLocW(tbl);
+            m_peekHotkeyStatusColor = tp.error;
+            m_peekHotkeyStatusTime = GetTickCount();
+            if (m_hwnd) InvalidateRect(m_hwnd, NULL, FALSE);
+        };
+
+        if (IsSystemReservedPeekHotkey(win32Mods, vk)) {
+            static constexpr const wchar_t* kReservedErr[8] = {
+                L"Reserved by Windows",
+                L"\u7CFB\u7EDF\u4FDD\u7559\u5FEB\u6377\u952E\u4E0D\u53EF\u7528",
+                L"\u7CFB\u7D71\u4FDD\u7559\u5FEB\u6377\u9375\u4E0D\u53EF\u7528",
+                L"Windows \u4E88\u7D04\u30AD\u30FC\u306F\u4F7F\u7528\u4E0D\u53EF",
+                L"\u0417\u0430\u0440\u0435\u0437\u0435\u0440\u0432\u0438\u0440\u043E\u0432\u0430\u043D\u043E Windows",
+                L"Von Windows reserviert",
+                L"Reservado por Windows",
+                L"R\u00E9serv\u00E9 par Windows"
+            };
+            setError(kReservedErr);
+            return;
+        }
+
+        const bool isAllowedSingle = (vk == VK_SPACE) || (vk >= VK_F1 && vk <= VK_F12);
+        if (win32Mods == 0u && !isAllowedSingle) {
+            static constexpr const wchar_t* kUnmodErr[8] = {
+                L"Single key supports Space or F1-F12 only",
+                L"\u65E0\u4FEE\u9970\u952E\u4EC5\u652F\u6301 Space \u6216 F1-F12",
+                L"\u7121\u4FEE\u98FE\u9375\u50C5\u652F\u63F4 Space \u6216 F1-F12",
+                L"\u5358\u72EC\u30AD\u30FC\u306F Space \u307E\u305F\u306F F1-F12 \u306E\u307F",
+                L"\u0411\u0435\u0437 \u043C\u043E\u0434\u0438\u0444\u0438\u043A\u0430\u0442\u043E\u0440\u043E\u0432: \u0442\u043E\u043B\u044C\u043A\u043E Space / F1-F12",
+                L"Einzeltaste nur Space oder F1-F12",
+                L"Tecla \u00FAnica: solo Space o F1-F12",
+                L"Touche seule : Espace ou F1-F12 uniquement"
+            };
+            setError(kUnmodErr);
+            return;
+        }
+
+        if (!QuickView::PluginHost::Instance().ProbePeekHotkey(pluginId, win32Mods, vk)) {
+            static constexpr const wchar_t* kOccupiedErr[8] = {
+                L"Hotkey already in use by another app",
+                L"\u8BE5\u5FEB\u6377\u952E\u5DF2\u88AB\u7CFB\u7EDF\u6216\u5176\u4ED6\u7A0B\u5E8F\u5360\u7528",
+                L"\u8A72\u5FEB\u6377\u9375\u5DF2\u88AB\u7CFB\u7D71\u6216\u5176\u4ED6\u7A0B\u5F0F\u4F54\u7528",
+                L"\u4ED6\u306E\u30A2\u30D7\u30EA\u307E\u305F\u306F OS \u304C\u4F7F\u7528\u4E2D\u3067\u3059",
+                L"\u041A\u043B\u0430\u0432\u0438\u0448\u0430 \u0443\u0436\u0435 \u0437\u0430\u043D\u044F\u0442\u0430 \u0434\u0440\u0443\u0433\u0438\u043C \u043F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u0435\u043C",
+                L"Hotkey bereits von anderer App belegt",
+                L"Atajo ya ocupado por otra aplicaci\u00F3n",
+                L"Raccourci d\u00E9j\u00E0 utilis\u00E9 par une autre app"
+            };
+            setError(kOccupiedErr);
+            return;
+        }
+
+        bool hasAppOverlap = false;
+        if ((win32Mods & MOD_WIN) == 0u) {
+            for (const auto& rule : g_config.HotkeyRules) {
+                if (!rule.combo.IsEmpty() && rule.combo == combo) {
+                    hasAppOverlap = true;
+                    break;
+                }
+            }
+        }
+
+        const uint32_t encoded = QuickView::PeekProto::EncodeTriggerHotkey(win32Mods, vk);
+        if (hasAppOverlap) {
+            static constexpr const wchar_t* kOverlapWarn[8] = {
+                L"Applied \u00B7 Closes Peek window first (normal window unaffected)",
+                L"\u5DF2\u751F\u6548 \u00B7 \u9884\u89C8\u7A97\u5185\u4F18\u5148\u5173\u95ED\uFF0C\u4E0D\u5F71\u54CD\u5E38\u89C4\u7A97\u53E3",
+                L"\u5DF2\u751F\u6548 \u00B7 \u9810\u89BD\u8996\u7A97\u5167\u512A\u5148\u95DC\u9589\uFF0C\u4E0D\u5F71\u97FF\u5E38\u898F\u8996\u7A97",
+                L"\u9069\u7528 \u00B7 \u30D7\u30EC\u30D3\u30E5\u30FC\u7A93\u306E\u307F\u512A\u5148\u9589\u9396\uFF08\u901A\u5E38\u7A93\u306F\u5F71\u97FF\u306A\u3057\uFF09",
+                L"\u041F\u0440\u0438\u043C\u0435\u043D\u0435\u043D\u043E \u00B7 \u041F\u0440\u0438\u043E\u0440\u0438\u0442\u0435\u0442 \u0432 \u043E\u043A\u043D\u0435 Peek (\u043E\u0431\u044B\u0447\u043D\u043E\u0435 \u043D\u0435 \u0437\u0430\u0442\u0440\u043E\u043D\u0443\u0442\u043E)",
+                L"Aktiv \u00B7 Schlie\u00DFt Peek-Fenster zuerst (Normalfenster unber\u00FChrt)",
+                L"Aplicado \u00B7 Cierra la vista previa primero (ventana normal intacta)",
+                L"Appliqu\u00E9 \u00B7 Ferme l'aper\u00E7u d'abord (fen\u00EAtre normale intacte)"
+            };
+            ApplyPeekTriggerHotkey(
+                pluginId, encoded, PickSettingsLocW(kOverlapWarn), D2D1::ColorF(0.95f, 0.72f, 0.22f, 1.0f));
+        } else {
+            ApplyPeekTriggerHotkey(pluginId, encoded);
+        }
+        if (m_hwnd) InvalidateRect(m_hwnd, NULL, FALSE);
+        return;
+    }
+
+    if (m_capturingAction == HotkeyAction::None) return;
 
     HotkeyAction action = m_capturingAction;
     
@@ -12188,6 +12616,7 @@ MenuEditorLayout ComputeMenuEditorLayout(float winW, float winH, float s,
 bool PtInRectF(const D2D1_RECT_F& r, float x, float y) noexcept {
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 }
+
 } // namespace
 
 void SettingsOverlay::OpenMenuEditor() noexcept {

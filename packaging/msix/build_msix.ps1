@@ -263,6 +263,8 @@ if (-not (Test-Path $BuildDir)) {
 $exePath = Join-Path $BuildDir "QuickView.exe"
 $pluginPath = Join-Path $BuildDir "plugins\sr\sr_ncnn_vulkan\sr_ncnn_vulkan.qvx"
 $shellThumbPluginPath = Join-Path $BuildDir "plugins\shell\qv_shell_thumb\qv_shell_thumb.qvx"
+$quickPeekPluginPath = Join-Path $BuildDir "plugins\shell\qv_quick_peek\qv_quick_peek.qvx"
+$quickPeekDaemonPath = Join-Path $BuildDir "plugins\shell\qv_quick_peek\QuickViewPeek.exe"
 if (-not (Test-Path $exePath)) {
     throw "QuickView.exe not found: $exePath"
 }
@@ -271,6 +273,12 @@ if (-not (Test-Path $pluginPath)) {
 }
 if (-not (Test-Path $shellThumbPluginPath)) {
     throw "qv_shell_thumb.qvx not found: $shellThumbPluginPath"
+}
+if (-not (Test-Path $quickPeekPluginPath)) {
+    throw "qv_quick_peek.qvx not found: $quickPeekPluginPath"
+}
+if (-not (Test-Path $quickPeekDaemonPath)) {
+    throw "QuickViewPeek.exe not found: $quickPeekDaemonPath"
 }
 
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
@@ -310,6 +318,18 @@ try {
     }
     $shellManifestContent = (Get-Content -Path $shellManifestPath -Raw -Encoding UTF8) -replace '"arch"\s*:\s*"[^"]*"', "`"arch`": `"$Arch`""
     [System.IO.File]::WriteAllText((Join-Path $shellDestDir "manifest.json"), $shellManifestContent, [System.Text.UTF8Encoding]::new($false))
+
+    # Bundle qv_quick_peek.qvx, QuickViewPeek.exe, and manifest.json for MSIX StartupTask & Quick Peek.
+    $peekDestDir = Join-Path $stagingDir "plugins\shell\qv_quick_peek"
+    New-Item -ItemType Directory -Force -Path $peekDestDir | Out-Null
+    Copy-Item -Path $quickPeekPluginPath -Destination (Join-Path $peekDestDir "qv_quick_peek.qvx") -Force
+    Copy-Item -Path $quickPeekDaemonPath -Destination (Join-Path $peekDestDir "QuickViewPeek.exe") -Force
+    $peekManifestPath = Join-Path $RepoRoot "plugins\shell\qv_quick_peek\manifest.json"
+    if (-not (Test-Path $peekManifestPath)) {
+        throw "qv_quick_peek manifest.json not found: $peekManifestPath"
+    }
+    $peekManifestContent = (Get-Content -Path $peekManifestPath -Raw -Encoding UTF8) -replace '"arch"\s*:\s*"[^"]*"', "`"arch`": `"$Arch`""
+    [System.IO.File]::WriteAllText((Join-Path $peekDestDir "manifest.json"), $peekManifestContent, [System.Text.UTF8Encoding]::new($false))
 
     $assetsDestDir = Join-Path $stagingDir "Assets"
     New-Item -ItemType Directory -Force -Path $assetsDestDir | Out-Null
