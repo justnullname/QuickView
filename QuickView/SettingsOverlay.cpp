@@ -3492,6 +3492,10 @@ void SettingsOverlay::BuildControlTab(SettingsTab& tabControl) {
         // --- Sub-Tab 2: Behavior & Advanced Preferences ---
         AddHeader(tabControl, AppStrings::g.Settings_Header_Mouse);
         AddSimpleToggle(tabControl, AppStrings::g.Settings_Label_InvertWheel, &g_config.InvertWheel);
+        SettingsItem itemBookWheel = { AppStrings::GetBookModeWheelNavigateLabel(), OptionType::Toggle, &g_config.BookModeWheelNavigate };
+        itemBookWheel.isNewOption = true;
+        itemBookWheel.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) { SaveConfig(); };
+        tabControl.items.push_back(std::move(itemBookWheel));
         AddSimpleToggle(tabControl, AppStrings::g.Settings_Label_InvertButtons, &g_config.InvertXButton);
         AddSimpleToggle(tabControl, AppStrings::g.Settings_Label_MouseAnchorZoom, &g_config.MouseAnchoredWindowZoom);
         tabControl.items.push_back({ AppStrings::g.Settings_Label_RightDragZoomSpeed, OptionType::Slider, nullptr, &g_config.RightDragZoomSpeed, nullptr, nullptr, 0.1f, 3.0f, {}, L"%.1fx" });
@@ -3968,6 +3972,15 @@ void SettingsOverlay::BuildImageTab(SettingsTab& tabImage) {
         SaveConfig();
     };
     tabImage.items.push_back(std::move(itemAutoOcr));
+
+    SettingsItem itemSilentDocText = { AppStrings::GetDocumentSilentTextSelectLabel(), OptionType::Toggle, &g_config.DocumentSilentTextSelect };
+    itemSilentDocText.tooltipText = AppStrings::GetDocumentSilentTextSelectTooltip();
+    itemSilentDocText.isNewOption = true;
+    itemSilentDocText.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
+        extern void SaveConfig();
+        SaveConfig();
+    };
+    tabImage.items.push_back(std::move(itemSilentDocText));
 
     // --- 2. Color Management (CMS) Group ---
     AddHeader(tabImage, AppStrings::g.Settings_Label_CMS);

@@ -982,5 +982,9 @@ namespace AppStrings {
     const wchar_t* GetOsdNavTraverse(bool enabled) noexcept;
     const wchar_t* GetEscExitInFullscreenLabel() noexcept;
     const wchar_t* GetExitHotkeyTooltip() noexcept;
+    const wchar_t* GetOcrVisualFallbackTooltip() noexcept;
+    const wchar_t* GetDocumentSilentTextSelectLabel() noexcept;
+    const wchar_t* GetDocumentSilentTextSelectTooltip() noexcept;
+    const wchar_t* GetBookModeWheelNavigateLabel() noexcept;
 }
 

@@ -50,6 +50,7 @@ struct OcrDocument {
     std::string engineId;
     std::wstring engineLabel;
     std::wstring languageTag;
+    bool isNativeDocumentText = false;
     bool usedFallback = false;
     std::wstring fallbackNotice;
     std::vector<OcrLine> lines;
@@ -81,5 +82,17 @@ struct OcrDocument {
     const std::vector<OcrToken>& tokens,
     uint32_t start,
     uint32_t count);
+
+// Transform unrotated page-space normalized [0,1] quads into QuickView visual space
+// (FlipH first, then CW rotation 0/90/180/270, then optional normalized crop [0..1]).
+void TransformOcrDocumentToVisualSpace(
+    OcrDocument& doc,
+    int netRotationDeg,
+    bool flipH,
+    bool hasCrop = false,
+    float cropNormL = 0.0f,
+    float cropNormT = 0.0f,
+    float cropNormR = 1.0f,
+    float cropNormB = 1.0f);
 
 } // namespace QuickView::Ocr

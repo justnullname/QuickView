@@ -2048,7 +2048,9 @@ const QVX_Decoder_VTable g_decoderVTable = {
     &Dec_CloseDocument,
     &Dec_GetPageInfo,
     &Dec_DecodePage,
-    &Dec_DecodeRegion
+    &Dec_DecodeRegion,
+    nullptr, // extract_page_text
+    nullptr  // free_page_text
 };
 
 // ============================================================================

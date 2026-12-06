@@ -82,6 +82,7 @@ constexpr ToolbarButtonDef kToolbarButtonDefs[] = {
     // OCR mode buttons
     {ToolbarButtonID::OcrCopy,      &Icons::CopyVector,        true, false},
     {ToolbarButtonID::OcrSelectAll, &Icons::SelectAllVector,   true, false},
+    {ToolbarButtonID::OcrFallback,  &Icons::OcrVector,         true, false},
     {ToolbarButtonID::OcrExit,      &Icons::ExitToolbarVector, true, false},
     // Pin at the very end
     {ToolbarButtonID::Pin, &Icons::PinVector, true, false},
@@ -305,7 +306,7 @@ void Toolbar::UpdateLayout(float winW, float winH) {
       return IsToolbarButtonVisibleInMode(btn.id, true, false, false, false, false, false, false);
     case QuickView::ToolbarMode::Ocr:
       return IsToolbarButtonVisibleInMode(btn.id, false, false, false, false, false, false, false,
-                                          true, false, false, false, false, true);
+                                          true, false, false, false, false, true, false, m_ocrNativeMode);
     case QuickView::ToolbarMode::Slideshow:
       return IsButtonVisibleInMode(btn.id, false, false, true, false, false, false,
                                    m_bookModeAvailable, btn.isEnabled, btn.isWarning, m_compareHasAnim, false);
@@ -511,6 +512,8 @@ const wchar_t *GetTooltipText(const ToolbarButton &btn) {
     return AppStrings::g.Toolbar_Tooltip_OcrCopy;
   case ToolbarButtonID::OcrSelectAll:
     return AppStrings::g.Toolbar_Tooltip_OcrSelectAll;
+  case ToolbarButtonID::OcrFallback:
+    return AppStrings::GetOcrVisualFallbackTooltip();
   case ToolbarButtonID::OcrExit:
     return AppStrings::g.Toolbar_Tooltip_CropCancel;
   case ToolbarButtonID::RawToggle:
@@ -1320,6 +1323,7 @@ void Toolbar::SetOcrMode(bool enabled) {
     m_targetVisible = true;
     m_opacity = 1.0f;
   } else {
+    m_ocrNativeMode = false;
     m_isPinned = m_preOcrPinned;
   }
 }

@@ -466,6 +466,16 @@ public:
         void* cancelUserData,
         PluginDecoderResult& outResult
     );
+    int32_t ExtractPluginPageText(
+        const std::string& pluginId,
+        const std::wstring& filePath,
+        uint32_t pageIndex,
+        QVX_CancelPredicate checkCancel,
+        void* cancelUserData,
+        QuickView::Ocr::OcrDocument& outDoc,
+        const uint8_t* memBuf = nullptr,
+        size_t memLen = 0
+    );
     void ClearDecoderCache(std::string_view pluginId = {});
     void SetDecoderConfigChangedCallback(DecoderConfigChangedCallback cb, void* userData = nullptr);
 

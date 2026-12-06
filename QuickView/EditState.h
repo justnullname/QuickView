@@ -1569,6 +1569,7 @@ struct AppConfig {
     int SrAutoTriggerMaxWidth = 1080;      // 0 to 8192 px max source width for auto SR trigger (0 = unlimited, Default 1080)
     int SrAutoTriggerMaxHeight = 1080;     // 0 to 8192 px max source height for auto SR trigger (0 = unlimited, Default 1080)
     bool InvertWheel = false;
+    bool BookModeWheelNavigate = false; // Auto-map unmodified vertical wheel to page-flip in Book/Comic mode
     int WheelActionMode = 0;            // 0=Zoom, 1=Navigate
     int ThumbWheelMode = 0;             // 0=Navigate, 1=Zoom
     int DoubleClickMode = 0;            // 0=Smart, 1=WheelMode1, 2=WheelMode2, 3=None
@@ -1875,6 +1876,7 @@ struct AppConfig {
 
     // [OCR / Live Text]
     bool OcrAutoLiveText = false;
+    bool DocumentSilentTextSelect = false;
     std::string OcrPreferredEngine;
     /// <summary>
     bool IsAdvancedColorEnabled(bool isSystemHdrActive) const {

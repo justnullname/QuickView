@@ -12,7 +12,9 @@
 #include "OcrManager.h"
 #include "AppStrings.h"
 #include "Plugin/PluginHost.h"
+#include "Plugin/abi/qvx_text.h"
 #include "StringUtils.h"
+#include <algorithm>
 #include <chrono>
 
 namespace QuickView::Ocr {
@@ -144,9 +146,108 @@ QV_OCR_MGR_COLD OcrResultPackage::~OcrResultPackage() = default;
 QV_OCR_MGR_COLD OcrResultPackage::OcrResultPackage(OcrResultPackage&&) noexcept = default;
 QV_OCR_MGR_COLD OcrResultPackage& OcrResultPackage::operator=(OcrResultPackage&&) noexcept = default;
 
+QV_OCR_MGR_COLD void TransformOcrDocumentToVisualSpace(
+    OcrDocument& doc,
+    int netRotationDeg,
+    bool flipH,
+    bool hasCrop,
+    float cropNormL,
+    float cropNormT,
+    float cropNormR,
+    float cropNormB)
+{
+    const int rot = ((netRotationDeg % 360) + 360) % 360;
+    const bool identityTransform = (rot == 0 && !flipH && !hasCrop);
+    if (identityTransform) return;
+
+    const float cL = std::clamp((std::min)(cropNormL, cropNormR), 0.0f, 0.999f);
+    const float cT = std::clamp((std::min)(cropNormT, cropNormB), 0.0f, 0.999f);
+    const float cR = std::clamp((std::max)(cropNormL, cropNormR), cL + 0.001f, 1.0f);
+    const float cB = std::clamp((std::max)(cropNormT, cropNormB), cT + 0.001f, 1.0f);
+    const float invCropW = 1.0f / (cR - cL);
+    const float invCropH = 1.0f / (cB - cT);
+
+    auto mapPoint = [rot, flipH, hasCrop, cL, cT, invCropW, invCropH](float& x, float& y) noexcept {
+        float u = flipH ? (1.0f - x) : x;
+        float v = y;
+        float rx = u;
+        float ry = v;
+        switch (rot) {
+            case 90:  rx = 1.0f - v; ry = u; break;
+            case 180: rx = 1.0f - u; ry = 1.0f - v; break;
+            case 270: rx = v;        ry = 1.0f - u; break;
+            default:  break;
+        }
+        if (hasCrop) {
+            rx = (rx - cL) * invCropW;
+            ry = (ry - cT) * invCropH;
+        }
+        x = rx;
+        y = ry;
+    };
+
+    auto transformQuad = [&](OcrQuad& q) noexcept -> bool {
+        float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
+        for (int i = 0; i < 4; ++i) {
+            mapPoint(q.x[i], q.y[i]);
+            minX = (std::min)(minX, q.x[i]);
+            minY = (std::min)(minY, q.y[i]);
+            maxX = (std::max)(maxX, q.x[i]);
+            maxY = (std::max)(maxY, q.y[i]);
+        }
+        if (hasCrop && (maxX <= 0.0f || minX >= 1.0f || maxY <= 0.0f || minY >= 1.0f)) {
+            return false;
+        }
+        for (int i = 0; i < 4; ++i) {
+            q.x[i] = std::clamp(q.x[i], 0.0f, 1.0f);
+            q.y[i] = std::clamp(q.y[i], 0.0f, 1.0f);
+        }
+        q.minX = std::clamp(minX, 0.0f, 1.0f);
+        q.minY = std::clamp(minY, 0.0f, 1.0f);
+        q.maxX = std::clamp(maxX, 0.0f, 1.0f);
+        q.maxY = std::clamp(maxY, 0.0f, 1.0f);
+        return (q.maxX > q.minX) && (q.maxY > q.minY);
+    };
+
+    const bool swapOrientation = (rot == 90 || rot == 270);
+    std::vector<OcrLine> keptLines;
+    std::vector<OcrToken> keptTokens;
+    keptLines.reserve(doc.lines.size());
+    keptTokens.reserve(doc.tokens.size());
+
+    for (auto& line : doc.lines) {
+        if (!transformQuad(line.quad)) continue;
+        if (swapOrientation) {
+            line.flags ^= QVX_TEXT_FLAG_VERTICAL;
+        }
+
+        const uint32_t newTokStart = static_cast<uint32_t>(keptTokens.size());
+        if (line.tokenCount > 0 && line.tokenStart < doc.tokens.size()) {
+            const uint32_t tokEnd = (std::min)(line.tokenStart + line.tokenCount, static_cast<uint32_t>(doc.tokens.size()));
+            for (uint32_t ti = line.tokenStart; ti < tokEnd; ++ti) {
+                OcrToken tok = doc.tokens[ti];
+                if (transformQuad(tok.quad)) {
+                    keptTokens.push_back(std::move(tok));
+                }
+            }
+        }
+        line.tokenStart = newTokStart;
+        line.tokenCount = static_cast<uint32_t>(keptTokens.size()) - newTokStart;
+        if (line.tokenCount == 0 && !line.text.empty() && hasCrop) {
+            continue;
+        }
+        keptLines.push_back(std::move(line));
+    }
+
+    doc.lines = std::move(keptLines);
+    doc.tokens = std::move(keptTokens);
+}
+
 QV_OCR_MGR_COLD uint64_t OcrManager::RequestAnalyze(OcrRequest req) {
-    if (m_shuttingDown.load(std::memory_order_acquire) ||
-        req.bgraPixels.empty() || req.width == 0 || req.height == 0 || req.stride < req.width * 4u) {
+    const bool hasPixels = !req.bgraPixels.empty() && req.width > 0 && req.height > 0 && req.stride >= req.width * 4u;
+    const bool hasNative = req.tryNativeDocumentText && !req.decoderPluginId.empty() &&
+                           (!req.documentPath.empty() || !req.archiveMemBuf.empty());
+    if (m_shuttingDown.load(std::memory_order_acquire) || (!hasPixels && !hasNative)) {
         return 0;
     }
 
@@ -212,71 +313,120 @@ QV_OCR_MGR_COLD void OcrManager::WorkerLoop() {
         OcrResultPackage pkg;
         pkg.generationId = req.generationId;
         pkg.imageId = req.imageId;
+        pkg.silentPresentation = req.silentPresentation;
         pkg.doc.imageId = req.imageId;
         pkg.doc.generationId = req.generationId;
 
-        std::string targetPluginId;
-        if (req.preferredEngineId == "builtin.winocr") {
-            targetPluginId.clear();
-        } else if (!req.preferredEngineId.empty()) {
-            targetPluginId = req.preferredEngineId;
-        } else {
-            targetPluginId = PluginHost::Instance().GetActiveOcrPluginId();
-        }
-
         int32_t status = QVX_E_FAIL;
-        bool triedPlugin = false;
-        std::wstring fallbackNotice;
+        bool handledNative = false;
 
-        if (!targetPluginId.empty()) {
-            triedPlugin = true;
-            QVX_AnalyzerInput input{};
-            input.struct_size = sizeof(QVX_AnalyzerInput);
-            input.pixels = req.bgraPixels.data();
-            input.width = req.width;
-            input.height = req.height;
-            input.stride = req.stride;
-            input.format = QVX_PIXFMT_BGRA8888;
-            input.has_roi = 0;
-            input.language_hint = nullptr;
-            input.cancel = cancelToken;
-
-            std::string errUtf8;
-            status = PluginHost::Instance().ExecuteOcrAnalyze(targetPluginId, input, pkg.doc, &errUtf8);
-            if (status == QVX_E_ABORT || CheckOcrCancelled(&cancelCtx)) {
-                continue;
-            }
-            if (status != QVX_OK) {
-                fallbackNotice = !errUtf8.empty()
-                    ? Utf8ToWide(errUtf8)
-                    : L"OCR plugin unavailable, using Windows OCR";
-            }
-        }
-
-        if (status != QVX_OK) {
-            std::wstring winErr;
-            status = WinOcrBackend::Instance().Recognize(
-                req.bgraPixels.data(),
-                req.width,
-                req.height,
-                req.stride,
-                cancelToken,
+        if (req.tryNativeDocumentText && !req.decoderPluginId.empty()) {
+            const uint8_t* memPtr = req.archiveMemBuf.empty() ? nullptr : req.archiveMemBuf.data();
+            const size_t memLen = req.archiveMemBuf.size();
+            status = PluginHost::Instance().ExtractPluginPageText(
+                req.decoderPluginId,
+                req.documentPath,
+                req.pageIndex,
+                &CheckOcrCancelled,
+                &cancelCtx,
                 pkg.doc,
-                &winErr);
+                memPtr,
+                memLen);
 
             if (status == QVX_E_ABORT || CheckOcrCancelled(&cancelCtx)) {
                 continue;
             }
-
-            if (status == QVX_OK) {
+            if (status == QVX_OK && !pkg.doc.lines.empty()) {
+                TransformOcrDocumentToVisualSpace(
+                    pkg.doc,
+                    req.netRotationDeg,
+                    req.netFlipH,
+                    req.hasCrop,
+                    req.cropNorm[0],
+                    req.cropNorm[1],
+                    req.cropNorm[2],
+                    req.cropNorm[3]);
                 pkg.doc.imageId = req.imageId;
                 pkg.doc.generationId = req.generationId;
-                if (triedPlugin) {
-                    pkg.doc.usedFallback = true;
-                    pkg.doc.fallbackNotice = std::move(fallbackNotice);
-                }
+                pkg.doc.sourceVisualW = req.visualW;
+                pkg.doc.sourceVisualH = req.visualH;
+                handledNative = true;
             } else {
-                pkg.errorMsg = !winErr.empty() ? std::move(winErr) : std::move(fallbackNotice);
+                pkg.doc = {};
+                if (!req.allowVisualOcrFallback) {
+                    status = QVX_S_FALSE;
+                    handledNative = true;
+                } else if (req.bgraPixels.empty() || req.width == 0 || req.height == 0 || req.stride < req.width * 4u) {
+                    pkg.needsVisualOcrFallback = true;
+                    status = QVX_S_FALSE;
+                    handledNative = true;
+                }
+            }
+        }
+
+        if (!handledNative) {
+            std::string targetPluginId;
+            if (req.preferredEngineId == "builtin.winocr") {
+                targetPluginId.clear();
+            } else if (!req.preferredEngineId.empty()) {
+                targetPluginId = req.preferredEngineId;
+            } else {
+                targetPluginId = PluginHost::Instance().GetActiveOcrPluginId();
+            }
+
+            bool triedPlugin = false;
+            std::wstring fallbackNotice;
+
+            if (!targetPluginId.empty()) {
+                triedPlugin = true;
+                QVX_AnalyzerInput input{};
+                input.struct_size = sizeof(QVX_AnalyzerInput);
+                input.pixels = req.bgraPixels.data();
+                input.width = req.width;
+                input.height = req.height;
+                input.stride = req.stride;
+                input.format = QVX_PIXFMT_BGRA8888;
+                input.has_roi = 0;
+                input.language_hint = nullptr;
+                input.cancel = cancelToken;
+
+                std::string errUtf8;
+                status = PluginHost::Instance().ExecuteOcrAnalyze(targetPluginId, input, pkg.doc, &errUtf8);
+                if (status == QVX_E_ABORT || CheckOcrCancelled(&cancelCtx)) {
+                    continue;
+                }
+                if (status != QVX_OK) {
+                    fallbackNotice = !errUtf8.empty()
+                        ? Utf8ToWide(errUtf8)
+                        : L"OCR plugin unavailable, using Windows OCR";
+                }
+            }
+
+            if (status != QVX_OK) {
+                std::wstring winErr;
+                status = WinOcrBackend::Instance().Recognize(
+                    req.bgraPixels.data(),
+                    req.width,
+                    req.height,
+                    req.stride,
+                    cancelToken,
+                    pkg.doc,
+                    &winErr);
+
+                if (status == QVX_E_ABORT || CheckOcrCancelled(&cancelCtx)) {
+                    continue;
+                }
+
+                if (status == QVX_OK) {
+                    pkg.doc.imageId = req.imageId;
+                    pkg.doc.generationId = req.generationId;
+                    if (triedPlugin) {
+                        pkg.doc.usedFallback = true;
+                        pkg.doc.fallbackNotice = std::move(fallbackNotice);
+                    }
+                } else {
+                    pkg.errorMsg = !winErr.empty() ? std::move(winErr) : std::move(fallbackNotice);
+                }
             }
         }
 

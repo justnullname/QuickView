@@ -21,6 +21,7 @@
 // ============================================================================
 
 #include "qvx_core.h"
+#include "qvx_text.h"
 
 #define QVX_ANALYZER_INTERFACE_VERSION 0x00030000u // 3.0.0
 
@@ -49,24 +50,15 @@ typedef enum QVX_AnalyzerCaps {
     QVX_ANALYZER_CAP_ROI           = 1u << 5
 } QVX_AnalyzerCaps;
 
-// Per-line semantic and layout flags
+// Per-line semantic and layout flags (binary-compatible aliases of QVX_TextSpanFlags)
 typedef enum QVX_AnalyzerSpanFlags {
-    QVX_ANALYZER_FLAG_NONE     = 0,
-    QVX_ANALYZER_FLAG_VERTICAL = 1u << 0,
-    QVX_ANALYZER_FLAG_RTL      = 1u << 1,
-    QVX_ANALYZER_FLAG_URL      = 1u << 2,
-    QVX_ANALYZER_FLAG_BARCODE  = 1u << 3
+    QVX_ANALYZER_FLAG_NONE     = QVX_TEXT_FLAG_NONE,
+    QVX_ANALYZER_FLAG_VERTICAL = QVX_TEXT_FLAG_VERTICAL,
+    QVX_ANALYZER_FLAG_RTL      = QVX_TEXT_FLAG_RTL,
+    QVX_ANALYZER_FLAG_URL      = QVX_TEXT_FLAG_URL,
+    QVX_ANALYZER_FLAG_BARCODE  = QVX_TEXT_FLAG_BARCODE,
+    QVX_ANALYZER_FLAG_PARA_END = QVX_TEXT_FLAG_PARA_END
 } QVX_AnalyzerSpanFlags;
-
-// Normalized visual quadrilateral [0.0, 1.0] with precomputed AABB
-typedef struct QVX_NormQuad {
-    float x[4]; // TL, TR, BR, BL
-    float y[4]; // TL, TR, BR, BL
-    float min_x;
-    float min_y;
-    float max_x;
-    float max_y;
-} QVX_NormQuad;
 
 // Preset / Model descriptor exposed by analyzer plugins
 typedef struct QVX_AnalyzerPresetInfo {
@@ -97,39 +89,10 @@ typedef struct QVX_AnalyzerInput {
     void*                progress_user_data;
 } QVX_AnalyzerInput;
 
-// Optional word/token span inside a line
-typedef struct QVX_AnalyzerToken {
-    QVX_NormQuad quad;
-    uint32_t     utf8_offset;
-    uint32_t     utf8_len;
-    float        confidence;
-    uint8_t      space_after; // 1 = insert space before next token, 0 = tight (e.g. CJK)
-    uint8_t      reserved[3];
-} QVX_AnalyzerToken;
-
-// Line / region span
-typedef struct QVX_AnalyzerLine {
-    QVX_NormQuad quad;
-    uint32_t     utf8_offset;
-    uint32_t     utf8_len;
-    uint32_t     token_start;
-    uint32_t     token_count; // 0 = host derives simple character splits from line quad
-    float        confidence;
-    uint32_t     flags;       // Bitwise OR of QVX_AnalyzerSpanFlags
-} QVX_AnalyzerLine;
-
-// Flat contiguous analysis result owned by plugin until free_result()
-typedef struct QVX_AnalyzerResult {
-    uint32_t                 struct_size;     // sizeof(QVX_AnalyzerResult)
-    float                    text_angle_deg;  // Estimated page skew angle in degrees
-    uint32_t                 line_count;
-    const QVX_AnalyzerLine*  lines;
-    uint32_t                 token_count;
-    const QVX_AnalyzerToken* tokens;
-    uint32_t                 utf8_pool_bytes;
-    const char*              utf8_pool;
-    void*                    plugin_private;  // Opaque handle released in free_result()
-} QVX_AnalyzerResult;
+// Shared structured-text POD aliases (exact layout equivalence with qvx_text.h)
+typedef QVX_TextToken  QVX_AnalyzerToken;
+typedef QVX_TextLine   QVX_AnalyzerLine;
+typedef QVX_TextResult QVX_AnalyzerResult;
 
 // Analyzer Virtual Function Table
 typedef struct QVX_Analyzer_VTable {

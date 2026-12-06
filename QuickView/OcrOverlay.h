@@ -39,6 +39,11 @@ enum class OcrOverlayState : uint8_t {
     Active
 };
 
+enum class OcrPresentationMode : uint8_t {
+    ExplicitOcr = 0,
+    NativeSilent = 1
+};
+
 enum class OcrHitZone : uint8_t {
     None = 0,
     Text,
@@ -72,6 +77,7 @@ public:
         void (*onCancelOcr)() = nullptr;
         void (*onRequestRepaint)() = nullptr;
         void (*onShowOsd)(HWND hwnd, const wchar_t* text) = nullptr;
+        void (*onSelectionChanged)(bool hasSelection) = nullptr;
     };
 
     void Init(ID2D1DeviceContext* dc, HWND hwnd);
@@ -81,16 +87,25 @@ public:
 
     // Lifecycle transitions
     void BeginScan(uint64_t imageId, uint64_t generationId, bool silentAuto = false);
-    void SetDocument(QuickView::Ocr::OcrDocument doc, float visualW, float visualH);
+    void SetDocument(
+        QuickView::Ocr::OcrDocument doc,
+        float visualW,
+        float visualH,
+        OcrPresentationMode mode = OcrPresentationMode::ExplicitOcr);
     void OnScanFailed(uint64_t generationId, const std::wstring& message, bool silentAuto = false);
     void DismissAndCancel();
     void ClearDocumentKeepHidden();
+    void CancelPendingSilentDrag() noexcept;
 
     // State queries
     [[nodiscard]] bool IsVisible() const noexcept { return m_state != OcrOverlayState::Hidden; }
     [[nodiscard]] bool IsActive() const noexcept { return m_state == OcrOverlayState::Active; }
     [[nodiscard]] bool IsScanning() const noexcept { return m_state == OcrOverlayState::Scanning; }
-    [[nodiscard]] bool IsDragging() const noexcept { return m_isDraggingStream || m_isDraggingBox; }
+    [[nodiscard]] bool IsDragging() const noexcept { return m_isDraggingStream || m_isDraggingBox || m_isPendingSilentDrag; }
+    [[nodiscard]] bool IsPendingSilentDrag() const noexcept { return m_isPendingSilentDrag; }
+    [[nodiscard]] bool IsNativeDocumentText() const noexcept { return m_state == OcrOverlayState::Active && m_doc.isNativeDocumentText; }
+    [[nodiscard]] bool IsSilentNativeMode() const noexcept { return m_state == OcrOverlayState::Active && m_presentationMode == OcrPresentationMode::NativeSilent; }
+    [[nodiscard]] OcrPresentationMode GetPresentationMode() const noexcept { return m_presentationMode; }
     [[nodiscard]] OcrOverlayState GetState() const noexcept { return m_state; }
     [[nodiscard]] uint64_t GetActiveGeneration() const noexcept { return m_activeGenerationId; }
     [[nodiscard]] uint64_t GetActiveImageId() const noexcept { return m_activeImageId; }
@@ -140,11 +155,13 @@ private:
     void RebuildSelectionRectsFromBox(float imgX0, float imgY0, float imgX1, float imgY1);
     void NotifyRepaint() const noexcept;
     void ShowOsd(const wchar_t* text) const noexcept;
+    void NotifySelectionChangedIfNeeded() noexcept;
 
     HWND m_hwnd = nullptr;
     float m_uiScale = 1.0f;
 
     OcrOverlayState m_state = OcrOverlayState::Hidden;
+    OcrPresentationMode m_presentationMode = OcrPresentationMode::ExplicitOcr;
     bool m_silentAuto = false;
     uint64_t m_activeImageId = 0;
     uint64_t m_activeGenerationId = 0;
@@ -165,7 +182,13 @@ private:
     int m_hoverBarcodeIdx = -1;
     bool m_isDraggingStream = false;
     bool m_isDraggingBox = false;
+    bool m_isPendingSilentDrag = false;
+    bool m_silentClickClearedSelection = false;
+    bool m_lastNotifiedHasSelection = false;
     bool m_boxSelectionActive = false;
+    float m_pendingDragStartScreenX = 0.0f;
+    float m_pendingDragStartScreenY = 0.0f;
+    OcrTextPosition m_pendingDragAnchor{};
     OcrTextPosition m_streamAnchor{};
     OcrTextPosition m_streamFocus{};
     float m_boxImgX0 = 0.0f, m_boxImgY0 = 0.0f;

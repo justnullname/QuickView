@@ -1264,3 +1264,284 @@ TEST(OcrOverlayRegressionTest, SurrogateSelectionNullStripQuadHitAndSilentAutoRe
 
     overlay.ClearDocumentKeepHidden();
 }
+
+TEST(OcrTests, SharedTextAbiAndFallbackToolbarVisibility) {
+    EXPECT_EQ(sizeof(QVX_TextToken), sizeof(QVX_AnalyzerToken));
+    EXPECT_EQ(sizeof(QVX_TextLine), sizeof(QVX_AnalyzerLine));
+    EXPECT_EQ(sizeof(QVX_TextResult), sizeof(QVX_AnalyzerResult));
+    EXPECT_TRUE(std::is_standard_layout_v<QVX_TextToken>);
+    EXPECT_TRUE(std::is_standard_layout_v<QVX_TextLine>);
+    EXPECT_TRUE(std::is_standard_layout_v<QVX_TextResult>);
+
+    EXPECT_FALSE(IsToolbarButtonVisibleInMode(
+        ToolbarButtonID::OcrFallback, false, false, false, false, false, false, false,
+        true, false, false, false, false, true, false, false));
+    EXPECT_TRUE(IsToolbarButtonVisibleInMode(
+        ToolbarButtonID::OcrFallback, false, false, false, false, false, false, false,
+        true, false, false, false, false, true, false, true));
+}
+
+TEST(OcrTests, NativeSmartParagraphCopyAndBoxSelection) {
+    auto& overlay = QuickView::UI::OcrOverlay::Instance();
+    overlay.ClearDocumentKeepHidden();
+
+    QuickView::Ocr::OcrDocument doc;
+    doc.imageId = 301u;
+    doc.generationId = 10u;
+    doc.sourceVisualW = 1000;
+    doc.sourceVisualH = 1000;
+    doc.isNativeDocumentText = true;
+
+    auto addLine = [&](float y0, float y1, std::wstring text, uint32_t flags, std::vector<std::pair<std::wstring, bool>> toks) {
+        const uint32_t start = static_cast<uint32_t>(doc.tokens.size());
+        const float n = static_cast<float>(toks.size() > 0 ? toks.size() : 1);
+        for (size_t i = 0; i < toks.size(); ++i) {
+            const float x0 = 0.1f + 0.6f * (static_cast<float>(i) / n);
+            const float x1 = 0.1f + 0.6f * (static_cast<float>(i + 1) / n);
+            QuickView::Ocr::OcrToken tok;
+            tok.quad = MakeQuad(x0, y0, x1, y1);
+            tok.text = std::move(toks[i].first);
+            tok.spaceAfter = toks[i].second;
+            doc.tokens.push_back(std::move(tok));
+        }
+        QuickView::Ocr::OcrLine line;
+        line.quad = MakeQuad(0.1f, y0, 0.7f, y1);
+        line.text = std::move(text);
+        line.tokenStart = start;
+        line.tokenCount = static_cast<uint32_t>(doc.tokens.size()) - start;
+        line.flags = flags;
+        doc.lines.push_back(std::move(line));
+    };
+
+    addLine(0.10f, 0.14f, L"你好", 0u, { { L"你", false }, { L"好", false } });
+    addLine(0.16f, 0.20f, L"世界", QVX_TEXT_FLAG_PARA_END, { { L"世", false }, { L"界", false } });
+    addLine(0.28f, 0.32f, L"Hello", 0u, { { L"Hello", false } });
+    addLine(0.34f, 0.38f, L"World", QVX_TEXT_FLAG_PARA_END, { { L"World", false } });
+
+    overlay.SetDocument(std::move(doc), 1000.0f, 1000.0f, QuickView::UI::OcrPresentationMode::NativeSilent);
+    ASSERT_TRUE(overlay.IsActive());
+    ASSERT_TRUE(overlay.IsSilentNativeMode());
+    ASSERT_TRUE(overlay.IsNativeDocumentText());
+
+    // Stream SelectAll joins intra-paragraph lines without hard breaks (CJK tight, English single space)
+    // and preserves \r\n across paragraphs
+    overlay.SelectAll();
+    EXPECT_EQ(overlay.GetSelectedText(), L"你好世界\r\nHello World");
+    EXPECT_EQ(overlay.GetAllText(), L"你好世界\r\nHello World");
+
+    // Shift+Drag box selection always preserves per-visual-line \r\n (tables/code)
+    overlay.SetBoxSelection(50.0f, 50.0f, 800.0f, 450.0f);
+    EXPECT_EQ(overlay.GetSelectedText(), L"你好\r\n世界\r\nHello\r\nWorld");
+
+    overlay.ClearDocumentKeepHidden();
+}
+
+TEST(OcrTests, SilentModeGesturePassthroughAndTransforms) {
+    auto& overlay = QuickView::UI::OcrOverlay::Instance();
+    overlay.ClearDocumentKeepHidden();
+
+    QuickView::Ocr::OcrDocument doc;
+    doc.imageId = 302u;
+    doc.generationId = 11u;
+    doc.sourceVisualW = 1000;
+    doc.sourceVisualH = 1000;
+    doc.isNativeDocumentText = true;
+
+    // Paragraph 1: Line 0 ("Quick View", flags=0) + Line 1 ("Engine", flags=PARA_END)
+    QuickView::Ocr::OcrToken t0;
+    t0.quad = MakeQuad(0.10f, 0.20f, 0.25f, 0.25f);
+    t0.text = L"Quick";
+    t0.spaceAfter = true;
+    QuickView::Ocr::OcrToken t1;
+    t1.quad = MakeQuad(0.27f, 0.20f, 0.42f, 0.25f);
+    t1.text = L"View";
+    QuickView::Ocr::OcrToken t2;
+    t2.quad = MakeQuad(0.10f, 0.26f, 0.28f, 0.31f);
+    t2.text = L"Engine";
+    // Paragraph 2: Line 2 ("Next Para", flags=PARA_END)
+    QuickView::Ocr::OcrToken t3;
+    t3.quad = MakeQuad(0.10f, 0.40f, 0.22f, 0.45f);
+    t3.text = L"Next";
+    t3.spaceAfter = true;
+    QuickView::Ocr::OcrToken t4;
+    t4.quad = MakeQuad(0.24f, 0.40f, 0.38f, 0.45f);
+    t4.text = L"Para";
+    doc.tokens.push_back(t0);
+    doc.tokens.push_back(t1);
+    doc.tokens.push_back(t2);
+    doc.tokens.push_back(t3);
+    doc.tokens.push_back(t4);
+
+    QuickView::Ocr::OcrLine ln0;
+    ln0.quad = MakeQuad(0.10f, 0.20f, 0.42f, 0.25f);
+    ln0.text = L"Quick View";
+    ln0.tokenStart = 0;
+    ln0.tokenCount = 2;
+    ln0.flags = 0u;
+
+    QuickView::Ocr::OcrLine ln1;
+    ln1.quad = MakeQuad(0.10f, 0.26f, 0.28f, 0.31f);
+    ln1.text = L"Engine";
+    ln1.tokenStart = 2;
+    ln1.tokenCount = 1;
+    ln1.flags = QVX_TEXT_FLAG_PARA_END;
+
+    QuickView::Ocr::OcrLine ln2;
+    ln2.quad = MakeQuad(0.10f, 0.40f, 0.38f, 0.45f);
+    ln2.text = L"Next Para";
+    ln2.tokenStart = 3;
+    ln2.tokenCount = 2;
+    ln2.flags = QVX_TEXT_FLAG_PARA_END;
+
+    doc.lines.push_back(ln0);
+    doc.lines.push_back(ln1);
+    doc.lines.push_back(ln2);
+
+    // Verify 90 deg CW transform: (0.10..0.42, 0.20..0.25) -> x' = [0.75..0.80], y' = [0.10..0.42]
+    QuickView::Ocr::OcrDocument rotDoc = doc;
+    QuickView::Ocr::TransformOcrDocumentToVisualSpace(rotDoc, 90, false);
+    ASSERT_EQ(rotDoc.lines.size(), 3u);
+    EXPECT_NEAR(rotDoc.lines[0].quad.minX, 0.75f, 1e-4f);
+    EXPECT_NEAR(rotDoc.lines[0].quad.maxX, 0.80f, 1e-4f);
+    EXPECT_NEAR(rotDoc.lines[0].quad.minY, 0.10f, 1e-4f);
+    EXPECT_NEAR(rotDoc.lines[0].quad.maxY, 0.42f, 1e-4f);
+    EXPECT_NE(rotDoc.lines[0].flags & QVX_TEXT_FLAG_VERTICAL, 0u);
+
+    overlay.SetDocument(std::move(doc), 1000.0f, 1000.0f, QuickView::UI::OcrPresentationMode::NativeSilent);
+    QuickView::UI::OcrViewportMetrics vp{};
+    vp.imgDrawX = 0.0f;
+    vp.imgDrawY = 0.0f;
+    vp.totalScale = 1.0f;
+    vp.visualW = 1000.0f;
+    vp.visualH = 1000.0f;
+    vp.winW = 1000.0f;
+    vp.winH = 1000.0f;
+    vp.valid = true;
+
+    // 1. Double-click on blank canvas returns false so SmartZoom runs uninhibited
+    EXPECT_FALSE(overlay.OnLButtonDblClk(800.0f, 800.0f, vp));
+    EXPECT_FALSE(overlay.HasSelection());
+
+    // 2. Double-click over text selects the hit word/token, and immediate 3rd click selects whole Paragraph 1
+    EXPECT_TRUE(overlay.OnLButtonDblClk(150.0f, 225.0f, vp));
+    EXPECT_TRUE(overlay.HasSelection());
+    EXPECT_EQ(overlay.GetSelectedText(), L"Quick");
+
+    EXPECT_TRUE(overlay.OnLButtonDown(150.0f, 225.0f, vp, false));
+    EXPECT_FALSE(overlay.IsPendingSilentDrag());
+    EXPECT_TRUE(overlay.HasSelection());
+    EXPECT_EQ(overlay.GetSelectedText(), L"Quick View Engine");
+
+    EXPECT_TRUE(overlay.OnKeyDown(VK_ESCAPE, false));
+    EXPECT_FALSE(overlay.HasSelection());
+
+    // 3. Pure click (<4px movement) without prior selection returns false on LButtonUp (click-nav passthrough)
+    EXPECT_TRUE(overlay.OnLButtonDown(150.0f, 225.0f, vp, false));
+    EXPECT_TRUE(overlay.IsPendingSilentDrag());
+    EXPECT_TRUE(overlay.OnMouseMove(151.0f, 225.0f, vp, false));
+    EXPECT_TRUE(overlay.IsPendingSilentDrag());
+    EXPECT_FALSE(overlay.OnLButtonUp(151.0f, 225.0f, vp));
+    EXPECT_FALSE(overlay.HasSelection());
+
+    // 4. Drag >= 4px starts stream selection
+    EXPECT_TRUE(overlay.OnLButtonDown(110.0f, 225.0f, vp, false));
+    EXPECT_TRUE(overlay.OnMouseMove(410.0f, 225.0f, vp, false));
+    EXPECT_FALSE(overlay.IsPendingSilentDrag());
+    EXPECT_TRUE(overlay.OnLButtonUp(410.0f, 225.0f, vp));
+    EXPECT_TRUE(overlay.HasSelection());
+    EXPECT_FALSE(overlay.GetSelectedText().empty());
+
+    // 5. First ESC clears selection (returns true), second ESC passes through (returns false)
+    EXPECT_TRUE(overlay.OnKeyDown(VK_ESCAPE, false));
+    EXPECT_FALSE(overlay.HasSelection());
+    EXPECT_TRUE(overlay.IsSilentNativeMode());
+    EXPECT_FALSE(overlay.OnKeyDown(VK_ESCAPE, false));
+
+    overlay.ClearDocumentKeepHidden();
+}
+
+TEST(OcrTests, SilentModeSelectionChangedCallbackTransitions) {
+    auto& overlay = QuickView::UI::OcrOverlay::Instance();
+    overlay.ClearDocumentKeepHidden();
+
+    static int s_trueCount = 0;
+    static int s_falseCount = 0;
+    s_trueCount = 0;
+    s_falseCount = 0;
+
+    QuickView::UI::OcrOverlay::HostCallbacks cbs{};
+    cbs.onSelectionChanged = [](bool hasSelection) {
+        if (hasSelection) ++s_trueCount;
+        else ++s_falseCount;
+    };
+    overlay.SetCallbacks(cbs);
+
+    QuickView::Ocr::OcrDocument doc;
+    doc.imageId = 404u;
+    doc.generationId = 12u;
+    doc.sourceVisualW = 1000;
+    doc.sourceVisualH = 1000;
+    doc.isNativeDocumentText = true;
+
+    QuickView::Ocr::OcrToken t0;
+    t0.quad = MakeQuad(0.10f, 0.20f, 0.25f, 0.25f);
+    t0.text = L"Alpha";
+    t0.spaceAfter = true;
+    QuickView::Ocr::OcrToken t1;
+    t1.quad = MakeQuad(0.27f, 0.20f, 0.42f, 0.25f);
+    t1.text = L"Beta";
+    doc.tokens.push_back(t0);
+    doc.tokens.push_back(t1);
+
+    QuickView::Ocr::OcrLine ln;
+    ln.quad = MakeQuad(0.10f, 0.20f, 0.42f, 0.25f);
+    ln.text = L"Alpha Beta";
+    ln.tokenStart = 0;
+    ln.tokenCount = 2;
+    ln.flags = QVX_TEXT_FLAG_PARA_END;
+    doc.lines.push_back(ln);
+
+    overlay.SetDocument(std::move(doc), 1000.0f, 1000.0f, QuickView::UI::OcrPresentationMode::NativeSilent);
+    QuickView::UI::OcrViewportMetrics vp{};
+    vp.totalScale = 1.0f;
+    vp.visualW = 1000.0f;
+    vp.visualH = 1000.0f;
+    vp.winW = 1000.0f;
+    vp.winH = 1000.0f;
+    vp.valid = true;
+
+    // Pure click does not fire selection change
+    EXPECT_TRUE(overlay.OnLButtonDown(150.0f, 225.0f, vp, false));
+    EXPECT_FALSE(overlay.OnLButtonUp(150.0f, 225.0f, vp));
+    EXPECT_EQ(s_trueCount, 0);
+    EXPECT_EQ(s_falseCount, 0);
+
+    // Drag across text fires onSelectionChanged(true) once; dragging back to exact anchor fires onSelectionChanged(false)
+    EXPECT_TRUE(overlay.OnLButtonDown(105.0f, 225.0f, vp, false));
+    EXPECT_TRUE(overlay.OnMouseMove(220.0f, 225.0f, vp, false));
+    EXPECT_EQ(s_trueCount, 1);
+    EXPECT_EQ(s_falseCount, 0);
+    EXPECT_TRUE(overlay.OnMouseMove(105.0f, 225.0f, vp, false));
+    EXPECT_FALSE(overlay.HasSelection());
+    EXPECT_EQ(s_trueCount, 1);
+    EXPECT_EQ(s_falseCount, 1);
+    EXPECT_TRUE(overlay.OnLButtonUp(105.0f, 225.0f, vp));
+
+    // Wait/space out or re-drag across text fires onSelectionChanged(true) again
+    EXPECT_TRUE(overlay.OnLButtonDown(105.0f, 225.0f, vp, false));
+    EXPECT_TRUE(overlay.OnMouseMove(410.0f, 225.0f, vp, false));
+    EXPECT_TRUE(overlay.OnLButtonUp(410.0f, 225.0f, vp));
+    EXPECT_EQ(s_trueCount, 2);
+    EXPECT_EQ(s_falseCount, 1);
+
+    // ClearSelection / ESC fires onSelectionChanged(false) once
+    EXPECT_TRUE(overlay.OnKeyDown(VK_ESCAPE, false));
+    EXPECT_EQ(s_trueCount, 2);
+    EXPECT_EQ(s_falseCount, 2);
+
+    overlay.ClearSelection();
+    EXPECT_EQ(s_falseCount, 2);
+
+    overlay.SetCallbacks({});
+    overlay.ClearDocumentKeepHidden();
+}

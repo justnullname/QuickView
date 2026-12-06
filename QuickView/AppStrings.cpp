@@ -7561,5 +7561,57 @@ const wchar_t* GetExitHotkeyTooltip() noexcept {
     });
 }
 
+const wchar_t* GetOcrVisualFallbackTooltip() noexcept {
+    return PickLang({
+        L"Visual OCR (Scan Images / QR)",
+        L"视觉 OCR 识别（插图/二维码）",
+        L"視覺 OCR 辨識（插圖/條碼）",
+        L"ビジュアル OCR（画像・QR コード認識）",
+        L"Визуальный OCR (картинки / QR)",
+        L"Visuelles OCR (Bilder / QR scannen)",
+        L"OCR visual (escanear imágenes / QR)",
+        L"OCR visuel (images / QR codes)"
+    });
+}
+
+const wchar_t* GetDocumentSilentTextSelectLabel() noexcept {
+    return PickLang({
+        L"Silent text selection in documents (Reader Mode)",
+        L"文档静默划词选字（阅读器模式）",
+        L"文件靜默劃詞選字（閱讀器模式）",
+        L"ドキュメントでサイレント文字選択（リーダーモード）",
+        L"Тихое выделение текста в документах (режим чтения)",
+        L"Stille Textauswahl in Dokumenten (Lesemodus)",
+        L"Selección silenciosa de texto en documentos (modo lectura)",
+        L"Sélection silencieuse du texte dans les documents (mode lecture)"
+    });
+}
+
+const wchar_t* GetDocumentSilentTextSelectTooltip() noexcept {
+    return PickLang({
+        L"Default off. Automatically enables invisible native text selection on PDF/EPUB pages without clicking OCR. Left-drag selects text and double/triple-click over text selects words/paragraphs, while pure clicks navigate and double-clicking blank areas still zooms.",
+        L"默认关闭。开启后，浏览 PDF/EPUB 等文档时无需点击按钮即可直接划词复制（无底框干扰）；文字上左键拖拽划选、双击选词、三击选段，纯单击翻页与空白处双击缩放均保留。",
+        L"預設關閉。開啟後，瀏覽 PDF/EPUB 等文件時無需點擊按鈕即可直接劃詞複製（無底框干擾）；文字上左鍵拖曳劃選、雙擊選詞、三擊選段，純單擊翻頁與空白處雙擊縮放均保留。",
+        L"既定はオフです。オンにすると PDF/EPUB 表示時にボタン不要でそのまま文字を選択・コピーできます（枠線なし）。文字上のドラッグで選択、ダブル/トリプルクリックで単語・段落を選択し、クリック送りや余白でのダブルクリック拡大は維持されます。",
+        L"По умолчанию выкл. Включает незаметное выделение текста в PDF/EPUB без нажатия OCR (без рамок). Перетаскивание и двойной/тройной клик по тексту выделяют слова/абзацы; клики и двойной клик по пустому месту работают как прежде.",
+        L"Standardmäßig aus. Aktiviert unsichtbare native Textauswahl auf PDF/EPUB-Seiten ohne Klick auf OCR. Ziehen sowie Doppel-/Dreifachklick auf Text markieren Wörter/Absätze; reine Klicks blättern und Doppelklicks auf freie Flächen zoomen weiter.",
+        L"Desactivado por defecto. Activa la selección invisible de texto en PDF/EPUB sin pulsar OCR. Arrastrar y hacer doble o triple clic sobre el texto selecciona palabras o párrafos; los clics siguen pasando página y el doble clic en zonas vacías mantiene el zoom.",
+        L"Désactivé par défaut. Active la sélection invisible du texte natif dans les PDF/EPUB sans cliquer sur OCR. Glisser ou double/triple-cliquer sur le texte sélectionne mots/paragraphes ; les clics simples tournent la page et le double-clic dans le vide conserve le zoom."
+    });
+}
+
+const wchar_t* GetBookModeWheelNavigateLabel() noexcept {
+    return PickLang({
+        L"Wheel flips pages in Reader/Book Mode",
+        L"阅读器/书籍模式下滚轮自动翻页",
+        L"閱讀器/書籍模式下滾輪自動翻頁",
+        L"リーダー/ブックモード時はホイールでページ送り",
+        L"Колесо листает страницы в режиме чтения/книги",
+        L"Mausrad blättert im Lese-/Buchmodus um",
+        L"La rueda pasa páginas en modo lectura/libro",
+        L"La molette tourne les pages en mode lecture/livre"
+    });
+}
+
 }
 

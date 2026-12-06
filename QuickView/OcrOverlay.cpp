@@ -344,26 +344,37 @@ QV_OCR_UI_COLD void OcrOverlay::BeginScan(uint64_t imageId, uint64_t generationI
     m_hoverBarcodeIdx = -1;
     m_isDraggingStream = false;
     m_isDraggingBox = false;
+    m_isPendingSilentDrag = false;
+    m_silentClickClearedSelection = false;
     m_boxSelectionActive = false;
     ClearSelection();
 
     if (!silentAuto) {
+        m_presentationMode = OcrPresentationMode::ExplicitOcr;
         m_state = OcrOverlayState::Scanning;
         NotifyRepaint();
     }
 }
 
-QV_OCR_UI_COLD void OcrOverlay::SetDocument(QuickView::Ocr::OcrDocument doc, float visualW, float visualH) {
+QV_OCR_UI_COLD void OcrOverlay::SetDocument(
+    QuickView::Ocr::OcrDocument doc,
+    float visualW,
+    float visualH,
+    OcrPresentationMode mode)
+{
     m_doc = std::move(doc);
     m_activeImageId = m_doc.imageId;
     m_activeGenerationId = m_doc.generationId;
+    m_presentationMode = mode;
+    m_isPendingSilentDrag = false;
+    m_silentClickClearedSelection = false;
 
     const float w = (visualW > 0.0f) ? visualW : static_cast<float>(m_doc.sourceVisualW);
     const float h = (visualH > 0.0f) ? visualH : static_cast<float>(m_doc.sourceVisualH);
     BuildCachedGeometry(w, h);
 
     if (m_doc.lines.empty()) {
-        if (!m_silentAuto) {
+        if (!m_silentAuto && mode != OcrPresentationMode::NativeSilent) {
             ShowOsd(GetOcrOsdLabel(1));
         }
         m_state = OcrOverlayState::Hidden;
@@ -394,9 +405,12 @@ QV_OCR_UI_COLD void OcrOverlay::DismissAndCancel() {
         m_callbacks.onCancelOcr();
     }
     m_state = OcrOverlayState::Hidden;
+    m_presentationMode = OcrPresentationMode::ExplicitOcr;
     m_silentAuto = false;
     m_isDraggingStream = false;
     m_isDraggingBox = false;
+    m_isPendingSilentDrag = false;
+    m_silentClickClearedSelection = false;
     m_boxSelectionActive = false;
     m_hoverLineIdx = -1;
     m_hoverBarcodeIdx = -1;
@@ -404,12 +418,23 @@ QV_OCR_UI_COLD void OcrOverlay::DismissAndCancel() {
     m_cachedTokenRects.clear();
     m_cachedSelectionRects.clear();
     m_selectedTokenIndices.clear();
+    NotifySelectionChangedIfNeeded();
     m_doc = {};
     NotifyRepaint();
 }
 
 void OcrOverlay::ClearDocumentKeepHidden() {
     DismissAndCancel();
+}
+
+QV_OCR_UI_COLD void OcrOverlay::CancelPendingSilentDrag() noexcept {
+    if (m_isPendingSilentDrag) {
+        m_isPendingSilentDrag = false;
+        m_silentClickClearedSelection = false;
+        if (m_hwnd && GetCapture() == m_hwnd) {
+            ReleaseCapture();
+        }
+    }
 }
 
 bool OcrOverlay::NeedsAnimationTick() const noexcept {
@@ -426,6 +451,7 @@ QV_OCR_UI_COLD void OcrOverlay::BuildCachedGeometry(float visualW, float visualH
     m_streamAnchor = {};
     m_streamFocus = {};
     m_boxSelectionActive = false;
+    NotifySelectionChangedIfNeeded();
 
     for (auto& line : m_doc.lines) {
         if (IsBarcodeLine(line)) {
@@ -588,6 +614,7 @@ QV_OCR_UI_COLD void OcrOverlay::RebuildSelectionRectsFromStream() {
     m_cachedSelectionRects.clear();
     m_selectedTokenIndices.clear();
     if (!m_streamAnchor.IsValid() || !m_streamFocus.IsValid() || m_streamAnchor == m_streamFocus) {
+        NotifySelectionChangedIfNeeded();
         return;
     }
 
@@ -637,6 +664,7 @@ QV_OCR_UI_COLD void OcrOverlay::RebuildSelectionRectsFromStream() {
             m_cachedSelectionRects.push_back(merged);
         }
     }
+    NotifySelectionChangedIfNeeded();
 }
 
 QV_OCR_UI_COLD void OcrOverlay::RebuildSelectionRectsFromBox(float imgX0, float imgY0, float imgX1, float imgY1) {
@@ -651,6 +679,7 @@ QV_OCR_UI_COLD void OcrOverlay::RebuildSelectionRectsFromBox(float imgX0, float 
             m_cachedSelectionRects.push_back(tr);
         }
     }
+    NotifySelectionChangedIfNeeded();
 }
 
 QV_OCR_UI_COLD bool OcrOverlay::IsSafeHttpUrl(std::wstring_view text) noexcept {
@@ -746,6 +775,7 @@ QV_OCR_UI_COLD void OcrOverlay::ClearSelection() {
     m_streamAnchor = {};
     m_streamFocus = {};
     m_boxSelectionActive = false;
+    NotifySelectionChangedIfNeeded();
 }
 
 QV_OCR_UI_COLD std::wstring OcrOverlay::GetSelectedText() const {
@@ -817,7 +847,9 @@ QV_OCR_UI_COLD std::wstring OcrOverlay::GetSelectedText() const {
     if (!a.IsValid() || !b.IsValid()) return {};
     if (b < a) std::swap(a, b);
 
+    const bool smartParagraphJoin = m_doc.isNativeDocumentText;
     std::wstring out;
+    int prevNonEmptyLine = -1;
     for (int li = a.lineIdx; li <= b.lineIdx && li < static_cast<int>(m_doc.lines.size()); ++li) {
         const auto& line = m_doc.lines[li];
         if (line.tokenCount == 0) continue;
@@ -845,19 +877,39 @@ QV_OCR_UI_COLD std::wstring OcrOverlay::GetSelectedText() const {
             linePiece.append(slice);
         }
         if (!linePiece.empty()) {
-            if (!out.empty()) out.append(L"\r\n");
+            if (!out.empty() && prevNonEmptyLine >= 0) {
+                const bool paraBreak = !smartParagraphJoin ||
+                    ((m_doc.lines[prevNonEmptyLine].flags & QVX_TEXT_FLAG_PARA_END) != 0u);
+                if (paraBreak) {
+                    out.append(L"\r\n");
+                } else if (QuickView::Ocr::ShouldInsertSpaceBetween(out, linePiece)) {
+                    out.push_back(L' ');
+                }
+            }
             out.append(linePiece);
+            prevNonEmptyLine = li;
         }
     }
     return out;
 }
 
 QV_OCR_UI_COLD std::wstring OcrOverlay::GetAllText() const {
+    const bool smartParagraphJoin = m_doc.isNativeDocumentText;
     std::wstring out;
+    int prevNonEmptyLine = -1;
     for (size_t i = 0; i < m_doc.lines.size(); ++i) {
-        if (IsBarcodeLine(m_doc.lines[i])) continue;
-        if (!out.empty()) out.append(L"\r\n");
+        if (IsBarcodeLine(m_doc.lines[i]) || m_doc.lines[i].text.empty()) continue;
+        if (!out.empty() && prevNonEmptyLine >= 0) {
+            const bool paraBreak = !smartParagraphJoin ||
+                ((m_doc.lines[prevNonEmptyLine].flags & QVX_TEXT_FLAG_PARA_END) != 0u);
+            if (paraBreak) {
+                out.append(L"\r\n");
+            } else if (QuickView::Ocr::ShouldInsertSpaceBetween(out, m_doc.lines[i].text)) {
+                out.push_back(L' ');
+            }
+        }
         out.append(m_doc.lines[i].text);
+        prevNonEmptyLine = static_cast<int>(i);
     }
     return out;
 }
@@ -887,6 +939,16 @@ void OcrOverlay::NotifyRepaint() const noexcept {
 void OcrOverlay::ShowOsd(const wchar_t* text) const noexcept {
     if (m_callbacks.onShowOsd && m_hwnd && IsWindow(m_hwnd) && text) {
         m_callbacks.onShowOsd(m_hwnd, text);
+    }
+}
+
+QV_OCR_UI_COLD void OcrOverlay::NotifySelectionChangedIfNeeded() noexcept {
+    const bool nowHas = HasSelection();
+    if (nowHas != m_lastNotifiedHasSelection) {
+        m_lastNotifiedHasSelection = nowHas;
+        if (m_callbacks.onSelectionChanged) {
+            m_callbacks.onSelectionChanged(nowHas);
+        }
     }
 }
 
@@ -926,25 +988,27 @@ QV_OCR_UI_COLD void OcrOverlay::Render(ID2D1DeviceContext* dc, const OcrViewport
             return r.right >= visL && r.left <= visR && r.bottom >= visT && r.top <= visB;
         };
 
-        for (size_t i = 0; i < m_cachedLineRects.size(); ++i) {
-            const D2D1_RECT_F& r = m_cachedLineRects[i];
-            if (!isVisibleRect(r)) continue;
-            if (i < m_doc.lines.size() && IsBarcodeLine(m_doc.lines[i])) {
-                const bool hovered = (static_cast<int>(i) == m_hoverBarcodeIdx);
-                const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r, 6.0f * invScale, 6.0f * invScale);
-                if (hovered) {
-                    dc->FillRoundedRectangle(rr, m_brushLineHover.Get());
-                } else {
-                    dc->FillRoundedRectangle(rr, m_brushLineFill.Get());
+        if (m_presentationMode != OcrPresentationMode::NativeSilent) {
+            for (size_t i = 0; i < m_cachedLineRects.size(); ++i) {
+                const D2D1_RECT_F& r = m_cachedLineRects[i];
+                if (!isVisibleRect(r)) continue;
+                if (i < m_doc.lines.size() && IsBarcodeLine(m_doc.lines[i])) {
+                    const bool hovered = (static_cast<int>(i) == m_hoverBarcodeIdx);
+                    const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r, 6.0f * invScale, 6.0f * invScale);
+                    if (hovered) {
+                        dc->FillRoundedRectangle(rr, m_brushLineHover.Get());
+                    } else {
+                        dc->FillRoundedRectangle(rr, m_brushLineFill.Get());
+                    }
+                    dc->DrawRoundedRectangle(rr, m_brushAccent.Get(), (hovered ? 2.4f : 1.6f) * invScale);
+                    continue;
                 }
-                dc->DrawRoundedRectangle(rr, m_brushAccent.Get(), (hovered ? 2.4f : 1.6f) * invScale);
-                continue;
+                ID2D1SolidColorBrush* fill = (static_cast<int>(i) == m_hoverLineIdx)
+                    ? m_brushLineHover.Get()
+                    : m_brushLineFill.Get();
+                dc->FillRectangle(r, fill);
+                dc->DrawRectangle(r, m_brushLineBorder.Get(), borderW);
             }
-            ID2D1SolidColorBrush* fill = (static_cast<int>(i) == m_hoverLineIdx)
-                ? m_brushLineHover.Get()
-                : m_brushLineFill.Get();
-            dc->FillRectangle(r, fill);
-            dc->DrawRectangle(r, m_brushLineBorder.Get(), borderW);
         }
 
         for (const D2D1_RECT_F& sr : m_cachedSelectionRects) {
@@ -1110,6 +1174,22 @@ QV_OCR_UI_COLD bool OcrOverlay::OnMouseMove(float screenX, float screenY, const 
         return true;
     }
 
+    if (m_isPendingSilentDrag) {
+        const float dx = screenX - m_pendingDragStartScreenX;
+        const float dy = screenY - m_pendingDragStartScreenY;
+        if (std::abs(dx) >= 4.0f || std::abs(dy) >= 4.0f) {
+            m_isPendingSilentDrag = false;
+            m_silentClickClearedSelection = false;
+            m_isDraggingStream = true;
+            m_streamAnchor = m_pendingDragAnchor;
+            const OcrTextPosition pos = HitTestImageSpace(ix, iy);
+            m_streamFocus = pos.IsValid() ? pos : m_pendingDragAnchor;
+            RebuildSelectionRectsFromStream();
+            NotifyRepaint();
+        }
+        return true;
+    }
+
     if (m_isDraggingStream) {
         const OcrTextPosition pos = HitTestImageSpace(ix, iy);
         if (pos.IsValid() && !(pos == m_streamFocus)) {
@@ -1126,12 +1206,16 @@ QV_OCR_UI_COLD bool OcrOverlay::OnMouseMove(float screenX, float screenY, const 
         if (qrIdx != m_hoverBarcodeIdx || nextLineIdx != m_hoverLineIdx) {
             m_hoverBarcodeIdx = qrIdx;
             m_hoverLineIdx = nextLineIdx;
-            NotifyRepaint();
+            if (m_presentationMode != OcrPresentationMode::NativeSilent) {
+                NotifyRepaint();
+            }
         }
     } else if (m_hoverBarcodeIdx != -1 || m_hoverLineIdx != -1) {
         m_hoverBarcodeIdx = -1;
         m_hoverLineIdx = -1;
-        NotifyRepaint();
+        if (m_presentationMode != OcrPresentationMode::NativeSilent) {
+            NotifyRepaint();
+        }
     }
     return false;
 }
@@ -1162,6 +1246,8 @@ QV_OCR_UI_COLD bool OcrOverlay::OnLButtonDown(float screenX, float screenY, cons
     ScreenToImg(screenX, screenY, vp, ix, iy);
 
     if (shiftDown) {
+        m_isPendingSilentDrag = false;
+        m_silentClickClearedSelection = false;
         m_isDraggingBox = true;
         m_boxImgX0 = m_boxImgX1 = ix;
         m_boxImgY0 = m_boxImgY1 = iy;
@@ -1186,17 +1272,59 @@ QV_OCR_UI_COLD bool OcrOverlay::OnLButtonDown(float screenX, float screenY, cons
         m_lastClickScreen = { static_cast<LONG>(screenX), static_cast<LONG>(screenY) };
 
         if (m_clickStreak >= 3 && pos.lineIdx >= 0 && static_cast<size_t>(pos.lineIdx) < m_doc.lines.size()) {
-            const auto& line = m_doc.lines[pos.lineIdx];
-            if (line.tokenCount > 0 && line.tokenStart < m_doc.tokens.size()) {
-                const int firstTok = static_cast<int>(line.tokenStart);
+            m_clickStreak = 0;
+            m_isPendingSilentDrag = false;
+            m_silentClickClearedSelection = false;
+
+            int startLine = pos.lineIdx;
+            int endLine = pos.lineIdx;
+            if (m_doc.isNativeDocumentText) {
+                while (startLine > 0 &&
+                       !IsBarcodeLine(m_doc.lines[startLine - 1]) &&
+                       (m_doc.lines[startLine - 1].flags & QVX_TEXT_FLAG_PARA_END) == 0u) {
+                    --startLine;
+                }
+                while (endLine + 1 < static_cast<int>(m_doc.lines.size()) &&
+                       (m_doc.lines[endLine].flags & QVX_TEXT_FLAG_PARA_END) == 0u &&
+                       !IsBarcodeLine(m_doc.lines[endLine + 1])) {
+                    ++endLine;
+                }
+            }
+
+            int firstLine = -1;
+            int lastLine = -1;
+            for (int li = startLine; li <= endLine; ++li) {
+                const auto& ln = m_doc.lines[li];
+                if (!IsBarcodeLine(ln) && ln.tokenCount > 0 && ln.tokenStart < m_doc.tokens.size()) {
+                    if (firstLine < 0) firstLine = li;
+                    lastLine = li;
+                }
+            }
+            if (firstLine >= 0 && lastLine >= 0) {
+                const int firstTok = static_cast<int>(m_doc.lines[firstLine].tokenStart);
+                const auto& ll = m_doc.lines[lastLine];
                 const size_t lastTokIdx = (std::min)(
-                    static_cast<size_t>(line.tokenStart) + static_cast<size_t>(line.tokenCount) - 1u,
+                    static_cast<size_t>(ll.tokenStart) + static_cast<size_t>(ll.tokenCount) - 1u,
                     m_doc.tokens.size() - 1u);
                 const int lastTok = static_cast<int>(lastTokIdx);
                 const int lastLen = static_cast<int>(m_doc.tokens[lastTokIdx].text.size());
-                SetStreamSelection({ pos.lineIdx, firstTok, 0 }, { pos.lineIdx, lastTok, lastLen });
+                SetStreamSelection({ firstLine, firstTok, 0 }, { lastLine, lastTok, lastLen });
             }
             NotifyRepaint();
+            return true;
+        }
+
+        if (m_presentationMode == OcrPresentationMode::NativeSilent) {
+            m_silentClickClearedSelection = HasSelection();
+            if (m_silentClickClearedSelection) {
+                ClearSelection();
+                NotifyRepaint();
+            }
+            m_isPendingSilentDrag = true;
+            m_pendingDragStartScreenX = screenX;
+            m_pendingDragStartScreenY = screenY;
+            m_pendingDragAnchor = pos;
+            if (m_hwnd) SetCapture(m_hwnd);
             return true;
         }
 
@@ -1231,6 +1359,8 @@ QV_OCR_UI_COLD bool OcrOverlay::OnLButtonDblClk(float screenX, float screenY, co
         return false;
     }
 
+    m_isPendingSilentDrag = false;
+    m_silentClickClearedSelection = false;
     m_clickStreak = 2;
     m_lastClickTick = GetTickCount64();
     m_lastClickScreen = { static_cast<LONG>(screenX), static_cast<LONG>(screenY) };
@@ -1242,6 +1372,15 @@ QV_OCR_UI_COLD bool OcrOverlay::OnLButtonDblClk(float screenX, float screenY, co
 }
 
 QV_OCR_UI_COLD bool OcrOverlay::OnLButtonUp(float screenX, float screenY, const OcrViewportMetrics& vp) {
+    if (m_isPendingSilentDrag) {
+        m_isPendingSilentDrag = false;
+        const bool clearedPriorSelection = std::exchange(m_silentClickClearedSelection, false);
+        if (m_hwnd && GetCapture() == m_hwnd) ReleaseCapture();
+        // Pure click without dragging (<4px): consume only if it dismissed a prior selection,
+        // otherwise pass through to click-navigation (EdgeNavClick / SplitHalf).
+        return clearedPriorSelection;
+    }
+
     if (m_isDraggingBox) {
         m_isDraggingBox = false;
         if (GetCapture() == m_hwnd) ReleaseCapture();
@@ -1271,6 +1410,9 @@ QV_OCR_UI_COLD bool OcrOverlay::OnKeyDown(WPARAM key, bool ctrlDown) {
             ClearSelection();
             NotifyRepaint();
             return true;
+        }
+        if (m_presentationMode == OcrPresentationMode::NativeSilent) {
+            return false;
         }
         DismissAndCancel();
         return true;

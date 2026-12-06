@@ -52,6 +52,7 @@ enum class ToolbarButtonID : uint8_t {
     Ocr,
     OcrCopy,
     OcrSelectAll,
+    OcrFallback,
     OcrExit,
     // Generic Indexer (e.g. Similar / Related images)
     IndexerRelated,
@@ -73,7 +74,8 @@ inline bool IsToolbarButtonVisibleInMode(
     bool isDirty = false,
     bool showDirtyRectButton = false,
     bool ocrMode = false,
-    bool hasIndexerRelated = false) {
+    bool hasIndexerRelated = false,
+    bool ocrNativeMode = false) {
     auto isCompareButton = [](ToolbarButtonID btnId) {
         switch (btnId) {
         case ToolbarButtonID::CompareOpen:
@@ -117,7 +119,10 @@ inline bool IsToolbarButtonVisibleInMode(
     auto isAlwaysVisible = [](ToolbarButtonID btnId) {
         return btnId == ToolbarButtonID::Pin;
     };
-    auto isOcrButton = [](ToolbarButtonID btnId) {
+    auto isOcrButton = [ocrNativeMode](ToolbarButtonID btnId) {
+        if (btnId == ToolbarButtonID::OcrFallback) {
+            return ocrNativeMode;
+        }
         return btnId == ToolbarButtonID::OcrCopy ||
                btnId == ToolbarButtonID::OcrSelectAll ||
                btnId == ToolbarButtonID::OcrExit ||
@@ -196,7 +201,8 @@ inline bool IsToolbarButtonVisibleInMode(
     }
     if (id == ToolbarButtonID::CropApply || id == ToolbarButtonID::CropCopy ||
         id == ToolbarButtonID::CropCancel || id == ToolbarButtonID::OcrCopy ||
-        id == ToolbarButtonID::OcrSelectAll || id == ToolbarButtonID::OcrExit) {
+        id == ToolbarButtonID::OcrSelectAll || id == ToolbarButtonID::OcrFallback ||
+        id == ToolbarButtonID::OcrExit) {
         return false;
     }
     if (id == ToolbarButtonID::CropSave) {

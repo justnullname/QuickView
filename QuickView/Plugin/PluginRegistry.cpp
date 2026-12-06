@@ -66,6 +66,7 @@ uint32_t ParseDecoderCap(std::string_view cap) noexcept {
     if (cap == "tile_region") return QVX_DECODER_CAP_TILE_REGION;
     if (cap == "hdr_fp16") return QVX_DECODER_CAP_HDR_FP16;
     if (cap == "hardware_accel") return QVX_DECODER_CAP_HARDWARE_ACCEL;
+    if (cap == "text_extract") return QVX_DECODER_CAP_TEXT_EXTRACT;
     return 0u;
 }
 

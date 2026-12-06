@@ -37,6 +37,7 @@
 // ============================================================================
 
 #include "qvx_core.h"
+#include "qvx_text.h"
 #include <stddef.h>
 
 #define QVX_DECODER_INTERFACE_VERSION 0x00030000u // 3.0.0 (incremental tail fields guarded by struct_size)
@@ -68,7 +69,8 @@ typedef enum QVX_DecoderCaps {
     QVX_DECODER_CAP_VECTOR_ROI     = 1u << 1, // Supports crisp vector re-rasterization via decode_region()
     QVX_DECODER_CAP_TILE_REGION    = 1u << 2, // Supports tiled/cropped decode via decode_region() (e.g. large HEIC grid)
     QVX_DECODER_CAP_HDR_FP16       = 1u << 3, // Can emit RGBA16F / HDR color metadata
-    QVX_DECODER_CAP_HARDWARE_ACCEL = 1u << 4  // Supports GPU/hardware-accelerated decoding
+    QVX_DECODER_CAP_HARDWARE_ACCEL = 1u << 4, // Supports GPU/hardware-accelerated decoding
+    QVX_DECODER_CAP_TEXT_EXTRACT   = 1u << 5  // Supports structured native text extraction via extract_page_text()
 } QVX_DecoderCaps;
 
 // Color primaries (aligned with QuickView PixelColorInfo)
@@ -216,7 +218,23 @@ typedef struct QVX_Decoder_VTable {
         const QVX_CancelToken* cancel,
         QVX_DecoderFrame*      out_frame
     );
+
+    // --- Incremental v3.2 tail fields (Host MUST check struct_size >= QVX_DECODER_VTABLE_V3_2_SIZE) ---
+    // Extract native structured text for page_index with normalized [0.0, 1.0] page-space quads.
+    // Returns QVX_OK on usable text, QVX_S_FALSE if page has no reliable text (e.g. scanned/garbled).
+    int32_t (*extract_page_text)(
+        QVX_DecoderDoc         doc,
+        uint32_t               page_index,
+        const QVX_CancelToken* cancel,
+        QVX_TextResult*        out_text
+    );
+    void (*free_page_text)(
+        QVX_DecoderDoc  doc,
+        QVX_TextResult* text
+    );
 } QVX_Decoder_VTable;
+
+#define QVX_DECODER_VTABLE_V3_2_SIZE (offsetof(QVX_Decoder_VTable, free_page_text) + sizeof(void*))
 
 #ifdef __cplusplus
 }

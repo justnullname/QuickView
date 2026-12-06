@@ -85,11 +85,11 @@
     {
       "id": "com.quickview.decoder.mupdf",
       "name": "MuPDF Document & E-Book Decoder",
-      "version": "0.1.6",
+      "version": "0.2.0",
       "author": "QuickView Core Team",
       "category": "decoder",
       "abi_version": "3.0.0",
-      "description": "High-speed native renderer for EPUB, PDF, XPS, MOBI, and FB2 with reflowable typography, reading themes, and crisp vector ROI zoom.",
+      "description": "High-speed native renderer for EPUB, PDF, XPS, MOBI, and FB2 with reflowable typography, reading themes, crisp vector ROI zoom, and native structured text extraction.",
       "extensions": [".epub", ".pdf", ".xps", ".mobi", ".fb2"],
       "download_url": "https://justnullname.github.io/QuickView/plugins/decoder_mupdf_AMD64.zip",
       "download_url_amd64": "https://justnullname.github.io/QuickView/plugins/decoder_mupdf_AMD64.zip",
@@ -102,7 +102,7 @@
     {
       "id": "com.quickview.decoder.media_ffmpeg",
       "name": "FFmpeg Media & HEIF Decoder",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "author": "QuickView Core Team",
       "category": "decoder",
       "abi_version": "3.0.0",

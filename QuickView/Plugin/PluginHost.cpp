@@ -462,6 +462,90 @@ std::wstring ResolveSafeChildPath(const std::wstring& baseDir, std::wstring_view
 
 std::atomic<uint64_t> g_pkgVersionSeq{0};
 
+#ifdef __clang__
+#define QV_PH_COLD __attribute__((minsize, noinline))
+#else
+#define QV_PH_COLD __declspec(noinline)
+#endif
+
+QV_PH_COLD void ConvertQvxTextResultToOcrDocument(
+    const QVX_TextResult& rawResult,
+    uint32_t visualW,
+    uint32_t visualH,
+    const std::string& engineId,
+    const std::wstring& engineLabel,
+    bool isNativeDocumentText,
+    QuickView::Ocr::OcrDocument& outDoc
+) {
+    auto convertQuad = [](const QVX_NormQuad& q) noexcept -> QuickView::Ocr::OcrQuad {
+        auto clamp01 = [](float v) noexcept { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); };
+        QuickView::Ocr::OcrQuad oq{};
+        for (int i = 0; i < 4; ++i) {
+            oq.x[i] = clamp01(q.x[i]);
+            oq.y[i] = clamp01(q.y[i]);
+        }
+        oq.minX = clamp01(q.min_x);
+        oq.minY = clamp01(q.min_y);
+        oq.maxX = clamp01(q.max_x);
+        oq.maxY = clamp01(q.max_y);
+        return oq;
+    };
+
+    const char* poolPtr = rawResult.utf8_pool;
+    const uint32_t poolBytes = rawResult.utf8_pool_bytes;
+    auto sliceUtf8 = [poolPtr, poolBytes](uint32_t off, uint32_t len) -> std::wstring {
+        if (!poolPtr || len == 0 || off >= poolBytes) return {};
+        return Utf8ToWide(std::string_view(poolPtr + off, (std::min)(len, poolBytes - off)));
+    };
+
+    outDoc.sourceVisualW = visualW;
+    outDoc.sourceVisualH = visualH;
+    outDoc.textAngleDeg = rawResult.text_angle_deg;
+    outDoc.engineId = engineId;
+    outDoc.engineLabel = engineLabel;
+    outDoc.isNativeDocumentText = isNativeDocumentText;
+    outDoc.usedFallback = false;
+    outDoc.lines.clear();
+    outDoc.tokens.clear();
+
+    if (rawResult.tokens && rawResult.token_count > 0) {
+        outDoc.tokens.reserve(rawResult.token_count);
+        for (uint32_t i = 0; i < rawResult.token_count; ++i) {
+            const QVX_TextToken& src = rawResult.tokens[i];
+            QuickView::Ocr::OcrToken tok;
+            tok.quad = convertQuad(src.quad);
+            tok.text = sliceUtf8(src.utf8_offset, src.utf8_len);
+            tok.confidence = src.confidence;
+            tok.spaceAfter = (src.space_after != 0);
+            outDoc.tokens.push_back(std::move(tok));
+        }
+    }
+
+    if (rawResult.lines && rawResult.line_count > 0) {
+        const uint32_t totalTok = static_cast<uint32_t>(outDoc.tokens.size());
+        outDoc.lines.reserve(rawResult.line_count);
+        for (uint32_t i = 0; i < rawResult.line_count; ++i) {
+            const QVX_TextLine& src = rawResult.lines[i];
+            QuickView::Ocr::OcrLine line;
+            line.quad = convertQuad(src.quad);
+            line.text = sliceUtf8(src.utf8_offset, src.utf8_len);
+            if (src.token_start < totalTok && src.token_count > 0) {
+                line.tokenStart = src.token_start;
+                line.tokenCount = (std::min)(src.token_count, totalTok - src.token_start);
+            } else {
+                line.tokenStart = 0;
+                line.tokenCount = 0;
+            }
+            if (line.text.empty() && line.tokenCount > 0) {
+                line.text = QuickView::Ocr::JoinTokensSmart(outDoc.tokens, line.tokenStart, line.tokenCount);
+            }
+            line.confidence = src.confidence;
+            line.flags = src.flags;
+            outDoc.lines.push_back(std::move(line));
+        }
+    }
+}
+
 } // namespace
 
 // --- Host Service Static Accessors ---
@@ -2972,12 +3056,6 @@ std::string PluginHost::ResolveActiveOcrIdLocked() const {
     return {};
 }
 
-#ifdef __clang__
-#define QV_PH_COLD __attribute__((minsize, noinline))
-#else
-#define QV_PH_COLD __declspec(noinline)
-#endif
-
 QV_PH_COLD std::string PluginHost::GetActiveOcrPluginId() const {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     return ResolveActiveOcrIdLocked();
@@ -3137,69 +3215,8 @@ QV_PH_COLD int32_t PluginHost::ExecuteOcrAnalyze(
         std::lock_guard<std::mutex> execLock(m_analyzerExecMutex);
         hr = vtable->analyze(ctx, &input, &rawResult);
         if (hr == QVX_OK) {
-            auto convertQuad = [](const QVX_NormQuad& q) noexcept -> QuickView::Ocr::OcrQuad {
-                auto clamp01 = [](float v) noexcept { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); };
-                QuickView::Ocr::OcrQuad oq{};
-                for (int i = 0; i < 4; ++i) {
-                    oq.x[i] = clamp01(q.x[i]);
-                    oq.y[i] = clamp01(q.y[i]);
-                }
-                oq.minX = clamp01(q.min_x);
-                oq.minY = clamp01(q.min_y);
-                oq.maxX = clamp01(q.max_x);
-                oq.maxY = clamp01(q.max_y);
-                return oq;
-            };
-            const char* poolPtr = rawResult.utf8_pool;
-            const uint32_t poolBytes = rawResult.utf8_pool_bytes;
-            auto sliceUtf8 = [poolPtr, poolBytes](uint32_t off, uint32_t len) -> std::wstring {
-                if (!poolPtr || len == 0 || off >= poolBytes) return {};
-                return Utf8ToWide(std::string_view(poolPtr + off, (std::min)(len, poolBytes - off)));
-            };
-
-            outDoc.sourceVisualW = input.width;
-            outDoc.sourceVisualH = input.height;
-            outDoc.textAngleDeg = rawResult.text_angle_deg;
-            outDoc.engineId = pluginId;
-            outDoc.engineLabel = Utf8ToWide(pluginName);
-            outDoc.usedFallback = false;
-            outDoc.lines.clear();
-            outDoc.tokens.clear();
-
-            if (rawResult.tokens && rawResult.token_count > 0) {
-                for (uint32_t i = 0; i < rawResult.token_count; ++i) {
-                    const QVX_AnalyzerToken& src = rawResult.tokens[i];
-                    QuickView::Ocr::OcrToken tok;
-                    tok.quad = convertQuad(src.quad);
-                    tok.text = sliceUtf8(src.utf8_offset, src.utf8_len);
-                    tok.confidence = src.confidence;
-                    tok.spaceAfter = (src.space_after != 0);
-                    outDoc.tokens.push_back(std::move(tok));
-                }
-            }
-
-            if (rawResult.lines && rawResult.line_count > 0) {
-                const uint32_t totalTok = static_cast<uint32_t>(outDoc.tokens.size());
-                for (uint32_t i = 0; i < rawResult.line_count; ++i) {
-                    const QVX_AnalyzerLine& src = rawResult.lines[i];
-                    QuickView::Ocr::OcrLine line;
-                    line.quad = convertQuad(src.quad);
-                    line.text = sliceUtf8(src.utf8_offset, src.utf8_len);
-                    if (src.token_start < totalTok && src.token_count > 0) {
-                        line.tokenStart = src.token_start;
-                        line.tokenCount = (std::min)(src.token_count, totalTok - src.token_start);
-                    } else {
-                        line.tokenStart = 0;
-                        line.tokenCount = 0;
-                    }
-                    if (line.text.empty() && line.tokenCount > 0) {
-                        line.text = QuickView::Ocr::JoinTokensSmart(outDoc.tokens, line.tokenStart, line.tokenCount);
-                    }
-                    line.confidence = src.confidence;
-                    line.flags = src.flags;
-                    outDoc.lines.push_back(std::move(line));
-                }
-            }
+            ConvertQvxTextResultToOcrDocument(
+                rawResult, input.width, input.height, pluginId, Utf8ToWide(pluginName), false, outDoc);
         } else if (outError) {
             if (hr == QVX_E_MISSING_ASSET) *outError = "Missing OCR plugin model asset";
             else if (hr == QVX_E_ABORT) *outError = "OCR canceled";
@@ -4353,6 +4370,59 @@ int32_t PluginHost::DecodePluginRegion(
         return (hr != QVX_OK) ? hr : QVX_E_FAIL;
     }
     return QVX_OK;
+}
+
+QV_PH_COLD int32_t PluginHost::ExtractPluginPageText(
+    const std::string& pluginId,
+    const std::wstring& filePath,
+    uint32_t pageIndex,
+    QVX_CancelPredicate checkCancel,
+    void* cancelUserData,
+    QuickView::Ocr::OcrDocument& outDoc,
+    const uint8_t* memBuf,
+    size_t memLen
+) {
+    outDoc = {};
+    int32_t hr = QVX_E_FAIL;
+    DecoderDocLease lease = AcquireDecoderDoc(pluginId, filePath, memBuf, memLen, hr);
+    if (!lease) return hr;
+
+    if (!lease->vtable ||
+        lease->vtable->struct_size < QVX_DECODER_VTABLE_V3_2_SIZE ||
+        !lease->vtable->extract_page_text ||
+        !lease->vtable->free_page_text) {
+        return QVX_E_NOTIMPL;
+    }
+
+    std::string pluginName = pluginId;
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+        EnsureRegistryScannedLocked();
+        if (const PluginRecord* rec = m_registry.FindById(pluginId)) {
+            const std::string resolved = rec->ResolveName(m_currentLanguage);
+            if (!resolved.empty()) pluginName = resolved;
+        }
+    }
+
+    QVX_CancelToken cancel{};
+    cancel.check_cancel = checkCancel;
+    cancel.user_data = cancelUserData;
+
+    QVX_TextResult rawResult{};
+    rawResult.struct_size = sizeof(QVX_TextResult);
+
+    {
+        std::unique_lock<std::mutex> docLock(lease->docMutex, std::defer_lock);
+        if (!lease->isThreadSafe) docLock.lock();
+        hr = lease->vtable->extract_page_text(lease->doc, pageIndex, &cancel, &rawResult);
+        if (hr == QVX_OK) {
+            ConvertQvxTextResultToOcrDocument(
+                rawResult, 0, 0, pluginId, Utf8ToWide(pluginName), true, outDoc);
+        }
+        lease->vtable->free_page_text(lease->doc, &rawResult);
+    }
+
+    return hr;
 }
 
 void PluginHost::ClearDecoderCache(std::string_view pluginId) {

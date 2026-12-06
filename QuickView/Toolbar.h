@@ -87,6 +87,8 @@ public:
     void SetExifState(bool open);
     void SetOcrMode(bool enabled);
     bool IsOcrMode() const { return m_ocrMode; }
+    void SetOcrNativeMode(bool isNative) { m_ocrNativeMode = isNative; }
+    bool IsOcrNativeMode() const { return m_ocrNativeMode; }
     void SetRawState(bool isRaw, bool isFullDecode, bool isPaired = false);
     void SetExtensionWarning(bool hasMismatch);
     void SetGamutWarningAvailable(bool available);
@@ -180,6 +182,7 @@ private:
     bool m_overlayMode = false;
     bool m_cropMode = false;
     bool m_ocrMode = false;
+    bool m_ocrNativeMode = false;
     bool m_preOcrPinned = false;
     bool m_animDirtyRect = false;
     int  m_overlayAlphaPercent = 50;

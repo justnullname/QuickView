@@ -102,7 +102,7 @@ inline std::span<const ToolbarButtonID> GetDefaultToolbarOrder(ToolbarMode mode)
         ID::CropCopy, ID::CropSave, ID::CropApply, ID::CropCancel
     };
     static constexpr ID kOcr[] = {
-        ID::OcrCopy, ID::OcrSelectAll, ID::OcrExit, ID::Pin
+        ID::OcrCopy, ID::OcrSelectAll, ID::OcrFallback, ID::OcrExit, ID::Pin
     };
 
     switch (mode) {

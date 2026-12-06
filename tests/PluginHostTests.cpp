@@ -1097,8 +1097,85 @@ TEST_F(PluginHostTests, RealMuPdfDecoderE2E) {
     EXPECT_EQ(roiRes.width, 256u);
     EXPECT_EQ(roiRes.height, 256u);
 
+    // Empty / textless PDF must return QVX_S_FALSE for native text extraction so OCR fallback triggers
+    EXPECT_NE(rec.decoderCaps & QVX_DECODER_CAP_TEXT_EXTRACT, 0u);
+    QuickView::Ocr::OcrDocument emptyTextDoc;
+    EXPECT_EQ(host.ExtractPluginPageText(rec.id, tempPdf, 0, nullptr, nullptr, emptyTextDoc), QVX_S_FALSE);
+
     host.ClearDecoderCache(rec.id);
     DeleteFileW(tempPdf.c_str());
+
+    // Build a valid PDF with embedded Helvetica paragraphs + URL to test native stext extraction
+    auto buildTextPdf = [](const std::string& contentStream) -> std::string {
+        std::string pdf = "%PDF-1.4\n";
+        std::vector<size_t> offs;
+        auto addObj = [&](int num, const std::string& body) {
+            offs.push_back(pdf.size());
+            pdf += std::to_string(num) + " 0 obj " + body + " endobj\n";
+        };
+        addObj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        addObj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        addObj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>");
+        addObj(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+        addObj(5, "<< /Length " + std::to_string(contentStream.size()) + " >>\nstream\n" + contentStream + "\nendstream");
+
+        const size_t xrefPos = pdf.size();
+        pdf += "xref\n0 " + std::to_string(offs.size() + 1) + "\n0000000000 65535 f \n";
+        for (size_t off : offs) {
+            char line[32]{};
+            std::snprintf(line, sizeof(line), "%010zu 00000 n \n", off);
+            pdf += line;
+        }
+        pdf += "trailer << /Size " + std::to_string(offs.size() + 1) + " /Root 1 0 R >>\nstartxref\n";
+        pdf += std::to_string(xrefPos) + "\n%%EOF\n";
+        return pdf;
+    };
+
+    const std::string textStream =
+        "BT /F1 12 Tf 40 340 Td (First paragraph line one) Tj 0 -16 Td (line two.) Tj ET\n"
+        "BT /F1 12 Tf 40 220 Td (https://example.com/foo_bar-baz) Tj ET";
+    const std::string textPdf = buildTextPdf(textStream);
+
+    // 1. Memory-stream native extraction (ArchiveVFS path)
+    QuickView::Ocr::OcrDocument memTextDoc;
+    ASSERT_EQ(host.ExtractPluginPageText(
+        rec.id, L"archive_item.pdf", 0, nullptr, nullptr, memTextDoc,
+        reinterpret_cast<const uint8_t*>(textPdf.data()), textPdf.size()), QVX_OK);
+    EXPECT_TRUE(memTextDoc.isNativeDocumentText);
+    ASSERT_GE(memTextDoc.lines.size(), 3u);
+
+    bool hasUrlSplitTokens = false;
+    bool hasParaEnd = false;
+    for (const auto& ln : memTextDoc.lines) {
+        if ((ln.flags & QVX_TEXT_FLAG_PARA_END) != 0u) hasParaEnd = true;
+        EXPECT_GE(ln.quad.minX, 0.0f);
+        EXPECT_LE(ln.quad.maxX, 1.0f);
+        EXPECT_GE(ln.quad.minY, 0.0f);
+        EXPECT_LE(ln.quad.maxY, 1.0f);
+    }
+    for (const auto& tk : memTextDoc.tokens) {
+        if (tk.text == L"foo" || tk.text == L"bar" || tk.text == L"baz") {
+            hasUrlSplitTokens = true;
+        }
+    }
+    EXPECT_TRUE(hasParaEnd);
+    EXPECT_TRUE(hasUrlSplitTokens);
+
+    // 2. Disk-backed LRU extraction
+    const std::wstring tempTextPdf = QuickView::JoinPath(tmpDir, L"qv_mupdf_text_sample.pdf");
+    {
+        HANDLE h = CreateFileW(tempTextPdf.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        ASSERT_NE(h, INVALID_HANDLE_VALUE);
+        DWORD bw = 0;
+        ASSERT_TRUE(WriteFile(h, textPdf.data(), static_cast<DWORD>(textPdf.size()), &bw, nullptr));
+        CloseHandle(h);
+    }
+    QuickView::Ocr::OcrDocument diskTextDoc;
+    ASSERT_EQ(host.ExtractPluginPageText(rec.id, tempTextPdf, 0, nullptr, nullptr, diskTextDoc), QVX_OK);
+    EXPECT_EQ(diskTextDoc.lines.size(), memTextDoc.lines.size());
+
+    host.ClearDecoderCache(rec.id);
+    DeleteFileW(tempTextPdf.c_str());
     host.SetDecoderConfigChangedCallback(nullptr, nullptr);
 }
 

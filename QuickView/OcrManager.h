@@ -37,12 +37,29 @@ struct OcrRequest {
     // "builtin.winocr" = Force built-in Windows OCR
     // Otherwise = Specific plugin ID
     std::string preferredEngineId;
+
+    // Optional native structured document text fast-path (QVX_DECODER_CAP_TEXT_EXTRACT)
+    bool tryNativeDocumentText = false;
+    bool allowVisualOcrFallback = true;
+    bool silentPresentation = false;
+    std::string decoderPluginId;
+    std::wstring documentPath;
+    uint32_t pageIndex = 0;
+    std::vector<uint8_t> archiveMemBuf;
+    int netRotationDeg = 0;
+    bool netFlipH = false;
+    bool hasCrop = false;
+    float cropNorm[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+    uint32_t visualW = 0;
+    uint32_t visualH = 0;
 };
 
 struct OcrResultPackage {
     uint64_t generationId = 0;
     uint64_t imageId = 0;
     int32_t statusCode = 0;
+    bool silentPresentation = false;
+    bool needsVisualOcrFallback = false;
     OcrDocument doc;
     std::wstring errorMsg;
 

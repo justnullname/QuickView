@@ -2,7 +2,7 @@
   "schema_version": 3,
   "abi_version": "3.0.0",
   "id": "com.quickview.decoder.mupdf",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "author": "QuickView Core Team",
   "entry": "decoder_mupdf.qvx",
   "arch": "x64",
@@ -45,7 +45,7 @@
   "decoder": {
     "role": "document",
     "priority": "override",
-    "caps": ["multipage", "vector_roi"],
+    "caps": ["multipage", "vector_roi", "text_extract"],
     "extensions": [".epub", ".pdf", ".xps", ".mobi", ".fb2"]
   }
 }

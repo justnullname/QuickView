@@ -1670,7 +1670,7 @@ bool IsRatingNeeded();
 static void EnsureSettingsInitialized(HWND hwnd);
 void EnsureHelpInitialized(HWND hwnd);
 static void EnsureAiInitialized(HWND hwnd);
-static void TriggerOcrOnPrimaryPane(HWND hwnd, bool silentAuto);
+static void TriggerOcrOnPrimaryPane(HWND hwnd, bool silentAuto, bool forceVisualOcr = false, bool silentDocReader = false);
 static void DismissOcrOverlay(HWND hwnd);
 static void EnsureThumbMgrInitialized(HWND hwnd);
 static void EnsureRatingStoreInitialized(HWND hwnd);
@@ -6099,6 +6099,7 @@ void FlushConfigSnapshotToDiskLocked(
     sec.AddInt(L"SrAutoTriggerMaxWidth", cfg.SrAutoTriggerMaxWidth);
     sec.AddInt(L"SrAutoTriggerMaxHeight", cfg.SrAutoTriggerMaxHeight);
     sec.AddBool(L"InvertWheel", cfg.InvertWheel);
+    sec.AddBool(L"BookModeWheelNavigate", cfg.BookModeWheelNavigate);
     sec.AddInt(L"WheelActionMode", cfg.WheelActionMode);
     sec.AddInt(L"ThumbWheelMode", cfg.ThumbWheelMode);
     sec.AddInt(L"DoubleClickMode", cfg.DoubleClickMode);
@@ -6197,6 +6198,7 @@ void FlushConfigSnapshotToDiskLocked(
 
     // [OCR]
     sec.AddBool(L"OcrAutoLiveText", cfg.OcrAutoLiveText);
+    sec.AddBool(L"DocumentSilentTextSelect", cfg.DocumentSilentTextSelect);
     sec.AddString(L"OcrPreferredEngine", QuickView::Utf8ToWide(cfg.OcrPreferredEngine));
     sec.Flush(L"OCR", pIni);
 
@@ -6471,6 +6473,7 @@ void LoadConfig() {
         { L"View",     L"EnableCrossMonitor",                 &AppConfig::EnableCrossMonitor,                 false },
         { L"View",     L"RoundedCorners",                     &AppConfig::RoundedCorners,                     true },
         { L"Controls", L"InvertWheel",                        &AppConfig::InvertWheel,                        false },
+        { L"Controls", L"BookModeWheelNavigate",              &AppConfig::BookModeWheelNavigate,              false },
         { L"Controls", L"InvertXButton",                      &AppConfig::InvertXButton,                      false },
         { L"Controls", L"MouseAnchoredWindowZoom",            &AppConfig::MouseAnchoredWindowZoom,            false },
         { L"Controls", L"RightButtonDragZoom",                &AppConfig::RightButtonDragZoom,                true },
@@ -6489,6 +6492,7 @@ void LoadConfig() {
         { L"Image",    L"AlwaysSaveEdgeAdapted",              &AppConfig::AlwaysSaveEdgeAdapted,              false },
         { L"Image",    L"AlwaysSaveLossy",                    &AppConfig::AlwaysSaveLossy,                    false },
         { L"OCR",      L"OcrAutoLiveText",                    &AppConfig::OcrAutoLiveText,                    false },
+        { L"OCR",      L"DocumentSilentTextSelect",           &AppConfig::DocumentSilentTextSelect,           false },
         { L"Advanced", L"EnableDebugFeatures",                &AppConfig::EnableDebugFeatures,                false },
         { L"Advanced", L"ShowDirtyRectButton",                &AppConfig::ShowDirtyRectButton,                false },
         { L"Registry", L"FileAssocInitialized",               &AppConfig::FileAssocInitialized,               false },
@@ -10810,6 +10814,7 @@ static QV_MAIN_OCR_COLD void DismissOcrOverlay(HWND hwnd) {
         QuickView::UI::OcrOverlay::Instance().DismissAndCancel();
     }
     if (g_toolbar.IsOcrMode()) {
+        g_toolbar.SetOcrNativeMode(false);
         g_toolbar.SetOcrMode(false);
         if (hwnd) {
             RefreshToolbarSafeLayout(hwnd);
@@ -10839,6 +10844,27 @@ static QV_MAIN_OCR_COLD void EnsureOcrInitialized(HWND hwnd) {
     };
     cbs.onShowOsd = [](HWND h, const wchar_t* text) {
         if (h && text) g_osd.Show(h, text, true);
+    };
+    cbs.onSelectionChanged = [](bool hasSelection) {
+        if (!g_mainHwnd || !IsWindow(g_mainHwnd)) return;
+        if (!QuickView::UI::OcrOverlay::Instance().IsSilentNativeMode()) return;
+        if (hasSelection) {
+            g_toolbar.SetOcrNativeMode(true);
+            g_toolbar.SetOcrMode(true);
+            RefreshToolbarSafeLayout(g_mainHwnd);
+            RequestRepaint(PaintLayer::Static);
+        } else if (g_toolbar.IsOcrMode()) {
+            g_toolbar.SetOcrNativeMode(false);
+            g_toolbar.SetOcrMode(false);
+            RefreshToolbarSafeLayout(g_mainHwnd);
+            SyncToolbarHoverFromCursor(g_mainHwnd);
+            if (!g_toolbar.IsPinned()) {
+                RequestToolbarHide(g_mainHwnd, false, 150);
+            } else {
+                SyncToolbarTimer(g_mainHwnd);
+            }
+            RequestRepaint(PaintLayer::Static);
+        }
     };
     QuickView::UI::OcrOverlay::Instance().SetCallbacks(cbs);
 }
@@ -10938,7 +10964,100 @@ static QV_MAIN_OCR_COLD bool CapturePrimaryVisualBgraForOcr(
            RenderAiSnapshotToVisualBgra(snap, outBgra, outW, outH, outStride);
 }
 
-static QV_MAIN_OCR_COLD void TriggerOcrOnPrimaryPane(HWND hwnd, bool silentAuto) {
+static QV_MAIN_OCR_COLD bool TryPopulateNativeDocumentTextRequest(
+    const PaneContext& pane,
+    const QuickView::UI::OcrViewportMetrics& ovp,
+    QuickView::Ocr::OcrRequest& req)
+{
+    if (pane.path.empty()) return false;
+    auto& ph = QuickView::PluginHost::Instance();
+
+    std::wstring docPath;
+    std::vector<uint8_t> archiveBytes;
+    std::wstring archiveHost;
+    size_t archiveEntryIdx = 0;
+
+    if (FileNavigator::ParseVirtualPath(pane.path, archiveHost, archiveEntryIdx) &&
+        QuickView::IsArchiveExtension(QuickView::ExtensionOf(archiveHost)))
+    {
+        QuickView::IArchive* arch = pane.navigator.GetArchive();
+        std::shared_ptr<QuickView::IArchive> cachedArch;
+        if (!arch || _wcsicmp(archiveHost.c_str(), pane.navigator.m_archivePath.c_str()) != 0) {
+            cachedArch = QuickView::IArchive::OpenCached(archiveHost);
+            arch = cachedArch.get();
+        }
+        if (!arch || !arch->IsValid() || archiveEntryIdx >= arch->GetEntryCount()) {
+            return false;
+        }
+        const std::wstring entryName = arch->GetEntryName(archiveEntryIdx);
+        const uint32_t caps = ph.GetDecoderCapsForPath(entryName);
+        if ((caps & QVX_DECODER_CAP_TEXT_EXTRACT) == 0u) {
+            return false;
+        }
+        std::string decId = pane.metadata.DecoderPluginId;
+        if (decId.empty()) {
+            decId = ph.FindDecoderPluginForPath(entryName, QVX_DECODER_PRIORITY_OVERRIDE);
+        }
+        if (decId.empty()) return false;
+
+        const size_t rawSize = static_cast<size_t>(arch->GetEntry(archiveEntryIdx).uncompSize);
+        if (rawSize == 0 || rawSize > 256ull * 1024ull * 1024ull) {
+            return false;
+        }
+        archiveBytes.resize(rawSize);
+        const size_t extracted = arch->ExtractEntry(archiveEntryIdx, archiveBytes.data(), archiveBytes.size());
+        if (extracted == 0 || extracted > archiveBytes.size()) {
+            return false;
+        }
+        archiveBytes.resize(extracted);
+        docPath = entryName;
+        req.decoderPluginId = std::move(decId);
+    } else {
+        docPath = FileNavigator::GetPhysicalPath(pane.path);
+        if (docPath.empty()) return false;
+        const uint32_t caps = ph.GetDecoderCapsForPath(docPath);
+        if ((caps & QVX_DECODER_CAP_TEXT_EXTRACT) == 0u) {
+            return false;
+        }
+        std::string decId = pane.metadata.DecoderPluginId;
+        if (decId.empty()) {
+            decId = ph.FindDecoderPluginForPath(docPath, QVX_DECODER_PRIORITY_OVERRIDE);
+        }
+        if (decId.empty()) return false;
+        req.decoderPluginId = std::move(decId);
+    }
+
+    const int effectiveExif = GetEffectiveExifOrientation(pane.view.ExifOrientation, pane.editState);
+    const Transform2D netT = Transform2D::FromExif(effectiveExif);
+
+    req.tryNativeDocumentText = true;
+    req.documentPath = std::move(docPath);
+    req.pageIndex = pane.metadata.CurrentPage;
+    req.archiveMemBuf = std::move(archiveBytes);
+    req.netRotationDeg = netT.Rotation;
+    req.netFlipH = netT.FlipH;
+    req.visualW = (ovp.visualW > 1.0f) ? static_cast<uint32_t>(std::lround(ovp.visualW)) : 1u;
+    req.visualH = (ovp.visualH > 1.0f) ? static_cast<uint32_t>(std::lround(ovp.visualH)) : 1u;
+
+    if (pane.editState.HasCrop) {
+        const D2D1_SIZE_F orientedSize = GetOrientedSize(pane.resource, effectiveExif);
+        if (orientedSize.width > 1.0f && orientedSize.height > 1.0f) {
+            req.hasCrop = true;
+            req.cropNorm[0] = static_cast<float>(pane.editState.CropLeft) / orientedSize.width;
+            req.cropNorm[1] = static_cast<float>(pane.editState.CropTop) / orientedSize.height;
+            req.cropNorm[2] = static_cast<float>(pane.editState.CropRight) / orientedSize.width;
+            req.cropNorm[3] = static_cast<float>(pane.editState.CropBottom) / orientedSize.height;
+        }
+    }
+    return true;
+}
+
+static QV_MAIN_OCR_COLD void TriggerOcrOnPrimaryPane(
+    HWND hwnd,
+    bool silentAuto,
+    bool forceVisualOcr,
+    bool silentDocReader)
+{
     if (!hwnd) return;
     const auto& pane = GetPaneContext(PaneSlot::Primary);
     if (!pane.resource) return;
@@ -10947,36 +11066,53 @@ static QV_MAIN_OCR_COLD void TriggerOcrOnPrimaryPane(HWND hwnd, bool silentAuto)
 
     EnsureOcrInitialized(hwnd);
 
-    QuickView::Ocr::OcrRequest req{};
-    if (!CapturePrimaryVisualBgraForOcr(req.bgraPixels, req.width, req.height, req.stride)) {
-        if (!silentAuto) {
-            g_osd.Show(hwnd, AppStrings::g.OSD_NoImage ? AppStrings::g.OSD_NoImage : L"No image", true);
-        }
-        return;
-    }
-
     const uint64_t imageId = g_currentImageId.load();
+    QuickView::Ocr::OcrRequest req{};
     req.notifyHwnd = hwnd;
     req.notifyMsg = WM_APP_OCR_DONE;
     req.imageId = imageId;
     req.preferredEngineId = g_config.OcrPreferredEngine;
+    req.silentPresentation = silentDocReader;
+
+    const auto ovp = BuildOcrViewportMetrics(hwnd);
+    bool useNativeFastPath = !forceVisualOcr && TryPopulateNativeDocumentTextRequest(pane, ovp, req);
+    if (useNativeFastPath) {
+        req.allowVisualOcrFallback = !silentDocReader || g_config.OcrAutoLiveText;
+    } else {
+        if (silentDocReader && !g_config.OcrAutoLiveText) {
+            return;
+        }
+        if (!CapturePrimaryVisualBgraForOcr(req.bgraPixels, req.width, req.height, req.stride)) {
+            if (!silentAuto) {
+                g_osd.Show(hwnd, AppStrings::g.OSD_NoImage ? AppStrings::g.OSD_NoImage : L"No image", true);
+            }
+            return;
+        }
+    }
 
     const uint64_t gen = QuickView::Ocr::OcrManager::Instance().RequestAnalyze(std::move(req));
     if (gen == 0) return;
 
-    QuickView::UI::OcrOverlay::Instance().BeginScan(imageId, gen, silentAuto);
+    const bool suppressSweepAnim = silentAuto || useNativeFastPath;
+    QuickView::UI::OcrOverlay::Instance().BeginScan(imageId, gen, suppressSweepAnim);
     if (!silentAuto) {
+        g_toolbar.SetOcrNativeMode(false);
         g_toolbar.SetOcrMode(true);
         RefreshToolbarSafeLayout(hwnd);
         RequestRepaint(PaintLayer::Static);
-        SetTimer(hwnd, TIMER_ID_OCR_SCAN, 16, nullptr);
+        if (!useNativeFastPath) {
+            SetTimer(hwnd, TIMER_ID_OCR_SCAN, 16, nullptr);
+        }
     }
 }
 
 void RefreshOcrIfActive(HWND hwnd) {
     if (!hwnd || !IsWindow(hwnd)) return;
-    if (QuickView::UI::OcrOverlay::Instance().IsActive()) {
-        TriggerOcrOnPrimaryPane(hwnd, false);
+    auto& ocr = QuickView::UI::OcrOverlay::Instance();
+    if (ocr.IsActive()) {
+        const bool isSilent = ocr.IsSilentNativeMode();
+        const bool forceVisual = !ocr.IsNativeDocumentText();
+        TriggerOcrOnPrimaryPane(hwnd, isSilent, forceVisual, isSilent);
     }
 }
 
@@ -11100,11 +11236,33 @@ static QV_MAIN_OCR_COLD void HandleOcrDoneMessage(HWND hwnd, WPARAM wParam) {
     if (QuickView::Ocr::OcrManager::Instance().ConsumeResult(doneGen, pkg)) {
         if (pkg.imageId == g_currentImageId.load() &&
             pkg.generationId == QuickView::UI::OcrOverlay::Instance().GetActiveGeneration()) {
+            if (pkg.needsVisualOcrFallback) {
+                const bool silentFallback = pkg.silentPresentation;
+                TriggerOcrOnPrimaryPane(hwnd, silentFallback, /*forceVisualOcr=*/true, /*silentDocReader=*/false);
+                return;
+            }
             const auto ovp = BuildOcrViewportMetrics(hwnd);
             if (pkg.statusCode == 0) {
-                QuickView::UI::OcrOverlay::Instance().SetDocument(std::move(pkg.doc), ovp.visualW, ovp.visualH);
+                const auto presMode = pkg.silentPresentation
+                    ? QuickView::UI::OcrPresentationMode::NativeSilent
+                    : QuickView::UI::OcrPresentationMode::ExplicitOcr;
+                const bool isNativeDoc = pkg.doc.isNativeDocumentText;
+                QuickView::UI::OcrOverlay::Instance().SetDocument(
+                    std::move(pkg.doc), ovp.visualW, ovp.visualH, presMode);
+                if (presMode == QuickView::UI::OcrPresentationMode::ExplicitOcr &&
+                    QuickView::UI::OcrOverlay::Instance().IsVisible()) {
+                    g_toolbar.SetOcrNativeMode(isNativeDoc);
+                    g_toolbar.SetOcrMode(true);
+                    RefreshToolbarSafeLayout(hwnd);
+                    RequestRepaint(PaintLayer::Static);
+                } else if (presMode == QuickView::UI::OcrPresentationMode::NativeSilent && g_toolbar.IsOcrMode()) {
+                    g_toolbar.SetOcrNativeMode(false);
+                    g_toolbar.SetOcrMode(false);
+                    RefreshToolbarSafeLayout(hwnd);
+                    RequestRepaint(PaintLayer::Static);
+                }
             } else {
-                QuickView::UI::OcrOverlay::Instance().OnScanFailed(pkg.generationId, pkg.errorMsg, false);
+                QuickView::UI::OcrOverlay::Instance().OnScanFailed(pkg.generationId, pkg.errorMsg, pkg.silentPresentation);
             }
         }
     }
@@ -11112,6 +11270,8 @@ static QV_MAIN_OCR_COLD void HandleOcrDoneMessage(HWND hwnd, WPARAM wParam) {
         DismissOcrOverlay(hwnd);
     }
 }
+
+static bool IsMouseOverUI(HWND hwnd, int x, int y);
 
 static QV_MAIN_OCR_COLD bool HandleOcrInputMessage(HWND hwnd, UINT msg, WPARAM wParam, POINT pt) {
     auto& ocr = QuickView::UI::OcrOverlay::Instance();
@@ -11150,12 +11310,24 @@ static QV_MAIN_OCR_COLD bool HandleOcrInputMessage(HWND hwnd, UINT msg, WPARAM w
             return false;
         }
         const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-        return ocr.OnLButtonDown(static_cast<float>(pt.x), static_cast<float>(pt.y), ovp, shiftDown);
+        const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        const bool rightDown = (GetKeyState(VK_RBUTTON) & 0x8000) != 0;
+        const bool middleDown = (GetKeyState(VK_MBUTTON) & 0x8000) != 0;
+        if (ctrlDown || altDown || rightDown || middleDown) {
+            return false;
+        }
+        bool allowBoxSelect = shiftDown;
+        if (shiftDown && ocr.IsSilentNativeMode() &&
+            g_config.GetMouseGestureAction(MouseModMask::Shift, MouseTrigger::LeftDrag) != MouseActionTarget::None) {
+            allowBoxSelect = false;
+        }
+        return ocr.OnLButtonDown(static_cast<float>(pt.x), static_cast<float>(pt.y), ovp, allowBoxSelect);
     }
     if (msg == WM_MOUSEMOVE) {
         const auto& v = GetPaneContext(PaneSlot::Primary).view;
         if (v.IsDragging || v.IsRightButtonDragZoom || v.IsMiddleDragWindow) return false;
-        if (!ocr.IsDragging() && g_toolbar.IsVisible() && g_toolbar.HitTest(static_cast<float>(pt.x), static_cast<float>(pt.y))) {
+        if (!ocr.IsDragging() && IsMouseOverUI(hwnd, pt.x, pt.y)) {
             return false;
         }
         const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -14471,6 +14643,9 @@ static void CancelPendingButtonDragForHold(HWND hwnd, uint8_t holdMask) {
         }
     }
 
+    if (holdMask & MouseModMask::HoldLeft) {
+        QuickView::UI::OcrOverlay::Instance().CancelPendingSilentDrag();
+    }
     if (canceledCapture && GetCapture() == hwnd) {
         ReleaseCapture();
     }
@@ -18474,9 +18649,6 @@ SKIP_EDGE_NAV:;
         CancelPendingClickNav(hwnd);
         g_leftDownOnCanvas = false;
 
-        if (HandleOcrInputMessage(hwnd, WM_LBUTTONDBLCLK, wParam, pt)) {
-            return 0;
-        }
         if (g_gallery.IsVisible() &&
             !g_settingsOverlay.IsVisible() &&
             !QuickView::ExportPanel::GetInstance().IsVisible() &&
@@ -18505,6 +18677,9 @@ SKIP_EDGE_NAV:;
                 goto HANDLE_LBUTTONDOWN_FROM_DBLCLK;
             }
             return 0; // Completely block double-click on ANY UI layer, overlay, floating bar, control or hotspot
+        }
+        if (HandleOcrInputMessage(hwnd, WM_LBUTTONDBLCLK, wParam, pt)) {
+            return 0;
         }
 
         // Guard against race: if Track B deferred timer already fired and switched images,
@@ -19012,9 +19187,6 @@ SKIP_EDGE_NAV:;
         if (QuickView::ExportPanel::GetInstance().IsVisible()) {
             if (QuickView::ExportPanel::GetInstance().OnLButtonDown((float)pt.x, (float)pt.y)) return 0;
         }
-        if (HandleOcrInputMessage(hwnd, WM_LBUTTONDOWN, wParam, pt)) {
-            return 0;
-        }
 
         auto miniHit = HitTestMinimaps(pt);
         if (miniHit.minimapIdx != -1) {
@@ -19324,9 +19496,26 @@ SKIP_EDGE_NAV:;
             return 0;
         }
 
+        // In Explicit OCR mode, text selection takes priority over edge navigation so edge words are selectable.
+        if (QuickView::UI::OcrOverlay::Instance().IsVisible() &&
+            !QuickView::UI::OcrOverlay::Instance().IsSilentNativeMode() &&
+            HandleOcrInputMessage(hwnd, WM_LBUTTONDOWN, wParam, pt)) {
+            return 0;
+        }
+
         // If in Edge Zone, skip WindowDrag and let LBUTTONUP handle nav
         if (inEdgeZone) {
             SetCapture(hwnd); // Capture so we receive LBUTTONUP
+            return 0;
+        }
+
+        // In Silent Native reader mode, text selection sits cleanly below UI/EdgeNav/Chords
+        // and above WindowDrag/PanImage. Pure clicks (<4px) pass through to LBUTTONUP click-nav.
+        if (QuickView::UI::OcrOverlay::Instance().IsSilentNativeMode() &&
+            HandleOcrInputMessage(hwnd, WM_LBUTTONDOWN, wParam, pt)) {
+            if (QuickView::UI::OcrOverlay::Instance().IsPendingSilentDrag()) {
+                g_leftDownOnCanvas = true;
+            }
             return 0;
         }
         
@@ -19754,8 +19943,16 @@ SKIP_EDGE_NAV:;
                     QuickView::UI::OcrOverlay::Instance().SelectAll();
                     RequestRepaint(PaintLayer::Static);
                     break;
+                case ToolbarButtonID::OcrFallback:
+                    TriggerOcrOnPrimaryPane(hwnd, false, /*forceVisualOcr=*/true, /*silentDocReader=*/false);
+                    break;
                 case ToolbarButtonID::OcrExit:
-                    DismissOcrOverlay(hwnd);
+                    if (QuickView::UI::OcrOverlay::Instance().IsSilentNativeMode()) {
+                        QuickView::UI::OcrOverlay::Instance().ClearSelection();
+                        RequestRepaint(PaintLayer::Static);
+                    } else {
+                        DismissOcrOverlay(hwnd);
+                    }
                     break;
                 case ToolbarButtonID::RawToggle: {
                     // [Refactor] Use Centralized Command Handler (same as Menu)
@@ -20357,6 +20554,14 @@ SKIP_EDGE_NAV:;
                 wheelAct = g_config.GetMouseGestureAction(currentMods & ~MouseModMask::HoldRight, MouseTrigger::RightHoldWheel);
             }
         }
+        if (g_config.BookModeWheelNavigate && g_toolbar.IsBookOrComicMode() && !g_cropState.IsActive) {
+            if (!g_wheelPanModeActive && currentMods == MouseModMask::None) {
+                wheelAct = MouseActionTarget::Navigate;
+            } else if (currentMods == MouseModMask::Ctrl &&
+                       (wheelAct == MouseActionTarget::None || wheelAct == MouseActionTarget::Navigate)) {
+                wheelAct = MouseActionTarget::Zoom;
+            }
+        }
         if (wheelAct == MouseActionTarget::None) {
             return 0;
         }
@@ -20511,6 +20716,7 @@ SKIP_EDGE_NAV:;
         extern bool g_isDraggingFilmstrip;
         g_isDraggingFilmstrip = false;
         g_customMouseDrag = {};
+        QuickView::UI::OcrOverlay::Instance().CancelPendingSilentDrag();
         if ((HWND)lParam != hwnd) {
             CancelPendingClickNav(hwnd);
             g_suppressNextClickNav = false;
@@ -21817,7 +22023,24 @@ void ProcessEngineEvents(HWND hwnd) {
                 // [QVX-SR] Trigger debounced Super-Resolution check when image/animation is loaded and displayed
                 if (!isPreview) {
                     ScheduleDebouncedSuperResolution(hwnd);
-                    if (g_config.OcrAutoLiveText && !IsCompareModeActive() && !g_cropState.IsActive && !primaryResource.animator) {
+                    const auto& primaryPane = GetPaneContext(PaneSlot::Primary);
+                    if (g_config.DocumentSilentTextSelect && !IsCompareModeActive() && !g_cropState.IsActive && !primaryResource.animator) {
+                        const std::wstring physDoc = FileNavigator::GetPhysicalPath(primaryPane.path);
+                        std::wstring checkPath = physDoc;
+                        std::wstring archHost;
+                        size_t archIdx = 0;
+                        if (FileNavigator::ParseVirtualPath(primaryPane.path, archHost, archIdx) &&
+                            QuickView::IsArchiveExtension(QuickView::ExtensionOf(archHost)) &&
+                            primaryPane.navigator.GetArchive() &&
+                            archIdx < primaryPane.navigator.GetArchive()->GetEntryCount()) {
+                            checkPath = primaryPane.navigator.GetArchive()->GetEntryName(archIdx);
+                        }
+                        if ((QuickView::PluginHost::Instance().GetDecoderCapsForPath(checkPath) & QVX_DECODER_CAP_TEXT_EXTRACT) != 0u) {
+                            TriggerOcrOnPrimaryPane(hwnd, /*silentAuto=*/true, /*forceVisualOcr=*/false, /*silentDocReader=*/true);
+                        } else if (g_config.OcrAutoLiveText) {
+                            SetTimer(hwnd, TIMER_ID_OCR_AUTO, 350, nullptr);
+                        }
+                    } else if (g_config.OcrAutoLiveText && !IsCompareModeActive() && !g_cropState.IsActive && !primaryResource.animator) {
                         SetTimer(hwnd, TIMER_ID_OCR_AUTO, 350, nullptr);
                     }
                 }
@@ -25581,7 +25804,8 @@ bool HandleHotkeyAction(HWND hwnd, HotkeyAction action) {
         return true;
 
     case HotkeyAction::OcrText:
-        if (QuickView::UI::OcrOverlay::Instance().IsVisible()) {
+        if (QuickView::UI::OcrOverlay::Instance().IsVisible() &&
+            !QuickView::UI::OcrOverlay::Instance().IsSilentNativeMode()) {
             DismissOcrOverlay(hwnd);
         } else {
             TriggerOcrOnPrimaryPane(hwnd, false);
