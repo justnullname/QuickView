@@ -63,8 +63,8 @@
         "CMAKE_BUILD_TYPE": "Release",
         "ENABLE_ASAN": "OFF",
         "ENABLE_LTO": "ON",
-        "CMAKE_C_FLAGS": "--target=arm64-pc-windows-msvc",
-        "CMAKE_CXX_FLAGS": "--target=arm64-pc-windows-msvc"
+        "CMAKE_C_FLAGS": "--target=arm64-pc-windows-msvc /DWIN32 /D_WINDOWS",
+        "CMAKE_CXX_FLAGS": "--target=arm64-pc-windows-msvc /DWIN32 /D_WINDOWS /EHsc"
       }
     }
   ],

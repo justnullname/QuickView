@@ -578,7 +578,7 @@ if(EXISTS "${NCNN_DIR}/include/ncnn")
     target_include_directories(ZXingSlim PUBLIC "${_qv_zxing_src}")
     target_compile_definitions(ZXingSlim PRIVATE ZXING_READERS UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS NOMINMAX)
     if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_compile_options(ZXingSlim PRIVATE /utf-8 /Gw /Gy)
+        target_compile_options(ZXingSlim PRIVATE /utf-8 /Gw /Gy /EHsc)
     endif()
     target_compile_features(ZXingSlim PUBLIC cxx_std_17)
 
@@ -594,7 +594,7 @@ if(EXISTS "${NCNN_DIR}/include/ncnn")
     )
     target_compile_definitions(ocr_ppocr_ncnn PRIVATE UNICODE _UNICODE QVX_BUILDING_PLUGIN QVX_PLUGIN_VERSION_STR="${_qv_ocr_version}")
     if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_compile_options(ocr_ppocr_ncnn PRIVATE /utf-8 /Gw /Gy /GS)
+        target_compile_options(ocr_ppocr_ncnn PRIVATE /utf-8 /Gw /Gy /GS /EHsc)
         target_link_options(ocr_ppocr_ncnn PRIVATE
             /DYNAMICBASE /NXCOMPAT
             $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/OPT:REF;/OPT:ICF>
