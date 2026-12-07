@@ -154,11 +154,37 @@ qv7_apply_common_flags(qv_codecs SPEED)
 # ============================================================================
 # Layer 2B: qv_rhi (D3D11/DComp Thin RHI, depends ONLY on qv_core, ZERO d2d1)
 # ============================================================================
-add_library(qv_rhi STATIC
-    rhi/src/rhi_stub.cpp
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(_qv7_gen_shader_dir "${CMAKE_CURRENT_BINARY_DIR}/generated_shaders")
+set(_qv7_uber_canvas_hdr "${_qv7_gen_shader_dir}/uber_canvas_bytecode.h")
+add_custom_command(
+    OUTPUT "${_qv7_uber_canvas_hdr}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/v7_gates/compile_hlsl_to_header.py"
+        --hlsl "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/uber_canvas.hlsl"
+        --out "${_qv7_uber_canvas_hdr}"
+        --spec "VSMain:vs_5_0:kUberCanvasVsBytecode"
+        --spec "PSMain:ps_5_0:kUberCanvasPsBytecode"
+    DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/uber_canvas.hlsl"
+        "${CMAKE_SOURCE_DIR}/tools/v7_gates/compile_hlsl_to_header.py"
+    COMMENT "Offline FXC compiling uber_canvas.hlsl -> uber_canvas_bytecode.h"
+    VERBATIM
 )
+add_custom_target(qv_rhi_shaders DEPENDS "${_qv7_uber_canvas_hdr}")
+
+add_library(qv_rhi STATIC
+    rhi/src/d3d11_device.cpp
+    rhi/src/dcomp_presenter.cpp
+    rhi/src/texture_pool.cpp
+    rhi/src/uber_canvas_pass.cpp
+)
+add_dependencies(qv_rhi qv_rhi_shaders)
+target_compile_definitions(qv_rhi PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_include_directories(qv_rhi PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/rhi/include"
+)
+target_include_directories(qv_rhi PRIVATE
+    "${_qv7_gen_shader_dir}"
 )
 target_link_libraries(qv_rhi PUBLIC qv_core)
 qv7_apply_common_flags(qv_rhi SPEED)
@@ -181,6 +207,11 @@ qv7_apply_common_flags(qv_ui SIZE)
 add_library(qv_pal_win32 STATIC
     pal_win32/src/win_utf8.cpp
     pal_win32/src/win_vmem.cpp
+    pal_win32/src/win_platform.cpp
+    pal_win32/src/win_dir_watcher.cpp
+    pal_win32/src/process_router.cpp
+    pal_win32/src/win_dwm_backdrop.cpp
+    pal_win32/src/win_window.cpp
 )
 target_include_directories(qv_pal_win32 PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/pal_win32/include"
@@ -194,6 +225,11 @@ qv7_apply_common_flags(qv_pal_win32 SIZE)
 # ============================================================================
 add_executable(QuickView7 WIN32
     app/main.cpp
+    app/boot_pipeline.cpp
+    app/viewer_session.cpp
+    app/viewer_session_input.cpp
+    app/bench_hooks.cpp
+    app/res/QuickView7.rc
 )
 target_link_libraries(QuickView7 PRIVATE
     qv_pal_win32
@@ -223,7 +259,7 @@ if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     )
     if(ENABLE_LTO)
         target_link_options(QuickView7 PRIVATE
-            /DEBUG /OPT:REF /OPT:ICF /opt:lldlto=3
+            /DEBUG /OPT:REF /OPT:ICF /opt:lldlto=3 /opt:lldltojobs=1
             "/MAP:${CMAKE_BINARY_DIR}/QuickView7.map"
         )
     endif()
@@ -242,15 +278,20 @@ if(TARGET GTest::gtest_main)
         tests_v7/ViewportPhysicsTests.cpp
         tests_v7/NavigatorAndCacheTests.cpp
         tests_v7/BasicCodecTests.cpp
+        tests_v7/PalAndRouterTests.cpp
+        tests_v7/RhiTakeoverTests.cpp
     )
     target_link_libraries(QuickView7Tests PRIVATE
         qv_core
         qv_codecs
+        qv_rhi
         qv_pal_win32
         libjpeg-turbo::turbojpeg-static
         GTest::gtest_main
         GTest::gtest
         kernel32.lib
+        user32.lib
+        gdi32.lib
     )
     target_compile_definitions(QuickView7Tests PRIVATE
         GTEST_HAS_EXCEPTIONS=0

@@ -1,7 +1,10 @@
 #include "qv_codecs/decoder.h"
 #include "qv_codecs/exif_parser.h"
+#include <cstdio>
+#include <jpeglib.h>
 #include <turbojpeg.h>
 #include <algorithm>
+#include <csetjmp>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -9,11 +12,6 @@
 namespace qv::codecs {
 
 namespace {
-
-void FreeMallocBuffer(void* ctx, void* ptr) {
-    (void)ctx;
-    std::free(ptr);
-}
 
 uint64_t Fnv1a64(std::span<const uint8_t> data) noexcept {
     uint64_t h = 14695981039346656037ull;
@@ -107,7 +105,7 @@ std::vector<uint8_t> ExtractJpegIcc(std::span<const uint8_t> data) {
 
 void AttachIccToFrame(qv::core::PixelFrame& frame, const std::vector<uint8_t>& icc) noexcept {
     if (icc.size() < 128u || std::memcmp(icc.data() + 36, "acsp", 4) != 0) return;
-    auto* buf = static_cast<uint8_t*>(std::malloc(icc.size()));
+    auto* buf = qv::core::AllocFrameBytes(icc.size());
     if (!buf) return;
     std::memcpy(buf, icc.data(), icc.size());
     frame.owned_icc_buf = buf;
@@ -145,6 +143,112 @@ tjscalingfactor ChooseScalingFactor(int src_w, int src_h, uint32_t target_max_ed
     }
     // If even 1/8 is still larger than target_max_edge, the loop above picks 1/8.
     return best;
+}
+
+struct JpegLongjmpErr {
+    jpeg_error_mgr pub;
+    std::jmp_buf   jb;
+};
+
+void OnJpegErrorLongjmp(j_common_ptr cinfo) noexcept {
+    auto* err = reinterpret_cast<JpegLongjmpErr*>(cinfo->err);
+    std::longjmp(err->jb, 1);
+}
+
+// Fast progressive JPEG Frame 0 preview: decodes only DC + initial low-frequency AC scan(s)
+// via libjpeg buffered-image mode (< 3 ms vs ~28 ms for 12-scan progressive JPEGs),
+// while marking frame.is_partial_preview = true so full-scan YUV refines immediately post-Frame-0.
+bool TryDecodeProgressiveFastFrame0(std::span<const uint8_t> data,
+                                    const tjscalingfactor& sf,
+                                    uint8_t exif_orientation,
+                                    const std::vector<uint8_t>& icc,
+                                    qv::core::PixelFrame& out_frame) noexcept {
+    jpeg_decompress_struct cinfo{};
+    JpegLongjmpErr jerr{};
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = &OnJpegErrorLongjmp;
+    jerr.pub.output_message = [](j_common_ptr) {};
+
+    uint8_t* volatile alloc_mem = nullptr;
+    if (setjmp(jerr.jb) != 0) {
+        jpeg_destroy_decompress(&cinfo);
+        if (alloc_mem) qv::core::FreeFrameBytes(nullptr, alloc_mem);
+        return false;
+    }
+
+    jpeg_create_decompress(&cinfo);
+    jpeg_mem_src(&cinfo, data.data(), static_cast<unsigned long>(data.size()));
+    if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK || !cinfo.progressive_mode ||
+        cinfo.jpeg_color_space == JCS_CMYK || cinfo.jpeg_color_space == JCS_YCCK) {
+        jpeg_destroy_decompress(&cinfo);
+        return false;
+    }
+
+    cinfo.buffered_image = TRUE;
+    cinfo.dct_method = JDCT_IFAST;
+    cinfo.do_fancy_upsampling = FALSE;
+    cinfo.do_block_smoothing = FALSE;
+    cinfo.out_color_space = JCS_EXT_BGRA;
+    cinfo.scale_num = static_cast<unsigned int>(sf.num);
+    cinfo.scale_denom = static_cast<unsigned int>(sf.denom);
+
+    (void)jpeg_start_decompress(&cinfo);
+
+    int target_scans = 2;
+    while (!jpeg_input_complete(&cinfo)) {
+        const int st = jpeg_consume_input(&cinfo);
+        if (st == JPEG_SUSPENDED) break;
+        if (cinfo.input_scan_number == 1) {
+            if (cinfo.comps_in_scan < cinfo.num_components) {
+                target_scans = cinfo.num_components + 1;
+            } else if (sf.denom >= 8) {
+                target_scans = 1; // 1/8 IDCT exclusively uses DC coefficients
+            } else {
+                target_scans = 2; // Interleaved DC + first AC luma scan
+            }
+        }
+        if (st == JPEG_REACHED_EOI ||
+            (st == JPEG_SCAN_COMPLETED && cinfo.input_scan_number >= target_scans)) {
+            break;
+        }
+    }
+
+    const bool partial = !jpeg_input_complete(&cinfo);
+    (void)jpeg_start_output(&cinfo, cinfo.input_scan_number);
+
+    const uint32_t out_w = cinfo.output_width;
+    const uint32_t out_h = cinfo.output_height;
+    const uint32_t stride = out_w * 4u;
+    const size_t total_bytes = static_cast<size_t>(stride) * out_h;
+    alloc_mem = qv::core::AllocFrameBytes(total_bytes);
+    if (!alloc_mem) {
+        jpeg_destroy_decompress(&cinfo);
+        return false;
+    }
+
+    while (cinfo.output_scanline < cinfo.output_height) {
+        JSAMPROW row = alloc_mem + static_cast<size_t>(cinfo.output_scanline) * stride;
+        if (jpeg_read_scanlines(&cinfo, &row, 1) == 0) break;
+    }
+    (void)jpeg_finish_output(&cinfo);
+
+    out_frame = qv::core::PixelFrame{};
+    out_frame.width = out_w;
+    out_frame.height = out_h;
+    out_frame.source_width = cinfo.image_width;
+    out_frame.source_height = cinfo.image_height;
+    out_frame.exif_orientation = exif_orientation;
+    out_frame.is_partial_preview = partial;
+    out_frame.format = qv::core::PixelFormat::BGRA8;
+    out_frame.planes[0] = {alloc_mem, out_w, out_h, stride};
+    out_frame.free_fn = &qv::core::FreeFrameBytes;
+    out_frame.total_cpu_bytes = total_bytes;
+    out_frame.color.nominal_bits = 8;
+    alloc_mem = nullptr; // Ownership transferred to out_frame
+    jpeg_destroy_decompress(&cinfo);
+
+    AttachIccToFrame(out_frame, icc);
+    return true;
 }
 
 class JpegDecoder final : public IDecoder {
@@ -209,6 +313,14 @@ public:
         const size_t exif_scan_len = std::min<size_t>(data.size(), 256u * 1024u);
         (void)ParseExifFromJpeg(data.subspan(0, exif_scan_len), exif);
         const std::vector<uint8_t> icc = ExtractJpegIcc(data);
+        const uint8_t orient = exif.valid ? exif.orientation : 1u;
+
+        if (req.fast_first_frame_preview && !req.allow_yuv_output) {
+            qv::core::PixelFrame fast_frame{};
+            if (TryDecodeProgressiveFastFrame0(data, sf, orient, icc, fast_frame)) {
+                return fast_frame;
+            }
+        }
 
         const bool can_yuv =
             req.allow_yuv_output && !req.is_thumbnail &&
@@ -222,7 +334,7 @@ public:
         frame.source_width = static_cast<uint32_t>(width);
         frame.source_height = static_cast<uint32_t>(height);
         frame.exif_orientation = exif.valid ? exif.orientation : 1u;
-        frame.free_fn = &FreeMallocBuffer;
+        frame.free_fn = &qv::core::FreeFrameBytes;
         frame.color.nominal_bits = 8;
         frame.color.has_alpha = false;
         frame.color.is_premultiplied = false;
@@ -245,7 +357,7 @@ public:
                 }
                 const int stride = (pw + 3) & ~3;
                 const size_t pbytes = static_cast<size_t>(stride) * static_cast<size_t>(ph);
-                auto* mem = static_cast<uint8_t*>(std::malloc(pbytes));
+                auto* mem = qv::core::AllocFrameBytes(pbytes);
                 if (!mem) {
                     return std::unexpected(DecodeError::OutOfMemory);
                 }
@@ -273,7 +385,7 @@ public:
         frame.format = qv::core::PixelFormat::BGRA8;
         const uint32_t stride = static_cast<uint32_t>(scaled_w) * 4u;
         const size_t total_bytes = static_cast<size_t>(stride) * static_cast<size_t>(scaled_h);
-        auto* mem = static_cast<uint8_t*>(std::malloc(total_bytes));
+        auto* mem = qv::core::AllocFrameBytes(total_bytes);
         if (!mem) {
             return std::unexpected(DecodeError::OutOfMemory);
         }

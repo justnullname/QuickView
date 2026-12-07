@@ -1,0 +1,577 @@
+#include "qv_pal/platform.h"
+#include "pal_internal.h"
+#include <windows.h>
+#include <windowsx.h>
+#include <algorithm>
+#include <mutex>
+
+// Undefine legacy Win32/windowsx.h macros that collide with pure C++23 method/enum identifiers.
+#ifdef IsMinimized
+#undef IsMinimized
+#endif
+#ifdef IsMaximized
+#undef IsMaximized
+#endif
+#ifdef PostAppMessage
+#undef PostAppMessage
+#endif
+#ifdef MOD_ALT
+#undef MOD_ALT
+#endif
+#ifdef MOD_CONTROL
+#undef MOD_CONTROL
+#endif
+#ifdef MOD_SHIFT
+#undef MOD_SHIFT
+#endif
+#ifdef MOD_WIN
+#undef MOD_WIN
+#endif
+
+namespace qv::pal {
+
+namespace {
+
+constexpr wchar_t kWindowClassName[] = L"QuickView7_BorderlessWnd";
+// Frame 0 boots without WS_THICKFRAME so Windows never paints an 8px bright sizing border
+// before DWM dark frame + DwmExtendFrameIntoClientArea are applied in ApplyPostFrame0Hydration.
+constexpr DWORD   kBootPopupStyle =
+    WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+constexpr DWORD   kBorderlessStyle =
+    WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+constexpr int     kResizeBorderDip = 8;
+
+uint8_t QueryModKeys() noexcept {
+    uint8_t mods = qv::core::MOD_NONE;
+    if ((::GetKeyState(VK_CONTROL) & 0x8000) != 0) mods |= qv::core::MOD_CTRL;
+    if ((::GetKeyState(VK_SHIFT) & 0x8000) != 0) mods |= qv::core::MOD_SHIFT;
+    if ((::GetKeyState(VK_MENU) & 0x8000) != 0) mods |= qv::core::MOD_ALT;
+    if ((::GetKeyState(VK_LWIN) & 0x8000) != 0 || (::GetKeyState(VK_RWIN) & 0x8000) != 0) {
+        mods |= qv::core::MOD_WIN;
+    }
+    return mods;
+}
+
+class Win32Window final : public IWindow {
+public:
+    Win32Window(const WindowCreateDesc& desc, const WindowCallbacks& cb) : cb_(cb) {
+        EnsureClassRegistered();
+
+        const std::u16string wtitle = Utf8ToUtf16(desc.title_utf8);
+        const DWORD ex_style = desc.always_on_top ? WS_EX_TOPMOST : 0u; // NO WS_EX_NOREDIRECTIONBITMAP!
+        topmost_ = desc.always_on_top;
+
+        // Created strictly hidden (no WS_VISIBLE) and without WS_THICKFRAME until post-Frame-0 hydration.
+        hwnd_ = ::CreateWindowExW(
+            ex_style,
+            kWindowClassName,
+            reinterpret_cast<const wchar_t*>(wtitle.c_str()),
+            kBootPopupStyle,
+            desc.x, desc.y,
+            std::max<int32_t>(64, desc.width),
+            std::max<int32_t>(64, desc.height),
+            nullptr, nullptr,
+            ::GetModuleHandleW(nullptr),
+            this);
+
+        if (hwnd_) {
+            dpi_ = detail::QueryWindowDpiDynamic(hwnd_);
+            start_maximized_ = desc.start_maximized;
+            if (desc.start_fullscreen) {
+                SetFullscreen(true);
+            }
+        }
+    }
+
+    ~Win32Window() override {
+        if (hwnd_ && ::IsWindow(hwnd_)) {
+            ::SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
+            ::DestroyWindow(hwnd_);
+            hwnd_ = nullptr;
+        }
+    }
+
+    void* NativeHandle() const noexcept override { return hwnd_; }
+
+    void ShowAndPresentInitial(bool activate) noexcept override {
+        if (!hwnd_ || visible_) return;
+        visible_ = true;
+        pending_activate_ = activate;
+        if (start_maximized_ && !fullscreen_) {
+            ::ShowWindow(hwnd_, SW_SHOWMAXIMIZED);
+        } else {
+            // Unveil immediately without synchronous cross-process foreground-activation stall;
+            // keyboard focus is acquired right after Frame 0 in ApplyPostFrame0Hydration.
+            ::SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        }
+        ::UpdateWindow(hwnd_); // Synchronous WM_PAINT -> immediate Frame 0 BitBlt!
+    }
+
+    bool IsVisible() const noexcept override {
+        return hwnd_ && ::IsWindowVisible(hwnd_) != FALSE;
+    }
+
+    void Invalidate() noexcept override {
+        if (hwnd_) ::InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+
+    void SetTitle(std::string_view title_utf8) override {
+        if (!hwnd_) return;
+        const std::u16string w = Utf8ToUtf16(title_utf8);
+        ::SetWindowTextW(hwnd_, reinterpret_cast<const wchar_t*>(w.c_str()));
+    }
+
+    void SetWindowRectPx(int32_t x, int32_t y, int32_t w, int32_t h, bool activate) noexcept override {
+        if (!hwnd_) return;
+        // Audit 01#7: preserve minimized state if window was minimized before async resize arrived.
+        if (::IsIconic(hwnd_)) {
+            WINDOWPLACEMENT wp{};
+            wp.length = sizeof(wp);
+            if (::GetWindowPlacement(hwnd_, &wp)) {
+                wp.rcNormalPosition = RECT{x, y, x + w, y + h};
+                ::SetWindowPlacement(hwnd_, &wp);
+            }
+            return;
+        }
+        const UINT flags = SWP_NOZORDER | (activate ? 0u : SWP_NOACTIVATE);
+        ::SetWindowPos(hwnd_, nullptr, x, y, std::max<int32_t>(64, w), std::max<int32_t>(64, h), flags);
+    }
+
+    void GetWindowRectPx(int32_t out_rect[4]) const noexcept override {
+        RECT r{};
+        if (hwnd_ && ::GetWindowRect(hwnd_, &r)) {
+            out_rect[0] = r.left;
+            out_rect[1] = r.top;
+            out_rect[2] = r.right - r.left;
+            out_rect[3] = r.bottom - r.top;
+        }
+    }
+
+    void GetNormalRestoreRectPx(int32_t out_rect[4]) const noexcept override {
+        if (!hwnd_) return;
+        if (fullscreen_) {
+            out_rect[0] = saved_window_rect_.left;
+            out_rect[1] = saved_window_rect_.top;
+            out_rect[2] = saved_window_rect_.right - saved_window_rect_.left;
+            out_rect[3] = saved_window_rect_.bottom - saved_window_rect_.top;
+            return;
+        }
+        WINDOWPLACEMENT wp{};
+        wp.length = sizeof(wp);
+        if (::GetWindowPlacement(hwnd_, &wp)) {
+            out_rect[0] = wp.rcNormalPosition.left;
+            out_rect[1] = wp.rcNormalPosition.top;
+            out_rect[2] = wp.rcNormalPosition.right - wp.rcNormalPosition.left;
+            out_rect[3] = wp.rcNormalPosition.bottom - wp.rcNormalPosition.top;
+        }
+    }
+
+    void GetClientSizePx(uint32_t& out_w, uint32_t& out_h) const noexcept override {
+        RECT r{};
+        if (hwnd_ && ::GetClientRect(hwnd_, &r)) {
+            out_w = static_cast<uint32_t>(std::max<LONG>(0, r.right - r.left));
+            out_h = static_cast<uint32_t>(std::max<LONG>(0, r.bottom - r.top));
+        } else {
+            out_w = 0;
+            out_h = 0;
+        }
+    }
+
+    void GetMonitorWorkAreaPx(int32_t out_rect[4]) const noexcept override {
+        HMONITOR mon = ::MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (::GetMonitorInfoW(mon, &mi)) {
+            out_rect[0] = mi.rcWork.left;
+            out_rect[1] = mi.rcWork.top;
+            out_rect[2] = mi.rcWork.right - mi.rcWork.left;
+            out_rect[3] = mi.rcWork.bottom - mi.rcWork.top;
+        }
+    }
+
+    float DpiScale() const noexcept override {
+        return static_cast<float>(dpi_) / 96.0f;
+    }
+
+    void SetAlwaysOnTop(bool topmost) noexcept override {
+        if (!hwnd_) return;
+        topmost_ = topmost;
+        ::SetWindowPos(hwnd_, topmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+                       0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
+    bool IsAlwaysOnTop() const noexcept override { return topmost_; }
+
+    void SetFullscreen(bool fullscreen) noexcept override {
+        if (!hwnd_ || fullscreen_ == fullscreen) return;
+        if (fullscreen) {
+            was_maximized_before_fs_ = (::IsZoomed(hwnd_) != FALSE);
+            ::GetWindowRect(hwnd_, &saved_window_rect_);
+            fullscreen_ = true;
+
+            HMONITOR mon = ::MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            ::GetMonitorInfoW(mon, &mi);
+
+            ::SetWindowLongPtrW(hwnd_, GWL_STYLE, WS_POPUP | (visible_ ? WS_VISIBLE : 0));
+            ::SetWindowPos(hwnd_, topmost_ ? HWND_TOPMOST : HWND_TOP,
+                           mi.rcMonitor.left, mi.rcMonitor.top,
+                           mi.rcMonitor.right - mi.rcMonitor.left,
+                           mi.rcMonitor.bottom - mi.rcMonitor.top,
+                           SWP_FRAMECHANGED | SWP_NOACTIVATE);
+        } else {
+            fullscreen_ = false;
+            const DWORD base_style = hydrated_ ? kBorderlessStyle : kBootPopupStyle;
+            ::SetWindowLongPtrW(hwnd_, GWL_STYLE, base_style | (visible_ ? WS_VISIBLE : 0));
+            ::SetWindowPos(hwnd_, topmost_ ? HWND_TOPMOST : HWND_NOTOPMOST,
+                           saved_window_rect_.left, saved_window_rect_.top,
+                           saved_window_rect_.right - saved_window_rect_.left,
+                           saved_window_rect_.bottom - saved_window_rect_.top,
+                           SWP_FRAMECHANGED | SWP_NOACTIVATE);
+            if (was_maximized_before_fs_ && visible_) {
+                ::ShowWindow(hwnd_, SW_SHOWMAXIMIZED);
+            }
+        }
+    }
+
+    bool IsFullscreen() const noexcept override { return fullscreen_; }
+    bool IsMinimized() const noexcept override { return hwnd_ && ::IsIconic(hwnd_) != FALSE; }
+    bool IsMaximized() const noexcept override { return hwnd_ && ::IsZoomed(hwnd_) != FALSE; }
+
+    void ApplyPostFrame0Hydration(bool enable_drag_drop) noexcept override {
+        if (!hwnd_ || hydrated_) return;
+        hydrated_ = true;
+        if (pending_activate_) {
+            pending_activate_ = false;
+            ::SetForegroundWindow(hwnd_);
+        }
+        static HICON s_app_icon = ::LoadIconW(::GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+        if (s_app_icon) {
+            ::SendMessageW(hwnd_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(s_app_icon));
+            ::SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(s_app_icon));
+        }
+        detail::DetachDefaultIme(hwnd_);
+        detail::ApplyImmersiveDarkFrame(hwnd_);
+        if (backdrop_ == BackdropStyle::Opaque) {
+            (void)SetBackdropStyle(BackdropStyle::Opaque);
+        }
+        if (!fullscreen_) {
+            const DWORD cur_vis = visible_ ? WS_VISIBLE : 0u;
+            const DWORD cur_zoom = ::IsZoomed(hwnd_) ? WS_MAXIMIZE : 0u;
+            ::SetWindowLongPtrW(hwnd_, GWL_STYLE, kBorderlessStyle | cur_vis | cur_zoom);
+            ::SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        if (enable_drag_drop) {
+            detail::EnableShellFileDrop(hwnd_);
+        }
+    }
+
+    bool SetBackdropStyle(BackdropStyle style) noexcept override {
+        return detail::ApplyWindowBackdropStyle(
+            hwnd_, style, fullscreen_, blur_behind_active_, backdrop_);
+    }
+
+    BackdropStyle GetBackdropStyle() const noexcept override { return backdrop_; }
+
+    void PostWindowAppMsg(uint32_t msg_offset, uint64_t wparam, int64_t lparam) noexcept override {
+        if (hwnd_) {
+            ::PostMessageW(hwnd_, WM_APP + msg_offset,
+                           static_cast<WPARAM>(wparam), static_cast<LPARAM>(lparam));
+        }
+    }
+
+    void SetTimerMs(uint32_t timer_id, uint32_t elapse_ms) noexcept override {
+        if (hwnd_) ::SetTimer(hwnd_, static_cast<UINT_PTR>(timer_id), elapse_ms, nullptr);
+    }
+
+    void KillTimerId(uint32_t timer_id) noexcept override {
+        if (hwnd_) ::KillTimer(hwnd_, static_cast<UINT_PTR>(timer_id));
+    }
+
+    void Close() noexcept override {
+        if (hwnd_) ::PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+    }
+
+private:
+    static void EnsureClassRegistered() noexcept {
+        static std::once_flag s_once;
+        std::call_once(s_once, []() {
+            WNDCLASSEXW wc{};
+            wc.cbSize = sizeof(wc);
+            wc.style = CS_DBLCLKS;
+            wc.lpfnWndProc = &Win32Window::StaticWndProc;
+            wc.hInstance = ::GetModuleHandleW(nullptr);
+            wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
+            wc.hbrBackground = nullptr;
+            wc.lpszClassName = kWindowClassName;
+            wc.hIcon = nullptr; // Deferred to ApplyPostFrame0Hydration to avoid WIC PNG icon decode before Frame 0!
+            wc.hIconSm = nullptr;
+            ::RegisterClassExW(&wc);
+        });
+    }
+
+    static LRESULT CALLBACK StaticWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept {
+        Win32Window* self = nullptr;
+        if (msg == WM_NCCREATE) {
+            auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
+            self = static_cast<Win32Window*>(cs->lpCreateParams);
+            if (self) {
+                self->hwnd_ = hwnd;
+                ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            }
+        } else {
+            self = reinterpret_cast<Win32Window*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        }
+        return self ? self->HandleMessage(hwnd, msg, wp, lp) : ::DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    void EmitMouseInput(qv::core::InputEventType type, qv::core::MouseButton btn,
+                        LPARAM lp, float wheel_delta = 0.0f) noexcept {
+        if (!cb_.on_input) return;
+        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (type == qv::core::InputEventType::MouseWheel ||
+            type == qv::core::InputEventType::MouseHWheel) {
+            ::ScreenToClient(hwnd_, &pt);
+        }
+        const float scale = DpiScale();
+        qv::core::InputEvent ev{};
+        ev.type = type;
+        ev.timestamp_ms = SteadyClockMs();
+        ev.button = btn;
+        ev.mods = QueryModKeys();
+        ev.x_dip = static_cast<float>(pt.x) / scale;
+        ev.y_dip = static_cast<float>(pt.y) / scale;
+        ev.wheel_delta = wheel_delta;
+        ev.window_was_active = window_active_;
+        cb_.on_input(cb_.user_ctx, ev);
+    }
+
+    LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept {
+        if (msg >= WM_APP && msg < 0xBFFF) {
+            if (cb_.on_app_message) {
+                cb_.on_app_message(cb_.user_ctx, msg - WM_APP,
+                                   static_cast<uint64_t>(wp), static_cast<int64_t>(lp));
+            }
+            return 0;
+        }
+
+        switch (msg) {
+            case WM_IME_SETCONTEXT:
+                if (!hydrated_) return 0; // Block MSCTFIME UI / TextInputFramework.dll init before Frame 0!
+                break;
+            case WM_ERASEBKGND:
+                return 1;
+            case WM_NCPAINT:
+                if (!hydrated_) return 0;
+                break;
+            case WM_NCCALCSIZE:
+                if (!::IsIconic(hwnd)) {
+                    if (wp && ::IsZoomed(hwnd) && !fullscreen_) {
+                        auto* ncp = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
+                        detail::ClampMaximizedBounds(hwnd, ncp->rgrc[0]);
+                    }
+                    return 0;
+                }
+                break;
+            case WM_NCHITTEST: {
+                if (fullscreen_ || ::IsZoomed(hwnd)) return HTCLIENT;
+                POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                RECT wr{};
+                ::GetWindowRect(hwnd, &wr);
+                const int b = static_cast<int>(kResizeBorderDip * DpiScale() + 0.5f);
+                const bool left = (pt.x >= wr.left && pt.x < wr.left + b);
+                const bool right = (pt.x < wr.right && pt.x >= wr.right - b);
+                const bool top = (pt.y >= wr.top && pt.y < wr.top + b);
+                const bool bottom = (pt.y < wr.bottom && pt.y >= wr.bottom - b);
+                if (top && left) return HTTOPLEFT;
+                if (top && right) return HTTOPRIGHT;
+                if (bottom && left) return HTBOTTOMLEFT;
+                if (bottom && right) return HTBOTTOMRIGHT;
+                if (left) return HTLEFT;
+                if (right) return HTRIGHT;
+                if (top) return HTTOP;
+                if (bottom) return HTBOTTOM;
+                return HTCLIENT;
+            }
+            case WM_PAINT:
+                if (cb_.on_paint) {
+                    cb_.on_paint(cb_.user_ctx, hwnd);
+                } else {
+                    PAINTSTRUCT ps{};
+                    ::BeginPaint(hwnd, &ps);
+                    ::EndPaint(hwnd, &ps);
+                }
+                return 0;
+            case WM_SIZE: {
+                const bool is_min = (wp == SIZE_MINIMIZED);
+                const bool is_max = (wp == SIZE_MAXIMIZED);
+                if (is_min) last_minimize_ms_ = SteadyClockMs();
+                if (cb_.on_resize) cb_.on_resize(cb_.user_ctx, hwnd, LOWORD(lp), HIWORD(lp), is_min, is_max);
+                return 0;
+            }
+            case WM_ACTIVATE: {
+                const bool active = (LOWORD(wp) != WA_INACTIVE);
+                if (active && ::IsIconic(hwnd) && (SteadyClockMs() - last_minimize_ms_ < 500u)) {
+                    return 0; // Audit 01#6: 500ms taskbar minimize bounce suppression.
+                }
+                window_active_ = active;
+                if (!active && cb_.on_input) {
+                    qv::core::InputEvent ev{};
+                    ev.type = qv::core::InputEventType::FocusLost;
+                    ev.timestamp_ms = SteadyClockMs();
+                    cb_.on_input(cb_.user_ctx, ev);
+                }
+                return 0;
+            }
+            case WM_MOUSEACTIVATE:
+                was_inactive_on_mouse_down_ = !window_active_;
+                return MA_ACTIVATE;
+            case WM_DPICHANGED: {
+                dpi_ = HIWORD(wp);
+                if (const auto* rc = reinterpret_cast<const RECT*>(lp)) {
+                    const int32_t srect[4] = {rc->left, rc->top, rc->right - rc->left, rc->bottom - rc->top};
+                    ::SetWindowPos(hwnd, nullptr, srect[0], srect[1], srect[2], srect[3], SWP_NOZORDER | SWP_NOACTIVATE);
+                    if (cb_.on_dpi_changed) cb_.on_dpi_changed(cb_.user_ctx, hwnd, dpi_, srect);
+                }
+                return 0;
+            }
+            case WM_SYSKEYDOWN:
+            case WM_KEYDOWN: {
+                if (cb_.on_input) {
+                    qv::core::InputEvent ev{};
+                    ev.type = qv::core::InputEventType::KeyDown;
+                    ev.timestamp_ms = SteadyClockMs();
+                    ev.vk_code = static_cast<uint32_t>(wp);
+                    ev.mods = QueryModKeys();
+                    ev.is_auto_repeat = ((lp & (1ll << 30)) != 0);
+                    ev.window_was_active = window_active_;
+                    cb_.on_input(cb_.user_ctx, ev);
+                }
+                if (msg == WM_SYSKEYDOWN && (wp == VK_SPACE || wp == VK_F4)) break;
+                return 0;
+            }
+            case WM_SYSKEYUP:
+            case WM_KEYUP: {
+                if (cb_.on_input) {
+                    qv::core::InputEvent ev{};
+                    ev.type = qv::core::InputEventType::KeyUp;
+                    ev.timestamp_ms = SteadyClockMs();
+                    ev.vk_code = static_cast<uint32_t>(wp);
+                    ev.mods = QueryModKeys();
+                    ev.window_was_active = window_active_;
+                    cb_.on_input(cb_.user_ctx, ev);
+                }
+                return 0;
+            }
+            case WM_SYSCHAR:
+                if (wp == VK_SPACE) break;
+                return 0;
+            case WM_LBUTTONDOWN:
+                ::SetCapture(hwnd);
+                window_active_ = !was_inactive_on_mouse_down_;
+                was_inactive_on_mouse_down_ = false;
+                EmitMouseInput(qv::core::InputEventType::MouseDown, qv::core::MouseButton::Left, lp);
+                window_active_ = true;
+                return 0;
+            case WM_LBUTTONUP:
+                ::ReleaseCapture();
+                EmitMouseInput(qv::core::InputEventType::MouseUp, qv::core::MouseButton::Left, lp);
+                return 0;
+            case WM_LBUTTONDBLCLK:
+                EmitMouseInput(qv::core::InputEventType::MouseDblClick, qv::core::MouseButton::Left, lp);
+                return 0;
+            case WM_RBUTTONDOWN:
+                ::SetCapture(hwnd);
+                EmitMouseInput(qv::core::InputEventType::MouseDown, qv::core::MouseButton::Right, lp);
+                return 0;
+            case WM_RBUTTONUP:
+                ::ReleaseCapture();
+                EmitMouseInput(qv::core::InputEventType::MouseUp, qv::core::MouseButton::Right, lp);
+                return 0;
+            case WM_MBUTTONDOWN:
+                ::SetCapture(hwnd);
+                EmitMouseInput(qv::core::InputEventType::MouseDown, qv::core::MouseButton::Middle, lp);
+                return 0;
+            case WM_MBUTTONUP:
+                ::ReleaseCapture();
+                EmitMouseInput(qv::core::InputEventType::MouseUp, qv::core::MouseButton::Middle, lp);
+                return 0;
+            case WM_XBUTTONDOWN:
+                EmitMouseInput(qv::core::InputEventType::MouseDown,
+                               (HIWORD(wp) == XBUTTON1) ? qv::core::MouseButton::X1 : qv::core::MouseButton::X2, lp);
+                return TRUE;
+            case WM_XBUTTONUP:
+                EmitMouseInput(qv::core::InputEventType::MouseUp,
+                               (HIWORD(wp) == XBUTTON1) ? qv::core::MouseButton::X1 : qv::core::MouseButton::X2, lp);
+                return TRUE;
+            case WM_MOUSEMOVE:
+                EmitMouseInput(qv::core::InputEventType::MouseMove, qv::core::MouseButton::None, lp);
+                return 0;
+            case WM_MOUSEWHEEL:
+                EmitMouseInput(qv::core::InputEventType::MouseWheel, qv::core::MouseButton::None, lp,
+                               static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / static_cast<float>(WHEEL_DELTA));
+                return 0;
+            case WM_MOUSEHWHEEL:
+                EmitMouseInput(qv::core::InputEventType::MouseHWheel, qv::core::MouseButton::None, lp,
+                               static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / static_cast<float>(WHEEL_DELTA));
+                return 0;
+            case WM_CAPTURECHANGED:
+                if (cb_.on_input) {
+                    qv::core::InputEvent ev{};
+                    ev.type = qv::core::InputEventType::CaptureLost;
+                    ev.timestamp_ms = SteadyClockMs();
+                    cb_.on_input(cb_.user_ctx, ev);
+                }
+                return 0;
+            case WM_TIMER:
+                if (cb_.on_timer) cb_.on_timer(cb_.user_ctx, static_cast<uint32_t>(wp));
+                return 0;
+            case WM_DROPFILES: {
+                const std::string p = detail::ExtractFirstDroppedFileUtf8(reinterpret_cast<HANDLE>(wp));
+                if (!p.empty() && cb_.on_drop_file) cb_.on_drop_file(cb_.user_ctx, p);
+                return 0;
+            }
+            case WM_CLOSE:
+                if (cb_.on_close_requested && !cb_.on_close_requested(cb_.user_ctx, hwnd)) return 0;
+                ::DestroyWindow(hwnd);
+                return 0;
+            case WM_DESTROY:
+                hwnd_ = nullptr;
+                if (cb_.on_destroyed) cb_.on_destroyed(cb_.user_ctx, hwnd);
+                return 0;
+            default:
+                break;
+        }
+        return ::DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    HWND            hwnd_ = nullptr;
+    WindowCallbacks cb_{};
+    uint32_t        dpi_ = 96u;
+    bool            visible_ = false;
+    bool            pending_activate_ = false;
+    bool            hydrated_ = false;
+    bool            topmost_ = false;
+    bool            fullscreen_ = false;
+    bool            start_maximized_ = false;
+    bool            was_maximized_before_fs_ = false;
+    bool            window_active_ = true;
+    bool            was_inactive_on_mouse_down_ = false;
+    bool            blur_behind_active_ = false;
+    BackdropStyle   backdrop_ = BackdropStyle::Opaque;
+    uint64_t        last_minimize_ms_ = 0;
+    RECT            saved_window_rect_{100, 100, 900, 700};
+};
+
+} // namespace
+
+std::unique_ptr<IWindow> CreateWin32Window(const WindowCreateDesc& desc, const WindowCallbacks& cb) {
+    auto wnd = std::make_unique<Win32Window>(desc, cb);
+    if (!wnd->NativeHandle()) return nullptr;
+    return wnd;
+}
+
+} // namespace qv::pal

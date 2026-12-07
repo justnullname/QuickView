@@ -1,0 +1,205 @@
+#include "qv_pal/platform.h"
+#include "pal_internal.h"
+#include <windows.h>
+#include <mutex>
+
+namespace qv::pal::detail {
+
+namespace {
+
+struct DwmMargins {
+    int left;
+    int right;
+    int top;
+    int bottom;
+};
+
+struct DwmBlurBehind {
+    DWORD dwFlags;
+    BOOL  fEnable;
+    HRGN  hRgnBlur;
+    BOOL  fTransitionOnMaximized;
+};
+
+constexpr DWORD kDwmwaUseImmersiveDarkMode = 20u;
+constexpr DWORD kDwmwaSystemBackdropType = 38u;
+constexpr int   kDwmsbtNone = 1;
+constexpr int   kDwmsbtMainWindow = 2;      // Mica
+constexpr int   kDwmsbtTransientWindow = 3; // Acrylic
+constexpr int   kDwmsbtTabbedWindow = 4;    // Mica Alt
+constexpr DWORD kDwmBbEnable = 0x00000001u;
+constexpr DWORD kDwmBbBlurRegion = 0x00000002u;
+
+struct ShellDropApi {
+    using PFN_DragAcceptFiles = void(WINAPI*)(HWND, BOOL);
+    using PFN_DragQueryFileW = UINT(WINAPI*)(HANDLE, UINT, LPWSTR, UINT);
+    using PFN_DragFinish = void(WINAPI*)(HANDLE);
+
+    PFN_DragAcceptFiles Accept = nullptr;
+    PFN_DragQueryFileW  QueryFile = nullptr;
+    PFN_DragFinish      Finish = nullptr;
+};
+
+const ShellDropApi& GetShellDropApi() noexcept {
+    static ShellDropApi s_api{};
+    static std::once_flag s_once;
+    std::call_once(s_once, []() {
+        HMODULE mod = LoadSysDll(L"shell32.dll");
+        if (!mod) return;
+        s_api.Accept = reinterpret_cast<ShellDropApi::PFN_DragAcceptFiles>(
+            reinterpret_cast<void*>(::GetProcAddress(mod, "DragAcceptFiles")));
+        s_api.QueryFile = reinterpret_cast<ShellDropApi::PFN_DragQueryFileW>(
+            reinterpret_cast<void*>(::GetProcAddress(mod, "DragQueryFileW")));
+        s_api.Finish = reinterpret_cast<ShellDropApi::PFN_DragFinish>(
+            reinterpret_cast<void*>(::GetProcAddress(mod, "DragFinish")));
+    });
+    return s_api;
+}
+
+} // namespace
+
+void DetachDefaultIme(HWND hwnd) noexcept {
+    using PFN_ImmAssociateContext = HANDLE(WINAPI*)(HWND, HANDLE);
+    static PFN_ImmAssociateContext s_fn = nullptr;
+    static std::once_flag s_once;
+    std::call_once(s_once, []() {
+        HMODULE mod = LoadSysDll(L"imm32.dll");
+        if (mod) {
+            s_fn = reinterpret_cast<PFN_ImmAssociateContext>(
+                reinterpret_cast<void*>(::GetProcAddress(mod, "ImmAssociateContext")));
+        }
+    });
+    if (s_fn && hwnd) {
+        (void)s_fn(hwnd, nullptr);
+    }
+}
+
+uint32_t QueryWindowDpiDynamic(HWND hwnd) noexcept {
+    using PFN_GetDpiForWindow = UINT(WINAPI*)(HWND);
+    static PFN_GetDpiForWindow s_fn = nullptr;
+    static std::once_flag s_once;
+    std::call_once(s_once, []() {
+        HMODULE u32 = ::GetModuleHandleW(L"user32.dll");
+        if (u32) {
+            s_fn = reinterpret_cast<PFN_GetDpiForWindow>(
+                reinterpret_cast<void*>(::GetProcAddress(u32, "GetDpiForWindow")));
+        }
+    });
+    if (s_fn && hwnd) {
+        const UINT d = s_fn(hwnd);
+        if (d > 0) return static_cast<uint32_t>(d);
+    }
+    return 96u;
+}
+
+void ClampMaximizedBounds(HWND hwnd, RECT& io_rect) noexcept {
+    HMONITOR mon = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!::GetMonitorInfoW(mon, &mi)) return;
+
+    io_rect = mi.rcWork;
+    const bool work_matches_mon =
+        (mi.rcWork.left == mi.rcMonitor.left && mi.rcWork.top == mi.rcMonitor.top &&
+         mi.rcWork.right == mi.rcMonitor.right && mi.rcWork.bottom == mi.rcMonitor.bottom);
+    if (work_matches_mon && (io_rect.bottom - io_rect.top > 4)) {
+        // Reserve 2px bottom wake gap for auto-hide taskbars (audit 01#8).
+        io_rect.bottom -= 2;
+    }
+}
+
+void EnableShellFileDrop(HWND hwnd) noexcept {
+    const auto& sh = GetShellDropApi();
+    if (sh.Accept && hwnd) {
+        sh.Accept(hwnd, TRUE);
+    }
+}
+
+std::string ExtractFirstDroppedFileUtf8(HANDLE hdrop) noexcept {
+    const auto& sh = GetShellDropApi();
+    std::string out;
+    if (sh.QueryFile && hdrop) {
+        wchar_t path_buf[2048]{};
+        if (sh.QueryFile(hdrop, 0, path_buf, 2048) > 0) {
+            out = Utf16ToUtf8(std::u16string_view(reinterpret_cast<const char16_t*>(path_buf)));
+        }
+    }
+    if (sh.Finish && hdrop) {
+        sh.Finish(hdrop);
+    }
+    return out;
+}
+
+void ApplyImmersiveDarkFrame(HWND hwnd) noexcept {
+    const auto& dwm = GetDwmApi();
+    if (dwm.SetAttr && hwnd) {
+        const BOOL dark = TRUE;
+        (void)dwm.SetAttr(hwnd, kDwmwaUseImmersiveDarkMode, &dark, sizeof(dark));
+    }
+}
+
+bool ApplyWindowBackdropStyle(HWND hwnd, BackdropStyle requested, bool is_fullscreen,
+                              bool& io_blur_behind_active, BackdropStyle& out_applied) noexcept {
+    if (!hwnd) return false;
+    const auto& dwm = GetDwmApi();
+    if (!dwm.ExtendFrame) return false;
+
+    const auto os = QueryRealOsVersion();
+    const bool is_win11 = (os.build >= 22000u);
+    const bool has_system_backdrop_api = (os.build >= 22621u) && (dwm.SetAttr != nullptr);
+
+    if (io_blur_behind_active && dwm.EnableBlurBehind) {
+        DwmBlurBehind bb{kDwmBbEnable, FALSE, nullptr, FALSE};
+        (void)dwm.EnableBlurBehind(hwnd, &bb);
+        io_blur_behind_active = false;
+    }
+
+    if (requested == BackdropStyle::Opaque) {
+        if (has_system_backdrop_api) {
+            const int none_type = kDwmsbtNone;
+            (void)dwm.SetAttr(hwnd, kDwmwaSystemBackdropType, &none_type, sizeof(none_type));
+        }
+        const DwmMargins m = is_fullscreen ? DwmMargins{0, 0, 0, 0} : DwmMargins{0, 0, 0, 1};
+        (void)dwm.ExtendFrame(hwnd, &m);
+        out_applied = BackdropStyle::Opaque;
+        return true;
+    }
+
+    if (requested == BackdropStyle::TransparentOverlay) {
+        // Safeguard #2: On Win11, MARGINS{-1,-1,-1,-1} + DWMSBT_NONE alone yields crystal-clear
+        // per-pixel pass-through without DwmEnableBlurBehindWindow gray haze!
+        if (has_system_backdrop_api) {
+            const int none_type = kDwmsbtNone;
+            (void)dwm.SetAttr(hwnd, kDwmwaSystemBackdropType, &none_type, sizeof(none_type));
+        }
+        const DwmMargins sheet{-1, -1, -1, -1};
+        const HRESULT hr = dwm.ExtendFrame(hwnd, &sheet);
+        if (!is_win11 && dwm.EnableBlurBehind) {
+            HRGN empty_rgn = ::CreateRectRgn(0, 0, -1, -1);
+            DwmBlurBehind bb{kDwmBbEnable | kDwmBbBlurRegion, TRUE, empty_rgn, FALSE};
+            (void)dwm.EnableBlurBehind(hwnd, &bb);
+            if (empty_rgn) ::DeleteObject(empty_rgn);
+            io_blur_behind_active = true;
+        }
+        out_applied = BackdropStyle::TransparentOverlay;
+        return SUCCEEDED(hr);
+    }
+
+    if (!has_system_backdrop_api) {
+        (void)ApplyWindowBackdropStyle(hwnd, BackdropStyle::Opaque, is_fullscreen,
+                                       io_blur_behind_active, out_applied);
+        return false;
+    }
+
+    int sbt = kDwmsbtMainWindow;
+    if (requested == BackdropStyle::MicaAlt) sbt = kDwmsbtTabbedWindow;
+    else if (requested == BackdropStyle::Acrylic) sbt = kDwmsbtTransientWindow;
+
+    const DwmMargins sheet{-1, -1, -1, -1};
+    const HRESULT hr_ext = dwm.ExtendFrame(hwnd, &sheet);
+    const HRESULT hr_sbt = dwm.SetAttr(hwnd, kDwmwaSystemBackdropType, &sbt, sizeof(sbt));
+    out_applied = requested;
+    return SUCCEEDED(hr_ext) && SUCCEEDED(hr_sbt);
+}
+
+} // namespace qv::pal::detail

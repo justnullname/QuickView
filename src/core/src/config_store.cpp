@@ -138,6 +138,8 @@ void ConfigStore::ApplyKeyValue(std::string_view section, std::string_view key,
         if (auto v = ParseBool(value)) out_cfg.hdr_enabled = *v;
     } else if (EqualsIgnoreCaseAscii(key, "AutoFitWindow")) {
         if (auto v = ParseBool(value)) out_cfg.auto_fit_window = *v;
+    } else if (EqualsIgnoreCaseAscii(key, "LockWindowSize")) {
+        if (auto v = ParseBool(value)) out_cfg.auto_fit_window = !(*v);
     } else if (EqualsIgnoreCaseAscii(key, "WheelZoomMode")) {
         if (auto v = ParseBool(value)) out_cfg.wheel_zoom_mode = *v;
     } else if (EqualsIgnoreCaseAscii(key, "ShowToolbar")) {

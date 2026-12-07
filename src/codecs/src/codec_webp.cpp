@@ -11,11 +11,6 @@ namespace qv::codecs {
 
 namespace {
 
-void FreeMallocBuffer(void* ctx, void* ptr) {
-    (void)ctx;
-    std::free(ptr);
-}
-
 uint64_t Fnv1a64(std::span<const uint8_t> data) noexcept {
     uint64_t h = 14695981039346656037ull;
     for (uint8_t b : data) {
@@ -54,7 +49,7 @@ void ExtractWebPIccAndExif(std::span<const uint8_t> data, qv::core::PixelFrame& 
         if (iter.chunk.bytes && iter.chunk.size >= 128u &&
             iter.chunk.size <= 4u * 1024u * 1024u &&
             std::memcmp(iter.chunk.bytes + 36, "acsp", 4) == 0) {
-            auto* buf = static_cast<uint8_t*>(std::malloc(iter.chunk.size));
+            auto* buf = qv::core::AllocFrameBytes(iter.chunk.size);
             if (buf) {
                 std::memcpy(buf, iter.chunk.bytes, iter.chunk.size);
                 frame.owned_icc_buf = buf;
@@ -141,19 +136,76 @@ public:
         // MODE_BGRA is Straight Alpha (non-premultiplied) in libwebp (MODE_bgrA is premultiplied).
         const uint32_t stride = dst_w * 4u;
         const size_t total_bytes = static_cast<size_t>(stride) * static_cast<size_t>(dst_h);
-        auto* mem = static_cast<uint8_t*>(std::malloc(total_bytes));
+        auto* mem = qv::core::AllocFrameBytes(total_bytes);
         if (!mem) return std::unexpected(DecodeError::OutOfMemory);
 
-        config.output.colorspace = MODE_BGRA;
-        config.output.u.RGBA.rgba = mem;
-        config.output.u.RGBA.stride = static_cast<int>(stride);
-        config.output.u.RGBA.size = total_bytes;
-        config.output.is_external_memory = 1;
+        VP8StatusCode rc = VP8_STATUS_OK;
+        if (config.input.has_animation != 0) {
+            std::memset(mem, 0, total_bytes);
+            WebPData wp_data{data.data(), data.size()};
+            WebPDemuxer* demux = WebPDemux(&wp_data);
+            if (!demux) {
+                qv::core::FreeFrameBytes(nullptr, mem);
+                return std::unexpected(DecodeError::CorruptData);
+            }
+            WebPIterator fiter{};
+            if (!WebPDemuxGetFrame(demux, 1, &fiter)) {
+                WebPDemuxDelete(demux);
+                qv::core::FreeFrameBytes(nullptr, mem);
+                return std::unexpected(DecodeError::CorruptData);
+            }
 
-        const VP8StatusCode rc = WebPDecode(data.data(), data.size(), &config);
-        WebPFreeDecBuffer(&config.output);
+            WebPDecoderConfig fcfg{};
+            if (!WebPInitDecoderConfig(&fcfg)) {
+                WebPDemuxReleaseIterator(&fiter);
+                WebPDemuxDelete(demux);
+                qv::core::FreeFrameBytes(nullptr, mem);
+                return std::unexpected(DecodeError::OutOfMemory);
+            }
+            fcfg.output.colorspace = MODE_BGRA;
+            fcfg.output.is_external_memory = 1;
+
+            if (config.options.use_scaling != 0 ||
+                (fiter.x_offset == 0 && fiter.y_offset == 0 &&
+                 static_cast<uint32_t>(fiter.width) == src_w &&
+                 static_cast<uint32_t>(fiter.height) == src_h)) {
+                fcfg.options.use_scaling = config.options.use_scaling;
+                fcfg.options.scaled_width = config.options.scaled_width;
+                fcfg.options.scaled_height = config.options.scaled_height;
+                fcfg.output.u.RGBA.rgba = mem;
+                fcfg.output.u.RGBA.stride = static_cast<int>(stride);
+                fcfg.output.u.RGBA.size = total_bytes;
+            } else {
+                const uint32_t fx = static_cast<uint32_t>(std::max(0, fiter.x_offset));
+                const uint32_t fy = static_cast<uint32_t>(std::max(0, fiter.y_offset));
+                if (fx >= dst_w || fy >= dst_h) {
+                    WebPDemuxReleaseIterator(&fiter);
+                    WebPDemuxDelete(demux);
+                    qv::core::FreeFrameBytes(nullptr, mem);
+                    return std::unexpected(DecodeError::CorruptData);
+                }
+                const size_t sub_off = static_cast<size_t>(fy) * stride + static_cast<size_t>(fx) * 4u;
+                fcfg.output.u.RGBA.rgba = mem + sub_off;
+                fcfg.output.u.RGBA.stride = static_cast<int>(stride);
+                fcfg.output.u.RGBA.size = total_bytes - sub_off;
+            }
+
+            rc = WebPDecode(fiter.fragment.bytes, fiter.fragment.size, &fcfg);
+            WebPFreeDecBuffer(&fcfg.output);
+            WebPDemuxReleaseIterator(&fiter);
+            WebPDemuxDelete(demux);
+        } else {
+            config.output.colorspace = MODE_BGRA;
+            config.output.u.RGBA.rgba = mem;
+            config.output.u.RGBA.stride = static_cast<int>(stride);
+            config.output.u.RGBA.size = total_bytes;
+            config.output.is_external_memory = 1;
+            rc = WebPDecode(data.data(), data.size(), &config);
+            WebPFreeDecBuffer(&config.output);
+        }
+
         if (rc != VP8_STATUS_OK) {
-            std::free(mem);
+            qv::core::FreeFrameBytes(nullptr, mem);
             return std::unexpected(DecodeError::CorruptData);
         }
 
@@ -167,7 +219,7 @@ public:
         frame.planes[0].width = dst_w;
         frame.planes[0].height = dst_h;
         frame.planes[0].stride = stride;
-        frame.free_fn = &FreeMallocBuffer;
+        frame.free_fn = &qv::core::FreeFrameBytes;
         frame.total_cpu_bytes = total_bytes;
         frame.color.nominal_bits = 8;
         frame.color.has_alpha = (config.input.has_alpha != 0);

@@ -2,6 +2,7 @@
 #include "qv_codecs/exif_parser.h"
 #include "qv_codecs/preview_extractor.h"
 #include "qv_core/byte_source.h"
+#include "qv_pal/platform.h"
 #include <gtest/gtest.h>
 #include <turbojpeg.h>
 #include <cstring>
@@ -366,6 +367,20 @@ TEST(BasicCodecTests, RealSampleImagesDecodeCleanly) {
         EXPECT_FALSE(f->color.is_premultiplied);
         EXPECT_LE(f->width, 400u);
         EXPECT_LE(f->height, 400u);
+    }
+
+    // 4b. Real Animated WebP Frame 0 (full + scaled) via UTF-8 Win32 PAL ByteSource
+    {
+        auto pal = qv::pal::CreateWin32Platform();
+        auto anim_src = pal->OpenByteSource(TestImgPath("动画/animated-webp-3.webp"), true);
+        ASSERT_NE(anim_src, nullptr);
+        DecodeRequest req_full{};
+        auto f_anim = reg->DecodeAuto(*anim_src, ".webp", req_full);
+        ASSERT_TRUE(f_anim.has_value());
+        EXPECT_EQ(f_anim->width, 1280u);
+        EXPECT_EQ(f_anim->height, 531u);
+        EXPECT_EQ(f_anim->format, PixelFormat::BGRA8);
+        EXPECT_FALSE(f_anim->color.is_premultiplied);
     }
 
     // 5. Real BMP & GIF

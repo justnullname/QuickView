@@ -1,7 +1,36 @@
 #include "qv_core/pixel_frame.h"
+#include <cstdlib>
 #include <utility>
 
 namespace qv::core {
+
+namespace {
+
+FrameAllocHooks g_frame_alloc_hooks{};
+
+} // namespace
+
+void SetFrameAllocHooks(const FrameAllocHooks& hooks) noexcept {
+    g_frame_alloc_hooks = hooks;
+}
+
+uint8_t* AllocFrameBytes(size_t bytes) noexcept {
+    if (bytes == 0) return nullptr;
+    if (g_frame_alloc_hooks.alloc_fn) {
+        return static_cast<uint8_t*>(g_frame_alloc_hooks.alloc_fn(g_frame_alloc_hooks.ctx, bytes));
+    }
+    return static_cast<uint8_t*>(std::malloc(bytes));
+}
+
+void FreeFrameBytes(void* alloc_ctx, void* ptr) noexcept {
+    (void)alloc_ctx;
+    if (!ptr) return;
+    if (g_frame_alloc_hooks.free_fn) {
+        g_frame_alloc_hooks.free_fn(g_frame_alloc_hooks.ctx, ptr);
+        return;
+    }
+    std::free(ptr);
+}
 
 PixelFrame::~PixelFrame() {
     Release();
@@ -13,6 +42,7 @@ PixelFrame::PixelFrame(PixelFrame&& other) noexcept
       source_width(other.source_width),
       source_height(other.source_height),
       exif_orientation(other.exif_orientation),
+      is_partial_preview(other.is_partial_preview),
       format(other.format),
       planes{other.planes[0], other.planes[1], other.planes[2]},
       color(other.color),
@@ -46,6 +76,7 @@ PixelFrame& PixelFrame::operator=(PixelFrame&& other) noexcept {
     source_width = other.source_width;
     source_height = other.source_height;
     exif_orientation = other.exif_orientation;
+    is_partial_preview = other.is_partial_preview;
     format = other.format;
     planes[0] = other.planes[0];
     planes[1] = other.planes[1];

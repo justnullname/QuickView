@@ -74,6 +74,7 @@ struct DecodeRequest {
     uint32_t    target_max_edge = 0;
     uint32_t    page_index = 0;
     bool        is_thumbnail = false;
+    bool        fast_first_frame_preview = false;
     bool        allow_yuv_output = true;
     bool        force_full_raw = false;
     bool        prefer_hdr_fp16 = false;

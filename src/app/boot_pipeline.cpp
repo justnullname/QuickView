@@ -1,0 +1,190 @@
+#include "boot_pipeline.h"
+#include "qv_codecs/exif_parser.h"
+#include <algorithm>
+#include <cmath>
+
+namespace qv::app {
+
+namespace {
+
+std::string_view GetExtView(std::string_view p) noexcept {
+    const size_t slash = p.find_last_of("\\/");
+    const size_t dot = p.find_last_of('.');
+    if (dot == std::string_view::npos || (slash != std::string_view::npos && dot < slash)) {
+        return {};
+    }
+    return p.substr(dot);
+}
+
+} // namespace
+
+std::unique_ptr<ViewerSession> BootCreateViewerWindow(
+    AppServices& services,
+    std::string_view initial_path_utf8) {
+    // Keep LdrpLoaderLock 100% free during Frame 0 decode + ShowWindow unveiling;
+    // async MINIMUM_POWER D3D11/DComp initialization kicks off immediately post-Frame-0!
+    int32_t work_area[4] = {0, 0, 1920, 1040};
+    float dpi_scale = 1.0f;
+    (void)qv::pal::QueryPrimaryMonitorWorkAreaPx(work_area, &dpi_scale);
+
+    uint32_t peek_w = 0;
+    uint32_t peek_h = 0;
+    uint8_t  peek_exif = 1;
+
+    std::shared_ptr<BootFrameSlot> boot_slot;
+    const bool has_file = !initial_path_utf8.empty() &&
+                          !services.file_system->IsDirectory(initial_path_utf8);
+
+    if (has_file) {
+        auto pre_opened_src = services.platform->OpenByteSource(initial_path_utf8, true);
+        if (pre_opened_src) {
+            const auto fast = qv::codecs::ProbeImageHeaderFast(*pre_opened_src, GetExtView(initial_path_utf8));
+            if (fast.valid) {
+                peek_w = fast.width;
+                peek_h = fast.height;
+                peek_exif = fast.exif_orientation;
+            }
+        }
+
+        // 2. Submit Lane 0 Frame 0 decode in parallel BEFORE CreateWindowExW!
+        boot_slot = std::make_shared<BootFrameSlot>();
+        boot_slot->path_utf8.assign(initial_path_utf8);
+
+        const uint32_t vp_max_edge = static_cast<uint32_t>(
+            std::max<int32_t>(work_area[2], work_area[3]));
+
+        struct Frame0JobCtx {
+            AppServices*                            services = nullptr;
+            std::shared_ptr<BootFrameSlot>          slot;
+            std::unique_ptr<qv::core::IByteSource>  src;
+            uint32_t                                vp_max_edge = 1920;
+            uint32_t                                peek_max_edge = 0;
+        };
+
+        auto* jctx = new Frame0JobCtx{
+            &services, boot_slot, std::move(pre_opened_src), vp_max_edge, std::max(peek_w, peek_h)
+        };
+
+        const uint64_t gen = services.scheduler->BumpGeneration(qv::core::JobLane::InteractiveDecode);
+        qv::core::JobDesc job{};
+        job.lane = qv::core::JobLane::InteractiveDecode;
+        job.generation_id = gen;
+        job.priority = 10000;
+        job.requires_disk_io = true;
+        job.ctx = jctx;
+        job.cleanup_fn = [](void* p) { delete static_cast<Frame0JobCtx*>(p); };
+        job.run_fn = [](void* p, const bool* cancel_flag) {
+            auto* c = static_cast<Frame0JobCtx*>(p);
+            const uint64_t ts = QueryQpcNow();
+            bool ok = false;
+            bool downsampled = false;
+            qv::core::PixelFrame frame;
+            std::string loader;
+
+            if (!c->src) {
+                c->src = c->services->platform->OpenByteSource(c->slot->path_utf8, true);
+            }
+            if (c->src) {
+                const std::string_view ext = GetExtView(c->slot->path_utf8);
+                const auto probe = c->services->codecs->DetectAndProbe(*c->src, ext);
+                loader.assign(probe.format_name);
+
+                qv::codecs::DecodeRequest req{};
+                // Frame 0 uses Straight BGRA8 + progressive early-scan / IDCT downsampling for <35ms unveiling!
+                req.allow_yuv_output = false;
+                req.fast_first_frame_preview = true;
+                if (c->peek_max_edge > c->vp_max_edge * 2u) {
+                    req.target_max_edge = c->vp_max_edge;
+                    downsampled = true;
+                }
+                req.cancel_flag = cancel_flag;
+
+                auto dec = c->services->codecs->DecodeAuto(*c->src, ext, req);
+                if (dec.has_value()) {
+                    frame = std::move(*dec);
+                    ok = true;
+                    if (frame.is_partial_preview ||
+                        frame.source_width > frame.width ||
+                        frame.source_height > frame.height) {
+                        downsampled = true;
+                    }
+                }
+            }
+            const uint64_t te = QueryQpcNow();
+
+            {
+                std::lock_guard<std::mutex> lk(c->slot->mtx);
+                c->slot->frame = std::move(frame);
+                c->slot->loader_name = std::move(loader);
+                c->slot->t_dec_start_qpc = ts;
+                c->slot->t_dec_end_qpc = te;
+                c->slot->was_downsampled = downsampled;
+                c->slot->succeeded = ok;
+                c->slot->completed.store(true, std::memory_order_release);
+            }
+
+            if (auto* wnd = c->slot->bound_window.load(std::memory_order_acquire)) {
+                wnd->PostWindowAppMsg(ViewerSession::kMsgFrame0Ready, 0, 0);
+            }
+        };
+        (void)services.scheduler->Submit(job);
+    }
+
+    // 3. Compute exact initial window bounds while Lane 0 & GPU init run concurrently!
+    const auto& cfg = services.config_store.Config();
+    int32_t win_w = static_cast<int32_t>(std::lround(800.0f * dpi_scale));
+    int32_t win_h = static_cast<int32_t>(std::lround(600.0f * dpi_scale));
+    win_w = std::min<int32_t>(win_w, static_cast<int32_t>(work_area[2] * 0.9f));
+    win_h = std::min<int32_t>(win_h, static_cast<int32_t>(work_area[3] * 0.9f));
+    int32_t win_x = work_area[0] + (work_area[2] - win_w) / 2;
+    int32_t win_y = work_area[1] + (work_area[3] - win_h) / 2;
+
+    if (peek_w > 0 && peek_h > 0) {
+        qv::core::TransformState ts{};
+        ts.exif_orientation = peek_exif;
+        ts.auto_rotate = true;
+        const auto vis = qv::core::ComputeVisualDimensions(peek_w, peek_h, ts);
+
+        qv::core::ViewportConstraints vc{};
+        vc.viewport_w = static_cast<float>(win_w);
+        vc.viewport_h = static_cast<float>(win_h);
+        vc.work_area = {static_cast<float>(work_area[0]), static_cast<float>(work_area[1]),
+                        static_cast<float>(work_area[2]), static_cast<float>(work_area[3])};
+        vc.ui_scale = dpi_scale;
+        vc.min_window_w = 200.0f * dpi_scale;
+        vc.min_window_h = 150.0f * dpi_scale;
+        vc.max_screen_ratio = 0.80f;
+        vc.window_locked = false;
+
+        const qv::core::RectF cur_r{
+            static_cast<float>(win_x), static_cast<float>(win_y),
+            static_cast<float>(win_w), static_cast<float>(win_h)};
+        const auto adapted = qv::core::ComputeAdaptedWindowRect(
+            static_cast<float>(vis.width), static_cast<float>(vis.height), cur_r, vc);
+        if (adapted.should_resize) {
+            win_x = static_cast<int32_t>(std::lround(adapted.window_rect.x));
+            win_y = static_cast<int32_t>(std::lround(adapted.window_rect.y));
+            win_w = static_cast<int32_t>(std::lround(adapted.window_rect.width));
+            win_h = static_cast<int32_t>(std::lround(adapted.window_rect.height));
+        }
+    }
+
+    auto session = std::make_unique<ViewerSession>(services);
+
+    // Build callbacks directly bound to session via public static thunks? Let's expose a clean friend/factory!
+    // Wait: let's add a CreateBoundWindow method on ViewerSession so callbacks bind cleanly!
+    qv::pal::WindowCreateDesc wdesc{};
+    wdesc.title_utf8 = "QuickView";
+    wdesc.x = win_x;
+    wdesc.y = win_y;
+    wdesc.width = win_w;
+    wdesc.height = win_h;
+    wdesc.always_on_top = cfg.always_on_top;
+
+    if (!session->CreateAndBoot(wdesc, initial_path_utf8, std::move(boot_slot))) {
+        return nullptr;
+    }
+    return session;
+}
+
+} // namespace qv::app

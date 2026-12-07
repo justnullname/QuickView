@@ -1,6 +1,6 @@
-# QuickView v7.0 工程决策与不变量日志（M0 ~ M1-A）
+# QuickView v7.0 工程决策与不变量日志（M0 ~ M1-B）
 
-> 本文档记录 M0 与 M1-A 阶段已落地并经测试验证的工程不变量。后续各里程碑与新会话必须严格遵守，禁止破坏以下约定。
+> 本文档记录 M0 ~ M1-B 阶段已落地并经测试验证的工程不变量。后续各里程碑与新会话必须严格遵守，禁止破坏以下约定。
 
 ## 1. 像素格式与 Alpha 语义
 - **直通非预乘 Alpha（Straight Alpha）**：v7 已彻底移除 Direct2D，所有 `qv_codecs` 的 `BGRA8` 解码输出（Wuffs / libwebp / TurboJPEG）统一输出直通非预乘像素（`ColorMeta::is_premultiplied = false`），并准确设置 `ColorMeta::has_alpha`。
@@ -16,7 +16,26 @@
 - **显式退让（`DecodeError::Declined`）**：编解码器遇到不支持直转、但应交由后续色彩管理或兜底路径接管的格式（例如 CMYK / YCCK JPEG）时，统一返回 `DecodeError::Declined`，而非 `CorruptData`。
 
 ## 5. 单文件体积与防膨胀约束
-- **`codec_wuffs.cpp` 行数边界**：当前 `src/codecs/src/codec_wuffs.cpp` 已达 594 行（逼近 600 行软红线）。后续 M2 扩展动图或新格式解码时必须新建独立 `.cpp` 文件，严禁在 `codec_wuffs.cpp` 上继续堆叠导致突破软/硬红线。
+- **`codec_wuffs.cpp` 与 `viewer_session.cpp` 行数边界**：当前 `src/codecs/src/codec_wuffs.cpp`（591 行）与 `src/app/viewer_session.cpp`（599 行）均已逼近 600 行软红线。自 M2 起严禁向这两个文件追加新功能，后续扩展动图、新格式解码或会话子功能时必须新建独立协作模块，禁止堆叠导致突破软/硬红线。
 
 ## 6. 构建与工具链约定
 - **本机 `Debug-ASan` 配置**：在本机配置 `Debug-ASan` 预设时，固定附带 `-DVCPKG_TARGET_TRIPLET=x64-windows-static-clang`。
+- **低并发 Full-LTO 链接与无警告动态导入**：`Release-LTO` 统一启用 `/opt:lldltojobs=1` 防提交内存峰值溢出；系统边缘 DLL（`d3d11`/`dxgi`/`dcomp`/`dwmapi`/`imm32`/`shell32`）统一经 `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)` 动态加载，不为未通过 `.lib` 静态引入的 DLL 附加 `/DELAYLOAD`，规避 `lld-link` `LNK4199` 触发 `/WX` 失败。
+
+## 7. 双阶段冷启与 Frame 0 零闪烁热接管不变量（M1-B）
+- **隐藏态构建 + `WM_PAINT` 同步揭幕**：无边框窗口创建时不带 `WS_VISIBLE` 与 `WS_EX_NOREDIRECTIONBITMAP`；必须待 Frame 0 内存 DIB（或 1500ms 防白屏兜底背景）在 `DCompPresenter` 内生成缓存后，通过 `ShowWindow` + `UpdateWindow` 在 `WM_PAINT` 中同步完成首次 `BitBlt`，且将 `dwmapi`/`imm32`/`shell32` 首次加载延迟至 Frame 0 上屏之后。
+- **先锁定 SwapChain 前缓冲再挂载 DComp 视觉树**：`CommitAtomicTakeover()` 必须在调用 `CreateTargetForHwnd(hwnd, TRUE)` 与 `IDCompositionDevice::Commit()` 之前完成首次 `UberCanvasPS` 绘制与 `IDXGISwapChain1::Present(0, 0)`，确保单合成事务内无闪烁切换，并在接管完成后立即释放已退役的 Frame 0 DIB 内存。
+
+## 8. 非 `WS_EX_NOREDIRECTIONBITMAP` 透明叠加与 Mica 反鬼影契约（M1-B）
+- **重定向表面持续清零**：DComp 接管后凡处于 `TransparentOverlay` 或系统 `Mica`/`Acrylic` 模式，必须在接管瞬间及每次 `WM_SIZE`、`WM_PAINT` 时对窗口 GDI DC 执行 `PatBlt(..., BLACKNESS)`（写入 32 位 `0x00000000`，`Alpha = 0`），防止残留 GDI 位图遮挡透明通道。
+- **Win11 零灰膜直透**：在 Windows 11（Build >= 22000）开启透明叠加时，仅使用 `DwmExtendFrameIntoClientArea({-1,-1,-1,-1})` + `DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_NONE (1)` 实现纯直透，禁止在 Win11 调用 `DwmEnableBlurBehindWindow` 引入系统着色灰膜（仅 Win10 Build < 22000 按需回退空区域 `DwmEnableBlurBehindWindow`）。
+
+## 9. 着色器常量对齐、奇数 YUV 钳制与透明边缘抗黑边（M1-B）
+- **HLSL 144B CBuffer 严格对齐**：`UberCanvasUniforms` 尾部 16 个浮点参数在 HLSL 中必须声明为 `float4 tone_map_params[4]`（而非标量数组 `float[16]`），以与 C++ 144 字节内存布局 1:1 严格对齐。
+- **奇数与 `1×1` YUV420 安全采样**：4:2:0 色度逻辑尺寸取 `ceil(image_size * 0.5)`，采样像素坐标钳制于 `[0.5, max(0.5, chroma_logical - 0.5)]` 后再除以 `GetDimensions()` 返回的实际对齐纹理宽高。
+- **GPU 上传前预乘防双线性黑边**：`qv_codecs` 继续保持 Straight Alpha 输出，但 `TexturePool::UploadFrame` 对 `has_alpha && !is_premultiplied` 的 8-bit 纹理在上传前转为预乘 Alpha 并置位 `UBER_FLAG_INPUT_PREMULTIPLIED`（不透明图像零转换开销），确保硬件双线性插值在透明边缘零黑边。
+
+## 10. M1-B 实证基线与 M2 追踪项
+- **60Hz 屏幕下冷启物理下限与 M1 验收放行**：`png_tiny` 端到端 Present 受 `CreateProcess`（~18ms）+ `DwmFlush` 单帧 VSync（12~17ms）物理下限约束，M1 实测 Commit 33.27ms / Present 51.12ms（`jpeg_std` 44.49ms）验收放行。
+- **M2 SIMD 解码优化追踪项**：无头解码 `png_tall`（103ms vs v6 67ms）与 `png_16bit`（868ms vs v6 557ms）在接入 M2 `simd_pixel_ops`（Google Highway SIMD）后须针对行像素转换与缩放路径优化反超 v6。
+- **软红线模块冻结**：`viewer_session.cpp`（599 行）与 `codec_wuffs.cpp`（591 行）已达软红线，M2 起严禁向其追加新功能，须拆独立协作模块。

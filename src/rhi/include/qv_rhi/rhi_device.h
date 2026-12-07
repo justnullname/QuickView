@@ -1,7 +1,9 @@
 #pragma once
+#include "qv_core/memory_governor.h"
 #include "qv_core/mip_pyramid.h"
 #include "qv_core/pixel_frame.h"
 #include <cstdint>
+#include <memory>
 
 namespace qv::rhi {
 
@@ -16,8 +18,14 @@ enum class RhiTextureFormat : uint8_t {
     LUT3D_RGBA16_FLOAT
 };
 
-enum class SampleFilterMode : uint8_t { Point, Bilinear, Bicubic, Fsr1Easu };
-enum class CanvasBgMode : uint8_t { DarkSolid, LightSolid, CustomSolid, Checkerboard, TransparentMica };
+enum class SampleFilterMode : uint8_t { Point = 0, Bilinear = 1, Bicubic = 2, Fsr1Easu = 3 };
+enum class CanvasBgMode : uint8_t {
+    DarkSolid = 0,
+    LightSolid = 1,
+    CustomSolid = 2,
+    Checkerboard = 3,
+    TransparentMica = 4
+};
 
 struct RhiTextureDesc {
     uint32_t         width = 0;
@@ -34,8 +42,10 @@ struct Frame0BlitDesc {
     uint32_t       img_h = 0;
     uint32_t       stride = 0;
     uint8_t        exif_orientation = 1; // 1..8 applied during Frame 0 blit to prevent takeover jump
+    bool           has_alpha = false;
+    bool           use_nearest = false;
     CanvasBgMode   bg_mode = CanvasBgMode::DarkSolid;
-    float          dst_rect[4] = {};
+    float          dst_rect[4] = {};     // x, y, w, h in physical client pixels
     uint32_t       bg_rgba8 = 0xFF141414u;
 };
 
@@ -45,9 +55,10 @@ enum UberCanvasFlags : uint32_t {
     UBER_FLAG_ENABLE_GAMUT_WARNING = 1u << 1,
     UBER_FLAG_HAS_GAIN_MAP         = 1u << 2,
     UBER_FLAG_USE_TILE_ATLAS       = 1u << 3,
+    UBER_FLAG_INPUT_PREMULTIPLIED  = 1u << 4,
 };
 
-// Explicitly 16-byte aligned and free of C++ bool to match HLSL cbuffer packing 1:1.
+// Explicitly 16-byte aligned and free of C++ bool to match HLSL cbuffer packing 1:1 (144 bytes).
 struct alignas(16) UberCanvasUniforms {
     float    viewport_size[2] = {};
     float    image_size[2] = {};
@@ -68,8 +79,16 @@ struct alignas(16) UberCanvasUniforms {
     float    gain_map_weight = 0.0f;
     float    tone_map_params[16] = {};
 };
-static_assert(sizeof(UberCanvasUniforms) % 16 == 0,
-              "UberCanvasUniforms must be 16-byte aligned for HLSL cbuffer");
+static_assert(sizeof(UberCanvasUniforms) == 144,
+              "UberCanvasUniforms must match 9 x float4 HLSL cbuffer layout");
+
+constexpr uint32_t PackOrthoRotFlipD4(uint8_t total_rot_cw_steps, bool phys_flip_h) noexcept {
+    return (static_cast<uint32_t>(total_rot_cw_steps) & 3u) | (phys_flip_h ? 4u : 0u);
+}
+
+constexpr uint32_t PackYuvMatrixUniform(qv::core::YuvMatrix mat, bool full_range) noexcept {
+    return static_cast<uint32_t>(mat) | (full_range ? 0x100u : 0u);
+}
 
 struct TileIndirectionView {
     RhiTextureHandle tile_atlas_tex = kInvalidTexture;
@@ -82,12 +101,23 @@ struct TileIndirectionView {
 class IRhiDevice {
 public:
     virtual ~IRhiDevice() = default;
+
+    // Prepares cached Frame 0 DIB for synchronous WM_PAINT unveiling (< 1.5 ms, zero D3D11).
     virtual bool PresentFrame0Gdi(const Frame0BlitDesc& desc) noexcept = 0;
+    // Services WM_PAINT: blits cached Frame 0 before takeover; scrubs GDI redirection surface
+    // to 0x00000000 after takeover when transparent/Mica mode is active.
+    virtual void OnWindowPaint(void* native_hwnd) noexcept = 0;
+
+    // Async GPU readiness & zero-flicker atomic DComp takeover.
     virtual bool BeginAsyncInit(void* native_hwnd, bool prefer_low_power_gpu) = 0;
     virtual bool IsGpuReady() const noexcept = 0;
+    virtual bool IsTakeoverCommitted(void* native_hwnd) const noexcept = 0;
     virtual bool CommitAtomicTakeover(void* native_hwnd) noexcept = 0;
     virtual void ResizeWindow(void* native_hwnd, uint32_t width, uint32_t height, bool hdr_scrgb) = 0;
+    virtual void SetTransparentBackdrop(void* native_hwnd, bool transparent) noexcept = 0;
+    virtual void SetRootOpacity(void* native_hwnd, float opacity) noexcept = 0;
     virtual uint32_t MaxTextureExtent() const noexcept = 0;
+    virtual bool IsTexturePremultiplied(RhiTextureHandle handle) const noexcept = 0;
 
     virtual RhiTextureHandle UploadPixelFrame(const qv::core::PixelFrame& frame, bool gen_mips) = 0;
     virtual RhiTextureHandle CreateOrUpdateLut3D(uint32_t dim, const uint16_t* rgba16f) = 0;
@@ -102,8 +132,12 @@ public:
                             const TileIndirectionView* tile_view,
                             const UberCanvasUniforms& u) = 0;
     virtual void EndFrameAndPresent(void* native_hwnd, bool vsync) = 0;
+
+    // Simulates device loss & exercises clean D3D11 + SwapChain + DComp recovery in tests.
+    virtual bool SimulateDeviceLostForTesting(void* native_hwnd) = 0;
 };
 
+std::unique_ptr<IRhiDevice> CreateD3D11RhiDevice(qv::core::MemoryBudgetGovernor* governor = nullptr);
 uint32_t GetRhiLayerVersion() noexcept;
 
 } // namespace qv::rhi

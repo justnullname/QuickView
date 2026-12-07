@@ -48,11 +48,6 @@ constexpr uint32_t kPngStreamMaxEdge = 250000u;
 constexpr uint64_t kPngStreamMaxRawBytes = 512ull * 1024ull * 1024ull;
 constexpr size_t   kStreamChunkBytes = 128u * 1024u;
 
-void FreeMallocBuffer(void* ctx, void* ptr) {
-    (void)ctx;
-    std::free(ptr);
-}
-
 uint32_t ReadU32BE(const uint8_t* p) noexcept {
     return (static_cast<uint32_t>(p[0]) << 24) |
            (static_cast<uint32_t>(p[1]) << 16) |
@@ -147,7 +142,7 @@ void ParsePngColorChunks(std::span<const uint8_t> data, qv::core::PixelFrame& fr
                     inflateEnd(&zs);
                     if (zrc == Z_STREAM_END && out.size() >= 128u &&
                         std::memcmp(out.data() + 36, "acsp", 4) == 0) {
-                        auto* buf = static_cast<uint8_t*>(std::malloc(out.size()));
+                        auto* buf = qv::core::AllocFrameBytes(out.size());
                         if (buf) {
                             std::memcpy(buf, out.data(), out.size());
                             frame.owned_icc_buf = buf;
@@ -203,11 +198,14 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeSingleWithWuffs(
     if (workbuf_len > 256ull * 1024ull * 1024ull) {
         return std::unexpected(DecodeError::BudgetExceeded);
     }
-    std::vector<uint8_t> workbuf(static_cast<size_t>(workbuf_len));
+    const size_t wb_size = static_cast<size_t>(workbuf_len);
+    uint8_t* wb_ptr = (wb_size > 0u) ? qv::core::AllocFrameBytes(wb_size) : nullptr;
+    if (wb_size > 0u && !wb_ptr) return std::unexpected(DecodeError::OutOfMemory);
+    struct WbGuard { uint8_t* p; ~WbGuard() { qv::core::FreeFrameBytes(nullptr, p); } } wb_guard{wb_ptr};
 
     const uint32_t stride = w * 4u;
     const size_t pixel_bytes = static_cast<size_t>(stride) * static_cast<size_t>(h);
-    auto* mem = static_cast<uint8_t*>(std::malloc(pixel_bytes));
+    auto* mem = qv::core::AllocFrameBytes(pixel_bytes);
     if (!mem) return std::unexpected(DecodeError::OutOfMemory);
     std::memset(mem, 0, pixel_bytes);
 
@@ -215,22 +213,22 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeSingleWithWuffs(
     st = wuffs_base__pixel_buffer__set_from_slice(
         &pb, &img_cfg.pixcfg, wuffs_base__make_slice_u8(mem, pixel_bytes));
     if (!wuffs_base__status__is_ok(&st)) {
-        std::free(mem);
+        qv::core::FreeFrameBytes(nullptr, mem);
         return std::unexpected(DecodeError::CorruptData);
     }
 
     wuffs_base__frame_config fc{};
     st = dec.decode_frame_config(&fc, &src_buf);
     if (!wuffs_base__status__is_ok(&st)) {
-        std::free(mem);
+        qv::core::FreeFrameBytes(nullptr, mem);
         return std::unexpected(DecodeError::CorruptData);
     }
 
     st = dec.decode_frame(
         &pb, &src_buf, WUFFS_BASE__PIXEL_BLEND__SRC,
-        wuffs_base__make_slice_u8(workbuf.data(), workbuf.size()), nullptr);
+        wuffs_base__make_slice_u8(wb_ptr, wb_size), nullptr);
     if (!wuffs_base__status__is_ok(&st)) {
-        std::free(mem);
+        qv::core::FreeFrameBytes(nullptr, mem);
         return std::unexpected(DecodeError::CorruptData);
     }
 
@@ -244,7 +242,7 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeSingleWithWuffs(
     frame.planes[0].width = w;
     frame.planes[0].height = h;
     frame.planes[0].stride = stride;
-    frame.free_fn = &FreeMallocBuffer;
+    frame.free_fn = &qv::core::FreeFrameBytes;
     frame.total_cpu_bytes = pixel_bytes;
     frame.color.nominal_bits = 8;
     frame.color.has_alpha = !is_opaque;
@@ -546,7 +544,7 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodePngStreamingThumbnail(
 
     const uint32_t stride = dst_w * 4u;
     const size_t out_bytes = static_cast<size_t>(stride) * static_cast<size_t>(dst_h);
-    auto* mem = static_cast<uint8_t*>(std::malloc(out_bytes));
+    auto* mem = qv::core::AllocFrameBytes(out_bytes);
     if (!mem) return std::unexpected(DecodeError::OutOfMemory);
 
     for (uint32_t y = 0; y < dst_h; ++y) {
@@ -578,7 +576,7 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodePngStreamingThumbnail(
     frame.planes[0].width = dst_w;
     frame.planes[0].height = dst_h;
     frame.planes[0].stride = stride;
-    frame.free_fn = &FreeMallocBuffer;
+    frame.free_fn = &qv::core::FreeFrameBytes;
     frame.total_cpu_bytes = out_bytes;
     frame.color.nominal_bits = 8;
     frame.color.has_alpha = (color_type == 4u || color_type == 6u || !trns.empty());

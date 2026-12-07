@@ -66,6 +66,18 @@ struct PlaneDesc {
 
 using BufferFreeFn = void (*)(void* alloc_ctx, void* ptr);
 
+struct FrameAllocHooks {
+    void* ctx = nullptr;
+    void* (*alloc_fn)(void* ctx, size_t bytes) noexcept = nullptr;
+    void  (*free_fn)(void* ctx, void* ptr) noexcept = nullptr;
+};
+
+// Optional OS-backed allocator hooks (e.g. Win32 VirtualAlloc/MEM_RELEASE for >=256 KiB buffers)
+// to prevent UCRT heap commit retention during rapid multi-megabyte image flipping.
+void SetFrameAllocHooks(const FrameAllocHooks& hooks) noexcept;
+uint8_t* AllocFrameBytes(size_t bytes) noexcept;
+void FreeFrameBytes(void* alloc_ctx, void* ptr) noexcept;
+
 // Ownership invariant: any PixelFrame inserted into CpuFrameCache MUST own independent
 // heap/pool memory (via free_fn) and MUST NEVER point into volatile ScratchArena memory.
 struct PixelFrame {
@@ -74,6 +86,7 @@ struct PixelFrame {
     uint32_t                     source_width = 0;
     uint32_t                     source_height = 0;
     uint8_t                      exif_orientation = 1; // 1..8
+    bool                         is_partial_preview = false;
     PixelFormat                  format = PixelFormat::Unknown;
     PlaneDesc                    planes[3]{};
     ColorMeta                    color{};
