@@ -1,0 +1,235 @@
+# QuickView v7.0 Strict 5-Layer Microkernel DAG
+# Zero dependency on legacy QuickView/ directory.
+
+function(qv7_apply_common_flags target_name opt_mode)
+    set_target_properties(${target_name} PROPERTIES
+        CXX_STANDARD 23
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+
+    if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(${target_name} PRIVATE
+            /W4 /WX /utf-8 /Gw /Gy /permissive-
+            /clang:-fno-ident
+            /clang:-Wunused-function
+            /clang:-Wunused-variable
+            /clang:-Wunused-parameter
+            /clang:-Wunused-private-field
+        )
+
+        # Production targets enforce strict -fno-exceptions -fno-rtti; GTest runner keeps RTTI for gtest-printers std::any.
+        if(NOT "${opt_mode}" STREQUAL "GTEST")
+            target_compile_options(${target_name} PRIVATE
+                /GR- /EHs-c-
+                /clang:-fno-exceptions
+                /clang:-fno-rtti
+            )
+        endif()
+
+        if(ENABLE_ASAN)
+            target_compile_options(${target_name} PRIVATE
+                -fsanitize=address
+                /Oy- /Od /fp:precise
+                -D_DISABLE_STRING_ANNOTATION
+                -D_DISABLE_VECTOR_ANNOTATION
+                -D_DISABLE_OPTIONAL_ANNOTATION
+                -D_DISABLE_DEQUE_ANNOTATION
+            )
+        elseif(ENABLE_LTO)
+            if(ENABLE_SECURITY_COOKIE)
+                set(_qv7_gs "/GS")
+            else()
+                set(_qv7_gs "/GS-")
+            endif()
+
+            if("${opt_mode}" STREQUAL "SIZE")
+                set(_qv7_opt "/clang:-Oz")
+            else()
+                set(_qv7_opt "/O2")
+            endif()
+
+            target_compile_options(${target_name} PRIVATE
+                ${_qv7_opt} /Zc:inline /fp:fast ${_qv7_gs} /Z7
+                /clang:-flto=full
+                /clang:-fwhole-program-vtables
+                /clang:-fvirtual-function-elimination
+            )
+        endif()
+    endif()
+
+    if(WIN32 AND ADAPTIVE_MSVC_INCLUDE_PATHS)
+        target_include_directories(${target_name} SYSTEM PRIVATE ${ADAPTIVE_MSVC_INCLUDE_PATHS})
+    endif()
+endfunction()
+
+function(qv7_link_asan_runtime target_name)
+    if(ENABLE_ASAN AND (MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
+        if(DEFINED ENV{LLVM_INSTALL_DIR} AND DEFINED ENV{LLVM_VERSION})
+            set(_qv7_asan_dir "$ENV{LLVM_INSTALL_DIR}/lib/clang/$ENV{LLVM_VERSION}/lib/windows")
+            target_link_directories(${target_name} PRIVATE ${_qv7_asan_dir})
+        endif()
+
+        if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+            if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|ARM64")
+                set(_qv7_asan_arch "aarch64")
+            else()
+                set(_qv7_asan_arch "x86_64")
+            endif()
+        else()
+            set(_qv7_asan_arch "i386")
+        endif()
+
+        target_link_libraries(${target_name} PRIVATE
+            clang_rt.asan_dynamic-${_qv7_asan_arch}.lib
+            clang_rt.asan_dynamic_runtime_thunk-${_qv7_asan_arch}.lib
+        )
+
+        # Auto-stage clang ASan runtime DLL next to executable so ctest runs cleanly out-of-the-box.
+        get_filename_component(_qv7_clang_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        get_filename_component(_qv7_llvm_root "${_qv7_clang_bin}" DIRECTORY)
+        file(GLOB _qv7_asan_dll_candidates
+            "${_qv7_llvm_root}/lib/clang/*/lib/windows/clang_rt.asan_dynamic-${_qv7_asan_arch}.dll"
+        )
+        if(_qv7_asan_dll_candidates)
+            list(GET _qv7_asan_dll_candidates 0 _qv7_asan_dll)
+            add_custom_command(TARGET ${target_name} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${_qv7_asan_dll}"
+                    "$<TARGET_FILE_DIR:${target_name}>"
+                COMMENT "Staging ASan runtime DLL for ${target_name}"
+            )
+        endif()
+    endif()
+endfunction()
+
+# ============================================================================
+# Layer 1: qv_core (Pure C++23, ZERO Windows/D3D/D2D dependencies)
+# ============================================================================
+add_library(qv_core STATIC
+    core/src/str_util.cpp
+    core/src/pixel_frame.cpp
+    core/src/config_store.cpp
+    core/src/command_bus.cpp
+    core/src/memory_governor.cpp
+    core/src/job_scheduler.cpp
+    core/src/input_arbiter.cpp
+)
+target_include_directories(qv_core PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/core/include"
+)
+qv7_apply_common_flags(qv_core SPEED)
+
+# ============================================================================
+# Layer 2A: qv_codecs (Pure C++23, depends ONLY on qv_core)
+# ============================================================================
+add_library(qv_codecs STATIC
+    codecs/src/codecs_stub.cpp
+)
+target_include_directories(qv_codecs PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/codecs/include"
+)
+target_link_libraries(qv_codecs PUBLIC qv_core)
+qv7_apply_common_flags(qv_codecs SPEED)
+
+# ============================================================================
+# Layer 2B: qv_rhi (D3D11/DComp Thin RHI, depends ONLY on qv_core, ZERO d2d1)
+# ============================================================================
+add_library(qv_rhi STATIC
+    rhi/src/rhi_stub.cpp
+)
+target_include_directories(qv_rhi PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/rhi/include"
+)
+target_link_libraries(qv_rhi PUBLIC qv_core)
+qv7_apply_common_flags(qv_rhi SPEED)
+
+# ============================================================================
+# Layer 3: qv_ui (Pure C++23 Declarative UI, depends ONLY on qv_core & qv_rhi)
+# ============================================================================
+add_library(qv_ui STATIC
+    ui/src/ui_stub.cpp
+)
+target_include_directories(qv_ui PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/include"
+)
+target_link_libraries(qv_ui PUBLIC qv_core qv_rhi)
+qv7_apply_common_flags(qv_ui SIZE)
+
+# ============================================================================
+# Layer 4: qv_pal_win32 (Win32 Edge PAL, depends on qv_core & qv_rhi)
+# ============================================================================
+add_library(qv_pal_win32 STATIC
+    pal_win32/src/win_utf8.cpp
+    pal_win32/src/win_vmem.cpp
+)
+target_include_directories(qv_pal_win32 PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/pal_win32/include"
+)
+target_link_libraries(qv_pal_win32 PUBLIC qv_core qv_rhi)
+target_compile_definitions(qv_pal_win32 PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+qv7_apply_common_flags(qv_pal_win32 SIZE)
+
+# ============================================================================
+# Layer 5: QuickView7 (Minimal Static IAT: kernel32, user32, gdi32, ntdll)
+# ============================================================================
+add_executable(QuickView7 WIN32
+    app/main.cpp
+)
+target_link_libraries(QuickView7 PRIVATE
+    qv_pal_win32
+    qv_ui
+    qv_rhi
+    qv_codecs
+    qv_core
+    kernel32.lib
+    user32.lib
+    gdi32.lib
+    ntdll.lib
+)
+target_compile_definitions(QuickView7 PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+qv7_apply_common_flags(QuickView7 SIZE)
+qv7_link_asan_runtime(QuickView7)
+
+if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set(_qv7_arch_flag "/machine:x64")
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|ARM64")
+        set(_qv7_arch_flag "/machine:ARM64")
+    endif()
+    target_link_options(QuickView7 PRIVATE
+        /SUBSYSTEM:WINDOWS
+        ${_qv7_arch_flag}
+        /STACK:4194304
+        /DYNAMICBASE /NXCOMPAT
+    )
+    if(ENABLE_LTO)
+        target_link_options(QuickView7 PRIVATE
+            /DEBUG /OPT:REF /OPT:ICF /opt:lldlto=3
+            "/MAP:${CMAKE_BINARY_DIR}/QuickView7.map"
+        )
+    endif()
+endif()
+
+# ============================================================================
+# v7 Unit Tests (QuickView7Tests — ASan Mandatory Gate)
+# ============================================================================
+if(TARGET GTest::gtest_main)
+    add_executable(QuickView7Tests
+        tests_v7/ConfigStoreTests.cpp
+        tests_v7/CommandBusTests.cpp
+        tests_v7/InputArbiterTests.cpp
+        tests_v7/MemoryGovernorTests.cpp
+        tests_v7/StrUtilAndExtTests.cpp
+    )
+    target_link_libraries(QuickView7Tests PRIVATE
+        qv_core
+        qv_pal_win32
+        GTest::gtest_main
+        GTest::gtest
+        kernel32.lib
+    )
+    target_compile_definitions(QuickView7Tests PRIVATE GTEST_HAS_EXCEPTIONS=0)
+    qv7_apply_common_flags(QuickView7Tests GTEST)
+    qv7_link_asan_runtime(QuickView7Tests)
+    add_test(NAME QuickView7Tests COMMAND QuickView7Tests)
+endif()

@@ -1219,4 +1219,11 @@ if(WIN32 AND ADAPTIVE_MSVC_INCLUDE_PATHS)
     endif()
 endif()
 
+# ============================================================================
+# QuickView v7.0 Independent 5-Layer Microkernel Tree (src/)
+# ============================================================================
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/CMakeLists.txt")
+    add_subdirectory(src)
+endif()
+
 # Force-define CXX features to bypass CMake's Clang 22 feature detection bug
