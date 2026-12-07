@@ -1,0 +1,187 @@
+#include "qv_codecs/decoder.h"
+#include "qv_codecs/exif_parser.h"
+#include <webp/decode.h>
+#include <webp/demux.h>
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+namespace qv::codecs {
+
+namespace {
+
+void FreeMallocBuffer(void* ctx, void* ptr) {
+    (void)ctx;
+    std::free(ptr);
+}
+
+uint64_t Fnv1a64(std::span<const uint8_t> data) noexcept {
+    uint64_t h = 14695981039346656037ull;
+    for (uint8_t b : data) {
+        h ^= b;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+bool LoadAllBytes(qv::core::IByteSource& src, std::span<const uint8_t>& out_view, std::vector<uint8_t>& owned) {
+    if (src.IsMapped()) {
+        out_view = src.MappedView();
+        return !out_view.empty();
+    }
+    const uint64_t sz = src.Size();
+    if (sz == 0 || sz > 512ull * 1024ull * 1024ull) return false;
+    owned.resize(static_cast<size_t>(sz));
+    size_t off = 0;
+    while (off < owned.size()) {
+        const size_t rd = src.ReadAt(off, std::span<uint8_t>(owned.data() + off, owned.size() - off));
+        if (rd == 0) break;
+        off += rd;
+    }
+    owned.resize(off);
+    out_view = owned;
+    return !out_view.empty();
+}
+
+void ExtractWebPIccAndExif(std::span<const uint8_t> data, qv::core::PixelFrame& frame) noexcept {
+    WebPData wp_data{data.data(), data.size()};
+    WebPDemuxer* demux = WebPDemux(&wp_data);
+    if (!demux) return;
+
+    WebPChunkIterator iter{};
+    if (WebPDemuxGetChunk(demux, "ICCP", 1, &iter)) {
+        if (iter.chunk.bytes && iter.chunk.size >= 128u &&
+            iter.chunk.size <= 4u * 1024u * 1024u &&
+            std::memcmp(iter.chunk.bytes + 36, "acsp", 4) == 0) {
+            auto* buf = static_cast<uint8_t*>(std::malloc(iter.chunk.size));
+            if (buf) {
+                std::memcpy(buf, iter.chunk.bytes, iter.chunk.size);
+                frame.owned_icc_buf = buf;
+                frame.color.icc_bytes = buf;
+                frame.color.icc_size = static_cast<uint32_t>(iter.chunk.size);
+                frame.color.icc_hash64 = Fnv1a64(std::span<const uint8_t>(buf, iter.chunk.size));
+            }
+        }
+        WebPDemuxReleaseChunkIterator(&iter);
+    }
+
+    if (WebPDemuxGetChunk(demux, "EXIF", 1, &iter)) {
+        if (iter.chunk.bytes && iter.chunk.size >= 14u) {
+            ExifData exif{};
+            std::span<const uint8_t> raw(iter.chunk.bytes, iter.chunk.size);
+            if (ParseExifSegment(raw, exif) && exif.valid) {
+                frame.exif_orientation = exif.orientation;
+            }
+        }
+        WebPDemuxReleaseChunkIterator(&iter);
+    }
+
+    WebPDemuxDelete(demux);
+}
+
+class WebPDecoder final : public IDecoder {
+public:
+    std::string_view Name() const noexcept override { return "libwebp"; }
+
+    bool Probe(qv::core::IByteSource& src, std::string_view ext_utf8, ProbeInfo& out_info) override {
+        if (DetectFormat(src, ext_utf8) != FormatKind::WebP) return false;
+        const FastHeaderProbe fast = ProbeImageHeaderFast(src, ext_utf8);
+        out_info = ProbeInfo{};
+        out_info.format = FormatKind::WebP;
+        out_info.format_name = "WebP";
+        out_info.width = fast.width;
+        out_info.height = fast.height;
+        return true;
+    }
+
+    std::expected<qv::core::PixelFrame, DecodeError> Decode(
+        qv::core::IByteSource& src, const DecodeRequest& req) override {
+        if (req.cancel_flag && *req.cancel_flag) {
+            return std::unexpected(DecodeError::Cancelled);
+        }
+
+        std::span<const uint8_t> data;
+        std::vector<uint8_t> owned_bytes;
+        if (!LoadAllBytes(src, data, owned_bytes) || data.size() < 16u) {
+            return std::unexpected(DecodeError::CorruptData);
+        }
+
+        WebPDecoderConfig config{};
+        if (!WebPInitDecoderConfig(&config)) {
+            return std::unexpected(DecodeError::OutOfMemory);
+        }
+        if (WebPGetFeatures(data.data(), data.size(), &config.input) != VP8_STATUS_OK) {
+            return std::unexpected(DecodeError::CorruptData);
+        }
+        if (config.input.width <= 0 || config.input.height <= 0) {
+            return std::unexpected(DecodeError::CorruptData);
+        }
+
+        const uint32_t src_w = static_cast<uint32_t>(config.input.width);
+        const uint32_t src_h = static_cast<uint32_t>(config.input.height);
+        uint32_t dst_w = src_w;
+        uint32_t dst_h = src_h;
+
+        if (req.target_max_edge > 0u && (src_w > req.target_max_edge || src_h > req.target_max_edge)) {
+            if (src_w >= src_h) {
+                dst_w = req.target_max_edge;
+                dst_h = std::max<uint32_t>(
+                    1u, static_cast<uint32_t>((static_cast<uint64_t>(src_h) * req.target_max_edge) / src_w));
+            } else {
+                dst_h = req.target_max_edge;
+                dst_w = std::max<uint32_t>(
+                    1u, static_cast<uint32_t>((static_cast<uint64_t>(src_w) * req.target_max_edge) / src_h));
+            }
+            config.options.use_scaling = 1;
+            config.options.scaled_width = static_cast<int>(dst_w);
+            config.options.scaled_height = static_cast<int>(dst_h);
+        }
+
+        // MODE_BGRA is Straight Alpha (non-premultiplied) in libwebp (MODE_bgrA is premultiplied).
+        const uint32_t stride = dst_w * 4u;
+        const size_t total_bytes = static_cast<size_t>(stride) * static_cast<size_t>(dst_h);
+        auto* mem = static_cast<uint8_t*>(std::malloc(total_bytes));
+        if (!mem) return std::unexpected(DecodeError::OutOfMemory);
+
+        config.output.colorspace = MODE_BGRA;
+        config.output.u.RGBA.rgba = mem;
+        config.output.u.RGBA.stride = static_cast<int>(stride);
+        config.output.u.RGBA.size = total_bytes;
+        config.output.is_external_memory = 1;
+
+        const VP8StatusCode rc = WebPDecode(data.data(), data.size(), &config);
+        WebPFreeDecBuffer(&config.output);
+        if (rc != VP8_STATUS_OK) {
+            std::free(mem);
+            return std::unexpected(DecodeError::CorruptData);
+        }
+
+        qv::core::PixelFrame frame{};
+        frame.width = dst_w;
+        frame.height = dst_h;
+        frame.source_width = src_w;
+        frame.source_height = src_h;
+        frame.format = qv::core::PixelFormat::BGRA8;
+        frame.planes[0].ptr = mem;
+        frame.planes[0].width = dst_w;
+        frame.planes[0].height = dst_h;
+        frame.planes[0].stride = stride;
+        frame.free_fn = &FreeMallocBuffer;
+        frame.total_cpu_bytes = total_bytes;
+        frame.color.nominal_bits = 8;
+        frame.color.has_alpha = (config.input.has_alpha != 0);
+        frame.color.is_premultiplied = false;
+
+        ExtractWebPIccAndExif(data, frame);
+        return frame;
+    }
+};
+
+} // namespace
+
+std::unique_ptr<IDecoder> CreateWebPDecoder() {
+    return std::make_unique<WebPDecoder>();
+}
+
+} // namespace qv::codecs

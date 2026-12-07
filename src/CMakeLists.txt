@@ -114,6 +114,9 @@ add_library(qv_core STATIC
     core/src/memory_governor.cpp
     core/src/job_scheduler.cpp
     core/src/input_arbiter.cpp
+    core/src/viewport_physics.cpp
+    core/src/frame_cache.cpp
+    core/src/file_navigator.cpp
 )
 target_include_directories(qv_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/core/include"
@@ -124,12 +127,28 @@ qv7_apply_common_flags(qv_core SPEED)
 # Layer 2A: qv_codecs (Pure C++23, depends ONLY on qv_core)
 # ============================================================================
 add_library(qv_codecs STATIC
-    codecs/src/codecs_stub.cpp
+    codecs/src/exif_parser.cpp
+    codecs/src/codec_registry.cpp
+    codecs/src/preview_extractor.cpp
+    codecs/src/codec_jpeg.cpp
+    codecs/src/codec_wuffs.cpp
+    codecs/src/codec_webp.cpp
 )
 target_include_directories(qv_codecs PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/codecs/include"
 )
-target_link_libraries(qv_codecs PUBLIC qv_core)
+target_include_directories(qv_codecs SYSTEM PRIVATE
+    "${CMAKE_SOURCE_DIR}/third_party/wuffs/release/c"
+)
+target_link_libraries(qv_codecs
+    PUBLIC
+        qv_core
+    PRIVATE
+        libjpeg-turbo::turbojpeg-static
+        WebP::webpdemux
+        WebP::webpdecoder
+        ZLIB::ZLIB
+)
 qv7_apply_common_flags(qv_codecs SPEED)
 
 # ============================================================================
@@ -220,15 +239,23 @@ if(TARGET GTest::gtest_main)
         tests_v7/InputArbiterTests.cpp
         tests_v7/MemoryGovernorTests.cpp
         tests_v7/StrUtilAndExtTests.cpp
+        tests_v7/ViewportPhysicsTests.cpp
+        tests_v7/NavigatorAndCacheTests.cpp
+        tests_v7/BasicCodecTests.cpp
     )
     target_link_libraries(QuickView7Tests PRIVATE
         qv_core
+        qv_codecs
         qv_pal_win32
+        libjpeg-turbo::turbojpeg-static
         GTest::gtest_main
         GTest::gtest
         kernel32.lib
     )
-    target_compile_definitions(QuickView7Tests PRIVATE GTEST_HAS_EXCEPTIONS=0)
+    target_compile_definitions(QuickView7Tests PRIVATE
+        GTEST_HAS_EXCEPTIONS=0
+        QV_TEST_IMG_DIR="${CMAKE_SOURCE_DIR}/Local-Files/test_img"
+    )
     qv7_apply_common_flags(QuickView7Tests GTEST)
     qv7_link_asan_runtime(QuickView7Tests)
     add_test(NAME QuickView7Tests COMMAND QuickView7Tests)

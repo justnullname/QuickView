@@ -20,8 +20,46 @@ enum class DecodeError : uint8_t {
     Declined
 };
 
+enum class FormatKind : uint8_t {
+    Unknown = 0,
+    Jpeg,
+    Png,
+    Gif,
+    Bmp,
+    WebP,
+    Avif,
+    Heif,
+    Jxl,
+    Tiff,
+    Ico,
+    Cur,
+    Ani,
+    Psd,
+    Exr,
+    Hdr,
+    Dds,
+    Jxr,
+    Tga,
+    Qoi,
+    Pcx,
+    Pnm,
+    Wbmp,
+    Svg,
+    Emf,
+    Wmf,
+    Eps,
+    Pdf,
+    Raw
+};
+
+enum class DecodeLane : uint8_t {
+    Fast = 0,
+    Heavy = 1
+};
+
 struct ProbeInfo {
     std::string_view format_name{};
+    FormatKind       format = FormatKind::Unknown;
     uint32_t         width = 0;
     uint32_t         height = 0;
     uint32_t         page_count = 1;
@@ -74,6 +112,19 @@ public:
     virtual std::expected<qv::core::PixelFrame, DecodeError> DecodeAuto(
         qv::core::IByteSource& src, std::string_view ext_utf8, const DecodeRequest& req) = 0;
 };
+
+// 3-step priority format detection (RAW/vector ext -> 64B magic w/ ICO/TGA/WBMP guards -> ext fallback).
+FormatKind DetectFormat(qv::core::IByteSource& src, std::string_view ext_utf8) noexcept;
+std::string_view FormatKindName(FormatKind kind) noexcept;
+
+// Fast vs Heavy lane pre-check based on format, resolution, and file size.
+DecodeLane ClassifyDecodeLane(const ProbeInfo& info, uint64_t file_size_bytes) noexcept;
+
+// Built-in decoder factories.
+std::unique_ptr<IDecoder> CreateJpegDecoder();
+std::unique_ptr<IDecoder> CreateWuffsDecoder();
+std::unique_ptr<IDecoder> CreateWebPDecoder();
+std::unique_ptr<CodecRegistry> CreateDefaultCodecRegistry();
 
 uint32_t GetCodecsLayerVersion() noexcept;
 
