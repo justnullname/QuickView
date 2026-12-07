@@ -117,6 +117,7 @@ add_library(qv_core STATIC
     core/src/viewport_physics.cpp
     core/src/frame_cache.cpp
     core/src/file_navigator.cpp
+    core/src/raw_pairing.cpp
 )
 target_include_directories(qv_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/core/include"
@@ -127,26 +128,46 @@ qv7_apply_common_flags(qv_core SPEED)
 # Layer 2A: qv_codecs (Pure C++23, depends ONLY on qv_core)
 # ============================================================================
 add_library(qv_codecs STATIC
+    codecs/src/wuffs_impl.cpp
+    codecs/src/simd_pixel_ops.cpp
+    codecs/src/simd_float_ops.cpp
     codecs/src/exif_parser.cpp
     codecs/src/codec_registry.cpp
     codecs/src/preview_extractor.cpp
     codecs/src/codec_jpeg.cpp
+    codecs/src/codec_png_fast.cpp
     codecs/src/codec_wuffs.cpp
     codecs/src/codec_webp.cpp
+    codecs/src/codec_tiff_lzw.cpp
+    codecs/src/codec_tiff.cpp
+    codecs/src/codec_psd.cpp
+    codecs/src/codec_exr_hdr.cpp
+    codecs/src/codec_ico_ani.cpp
+    codecs/src/codec_stb_eps_tga.cpp
+    codecs/src/codec_raw.cpp
+    codecs/src/archive_vfs.cpp
 )
 target_include_directories(qv_codecs PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/codecs/include"
 )
+target_include_directories(qv_codecs PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/codecs/src"
+)
 target_include_directories(qv_codecs SYSTEM PRIVATE
     "${CMAKE_SOURCE_DIR}/third_party/wuffs/release/c"
+    "${CMAKE_SOURCE_DIR}/third_party/stb"
 )
 target_link_libraries(qv_codecs
     PUBLIC
         qv_core
     PRIVATE
+        hwy::hwy
         libjpeg-turbo::turbojpeg-static
         WebP::webpdemux
         WebP::webpdecoder
+        libraw::raw
+        tinyexr
+        unrar-mini
         ZLIB::ZLIB
 )
 qv7_apply_common_flags(qv_codecs SPEED)
@@ -241,6 +262,7 @@ target_link_libraries(QuickView7 PRIVATE
     user32.lib
     gdi32.lib
     ntdll.lib
+    delayimp.lib
 )
 target_compile_definitions(QuickView7 PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 qv7_apply_common_flags(QuickView7 SIZE)
@@ -256,6 +278,7 @@ if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         ${_qv7_arch_flag}
         /STACK:4194304
         /DYNAMICBASE /NXCOMPAT
+        /DELAYLOAD:ws2_32.dll
     )
     if(ENABLE_LTO)
         target_link_options(QuickView7 PRIVATE
@@ -278,6 +301,10 @@ if(TARGET GTest::gtest_main)
         tests_v7/ViewportPhysicsTests.cpp
         tests_v7/NavigatorAndCacheTests.cpp
         tests_v7/BasicCodecTests.cpp
+        tests_v7/SimdAndPngFastTests.cpp
+        tests_v7/CodecSecurityAndLimitsTests.cpp
+        tests_v7/ArchiveVfsTests.cpp
+        tests_v7/RawPairingTests.cpp
         tests_v7/PalAndRouterTests.cpp
         tests_v7/RhiTakeoverTests.cpp
     )
@@ -287,6 +314,7 @@ if(TARGET GTest::gtest_main)
         qv_rhi
         qv_pal_win32
         libjpeg-turbo::turbojpeg-static
+        ZLIB::ZLIB
         GTest::gtest_main
         GTest::gtest
         kernel32.lib
@@ -299,5 +327,8 @@ if(TARGET GTest::gtest_main)
     )
     qv7_apply_common_flags(QuickView7Tests GTEST)
     qv7_link_asan_runtime(QuickView7Tests)
+    if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_link_options(QuickView7Tests PRIVATE /STACK:4194304,1048576)
+    endif()
     add_test(NAME QuickView7Tests COMMAND QuickView7Tests)
 endif()

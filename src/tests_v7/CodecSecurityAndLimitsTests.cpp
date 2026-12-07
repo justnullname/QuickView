@@ -1,0 +1,357 @@
+#include <gtest/gtest.h>
+#include "qv_codecs/decoder.h"
+#include "qv_codecs/preview_extractor.h"
+#include "qv_core/byte_source.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace {
+
+class MemByteSource final : public qv::core::IByteSource {
+public:
+    explicit MemByteSource(std::span<const uint8_t> v, bool mapped = true) : v_(v), mapped_(mapped) {}
+    uint64_t Size() const noexcept override { return v_.size(); }
+    bool IsMapped() const noexcept override { return mapped_; }
+    std::span<const uint8_t> MappedView() const noexcept override { return mapped_ ? v_ : std::span<const uint8_t>{}; }
+    size_t ReadAt(uint64_t off, std::span<uint8_t> dst) noexcept override {
+        if (off >= v_.size()) return 0;
+        const size_t n = std::min<size_t>(dst.size(), static_cast<size_t>(v_.size() - off));
+        std::memcpy(dst.data(), v_.data() + off, n);
+        return n;
+    }
+private:
+    std::span<const uint8_t> v_;
+    bool mapped_ = true;
+};
+
+void PushU16LE(std::vector<uint8_t>& b, uint16_t v) {
+    b.push_back(static_cast<uint8_t>(v & 0xFFu));
+    b.push_back(static_cast<uint8_t>(v >> 8));
+}
+void PushU32LE(std::vector<uint8_t>& b, uint32_t v) {
+    b.push_back(static_cast<uint8_t>(v & 0xFFu));
+    b.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    b.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+    b.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+}
+void PushU16BE(std::vector<uint8_t>& b, uint16_t v) {
+    b.push_back(static_cast<uint8_t>(v >> 8));
+    b.push_back(static_cast<uint8_t>(v & 0xFFu));
+}
+void PushU32BE(std::vector<uint8_t>& b, uint32_t v) {
+    b.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+    b.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+    b.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    b.push_back(static_cast<uint8_t>(v & 0xFFu));
+}
+
+std::vector<uint8_t> MakeValidIcc132() {
+    std::vector<uint8_t> icc(132u, 0u);
+    icc[36] = 'a'; icc[37] = 'c'; icc[38] = 's'; icc[39] = 'p';
+    return icc;
+}
+
+// Builds a minimal Classic TIFF with optional CMYK + ICC or self-loop IFD or huge dimensions.
+std::vector<uint8_t> MakeSyntheticTiff(uint32_t w, uint32_t h, uint16_t photometric, uint16_t spp,
+                                       bool self_loop_ifd, bool attach_icc, bool corrupt_icc) {
+    std::vector<uint8_t> t;
+    t.push_back('I'); t.push_back('I');
+    PushU16LE(t, 42u);
+    PushU32LE(t, 8u); // IFD0 at offset 8
+
+    const uint16_t num_entries = attach_icc ? 9u : 8u;
+    PushU16LE(t, num_entries);
+
+    const uint32_t after_ifd = 8u + 2u + static_cast<uint32_t>(num_entries) * 12u + 4u;
+    const uint32_t pixel_off = after_ifd;
+    const uint32_t pixel_bytes = (w <= 64u && h <= 64u) ? (w * h * spp) : 16u;
+    const uint32_t icc_off = pixel_off + pixel_bytes;
+
+    auto add_entry = [&](uint16_t tag, uint16_t type, uint32_t cnt, uint32_t val) {
+        PushU16LE(t, tag); PushU16LE(t, type); PushU32LE(t, cnt); PushU32LE(t, val);
+    };
+    add_entry(256u, 4u, 1u, w);
+    add_entry(257u, 4u, 1u, h);
+    add_entry(258u, 3u, 1u, 8u);
+    add_entry(259u, 3u, 1u, 1u); // Uncompressed
+    add_entry(262u, 3u, 1u, photometric);
+    add_entry(273u, 4u, 1u, pixel_off);
+    add_entry(277u, 3u, 1u, spp);
+    add_entry(279u, 4u, 1u, pixel_bytes);
+    if (attach_icc) {
+        add_entry(34675u, 7u, 132u, icc_off);
+    }
+    PushU32LE(t, self_loop_ifd ? 8u : 0u); // Next IFD offset
+
+    t.resize(pixel_off + pixel_bytes, 0x40u);
+    if (attach_icc) {
+        auto icc = MakeValidIcc132();
+        if (corrupt_icc) icc[36] = 'X'; // Break 'acsp' signature
+        t.insert(t.end(), icc.begin(), icc.end());
+    }
+    return t;
+}
+
+std::vector<uint8_t> MakeSyntheticPsd32WithNaN(uint32_t w, uint32_t h) {
+    std::vector<uint8_t> d = {'8', 'B', 'P', 'S'};
+    PushU16BE(d, 1u); // PSD
+    for (int i = 0; i < 6; ++i) d.push_back(0u);
+    PushU16BE(d, 4u); // RGBA
+    PushU32BE(d, h);
+    PushU32BE(d, w);
+    PushU16BE(d, 32u); // 32-bit float
+    PushU16BE(d, 3u);  // RGB
+    PushU32BE(d, 0u);  // Color mode data len
+    PushU32BE(d, 0u);  // Image resources len
+    PushU32BE(d, 0u);  // Layer and mask len
+    PushU16BE(d, 0u);  // Raw compression
+
+    auto push_f32be = [&](float f) {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &f, sizeof(bits));
+        PushU32BE(d, bits);
+    };
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+    const float pinf = std::numeric_limits<float>::infinity();
+    // 4 planar channels (R, G, B, A)
+    for (uint32_t ch = 0; ch < 4u; ++ch) {
+        for (uint32_t i = 0; i < w * h; ++i) {
+            if (ch == 0u && i == 0u) push_f32be(qnan);
+            else if (ch == 1u && i == 0u) push_f32be(pinf);
+            else if (ch == 3u && i == 0u) push_f32be(qnan);
+            else push_f32be(0.5f);
+        }
+    }
+    return d;
+}
+
+TEST(CodecSecurityAndLimitsTests, TiffCycleIfdBigTiffAndCmykIccDiscard) {
+    auto dec = qv::codecs::CreateTiffDecoder();
+
+    // 1. Audit 02 #6: Self-loop IFD terminates cleanly via tortoise-and-hare.
+    {
+        auto loop_tiff = MakeSyntheticTiff(4u, 4u, 2u, 3u, /*self_loop=*/true, false, false);
+        MemByteSource src(loop_tiff);
+        qv::codecs::ProbeInfo info{};
+        ASSERT_TRUE(dec->Probe(src, ".tif", info));
+        EXPECT_EQ(info.page_count, 1u);
+    }
+
+    // 2. Audit 02 #6: BigTIFF (magic 43) explicitly returns Declined for fallback.
+    {
+        std::vector<uint8_t> bigtiff = {'I', 'I', 43u, 0u, 8u, 0u, 0u, 0u, 16u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+        MemByteSource src(bigtiff);
+        qv::codecs::DecodeRequest req{};
+        auto res = dec->Decode(src, req);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error(), qv::codecs::DecodeError::Declined);
+    }
+
+    // 3. Audit 02 #1: Thumbnail 256 MiB pixel budget fuse trips immediately without OOM.
+    {
+        auto huge_tiff = MakeSyntheticTiff(10000u, 10000u, 2u, 3u, false, false, false);
+        MemByteSource src(huge_tiff);
+        qv::codecs::DecodeRequest req{};
+        req.is_thumbnail = true;
+        auto res = dec->Decode(src, req);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error(), qv::codecs::DecodeError::BudgetExceeded);
+    }
+
+    // 4. Audit 02 #10: CMYK TIFF converts to BGRA8 and discards original CMYK ICC.
+    {
+        auto cmyk_tiff = MakeSyntheticTiff(4u, 4u, 5u, 4u, false, /*attach_icc=*/true, false);
+        MemByteSource src(cmyk_tiff);
+        qv::codecs::DecodeRequest req{};
+        auto res = dec->Decode(src, req);
+        ASSERT_TRUE(res.has_value());
+        EXPECT_EQ(res->format, qv::core::PixelFormat::BGRA8);
+        EXPECT_EQ(res->color.icc_bytes, nullptr);
+        EXPECT_EQ(res->color.icc_size, 0u);
+    }
+
+    // 5. Audit 02 #10: RGB TIFF attaches valid ICC and rejects corrupted ICC (missing 'acsp').
+    {
+        auto rgb_good = MakeSyntheticTiff(4u, 4u, 2u, 3u, false, true, false);
+        MemByteSource src_good(rgb_good);
+        auto r1 = dec->Decode(src_good, {});
+        ASSERT_TRUE(r1.has_value());
+        EXPECT_EQ(r1->color.icc_size, 132u);
+
+        auto rgb_bad = MakeSyntheticTiff(4u, 4u, 2u, 3u, false, true, /*corrupt_icc=*/true);
+        MemByteSource src_bad(rgb_bad);
+        auto r2 = dec->Decode(src_bad, {});
+        ASSERT_TRUE(r2.has_value());
+        EXPECT_EQ(r2->color.icc_size, 0u);
+    }
+}
+
+TEST(CodecSecurityAndLimitsTests, Psd32BitSanitizesNaNAndInf) {
+    auto psd = MakeSyntheticPsd32WithNaN(4u, 3u);
+    MemByteSource src(psd);
+    auto dec = qv::codecs::CreatePsdDecoder();
+    qv::codecs::ProbeInfo info{};
+    ASSERT_TRUE(dec->Probe(src, ".psd", info));
+    EXPECT_EQ(info.width, 4u);
+    EXPECT_EQ(info.height, 3u);
+
+    auto res = dec->Decode(src, {});
+    ASSERT_TRUE(res.has_value());
+    EXPECT_EQ(res->format, qv::core::PixelFormat::RGBA32F);
+    const auto* px = reinterpret_cast<const float*>(res->planes[0].ptr);
+    EXPECT_FLOAT_EQ(px[0], 0.0f);     // NaN -> 0
+    EXPECT_FLOAT_EQ(px[1], 65504.0f); // +Inf -> 65504
+    EXPECT_FLOAT_EQ(px[3], 1.0f);     // Alpha NaN -> 1
+}
+
+TEST(CodecSecurityAndLimitsTests, ExrAndHdrRealSamplesDecodeIfPresent) {
+    auto exr_dec = qv::codecs::CreateExrHdrDecoder();
+    auto load_file = [](const std::string& p, std::vector<uint8_t>& out) -> bool {
+        std::ifstream f(p, std::ios::binary | std::ios::ate);
+        if (!f) return false;
+        const auto sz = f.tellg();
+        if (sz <= 0) return false;
+        out.resize(static_cast<size_t>(sz));
+        f.seekg(0);
+        return static_cast<bool>(f.read(reinterpret_cast<char*>(out.data()), sz));
+    };
+
+    const std::string base = QV_TEST_IMG_DIR;
+    std::vector<uint8_t> bytes;
+    if (load_file(base + "/test_images-main/test_images-main/WideColorGamut.exr", bytes)) {
+        MemByteSource src(bytes);
+        qv::codecs::DecodeRequest req{};
+        req.prefer_hdr_fp16 = true;
+        auto res = exr_dec->Decode(src, req);
+        ASSERT_TRUE(res.has_value());
+        EXPECT_EQ(res->format, qv::core::PixelFormat::RGBA16F);
+        EXPECT_GT(res->width, 0u);
+        EXPECT_GT(res->height, 0u);
+    }
+}
+
+TEST(CodecSecurityAndLimitsTests, IcoDibAndMaskAndAniBombGuards) {
+    auto dec = qv::codecs::CreateIcoAniDecoder();
+
+    // 1. 1bpp 2x2 ICO with palette + AND mask (pixel 0 transparent, others opaque).
+    {
+        std::vector<uint8_t> ico;
+        PushU16LE(ico, 0u); PushU16LE(ico, 1u); PushU16LE(ico, 1u); // ICONDIR: 1 entry
+        // Entry: 2x2, 2 colors, offset=22, size=40(hdr)+8(pal)+8(xor)+8(and)=64
+        ico.push_back(2u); ico.push_back(2u); ico.push_back(2u); ico.push_back(0u);
+        PushU16LE(ico, 1u); PushU16LE(ico, 1u);
+        PushU32LE(ico, 64u); PushU32LE(ico, 22u);
+
+        // BITMAPINFOHEADER (40 bytes)
+        PushU32LE(ico, 40u); PushU32LE(ico, 2u); PushU32LE(ico, 4u); // height=2*2
+        PushU16LE(ico, 1u); PushU16LE(ico, 1u); // 1bpp
+        PushU32LE(ico, 0u); PushU32LE(ico, 0u); PushU32LE(ico, 0u); PushU32LE(ico, 0u);
+        PushU32LE(ico, 2u); PushU32LE(ico, 0u);
+        // Palette: idx0=blue(255,0,0,0), idx1=red(0,0,255,0)
+        ico.insert(ico.end(), {255u, 0u, 0u, 0u, 0u, 0u, 255u, 0u});
+        // XOR rows (bottom-up, 4B stride each): row1=0x00, row0=0xC0
+        ico.insert(ico.end(), {0x00u, 0u, 0u, 0u, 0xC0u, 0u, 0u, 0u});
+        // AND mask (bottom-up): row1=0x00 (opaque), row0=0x80 (top-left pixel transparent)
+        ico.insert(ico.end(), {0x00u, 0u, 0u, 0u, 0x80u, 0u, 0u, 0u});
+
+        MemByteSource src(ico);
+        auto res = dec->Decode(src, {});
+        ASSERT_TRUE(res.has_value());
+        EXPECT_EQ(res->width, 2u);
+        EXPECT_EQ(res->height, 2u);
+        EXPECT_EQ(res->planes[0].ptr[3], 0u);   // (0,0) transparent via AND mask
+        EXPECT_EQ(res->planes[0].ptr[7], 255u); // (1,0) opaque
+    }
+
+    // 2. Audit 02 #8: ANI bomb (>1024 frames in anih) rejected immediately.
+    {
+        std::vector<uint8_t> ani = {'R', 'I', 'F', 'F'};
+        PushU32LE(ani, 48u);
+        ani.insert(ani.end(), {'A', 'C', 'O', 'N', 'a', 'n', 'i', 'h'});
+        PushU32LE(ani, 36u);
+        PushU32LE(ani, 36u);    // cbSize
+        PushU32LE(ani, 2000u);  // numFrames > 1024 (bomb!)
+        PushU32LE(ani, 2000u);  // numSteps
+        PushU32LE(ani, 32u);    // cx
+        PushU32LE(ani, 32u);    // cy
+        PushU32LE(ani, 32u);    // bitCount
+        PushU32LE(ani, 1u);     // planes
+        PushU32LE(ani, 6u);     // jiffies
+        PushU32LE(ani, 1u);     // flags
+
+        MemByteSource src(ani);
+        qv::codecs::ProbeInfo info{};
+        EXPECT_FALSE(dec->Probe(src, ".ani", info));
+        auto res = dec->Decode(src, {});
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error(), qv::codecs::DecodeError::BudgetExceeded);
+    }
+}
+
+TEST(CodecSecurityAndLimitsTests, PcxLimitEpsEpsiAndRawThumbnailGuards) {
+    auto legacy = qv::codecs::CreateStbEpsTgaDecoder();
+
+    // 1. Audit 02 #8: PCX > 32768px rejected.
+    {
+        std::vector<uint8_t> pcx(128u, 0u);
+        pcx[0] = 0x0Au; pcx[1] = 5u; pcx[2] = 1u; pcx[3] = 8u;
+        // xmax = 40000 -> width = 40001 > 32768
+        pcx[8] = static_cast<uint8_t>(40000u & 0xFFu);
+        pcx[9] = static_cast<uint8_t>(40000u >> 8);
+        pcx[10] = 10u; pcx[65] = 3u;
+        MemByteSource src(pcx);
+        auto res = legacy->Decode(src, {});
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error(), qv::codecs::DecodeError::BudgetExceeded);
+    }
+
+    // 2. Audit 02 #8: EPS ASCII EPSI valid 2x2 8-bit preview & oversized bomb rejection.
+    {
+        const std::string eps_ok =
+            "%!PS-Adobe-3.0 EPSF-3.0\n"
+            "%%BeginPreview: 2 2 8 2\n"
+            "% 00FF\n"
+            "% 8000\n"
+            "%%EndPreview\n";
+        MemByteSource src_ok(std::span<const uint8_t>(
+            reinterpret_cast<const uint8_t*>(eps_ok.data()), eps_ok.size()));
+        auto ok = legacy->Decode(src_ok, {});
+        ASSERT_TRUE(ok.has_value());
+        EXPECT_EQ(ok->width, 2u);
+        EXPECT_EQ(ok->height, 2u);
+        EXPECT_EQ(ok->planes[0].ptr[0], 255u); // 0x00 -> white
+        EXPECT_EQ(ok->planes[0].ptr[4], 0u);   // 0xFF -> black
+
+        const std::string eps_bomb =
+            "%!PS-Adobe-3.0 EPSF-3.0\n"
+            "%%BeginPreview: 10000 10000 8 1\n"
+            "% 00\n";
+        MemByteSource src_bomb(std::span<const uint8_t>(
+            reinterpret_cast<const uint8_t*>(eps_bomb.data()), eps_bomb.size()));
+        auto bad = legacy->Decode(src_bomb, {});
+        ASSERT_FALSE(bad.has_value());
+        EXPECT_EQ(bad.error(), qv::codecs::DecodeError::BudgetExceeded);
+    }
+
+    // 3. Audit 02 #5: RAW decoder never demosaics in thumbnail mode and rejects corrupt buffer cleanly.
+    {
+        std::vector<uint8_t> fake_raw(64u, 0x55u);
+        MemByteSource src(fake_raw);
+        auto raw_dec = qv::codecs::CreateRawDecoder();
+        qv::codecs::ProbeInfo info{};
+        EXPECT_TRUE(raw_dec->Probe(src, ".cr2", info));
+        EXPECT_EQ(info.format, qv::codecs::FormatKind::Raw);
+        qv::codecs::DecodeRequest req{};
+        req.is_thumbnail = true;
+        auto res = raw_dec->Decode(src, req);
+        EXPECT_FALSE(res.has_value());
+    }
+}
+
+} // namespace

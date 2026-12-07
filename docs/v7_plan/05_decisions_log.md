@@ -1,6 +1,6 @@
-# QuickView v7.0 工程决策与不变量日志（M0 ~ M1-B）
+# QuickView v7.0 工程决策与不变量日志（M0 ~ M2-A）
 
-> 本文档记录 M0 ~ M1-B 阶段已落地并经测试验证的工程不变量。后续各里程碑与新会话必须严格遵守，禁止破坏以下约定。
+> 本文档记录 M0 ~ M2-A 阶段已落地并经测试验证的工程不变量。后续各里程碑与新会话必须严格遵守，禁止破坏以下约定。
 
 ## 1. 像素格式与 Alpha 语义
 - **直通非预乘 Alpha（Straight Alpha）**：v7 已彻底移除 Direct2D，所有 `qv_codecs` 的 `BGRA8` 解码输出（Wuffs / libwebp / TurboJPEG）统一输出直通非预乘像素（`ColorMeta::is_premultiplied = false`），并准确设置 `ColorMeta::has_alpha`。
@@ -39,3 +39,9 @@
 - **60Hz 屏幕下冷启物理下限与 M1 验收放行**：`png_tiny` 端到端 Present 受 `CreateProcess`（~18ms）+ `DwmFlush` 单帧 VSync（12~17ms）物理下限约束，M1 实测 Commit 33.27ms / Present 51.12ms（`jpeg_std` 44.49ms）验收放行。
 - **M2 SIMD 解码优化追踪项**：无头解码 `png_tall`（103ms vs v6 67ms）与 `png_16bit`（868ms vs v6 557ms）在接入 M2 `simd_pixel_ops`（Google Highway SIMD）后须针对行像素转换与缩放路径优化反超 v6。
 - **软红线模块冻结**：`viewer_session.cpp`（599 行）与 `codec_wuffs.cpp`（591 行）已达软红线，M2 起严禁向其追加新功能，须拆独立协作模块。
+
+## 11. M2-A 工程不变量与追踪项
+- **Wuffs 单实现编译单元**：全仓统一由 `src/codecs/src/wuffs_impl.cpp` + `src/codecs/src/wuffs_config.h` 单一编译单元承载 `WUFFS_IMPLEMENTATION`（含 PNG/GIF/BMP/TARGA/QOI/NETPBM/WBMP），`codec_wuffs.cpp`（已瘦身至 395 行）与 `codec_stb_eps_tga.cpp` 均以纯声明模式引用，严禁重复实例化实现引发 ODR 冲突。
+- **ASan 测试栈预提交防误报**：`QuickView7Tests` 统一配置 `/STACK:4194304,1048576`（保留 4 MiB / 预提交 1 MiB 栈），规避 Win11 Build 29712 下 Clang ASan 对 Guard Page 扩展的偶发 `stack-overflow` 误报。
+- **静态 IAT 隔离与 M2-A 体积基线**：`libraw::raw` 引入的 `ws2_32.dll` 通过 `/DELAYLOAD:ws2_32.dll`（链接 `delayimp.lib`）隔离至延迟导入表，`unrar-mini` 中未调用的 `advapi32.dll` 引用由 Full-LTO `/OPT:REF` 自动裁除；`QuickView7.exe` PE 静态 IAT 维持 **3 个 DLL**（`KERNEL32.dll`、`USER32.dll`、`GDI32.dll`），M2-A `Release-LTO` 实测体积基线为 **`2.86 MiB`（3,001,344 B）**。
+- **M2-C 热页复用调优追踪项**：`png_16bit` 已提速至 `502.89 ms`（反超 v6 的 `556.52 ms`，Peak WS 省 85 MB）；`png_tall` 74 MiB 帧缓冲因每次 `VirtualAlloc`/`MEM_RELEASE` 产生约 40 ms demand-zero page fault（实测 `110.24 ms` vs v6 `66.68 ms`），须在 M2-C 于 `win_vmem.cpp` 引入有界空闲自动退水的热页复用槽，确保零单样本倒退。

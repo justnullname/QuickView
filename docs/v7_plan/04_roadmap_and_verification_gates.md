@@ -17,6 +17,20 @@
 | **PE 静态导入 DLL 门禁** | 30 个 DLL（含 `d2d1.dll`, `gdiplus.dll`） | **0 `d2d1.dll` / 0 `gdiplus.dll`，静态导入 `<= 6` DLL** | **M0 / M1** |
 | **Debug-ASan + UBSan 全量 GTest** | 30 个旧测试集 | **100% 通过且零内存泄漏 / 零 UB** | **M0~M5 持续门禁** |
 
+### 1.1 长期验收制度与“优秀线”量化追踪指标
+
+> **及格线 vs 优秀线**：超越 v6 仅为及格线；v7 性能验收须同步对照贴近裸解码器与硬件物理极限的**优秀线**持续追踪调优。
+
+1. **性能“优秀线”（贴近裸解码 / 物理极限）**：
+   - **纯解码（`--bench-decode`）**：零单样本慢于 v6，有效开销 `<= 1.08×` 裸解码库耗时；JPEG/AVIF 交互路径依靠 YUV 多平面零拷贝直传反超裸 BGRA 解码。
+   - **冷启附加税（`--bench-first-frame`）**：剥离 OS 进程创建与显示器 VSync 后，应用内附加耗时 `(t_commit - t_main - decode_ms) < 12 ms`。
+   - **70 连翻长尾（`--bench-flip`）**：中位 Commit `< 5 ms`，追踪并压低 P95 Present（纯 JPEG/PNG `< 45 ms`，全混合大文件 `< 80 ms`）。
+   - **巨图首屏视口封顶**：无论原图 50MP 还是 400MP，首屏预览按视口像素量封顶，力争 `< 80 ms`、峰值 Private WS `< 120 MB`。
+2. **正式基准报告落盘制度**：
+   - 仅在完整里程碑收官节点（**M2-C / M4 / M5**）生成正式对比报告，统一存盘至 `docs/v7_plan/reports/`，禁止仅留存于临时 scratch 目录。
+3. **三大固定定向红队审计关口**：
+   - 分别在 **M2-C 完成后（全后端引擎封箱）**、**M3 完成后（UI 与输入封箱）**、**M5 删旧前（全仓与插件 ABI 最终安全）**，新开对话执行 2 遍定向红队审查（第 1 遍聚焦内存/并发/资源泄漏，第 2 遍逐条核对 `docs/v6_audit/01~06.md` 边界契约）。
+
 ---
 
 ## 2. 六大垂直切片里程碑规划（M0 → M5）
@@ -152,10 +166,10 @@ cmake --build out/build/Debug-ASan --target QuickView7Tests
 ctest --test-dir out/build/Debug-ASan --output-on-failure
 
 # 2. 架构物理隔离与代码规范静态门禁
-python tools/v7_gates/check_gates.py --src src --exe out/build/Release-LTO/QuickView7.exe
+python tools/v7_gates/check_gates.py --src src --exe out/build/Release-LTO/src/QuickView7.exe
 
 # 3. 终极 Release-LTO 构建与全量基准对比跑分
 cmake --preset Release-LTO
 cmake --build out/build/Release-LTO --target QuickView7 -j 4
-python bench/run_bench.py --exe out/build/Release-LTO/QuickView7.exe --tag v7
+python bench/run_bench.py --exe out/build/Release-LTO/src/QuickView7.exe --tag v7
 ```

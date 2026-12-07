@@ -213,6 +213,26 @@ std::expected<PreviewResult, DecodeError> ExtractFastPreview(
         return out;
     }
 
+    // PSD/PSB embedded 8BIM preview, RAW embedded thumbnail (no demosaic), TIFF/EXR/ICO/Legacy.
+    if (kind == FormatKind::Psd || kind == FormatKind::Raw || kind == FormatKind::Tiff ||
+        kind == FormatKind::Exr || kind == FormatKind::Hdr || kind == FormatKind::Ico ||
+        kind == FormatKind::Cur || kind == FormatKind::Ani || kind == FormatKind::Tga ||
+        kind == FormatKind::Qoi || kind == FormatKind::Pcx || kind == FormatKind::Pnm ||
+        kind == FormatKind::Wbmp || kind == FormatKind::Eps) {
+        auto reg = CreateDefaultCodecRegistry();
+        DecodeRequest dreq{};
+        dreq.target_max_edge = req.target_max_edge;
+        dreq.is_thumbnail = true;
+        dreq.allow_yuv_output = false;
+        dreq.cancel_flag = req.cancel_flag;
+        auto decoded = reg->DecodeAuto(src, ext_utf8, dreq);
+        if (!decoded.has_value()) return std::unexpected(decoded.error());
+        PreviewResult out{};
+        out.frame = std::move(*decoded);
+        out.used_embedded_thumbnail = (kind == FormatKind::Raw || kind == FormatKind::Psd);
+        return out;
+    }
+
     (void)kKiB;
     return std::unexpected(DecodeError::UnsupportedFormat);
 }

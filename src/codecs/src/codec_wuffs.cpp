@@ -1,6 +1,8 @@
+#include "codec_internal.h"
 #include "qv_codecs/decoder.h"
 #include "qv_codecs/exif_parser.h"
 #include "qv_codecs/preview_extractor.h"
+#include "qv_codecs/simd_pixel_ops.h"
 #include <zlib.h>
 #include <algorithm>
 #include <cmath>
@@ -18,20 +20,7 @@
 #pragma clang diagnostic ignored "-Wimplicit-fallthrough"
 #endif
 
-#define WUFFS_CONFIG__MODULES
-#define WUFFS_CONFIG__MODULE__BASE
-#define WUFFS_CONFIG__MODULE__CRC32
-#define WUFFS_CONFIG__MODULE__ADLER32
-#define WUFFS_CONFIG__MODULE__DEFLATE
-#define WUFFS_CONFIG__MODULE__ZLIB
-#define WUFFS_CONFIG__MODULE__PNG
-#define WUFFS_CONFIG__MODULE__GIF
-#define WUFFS_CONFIG__MODULE__LZW
-#define WUFFS_CONFIG__MODULE__BMP
-#define WUFFS_CONFIG__STATIC_FUNCTIONS
-#define WUFFS_CONFIG__DST_PIXEL_FORMAT__ENABLE_ALLOWLIST
-#define WUFFS_CONFIG__DST_PIXEL_FORMAT__ALLOW_BGRA_NONPREMUL
-#define WUFFS_IMPLEMENTATION
+#include "wuffs_config.h"
 #include "wuffs-v0.4.c"
 
 #if defined(__clang__)
@@ -42,7 +31,6 @@ namespace qv::codecs {
 
 namespace {
 
-constexpr size_t   kMaxIccDecompressedBytes = 4u * 1024u * 1024u;
 constexpr uint64_t kPngStreamMaxFileBytes = 256ull * 1024ull * 1024ull;
 constexpr uint32_t kPngStreamMaxEdge = 250000u;
 constexpr uint64_t kPngStreamMaxRawBytes = 512ull * 1024ull * 1024ull;
@@ -53,15 +41,6 @@ uint32_t ReadU32BE(const uint8_t* p) noexcept {
            (static_cast<uint32_t>(p[1]) << 16) |
            (static_cast<uint32_t>(p[2]) << 8) |
            static_cast<uint32_t>(p[3]);
-}
-
-uint64_t Fnv1a64(std::span<const uint8_t> data) noexcept {
-    uint64_t h = 14695981039346656037ull;
-    for (uint8_t b : data) {
-        h ^= b;
-        h *= 1099511628211ull;
-    }
-    return h;
 }
 
 bool LoadAllBytes(qv::core::IByteSource& src, std::span<const uint8_t>& out_view, std::vector<uint8_t>& owned) {
@@ -81,86 +60,6 @@ bool LoadAllBytes(qv::core::IByteSource& src, std::span<const uint8_t>& out_view
     owned.resize(off);
     out_view = owned;
     return !out_view.empty();
-}
-
-// Parses PNG ancillary color chunks (cICP > iCCP > sRGB) prior to IDAT.
-void ParsePngColorChunks(std::span<const uint8_t> data, qv::core::PixelFrame& frame) {
-    if (data.size() < 33u) return;
-    size_t pos = 8u;
-    bool has_cicp = false;
-    bool has_iccp = false;
-
-    while (pos + 12u <= data.size()) {
-        const uint32_t len = ReadU32BE(data.data() + pos);
-        const uint8_t* type = data.data() + pos + 4u;
-        const size_t payload_off = pos + 8u;
-        if (len > data.size() - payload_off || payload_off + len + 4u > data.size()) break;
-
-        if (std::memcmp(type, "IDAT", 4) == 0 || std::memcmp(type, "IEND", 4) == 0) break;
-
-        if (std::memcmp(type, "cICP", 4) == 0 && len == 4u) {
-            const uint8_t primaries = data[payload_off + 0];
-            const uint8_t transfer = data[payload_off + 1];
-            const uint8_t matrix = data[payload_off + 2];
-            if (matrix == 0u) { // Only RGB matrix per PNG cICP contract
-                has_cicp = true;
-                if (primaries == 1u) frame.color.primaries = qv::core::ColorPrimaries::SRGB;
-                else if (primaries == 9u) frame.color.primaries = qv::core::ColorPrimaries::Rec2020;
-                else if (primaries == 12u) frame.color.primaries = qv::core::ColorPrimaries::DisplayP3;
-
-                if (transfer == 1u) frame.color.transfer = qv::core::TransferFn::Rec709;
-                else if (transfer == 8u) frame.color.transfer = qv::core::TransferFn::Linear;
-                else if (transfer == 13u) frame.color.transfer = qv::core::TransferFn::SRGB;
-                else if (transfer == 16u) frame.color.transfer = qv::core::TransferFn::PQ;
-                else if (transfer == 18u) frame.color.transfer = qv::core::TransferFn::HLG;
-            }
-        } else if (std::memcmp(type, "iCCP", 4) == 0 && len > 2u && !has_iccp) {
-            const uint8_t* p = data.data() + payload_off;
-            size_t nul = 0;
-            while (nul < len && p[nul] != 0u) ++nul;
-            if (nul + 2u < len && p[nul + 1] == 0u) { // compression method 0 = zlib
-                const uint8_t* comp = p + nul + 2u;
-                const size_t comp_len = len - (nul + 2u);
-                z_stream zs{};
-                if (inflateInit(&zs) == Z_OK) {
-                    zs.next_in = const_cast<Bytef*>(comp);
-                    zs.avail_in = static_cast<uInt>(comp_len);
-                    std::vector<uint8_t> out;
-                    uint8_t tmp[4096];
-                    int zrc = Z_OK;
-                    while (zrc == Z_OK && out.size() < kMaxIccDecompressedBytes) {
-                        zs.next_out = tmp;
-                        zs.avail_out = sizeof(tmp);
-                        zrc = inflate(&zs, Z_NO_FLUSH);
-                        const size_t produced = sizeof(tmp) - zs.avail_out;
-                        if (out.size() + produced > kMaxIccDecompressedBytes) {
-                            out.clear();
-                            break;
-                        }
-                        out.insert(out.end(), tmp, tmp + produced);
-                    }
-                    inflateEnd(&zs);
-                    if (zrc == Z_STREAM_END && out.size() >= 128u &&
-                        std::memcmp(out.data() + 36, "acsp", 4) == 0) {
-                        auto* buf = qv::core::AllocFrameBytes(out.size());
-                        if (buf) {
-                            std::memcpy(buf, out.data(), out.size());
-                            frame.owned_icc_buf = buf;
-                            frame.color.icc_bytes = buf;
-                            frame.color.icc_size = static_cast<uint32_t>(out.size());
-                            frame.color.icc_hash64 = Fnv1a64(std::span<const uint8_t>(buf, out.size()));
-                            has_iccp = true;
-                        }
-                    }
-                }
-            }
-        } else if (std::memcmp(type, "sRGB", 4) == 0 && len == 1u && !has_cicp && !has_iccp) {
-            frame.color.primaries = qv::core::ColorPrimaries::SRGB;
-            frame.color.transfer = qv::core::TransferFn::SRGB;
-        }
-
-        pos = payload_off + len + 4u;
-    }
 }
 
 template <typename DecoderT>
@@ -250,47 +149,6 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeSingleWithWuffs(
     return frame;
 }
 
-uint8_t PaethPredictor(uint8_t a, uint8_t b, uint8_t c) noexcept {
-    const int p = static_cast<int>(a) + static_cast<int>(b) - static_cast<int>(c);
-    const int pa = std::abs(p - static_cast<int>(a));
-    const int pb = std::abs(p - static_cast<int>(b));
-    const int pc = std::abs(p - static_cast<int>(c));
-    if (pa <= pb && pa <= pc) return a;
-    return (pb <= pc) ? b : c;
-}
-
-void UnfilterPngRow(uint8_t filter, uint8_t* cur, const uint8_t* prev, size_t row_bytes, size_t bpp) noexcept {
-    switch (filter) {
-        case 0: break;
-        case 1: // Sub
-            for (size_t i = bpp; i < row_bytes; ++i) {
-                cur[i] = static_cast<uint8_t>(cur[i] + cur[i - bpp]);
-            }
-            break;
-        case 2: // Up
-            for (size_t i = 0; i < row_bytes; ++i) {
-                cur[i] = static_cast<uint8_t>(cur[i] + prev[i]);
-            }
-            break;
-        case 3: // Average
-            for (size_t i = 0; i < row_bytes; ++i) {
-                const int left = (i >= bpp) ? cur[i - bpp] : 0;
-                cur[i] = static_cast<uint8_t>(cur[i] + ((left + prev[i]) >> 1));
-            }
-            break;
-        case 4: // Paeth
-            for (size_t i = 0; i < row_bytes; ++i) {
-                const uint8_t a = (i >= bpp) ? cur[i - bpp] : 0;
-                const uint8_t b = prev[i];
-                const uint8_t c = (i >= bpp) ? prev[i - bpp] : 0;
-                cur[i] = static_cast<uint8_t>(cur[i] + PaethPredictor(a, b, c));
-            }
-            break;
-        default:
-            break;
-    }
-}
-
 void ExtractPngPixelBgra(const uint8_t* row, uint32_t x, uint8_t bit_depth, uint8_t color_type,
                          const std::vector<uint8_t>& plte, const std::vector<uint8_t>& trns,
                          uint8_t out_bgra[4]) noexcept {
@@ -356,28 +214,28 @@ public:
         }
 
         if (kind == FormatKind::Png) {
-            auto dec = std::make_unique<wuffs_png__decoder>();
-            wuffs_base__status st = dec->initialize(
-                sizeof(*dec), WUFFS_VERSION, WUFFS_INITIALIZE__DEFAULT_OPTIONS);
-            if (!wuffs_base__status__is_ok(&st)) return std::unexpected(DecodeError::OutOfMemory);
+            auto fast = internal::TryDecodePngFastSimd(data, req);
+            if (fast.has_value() ||
+                fast.error() == DecodeError::Cancelled ||
+                fast.error() == DecodeError::BudgetExceeded) {
+                return fast;
+            }
+            auto dec = wuffs_png__decoder::alloc();
+            if (!dec) return std::unexpected(DecodeError::OutOfMemory);
             dec->set_quirk(WUFFS_BASE__QUIRK_IGNORE_CHECKSUM, 1);
             auto res = DecodeSingleWithWuffs(*dec, data, req.cancel_flag);
             if (res.has_value()) {
-                ParsePngColorChunks(data, *res);
+                internal::ParsePngColorChunks(data, *res);
             }
             return res;
         }
         if (kind == FormatKind::Gif) {
-            auto dec = std::make_unique<wuffs_gif__decoder>();
-            wuffs_base__status st = dec->initialize(
-                sizeof(*dec), WUFFS_VERSION, WUFFS_INITIALIZE__DEFAULT_OPTIONS);
-            if (!wuffs_base__status__is_ok(&st)) return std::unexpected(DecodeError::OutOfMemory);
+            auto dec = wuffs_gif__decoder::alloc();
+            if (!dec) return std::unexpected(DecodeError::OutOfMemory);
             return DecodeSingleWithWuffs(*dec, data, req.cancel_flag);
         }
-        auto dec = std::make_unique<wuffs_bmp__decoder>();
-        wuffs_base__status st = dec->initialize(
-            sizeof(*dec), WUFFS_VERSION, WUFFS_INITIALIZE__DEFAULT_OPTIONS);
-        if (!wuffs_base__status__is_ok(&st)) return std::unexpected(DecodeError::OutOfMemory);
+        auto dec = wuffs_bmp__decoder::alloc();
+        if (!dec) return std::unexpected(DecodeError::OutOfMemory);
         return DecodeSingleWithWuffs(*dec, data, req.cancel_flag);
     }
 };
@@ -502,8 +360,8 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodePngStreamingThumbnail(
 
                     if (cur_row_fill == cur_row_with_filter.size()) {
                         uint8_t* pixels = cur_row_with_filter.data() + 1u;
-                        UnfilterPngRow(cur_row_with_filter[0], pixels, prev_row.data(),
-                                       static_cast<size_t>(row_bytes), bpp);
+                        simd::PngUnfilterRow(cur_row_with_filter[0], pixels, prev_row.data(),
+                                             static_cast<size_t>(row_bytes), static_cast<uint32_t>(bpp));
 
                         const uint32_t dy = static_cast<uint32_t>((static_cast<uint64_t>(src_y) * dst_h) / src_h);
                         const uint32_t step_x = std::max<uint32_t>(1u, src_w / (dst_w * 2u));

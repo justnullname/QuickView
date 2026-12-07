@@ -364,6 +364,12 @@ std::unique_ptr<CodecRegistry> CreateDefaultCodecRegistry() {
     reg->RegisterDecoder(CreateJpegDecoder(), 100);
     reg->RegisterDecoder(CreateWuffsDecoder(), 90);
     reg->RegisterDecoder(CreateWebPDecoder(), 85);
+    reg->RegisterDecoder(CreateTiffDecoder(), 80);
+    reg->RegisterDecoder(CreatePsdDecoder(), 75);
+    reg->RegisterDecoder(CreateExrHdrDecoder(), 70);
+    reg->RegisterDecoder(CreateIcoAniDecoder(), 65);
+    reg->RegisterDecoder(CreateStbEpsTgaDecoder(), 60);
+    reg->RegisterDecoder(CreateRawDecoder(), 55);
     return reg;
 }
 

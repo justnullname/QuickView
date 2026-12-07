@@ -125,6 +125,12 @@ DecodeLane ClassifyDecodeLane(const ProbeInfo& info, uint64_t file_size_bytes) n
 std::unique_ptr<IDecoder> CreateJpegDecoder();
 std::unique_ptr<IDecoder> CreateWuffsDecoder();
 std::unique_ptr<IDecoder> CreateWebPDecoder();
+std::unique_ptr<IDecoder> CreateTiffDecoder();
+std::unique_ptr<IDecoder> CreatePsdDecoder();
+std::unique_ptr<IDecoder> CreateExrHdrDecoder();
+std::unique_ptr<IDecoder> CreateIcoAniDecoder();
+std::unique_ptr<IDecoder> CreateStbEpsTgaDecoder();
+std::unique_ptr<IDecoder> CreateRawDecoder();
 std::unique_ptr<CodecRegistry> CreateDefaultCodecRegistry();
 
 uint32_t GetCodecsLayerVersion() noexcept;
