@@ -1,11 +1,11 @@
 {
   "schema_version": "3.0",
-  "updated_at": "2026-11-27",
+  "updated_at": "2026-12-06",
   "plugins": [
     {
       "id": "com.quickview.sr.ncnn_vulkan",
-      "name": "Real-ESRGAN NCNN Vulkan",
-      "version": "0.3.1",
+      "name": "Real-ESRGAN",
+      "version": "0.3.3",
       "author": "QuickView Core Team",
       "category": "image_processor",
       "abi_version": "3.0.0",
@@ -15,15 +15,15 @@
       "download_url_arm64": "https://justnullname.github.io/QuickView/plugins/sr_ncnn_vulkan_ARM64.zip",
       "file_name": "sr_ncnn_vulkan_AMD64.zip",
       "file_name_arm64": "sr_ncnn_vulkan_ARM64.zip",
-      "file_size": 51826909,
+      "file_size": 51826818,
       "min_app_version": "0.1.0",
-      "sha256_amd64": "360362ae8fd07c04eef6a3502fc3c7ddf1714f9d7a87b036f2fa69d722228a15",
-      "sha256_arm64": "c36deebb6b9951c65ba797fe8e8288c74f7a3ec8e503bc80fd5ef7467e48ae43"
+      "sha256_amd64": "629dafc6af6c638c34ad5c33da8b1790d374eb4e2b354f6c5694f55416a316cf",
+      "sha256_arm64": "38f14aa73503618c55d530d9bf02464b4bb9776278c1ff2ff89b852a766a729e"
     },
     {
       "id": "com.quickview.shell.thumb",
       "name": "Windows Explorer Thumbnail Provider",
-      "version": "0.3.2",
+      "version": "0.3.5",
       "author": "QuickView Core Team",
       "category": "shell_ext",
       "abi_version": "3.0.0",
@@ -33,15 +33,33 @@
       "download_url_arm64": "https://justnullname.github.io/QuickView/plugins/qv_shell_thumb_ARM64.zip",
       "file_name": "qv_shell_thumb_AMD64.zip",
       "file_name_arm64": "qv_shell_thumb_ARM64.zip",
-      "file_size": 85318,
+      "file_size": 86552,
       "min_app_version": "0.1.0",
-      "sha256_amd64": "3979ed53b521d8c629cbe5ba247676a10d8ee2351018e6bbd2a27dd7085acbd2",
-      "sha256_arm64": "00b9fa84c0784398b67c6a1f1316a66c5b835a04171b8242a4712bf2ec7f9a06"
+      "sha256_amd64": "b4cbd7bee79cf5a147c95d9f5fb8b2c9aaa20f5c82cf6fdc525fa7e61580a410",
+      "sha256_arm64": "9a32dfb8f5e51a3bf8010ed439d82a2d0e6f37ee722f4efaf4bf6ae54c940160"
+    },
+    {
+      "id": "com.quickview.shell.quick_peek",
+      "name": "Quick Peek",
+      "version": "0.1.2",
+      "author": "QuickView Core Team",
+      "category": "shell_ext",
+      "abi_version": "3.0.0",
+      "description": "Ultra-lightweight (< 0.5 MB RAM, 0% CPU) QuickLook-style instant file preview for Windows Explorer & Desktop via Spacebar or custom hotkey.",
+      "download_url": "https://justnullname.github.io/QuickView/plugins/qv_quick_peek_AMD64.zip",
+      "download_url_amd64": "https://justnullname.github.io/QuickView/plugins/qv_quick_peek_AMD64.zip",
+      "download_url_arm64": "https://justnullname.github.io/QuickView/plugins/qv_quick_peek_ARM64.zip",
+      "file_name": "qv_quick_peek_AMD64.zip",
+      "file_name_arm64": "qv_quick_peek_ARM64.zip",
+      "file_size": 256497,
+      "min_app_version": "6.77.0.0",
+      "sha256_amd64": "f7f0db81d4d60a698c4e918a031a320dc0cbbc80c2993c6452ba36c9d08221b2",
+      "sha256_arm64": "6a44d490fefa6f6a9a478e8f6a6a5274aabe631c928b877784f6b47132c42fa3"
     },
     {
       "id": "com.quickview.ocr.ppocr_ncnn",
-      "name": "PP-OCRv5 NCNN Vulkan",
-      "version": "0.2.1",
+      "name": "PP-OCRv5",
+      "version": "0.3.4",
       "author": "QuickView Core Team",
       "category": "analyzer",
       "abi_version": "3.0.0",
@@ -51,10 +69,76 @@
       "download_url_arm64": "https://justnullname.github.io/QuickView/plugins/ocr_ppocr_ncnn_ARM64.zip",
       "file_name": "ocr_ppocr_ncnn_AMD64.zip",
       "file_name_arm64": "ocr_ppocr_ncnn_ARM64.zip",
-      "file_size": 6818057,
+      "file_size": 7111259,
       "min_app_version": "6.62.0.0",
-      "sha256_amd64": "373787ed397181d3eae51c8e7f277d0f06a2f2e9c8982d40487a2227dd4a68ac",
-      "sha256_arm64": "5f317a94e331d4c3fd18c9e58fa9cb426a1859c0f93cda626a7292100d031d42"
+      "sha256_amd64": "8c6267bb127dd5644c5c13fa2d9faba6245e289f2ea00d2278865d8ce23def51",
+      "sha256_arm64": "2545b5172b424f9d7e8364bbe669c681fc3d6aca2b04cc3ab7c24aece28a94a0"
+    },
+    {
+      "id": "com.quickview.indexer.similarity_ncnn",
+      "name": "Visual Similarity & Duplicate Indexer",
+      "version": "0.2.4",
+      "author": "QuickView Core Team",
+      "category": "indexer",
+      "abi_version": "3.0.0",
+      "description": "High-speed local image deduplication, edited variant matching, and semantic similarity search powered by NCNN Vulkan and SQLite.",
+      "download_url": "https://justnullname.github.io/QuickView/plugins/indexer_similarity_ncnn_AMD64.zip",
+      "download_url_amd64": "https://justnullname.github.io/QuickView/plugins/indexer_similarity_ncnn_AMD64.zip",
+      "download_url_arm64": "https://justnullname.github.io/QuickView/plugins/indexer_similarity_ncnn_ARM64.zip",
+      "file_name": "indexer_similarity_ncnn_AMD64.zip",
+      "file_name_arm64": "indexer_similarity_ncnn_ARM64.zip",
+      "file_size": 7629174,
+      "min_app_version": "6.63.0.0",
+      "sha256_amd64": "c954d2cd97c7f575b3ea77ac4dbb5f27c0ab35891b8d1ed98bfe53d3b5e6b6a1",
+      "sha256_arm64": "f3d6754e20579af53061db84a823bf53277dae17f5328a095b84777e70a21156"
+    },
+    {
+      "id": "com.quickview.decoder.mupdf",
+      "name": "MuPDF Document & E-Book Decoder",
+      "version": "0.2.0",
+      "author": "QuickView Core Team",
+      "category": "decoder",
+      "abi_version": "3.0.0",
+      "description": "High-speed native renderer for EPUB, PDF, XPS, MOBI, and FB2 with reflowable typography, reading themes, crisp vector ROI zoom, and native structured text extraction.",
+      "extensions": [
+        ".epub",
+        ".pdf",
+        ".xps",
+        ".mobi",
+        ".fb2"
+      ],
+      "download_url": "https://justnullname.github.io/QuickView/plugins/decoder_mupdf_AMD64.zip",
+      "download_url_amd64": "https://justnullname.github.io/QuickView/plugins/decoder_mupdf_AMD64.zip",
+      "download_url_arm64": "https://justnullname.github.io/QuickView/plugins/decoder_mupdf_ARM64.zip",
+      "file_name": "decoder_mupdf_AMD64.zip",
+      "file_name_arm64": "decoder_mupdf_ARM64.zip",
+      "file_size": 4045566,
+      "min_app_version": "6.69.0.0",
+      "sha256_amd64": "5da356d03496211f1272b6bd83f9369ece6ff38dd6cea964de62b05c2353029c",
+      "sha256_arm64": "37df551db9f166338c65b567cb570fd1faf2a9127dc661df42acc3ac1b49f57d"
+    },
+    {
+      "id": "com.quickview.decoder.media_ffmpeg",
+      "name": "FFmpeg Media & HEIF Decoder",
+      "version": "0.1.5",
+      "author": "QuickView Core Team",
+      "category": "decoder",
+      "abi_version": "3.0.0",
+      "description": "High-speed HEIC/HEIF/HIF decoder powered by libheif & FFmpeg (D3D11VA GPU + AVX2 SIMD) with on-demand huge-image tile decoding, 10-bit HDR, and zero Microsoft Store HEVC extension dependency.",
+      "extensions": [
+        ".heic",
+        ".heif",
+        ".hif"
+      ],
+      "download_url": "https://justnullname.github.io/QuickView/plugins/media_ffmpeg_AMD64.zip",
+      "download_url_amd64": "https://justnullname.github.io/QuickView/plugins/media_ffmpeg_AMD64.zip",
+      "download_url_arm64": "https://justnullname.github.io/QuickView/plugins/media_ffmpeg_ARM64.zip",
+      "file_name": "media_ffmpeg_AMD64.zip",
+      "file_name_arm64": "media_ffmpeg_ARM64.zip",
+      "file_size": 2950201,
+      "min_app_version": "6.70.0.0",
+      "sha256_amd64": "361aae27e8d7ce716e0d1490e0e4de10c4cfdc645ac0c1cbf1ee2fed228cd2b8",
+      "sha256_arm64": "ec51c682f3c679a28286243096770e798828f15b590aa5643ec73584b39d88a8"
     }
   ]
 }
