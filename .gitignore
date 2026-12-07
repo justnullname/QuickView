@@ -137,6 +137,14 @@ CMakeUserPresets.json
 !tools/VectorIconExtractor/pack_icons.py
 !tools/convert_app_strings.py
 
+# bench harness (keep scripts & manifests, ignore temp directories)
+!bench/*.py
+!bench/*.json
+!bench/*.md
+bench/.tmp_*/
+__pycache__/
+*.pyc
+
 # Local salvage files
 Local-Files/
 

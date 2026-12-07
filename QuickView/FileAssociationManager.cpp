@@ -527,7 +527,11 @@ std::wstring ReconstructPathFromArgs(int argc, const wchar_t* const* argv, PathE
     int firstPathIdx = -1;
     for (int i = 1; i < argc; ++i) {
         if (!argv[i] || argv[i][0] == L'\0') continue;
-        if (_wcsicmp(argv[i], kFgCallerArg) == 0 || _wcsicmp(argv[i], kCleanupPidArg) == 0) {
+        if (_wcsicmp(argv[i], kFgCallerArg) == 0 || _wcsicmp(argv[i], kCleanupPidArg) == 0 ||
+            _wcsicmp(argv[i], L"--bench-config") == 0 || _wcsicmp(argv[i], L"--bench-out") == 0 ||
+            _wcsicmp(argv[i], L"--bench-t0-qpc") == 0 || _wcsicmp(argv[i], L"--bench-flip") == 0 ||
+            _wcsicmp(argv[i], L"--bench-decode-mode") == 0 || _wcsicmp(argv[i], L"--bench-warmup") == 0 ||
+            _wcsicmp(argv[i], L"--bench-iters") == 0) {
             if (i + 1 < argc) ++i; // Skip the paired value argument
             continue;
         }

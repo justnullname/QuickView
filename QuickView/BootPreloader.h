@@ -29,6 +29,8 @@ struct BootPreloadData {
     std::atomic<bool> headerReady{false};
     std::atomic<bool> frameReady{false};
     std::atomic<bool> notified{false};
+    std::atomic<uint64_t> decodeStartQpc{0};
+    std::atomic<uint64_t> decodeEndQpc{0};
 };
 
 class BootPreloader {
@@ -52,6 +54,9 @@ public:
                                              std::wstring* outLoaderName,
                                              std::shared_ptr<MappedFile>* outMmf,
                                              DWORD timeoutMs = 0);
+
+    // Read QPC timestamps for boot decode phase (0 if unavailable)
+    bool GetDecodeTimestamps(uint64_t& outStartQpc, uint64_t& outEndQpc) const;
 
     // True if target is a Titan candidate (>8192 or >50MP)
     bool IsTitan() const;

@@ -1,0 +1,4128 @@
+{
+  "schema_version": 1,
+  "tag": "v6",
+  "environment": {
+    "timestamp_utc": "2026-12-06T16:03:06.145274+00:00",
+    "timestamp_local": "2026-12-07T00:03:06",
+    "os": "Windows 10 Home China Dev (Build 29712.1013)",
+    "cpu": "AMD Ryzen 7 4800H with Radeon Graphics",
+    "logical_cores": 16,
+    "total_ram_bytes": 16505966592,
+    "gpus": [],
+    "git_branch": "bench-v6",
+    "git_commit": "fda8b9887ac4308b8f37d964c3494ac1f9d8e4ba"
+  },
+  "binary": {
+    "exe_rel_path": "out\\build\\Release-LTO\\QuickView.exe",
+    "machine": "x64",
+    "total_bytes": 11322880,
+    "sections": [
+      {
+        "name": ".text",
+        "virtual_size": 9515830,
+        "raw_size": 9516032,
+        "virtual_address": "0x00001000",
+        "characteristics": "0x60000020"
+      },
+      {
+        "name": ".rdata",
+        "virtual_size": 1550156,
+        "raw_size": 1550336,
+        "virtual_address": "0x00915000",
+        "characteristics": "0x40000040"
+      },
+      {
+        "name": ".data",
+        "virtual_size": 1273904,
+        "raw_size": 24064,
+        "virtual_address": "0x00A90000",
+        "characteristics": "0xC0000040"
+      },
+      {
+        "name": ".pdata",
+        "virtual_size": 84828,
+        "raw_size": 84992,
+        "virtual_address": "0x00BC8000",
+        "characteristics": "0x40000040"
+      },
+      {
+        "name": ".fptable",
+        "virtual_size": 256,
+        "raw_size": 512,
+        "virtual_address": "0x00BDD000",
+        "characteristics": "0xC0000040"
+      },
+      {
+        "name": ".ltfsmap",
+        "virtual_size": 886,
+        "raw_size": 1024,
+        "virtual_address": "0x00BDE000",
+        "characteristics": "0x40000040"
+      },
+      {
+        "name": ".tls",
+        "virtual_size": 665,
+        "raw_size": 1024,
+        "virtual_address": "0x00BDF000",
+        "characteristics": "0xC0000040"
+      },
+      {
+        "name": "_RDATA",
+        "virtual_size": 1268,
+        "raw_size": 1536,
+        "virtual_address": "0x00BE0000",
+        "characteristics": "0x40000040"
+      },
+      {
+        "name": ".rsrc",
+        "virtual_size": 126312,
+        "raw_size": 126464,
+        "virtual_address": "0x00BE1000",
+        "characteristics": "0x40000040"
+      },
+      {
+        "name": ".reloc",
+        "virtual_size": 15408,
+        "raw_size": 15872,
+        "virtual_address": "0x00C00000",
+        "characteristics": "0x42000040"
+      }
+    ],
+    "plugins_qvx": [
+      {
+        "rel_path": "plugins\\com.quickview.ocr.ppocr_ncnn\\pkg_3123390_0\\ocr_ppocr_ncnn.qvx",
+        "size_bytes": 19378176
+      },
+      {
+        "rel_path": "plugins\\com.quickview.shell.thumb\\pkg_3127375_1\\qv_shell_thumb.qvx",
+        "size_bytes": 169984
+      },
+      {
+        "rel_path": "plugins\\decoder\\decoder_mupdf\\decoder_mupdf.qvx",
+        "size_bytes": 7654400
+      },
+      {
+        "rel_path": "plugins\\decoder\\media_ffmpeg\\media_ffmpeg.qvx",
+        "size_bytes": 8916480
+      },
+      {
+        "rel_path": "plugins\\indexer\\indexer_similarity_ncnn\\indexer_similarity_ncnn.qvx",
+        "size_bytes": 20849152
+      },
+      {
+        "rel_path": "plugins\\ocr\\ocr_ppocr_ncnn\\ocr_ppocr_ncnn.qvx",
+        "size_bytes": 19893248
+      },
+      {
+        "rel_path": "plugins\\shell\\qv_quick_peek\\qv_quick_peek.qvx",
+        "size_bytes": 182272
+      },
+      {
+        "rel_path": "plugins\\shell\\qv_shell_thumb\\qv_shell_thumb.qvx",
+        "size_bytes": 175104
+      },
+      {
+        "rel_path": "plugins\\sr\\sr_ncnn_vulkan\\sr_ncnn_vulkan.qvx",
+        "size_bytes": 19307008
+      }
+    ]
+  },
+  "first_frame": [
+    {
+      "id": "png_tiny",
+      "format": "PNG",
+      "rel_path": "test_images-main\\test_images-main\\imageio16.png",
+      "size_bytes": 436,
+      "width": 16,
+      "height": 16,
+      "loader_name": "Wuffs PNG (Unified)",
+      "is_titan": false,
+      "is_webview_svg": false,
+      "status": "ok",
+      "warmup": {
+        "run_index": 0,
+        "is_warmup": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "status": "ok",
+        "total_commit_ms": 644.9549,
+        "total_present_ms": 652.6102,
+        "decode_ms": 2.3375,
+        "private_ws_bytes": 18714624,
+        "peak_ws_bytes": 69910528,
+        "private_commit_bytes": 67792896,
+        "loader_name": "Wuffs PNG (Unified)",
+        "width": 16,
+        "height": 16,
+        "is_titan": false,
+        "is_webview_svg": false
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 527.715,
+          "total_present_ms": 537.0241,
+          "decode_ms": 0.8006,
+          "private_ws_bytes": 18309120,
+          "peak_ws_bytes": 66142208,
+          "private_commit_bytes": 67649536,
+          "loader_name": "Wuffs PNG (Unified)",
+          "width": 16,
+          "height": 16,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 2,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 634.0031,
+          "total_present_ms": 649.6815,
+          "decode_ms": 0.6404,
+          "private_ws_bytes": 18698240,
+          "peak_ws_bytes": 66957312,
+          "private_commit_bytes": 67600384,
+          "loader_name": "Wuffs PNG (Unified)",
+          "width": 16,
+          "height": 16,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 3,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 630.1679,
+          "total_present_ms": 646.1118,
+          "decode_ms": 0.6691,
+          "private_ws_bytes": 18493440,
+          "peak_ws_bytes": 66338816,
+          "private_commit_bytes": 66793472,
+          "loader_name": "Wuffs PNG (Unified)",
+          "width": 16,
+          "height": 16,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 4,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 878.7667,
+          "total_present_ms": 892.6291,
+          "decode_ms": 0.9861,
+          "private_ws_bytes": 18055168,
+          "peak_ws_bytes": 66424832,
+          "private_commit_bytes": 67805184,
+          "loader_name": "Wuffs PNG (Unified)",
+          "width": 16,
+          "height": 16,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 5,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 484.4811,
+          "total_present_ms": 489.0823,
+          "decode_ms": 0.6569,
+          "private_ws_bytes": 18255872,
+          "peak_ws_bytes": 66113536,
+          "private_commit_bytes": 68259840,
+          "loader_name": "Wuffs PNG (Unified)",
+          "width": 16,
+          "height": 16,
+          "is_titan": false,
+          "is_webview_svg": false
+        }
+      ],
+      "commit_ms": {
+        "count": 5,
+        "median": 630.168,
+        "p95": 829.814,
+        "min": 484.481,
+        "max": 878.767
+      },
+      "present_ms": {
+        "count": 5,
+        "median": 646.112,
+        "p95": 844.04,
+        "min": 489.082,
+        "max": 892.629
+      },
+      "decode_ms": {
+        "count": 5,
+        "median": 0.669,
+        "p95": 0.949,
+        "min": 0.64,
+        "max": 0.986
+      },
+      "private_ws_bytes": {
+        "count": 5,
+        "median": 18309120,
+        "p95": 18657280,
+        "max": 18698240
+      },
+      "peak_ws_bytes": {
+        "count": 5,
+        "median": 66338816,
+        "p95": 66850816,
+        "max": 66957312
+      }
+    },
+    {
+      "id": "jpeg_std",
+      "format": "JPEG",
+      "rel_path": "zoltan-tasi-CLJeQCr2F_A-unsplash.jpg",
+      "size_bytes": 537579,
+      "width": 896,
+      "height": 1080,
+      "loader_name": "TurboJPEG (Unified)",
+      "is_titan": false,
+      "is_webview_svg": false,
+      "status": "ok",
+      "warmup": {
+        "run_index": 0,
+        "is_warmup": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "status": "ok",
+        "total_commit_ms": 554.8661,
+        "total_present_ms": 560.9901,
+        "decode_ms": 31.0557,
+        "private_ws_bytes": 27152384,
+        "peak_ws_bytes": 75472896,
+        "private_commit_bytes": 81461248,
+        "loader_name": "TurboJPEG (Unified)",
+        "width": 896,
+        "height": 1080,
+        "is_titan": false,
+        "is_webview_svg": false
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 471.4748,
+          "total_present_ms": 481.7052,
+          "decode_ms": 25.8886,
+          "private_ws_bytes": 27049984,
+          "peak_ws_bytes": 75304960,
+          "private_commit_bytes": 79253504,
+          "loader_name": "TurboJPEG (Unified)",
+          "width": 896,
+          "height": 1080,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 2,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 471.8497,
+          "total_present_ms": 480.0716,
+          "decode_ms": 26.2186,
+          "private_ws_bytes": 27000832,
+          "peak_ws_bytes": 75083776,
+          "private_commit_bytes": 80789504,
+          "loader_name": "TurboJPEG (Unified)",
+          "width": 896,
+          "height": 1080,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 3,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 459.3237,
+          "total_present_ms": 476.4623,
+          "decode_ms": 25.3916,
+          "private_ws_bytes": 27062272,
+          "peak_ws_bytes": 75419648,
+          "private_commit_bytes": 82378752,
+          "loader_name": "TurboJPEG (Unified)",
+          "width": 896,
+          "height": 1080,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 4,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 469.3355,
+          "total_present_ms": 490.2636,
+          "decode_ms": 25.5434,
+          "private_ws_bytes": 27295744,
+          "peak_ws_bytes": 75460608,
+          "private_commit_bytes": 79589376,
+          "loader_name": "TurboJPEG (Unified)",
+          "width": 896,
+          "height": 1080,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 5,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 617.3191,
+          "total_present_ms": 627.4923,
+          "decode_ms": 33.3883,
+          "private_ws_bytes": 27168768,
+          "peak_ws_bytes": 75554816,
+          "private_commit_bytes": 81031168,
+          "loader_name": "TurboJPEG (Unified)",
+          "width": 896,
+          "height": 1080,
+          "is_titan": false,
+          "is_webview_svg": false
+        }
+      ],
+      "commit_ms": {
+        "count": 5,
+        "median": 471.475,
+        "p95": 588.225,
+        "min": 459.324,
+        "max": 617.319
+      },
+      "present_ms": {
+        "count": 5,
+        "median": 481.705,
+        "p95": 600.047,
+        "min": 476.462,
+        "max": 627.492
+      },
+      "decode_ms": {
+        "count": 5,
+        "median": 25.889,
+        "p95": 31.954,
+        "min": 25.392,
+        "max": 33.388
+      },
+      "private_ws_bytes": {
+        "count": 5,
+        "median": 27062272,
+        "p95": 27270349,
+        "max": 27295744
+      },
+      "peak_ws_bytes": {
+        "count": 5,
+        "median": 75419648,
+        "p95": 75535974,
+        "max": 75554816
+      }
+    },
+    {
+      "id": "jpeg_highres",
+      "format": "JPEG",
+      "rel_path": "tile\\premium_photo-1785748650208-d90f7fff7e42.jpg",
+      "size_bytes": 10784080,
+      "width": 7349,
+      "height": 4899,
+      "loader_name": "TurboJPEG (Unified)",
+      "is_titan": false,
+      "is_webview_svg": false,
+      "status": "ok",
+      "warmup": {
+        "run_index": 0,
+        "is_warmup": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "status": "ok",
+        "total_commit_ms": 710.7737,
+        "total_present_ms": 718.6512,
+        "decode_ms": 452.5971,
+        "private_ws_bytes": 203706368,
+        "peak_ws_bytes": 315281408,
+        "private_commit_bytes": 413577216,
+        "loader_name": "TurboJPEG (Unified)",
+        "width": 7349,
+        "height": 4899,
+        "is_titan": false,
+        "is_webview_svg": false
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 731.425,
+          "total_present_ms": 739.7324,
+          "decode_ms": 460.73,
+          "private_ws_bytes": 203345920,
+          "peak_ws_bytes": 315314176,
+          "private_commit_bytes": 413425664,
+          "loader_name": "TurboJPEG (Unified)",
+          "width": 7349,
+          "height": 4899,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 2,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 689.7127,
+          "total_present_ms": 706.6475,
+          "decode_ms": 442.871,
+          "private_ws_bytes": 203788288,
+          "peak_ws_bytes": 315252736,
+          "private_commit_bytes": 413499392,
+          "loader_name": "TurboJPEG (Unified)",
+          "width": 7349,
+          "height": 4899,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 3,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 766.3412,
+          "total_present_ms": 781.9301,
+          "decode_ms": 460.5232,
+          "private_ws_bytes": 203796480,
+          "peak_ws_bytes": 315645952,
+          "private_commit_bytes": 413802496,
+          "loader_name": "TurboJPEG (Unified)",
+          "width": 7349,
+          "height": 4899,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 4,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 709.0613,
+          "total_present_ms": 715.8692,
+          "decode_ms": 448.6117,
+          "private_ws_bytes": 203792384,
+          "peak_ws_bytes": 315637760,
+          "private_commit_bytes": 414539776,
+          "loader_name": "TurboJPEG (Unified)",
+          "width": 7349,
+          "height": 4899,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 5,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 847.0449,
+          "total_present_ms": 862.6125,
+          "decode_ms": 525.6249,
+          "private_ws_bytes": 199032832,
+          "peak_ws_bytes": 315633664,
+          "private_commit_bytes": 407977984,
+          "loader_name": "TurboJPEG (Unified)",
+          "width": 7349,
+          "height": 4899,
+          "is_titan": false,
+          "is_webview_svg": false
+        }
+      ],
+      "commit_ms": {
+        "count": 5,
+        "median": 731.425,
+        "p95": 830.904,
+        "min": 689.713,
+        "max": 847.045
+      },
+      "present_ms": {
+        "count": 5,
+        "median": 739.732,
+        "p95": 846.476,
+        "min": 706.648,
+        "max": 862.612
+      },
+      "decode_ms": {
+        "count": 5,
+        "median": 460.523,
+        "p95": 512.646,
+        "min": 442.871,
+        "max": 525.625
+      },
+      "private_ws_bytes": {
+        "count": 5,
+        "median": 203788288,
+        "p95": 203795661,
+        "max": 203796480
+      },
+      "peak_ws_bytes": {
+        "count": 5,
+        "median": 315633664,
+        "p95": 315644314,
+        "max": 315645952
+      }
+    },
+    {
+      "id": "raw_cr2_50mp",
+      "format": "CR2",
+      "rel_path": "raw\\RAW_CANON_EOS_5DS.CR2",
+      "size_bytes": 67127952,
+      "width": 8688,
+      "height": 5792,
+      "loader_name": "LibRaw (Unified)",
+      "is_titan": false,
+      "is_webview_svg": false,
+      "status": "ok",
+      "warmup": {
+        "run_index": 0,
+        "is_warmup": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "status": "ok",
+        "total_commit_ms": 835.9232,
+        "total_present_ms": 840.6662,
+        "decode_ms": 300.8262,
+        "private_ws_bytes": 258813952,
+        "peak_ws_bytes": 307539968,
+        "private_commit_bytes": 523038720,
+        "loader_name": "LibRaw (Unified)",
+        "width": 8688,
+        "height": 5792,
+        "is_titan": false,
+        "is_webview_svg": false
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 736.5595,
+          "total_present_ms": 754.2322,
+          "decode_ms": 304.5856,
+          "private_ws_bytes": 253505536,
+          "peak_ws_bytes": 301789184,
+          "private_commit_bytes": 519053312,
+          "loader_name": "LibRaw (Unified)",
+          "width": 8688,
+          "height": 5792,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 2,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 800.7456,
+          "total_present_ms": 807.9751,
+          "decode_ms": 300.3865,
+          "private_ws_bytes": 259153920,
+          "peak_ws_bytes": 307589120,
+          "private_commit_bytes": 523476992,
+          "loader_name": "LibRaw (Unified)",
+          "width": 8688,
+          "height": 5792,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 3,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 736.724,
+          "total_present_ms": 741.9547,
+          "decode_ms": 316.4846,
+          "private_ws_bytes": 258924544,
+          "peak_ws_bytes": 307318784,
+          "private_commit_bytes": 522739712,
+          "loader_name": "LibRaw (Unified)",
+          "width": 8688,
+          "height": 5792,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 4,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 758.3814,
+          "total_present_ms": 776.786,
+          "decode_ms": 314.7293,
+          "private_ws_bytes": 259043328,
+          "peak_ws_bytes": 307478528,
+          "private_commit_bytes": 524521472,
+          "loader_name": "LibRaw (Unified)",
+          "width": 8688,
+          "height": 5792,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 5,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 733.9671,
+          "total_present_ms": 747.0226,
+          "decode_ms": 313.0494,
+          "private_ws_bytes": 258887680,
+          "peak_ws_bytes": 307458048,
+          "private_commit_bytes": 522305536,
+          "loader_name": "LibRaw (Unified)",
+          "width": 8688,
+          "height": 5792,
+          "is_titan": false,
+          "is_webview_svg": false
+        }
+      ],
+      "commit_ms": {
+        "count": 5,
+        "median": 736.724,
+        "p95": 792.273,
+        "min": 733.967,
+        "max": 800.746
+      },
+      "present_ms": {
+        "count": 5,
+        "median": 754.232,
+        "p95": 801.737,
+        "min": 741.955,
+        "max": 807.975
+      },
+      "decode_ms": {
+        "count": 5,
+        "median": 313.049,
+        "p95": 316.134,
+        "min": 300.387,
+        "max": 316.485
+      },
+      "private_ws_bytes": {
+        "count": 5,
+        "median": 258924544,
+        "p95": 259131802,
+        "max": 259153920
+      },
+      "peak_ws_bytes": {
+        "count": 5,
+        "median": 307458048,
+        "p95": 307567002,
+        "max": 307589120
+      }
+    },
+    {
+      "id": "avif_12bit",
+      "format": "AVIF",
+      "rel_path": "avif\\avif-yuv444p12le.avif",
+      "size_bytes": 2126010,
+      "width": 6000,
+      "height": 4000,
+      "loader_name": "libavif (Unified)",
+      "is_titan": false,
+      "is_webview_svg": false,
+      "status": "ok",
+      "warmup": {
+        "run_index": 0,
+        "is_warmup": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "status": "ok",
+        "total_commit_ms": 642.7908,
+        "total_present_ms": 661.7419,
+        "decode_ms": 296.3824,
+        "private_ws_bytes": 252485632,
+        "peak_ws_bytes": 596320256,
+        "private_commit_bytes": 613232640,
+        "loader_name": "libavif (Unified)",
+        "width": 6000,
+        "height": 4000,
+        "is_titan": false,
+        "is_webview_svg": false
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 666.1253,
+          "total_present_ms": 684.2773,
+          "decode_ms": 304.0349,
+          "private_ws_bytes": 252030976,
+          "peak_ws_bytes": 596426752,
+          "private_commit_bytes": 613027840,
+          "loader_name": "libavif (Unified)",
+          "width": 6000,
+          "height": 4000,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 2,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 635.6533,
+          "total_present_ms": 652.0755,
+          "decode_ms": 306.938,
+          "private_ws_bytes": 253288448,
+          "peak_ws_bytes": 596119552,
+          "private_commit_bytes": 614023168,
+          "loader_name": "libavif (Unified)",
+          "width": 6000,
+          "height": 4000,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 3,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 638.0549,
+          "total_present_ms": 643.156,
+          "decode_ms": 300.4679,
+          "private_ws_bytes": 251899904,
+          "peak_ws_bytes": 596500480,
+          "private_commit_bytes": 614309888,
+          "loader_name": "libavif (Unified)",
+          "width": 6000,
+          "height": 4000,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 4,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 621.0091,
+          "total_present_ms": 625.3849,
+          "decode_ms": 291.9593,
+          "private_ws_bytes": 253476864,
+          "peak_ws_bytes": 596193280,
+          "private_commit_bytes": 612982784,
+          "loader_name": "libavif (Unified)",
+          "width": 6000,
+          "height": 4000,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 5,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 653.9714,
+          "total_present_ms": 664.7509,
+          "decode_ms": 308.4518,
+          "private_ws_bytes": 251318272,
+          "peak_ws_bytes": 597008384,
+          "private_commit_bytes": 613122048,
+          "loader_name": "libavif (Unified)",
+          "width": 6000,
+          "height": 4000,
+          "is_titan": false,
+          "is_webview_svg": false
+        }
+      ],
+      "commit_ms": {
+        "count": 5,
+        "median": 638.055,
+        "p95": 663.695,
+        "min": 621.009,
+        "max": 666.125
+      },
+      "present_ms": {
+        "count": 5,
+        "median": 652.076,
+        "p95": 680.372,
+        "min": 625.385,
+        "max": 684.277
+      },
+      "decode_ms": {
+        "count": 5,
+        "median": 304.035,
+        "p95": 308.149,
+        "min": 291.959,
+        "max": 308.452
+      },
+      "private_ws_bytes": {
+        "count": 5,
+        "median": 252030976,
+        "p95": 253439181,
+        "max": 253476864
+      },
+      "peak_ws_bytes": {
+        "count": 5,
+        "median": 596426752,
+        "p95": 596906803,
+        "max": 597008384
+      }
+    },
+    {
+      "id": "jxl_highres",
+      "format": "JXL",
+      "rel_path": "tile\\noirlab2424a.jxl",
+      "size_bytes": 13377671,
+      "width": 21057,
+      "height": 17915,
+      "loader_name": "MasterWarmup(MMF)",
+      "is_titan": true,
+      "is_webview_svg": false,
+      "status": "ok",
+      "warmup": {
+        "run_index": 0,
+        "is_warmup": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "status": "ok",
+        "total_commit_ms": 3405.8501,
+        "total_present_ms": 3424.0889,
+        "decode_ms": 2964.856,
+        "private_ws_bytes": 1591070720,
+        "peak_ws_bytes": 3069775872,
+        "private_commit_bytes": 1694035968,
+        "loader_name": "MasterWarmup(MMF)",
+        "width": 21057,
+        "height": 17915,
+        "is_titan": true,
+        "is_webview_svg": false
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 3225.4911,
+          "total_present_ms": 3229.6603,
+          "decode_ms": 2771.126,
+          "private_ws_bytes": 1591328768,
+          "peak_ws_bytes": 3077484544,
+          "private_commit_bytes": 1693052928,
+          "loader_name": "MasterWarmup(MMF)",
+          "width": 21057,
+          "height": 17915,
+          "is_titan": true,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 2,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 3364.1181,
+          "total_present_ms": 3376.8418,
+          "decode_ms": 2897.4502,
+          "private_ws_bytes": 1590743040,
+          "peak_ws_bytes": 3076534272,
+          "private_commit_bytes": 1691303936,
+          "loader_name": "MasterWarmup(MMF)",
+          "width": 21057,
+          "height": 17915,
+          "is_titan": true,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 3,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 3483.5991,
+          "total_present_ms": 3489.9544,
+          "decode_ms": 3047.3601,
+          "private_ws_bytes": 1591132160,
+          "peak_ws_bytes": 3069440000,
+          "private_commit_bytes": 1692381184,
+          "loader_name": "MasterWarmup(MMF)",
+          "width": 21057,
+          "height": 17915,
+          "is_titan": true,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 4,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 3114.6487,
+          "total_present_ms": 3119.6365,
+          "decode_ms": 2611.9043,
+          "private_ws_bytes": 1591099392,
+          "peak_ws_bytes": 3077935104,
+          "private_commit_bytes": 1691865088,
+          "loader_name": "MasterWarmup(MMF)",
+          "width": 21057,
+          "height": 17915,
+          "is_titan": true,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 5,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 3305.4128,
+          "total_present_ms": 3322.8186,
+          "decode_ms": 2846.0343,
+          "private_ws_bytes": 1591701504,
+          "peak_ws_bytes": 3077357568,
+          "private_commit_bytes": 1695604736,
+          "loader_name": "MasterWarmup(MMF)",
+          "width": 21057,
+          "height": 17915,
+          "is_titan": true,
+          "is_webview_svg": false
+        }
+      ],
+      "commit_ms": {
+        "count": 5,
+        "median": 3305.413,
+        "p95": 3459.703,
+        "min": 3114.649,
+        "max": 3483.599
+      },
+      "present_ms": {
+        "count": 5,
+        "median": 3322.819,
+        "p95": 3467.332,
+        "min": 3119.637,
+        "max": 3489.954
+      },
+      "decode_ms": {
+        "count": 5,
+        "median": 2846.034,
+        "p95": 3017.378,
+        "min": 2611.904,
+        "max": 3047.36
+      },
+      "private_ws_bytes": {
+        "count": 5,
+        "median": 1591132160,
+        "p95": 1591626957,
+        "max": 1591701504
+      },
+      "peak_ws_bytes": {
+        "count": 5,
+        "median": 3077357568,
+        "p95": 3077844992,
+        "max": 3077935104
+      }
+    },
+    {
+      "id": "heic_std",
+      "format": "HEIC",
+      "rel_path": "Hdr\\DJI_1_0616_D.heic",
+      "size_bytes": 4544334,
+      "width": 6000,
+      "height": 4500,
+      "loader_name": "FFmpeg SIMD + libheif",
+      "is_titan": false,
+      "is_webview_svg": false,
+      "status": "ok",
+      "warmup": {
+        "run_index": 0,
+        "is_warmup": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "status": "ok",
+        "total_commit_ms": 793.9257,
+        "total_present_ms": 801.1553,
+        "decode_ms": 137.9942,
+        "private_ws_bytes": 181678080,
+        "peak_ws_bytes": 236904448,
+        "private_commit_bytes": 466563072,
+        "loader_name": "FFmpeg SIMD + libheif",
+        "width": 6000,
+        "height": 4500,
+        "is_titan": false,
+        "is_webview_svg": false
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 721.6444,
+          "total_present_ms": 744.8499,
+          "decode_ms": 90.0195,
+          "private_ws_bytes": 190537728,
+          "peak_ws_bytes": 245739520,
+          "private_commit_bytes": 475119616,
+          "loader_name": "FFmpeg SIMD + libheif",
+          "width": 6000,
+          "height": 4500,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 2,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 645.838,
+          "total_present_ms": 658.9816,
+          "decode_ms": 106.429,
+          "private_ws_bytes": 190504960,
+          "peak_ws_bytes": 245866496,
+          "private_commit_bytes": 477106176,
+          "loader_name": "FFmpeg SIMD + libheif",
+          "width": 6000,
+          "height": 4500,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 3,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 728.6751,
+          "total_present_ms": 748.4149,
+          "decode_ms": 110.3404,
+          "private_ws_bytes": 186916864,
+          "peak_ws_bytes": 242126848,
+          "private_commit_bytes": 471330816,
+          "loader_name": "FFmpeg SIMD + libheif",
+          "width": 6000,
+          "height": 4500,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 4,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 638.7488,
+          "total_present_ms": 656.1658,
+          "decode_ms": 96.27,
+          "private_ws_bytes": 185438208,
+          "peak_ws_bytes": 240975872,
+          "private_commit_bytes": 471179264,
+          "loader_name": "FFmpeg SIMD + libheif",
+          "width": 6000,
+          "height": 4500,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 5,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 650.6053,
+          "total_present_ms": 664.1616,
+          "decode_ms": 93.4239,
+          "private_ws_bytes": 195538944,
+          "peak_ws_bytes": 250601472,
+          "private_commit_bytes": 480051200,
+          "loader_name": "FFmpeg SIMD + libheif",
+          "width": 6000,
+          "height": 4500,
+          "is_titan": false,
+          "is_webview_svg": false
+        }
+      ],
+      "commit_ms": {
+        "count": 5,
+        "median": 650.605,
+        "p95": 727.269,
+        "min": 638.749,
+        "max": 728.675
+      },
+      "present_ms": {
+        "count": 5,
+        "median": 664.162,
+        "p95": 747.702,
+        "min": 656.166,
+        "max": 748.415
+      },
+      "decode_ms": {
+        "count": 5,
+        "median": 96.27,
+        "p95": 109.558,
+        "min": 90.019,
+        "max": 110.34
+      },
+      "private_ws_bytes": {
+        "count": 5,
+        "median": 190504960,
+        "p95": 194538701,
+        "max": 195538944
+      },
+      "peak_ws_bytes": {
+        "count": 5,
+        "median": 245739520,
+        "p95": 249654477,
+        "max": 250601472
+      }
+    },
+    {
+      "id": "svg_d2d",
+      "format": "SVG",
+      "rel_path": "svg\\QuickViewLogo.svg",
+      "size_bytes": 6676,
+      "width": 3401,
+      "height": 3401,
+      "loader_name": "SVG XML",
+      "is_titan": false,
+      "is_webview_svg": false,
+      "status": "ok",
+      "warmup": {
+        "run_index": 0,
+        "is_warmup": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "status": "ok",
+        "total_commit_ms": 543.6062,
+        "total_present_ms": 556.2231,
+        "decode_ms": 0.5638,
+        "private_ws_bytes": 21151744,
+        "peak_ws_bytes": 69705728,
+        "private_commit_bytes": 72810496,
+        "loader_name": "SVG XML",
+        "width": 3401,
+        "height": 3401,
+        "is_titan": false,
+        "is_webview_svg": false
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 491.8836,
+          "total_present_ms": 504.1877,
+          "decode_ms": 0.4832,
+          "private_ws_bytes": 21307392,
+          "peak_ws_bytes": 69312512,
+          "private_commit_bytes": 71798784,
+          "loader_name": "SVG XML",
+          "width": 3401,
+          "height": 3401,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 2,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 507.5737,
+          "total_present_ms": 524.8858,
+          "decode_ms": 0.4991,
+          "private_ws_bytes": 21520384,
+          "peak_ws_bytes": 69533696,
+          "private_commit_bytes": 70893568,
+          "loader_name": "SVG XML",
+          "width": 3401,
+          "height": 3401,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 3,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 505.9352,
+          "total_present_ms": 518.7448,
+          "decode_ms": 0.5923,
+          "private_ws_bytes": 21278720,
+          "peak_ws_bytes": 69210112,
+          "private_commit_bytes": 72663040,
+          "loader_name": "SVG XML",
+          "width": 3401,
+          "height": 3401,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 4,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 463.2588,
+          "total_present_ms": 481.7309,
+          "decode_ms": 0.6639,
+          "private_ws_bytes": 21127168,
+          "peak_ws_bytes": 69115904,
+          "private_commit_bytes": 71036928,
+          "loader_name": "SVG XML",
+          "width": 3401,
+          "height": 3401,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 5,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 486.3926,
+          "total_present_ms": 507.0952,
+          "decode_ms": 0.511,
+          "private_ws_bytes": 21192704,
+          "peak_ws_bytes": 69341184,
+          "private_commit_bytes": 71290880,
+          "loader_name": "SVG XML",
+          "width": 3401,
+          "height": 3401,
+          "is_titan": false,
+          "is_webview_svg": false
+        }
+      ],
+      "commit_ms": {
+        "count": 5,
+        "median": 491.884,
+        "p95": 507.246,
+        "min": 463.259,
+        "max": 507.574
+      },
+      "present_ms": {
+        "count": 5,
+        "median": 507.095,
+        "p95": 523.658,
+        "min": 481.731,
+        "max": 524.886
+      },
+      "decode_ms": {
+        "count": 5,
+        "median": 0.511,
+        "p95": 0.65,
+        "min": 0.483,
+        "max": 0.664
+      },
+      "private_ws_bytes": {
+        "count": 5,
+        "median": 21278720,
+        "p95": 21477786,
+        "max": 21520384
+      },
+      "peak_ws_bytes": {
+        "count": 5,
+        "median": 69312512,
+        "p95": 69495194,
+        "max": 69533696
+      }
+    },
+    {
+      "id": "svg_heavy",
+      "format": "SVG",
+      "rel_path": "svg\\sample_5184×3456.svg",
+      "size_bytes": 7905340,
+      "width": 6912,
+      "height": 4608,
+      "loader_name": "SVG XML",
+      "is_titan": false,
+      "is_webview_svg": false,
+      "status": "ok",
+      "warmup": {
+        "run_index": 0,
+        "is_warmup": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "status": "ok",
+        "total_commit_ms": 1668.9264,
+        "total_present_ms": 1687.3496,
+        "decode_ms": 153.2647,
+        "private_ws_bytes": 124964864,
+        "peak_ws_bytes": 221569024,
+        "private_commit_bytes": 181202944,
+        "loader_name": "SVG XML",
+        "width": 6912,
+        "height": 4608,
+        "is_titan": false,
+        "is_webview_svg": false
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 1653.3656,
+          "total_present_ms": 1666.8339,
+          "decode_ms": 150.6599,
+          "private_ws_bytes": 124727296,
+          "peak_ws_bytes": 222060544,
+          "private_commit_bytes": 181891072,
+          "loader_name": "SVG XML",
+          "width": 6912,
+          "height": 4608,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 2,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 1989.317,
+          "total_present_ms": 2007.5817,
+          "decode_ms": 169.346,
+          "private_ws_bytes": 124542976,
+          "peak_ws_bytes": 221270016,
+          "private_commit_bytes": 180125696,
+          "loader_name": "SVG XML",
+          "width": 6912,
+          "height": 4608,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 3,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 1706.0629,
+          "total_present_ms": 1718.7821,
+          "decode_ms": 155.8986,
+          "private_ws_bytes": 126103552,
+          "peak_ws_bytes": 220733440,
+          "private_commit_bytes": 181927936,
+          "loader_name": "SVG XML",
+          "width": 6912,
+          "height": 4608,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 4,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 1711.1533,
+          "total_present_ms": 1721.9747,
+          "decode_ms": 157.1582,
+          "private_ws_bytes": 125870080,
+          "peak_ws_bytes": 221458432,
+          "private_commit_bytes": 181972992,
+          "loader_name": "SVG XML",
+          "width": 6912,
+          "height": 4608,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 5,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 1662.0837,
+          "total_present_ms": 1672.2609,
+          "decode_ms": 149.8802,
+          "private_ws_bytes": 125165568,
+          "peak_ws_bytes": 221278208,
+          "private_commit_bytes": 181166080,
+          "loader_name": "SVG XML",
+          "width": 6912,
+          "height": 4608,
+          "is_titan": false,
+          "is_webview_svg": false
+        }
+      ],
+      "commit_ms": {
+        "count": 5,
+        "median": 1706.063,
+        "p95": 1933.684,
+        "min": 1653.366,
+        "max": 1989.317
+      },
+      "present_ms": {
+        "count": 5,
+        "median": 1718.782,
+        "p95": 1950.46,
+        "min": 1666.834,
+        "max": 2007.582
+      },
+      "decode_ms": {
+        "count": 5,
+        "median": 155.899,
+        "p95": 166.908,
+        "min": 149.88,
+        "max": 169.346
+      },
+      "private_ws_bytes": {
+        "count": 5,
+        "median": 125165568,
+        "p95": 126056858,
+        "max": 126103552
+      },
+      "peak_ws_bytes": {
+        "count": 5,
+        "median": 221278208,
+        "p95": 221940122,
+        "max": 222060544
+      }
+    },
+    {
+      "id": "psd_layered",
+      "format": "PSD",
+      "rel_path": "psd\\酒店场景2.psd",
+      "size_bytes": 242731390,
+      "width": 2560,
+      "height": 1440,
+      "loader_name": "PSD Composite",
+      "is_titan": false,
+      "is_webview_svg": false,
+      "status": "ok",
+      "warmup": {
+        "run_index": 0,
+        "is_warmup": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "status": "ok",
+        "total_commit_ms": 498.2978,
+        "total_present_ms": 506.9369,
+        "decode_ms": 66.5022,
+        "private_ws_bytes": 45236224,
+        "peak_ws_bytes": 105934848,
+        "private_commit_bytes": 110583808,
+        "loader_name": "PSD Composite",
+        "width": 2560,
+        "height": 1440,
+        "is_titan": false,
+        "is_webview_svg": false
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 465.2963,
+          "total_present_ms": 471.1841,
+          "decode_ms": 29.6769,
+          "private_ws_bytes": 42795008,
+          "peak_ws_bytes": 103202816,
+          "private_commit_bytes": 106303488,
+          "loader_name": "PSD Composite",
+          "width": 2560,
+          "height": 1440,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 2,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 477.1171,
+          "total_present_ms": 495.4814,
+          "decode_ms": 30.1652,
+          "private_ws_bytes": 43163648,
+          "peak_ws_bytes": 103743488,
+          "private_commit_bytes": 108584960,
+          "loader_name": "PSD Composite",
+          "width": 2560,
+          "height": 1440,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 3,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 456.8492,
+          "total_present_ms": 470.6233,
+          "decode_ms": 30.7975,
+          "private_ws_bytes": 43323392,
+          "peak_ws_bytes": 103628800,
+          "private_commit_bytes": 107298816,
+          "loader_name": "PSD Composite",
+          "width": 2560,
+          "height": 1440,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 4,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 481.8432,
+          "total_present_ms": 491.2249,
+          "decode_ms": 29.8329,
+          "private_ws_bytes": 43163648,
+          "peak_ws_bytes": 103690240,
+          "private_commit_bytes": 106766336,
+          "loader_name": "PSD Composite",
+          "width": 2560,
+          "height": 1440,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 5,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 477.7383,
+          "total_present_ms": 487.22,
+          "decode_ms": 29.7966,
+          "private_ws_bytes": 43102208,
+          "peak_ws_bytes": 103583744,
+          "private_commit_bytes": 106741760,
+          "loader_name": "PSD Composite",
+          "width": 2560,
+          "height": 1440,
+          "is_titan": false,
+          "is_webview_svg": false
+        }
+      ],
+      "commit_ms": {
+        "count": 5,
+        "median": 477.117,
+        "p95": 481.022,
+        "min": 456.849,
+        "max": 481.843
+      },
+      "present_ms": {
+        "count": 5,
+        "median": 487.22,
+        "p95": 494.63,
+        "min": 470.623,
+        "max": 495.481
+      },
+      "decode_ms": {
+        "count": 5,
+        "median": 29.833,
+        "p95": 30.671,
+        "min": 29.677,
+        "max": 30.797
+      },
+      "private_ws_bytes": {
+        "count": 5,
+        "median": 43163648,
+        "p95": 43291443,
+        "max": 43323392
+      },
+      "peak_ws_bytes": {
+        "count": 5,
+        "median": 103628800,
+        "p95": 103732838,
+        "max": 103743488
+      }
+    },
+    {
+      "id": "tif_titan",
+      "format": "TIFF",
+      "rel_path": "tile\\noirlab2610a.tif",
+      "size_bytes": 199096956,
+      "width": 7680,
+      "height": 4320,
+      "loader_name": "MiniTIFF",
+      "is_titan": false,
+      "is_webview_svg": false,
+      "status": "ok",
+      "warmup": {
+        "run_index": 0,
+        "is_warmup": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "status": "ok",
+        "total_commit_ms": 554.734,
+        "total_present_ms": 562.4863,
+        "decode_ms": 207.3712,
+        "private_ws_bytes": 182538240,
+        "peak_ws_bytes": 428900352,
+        "private_commit_bytes": 377380864,
+        "loader_name": "MiniTIFF",
+        "width": 7680,
+        "height": 4320,
+        "is_titan": false,
+        "is_webview_svg": false
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 525.0281,
+          "total_present_ms": 533.4818,
+          "decode_ms": 30.1696,
+          "private_ws_bytes": 182255616,
+          "peak_ws_bytes": 428654592,
+          "private_commit_bytes": 378793984,
+          "loader_name": "MiniTIFF",
+          "width": 7680,
+          "height": 4320,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 2,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 536.4736,
+          "total_present_ms": 547.9858,
+          "decode_ms": 32.1739,
+          "private_ws_bytes": 182239232,
+          "peak_ws_bytes": 428548096,
+          "private_commit_bytes": 378986496,
+          "loader_name": "MiniTIFF",
+          "width": 7680,
+          "height": 4320,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 3,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 526.6176,
+          "total_present_ms": 530.8586,
+          "decode_ms": 30.7938,
+          "private_ws_bytes": 177827840,
+          "peak_ws_bytes": 424108032,
+          "private_commit_bytes": 373121024,
+          "loader_name": "MiniTIFF",
+          "width": 7680,
+          "height": 4320,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 4,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 532.9335,
+          "total_present_ms": 544.2464,
+          "decode_ms": 30.4458,
+          "private_ws_bytes": 181989376,
+          "peak_ws_bytes": 428236800,
+          "private_commit_bytes": 376774656,
+          "loader_name": "MiniTIFF",
+          "width": 7680,
+          "height": 4320,
+          "is_titan": false,
+          "is_webview_svg": false
+        },
+        {
+          "run_index": 5,
+          "is_warmup": false,
+          "exit_code": 0,
+          "timed_out": false,
+          "status": "ok",
+          "total_commit_ms": 592.7067,
+          "total_present_ms": 599.2582,
+          "decode_ms": 30.2235,
+          "private_ws_bytes": 182468608,
+          "peak_ws_bytes": 428855296,
+          "private_commit_bytes": 378023936,
+          "loader_name": "MiniTIFF",
+          "width": 7680,
+          "height": 4320,
+          "is_titan": false,
+          "is_webview_svg": false
+        }
+      ],
+      "commit_ms": {
+        "count": 5,
+        "median": 532.933,
+        "p95": 581.46,
+        "min": 525.028,
+        "max": 592.707
+      },
+      "present_ms": {
+        "count": 5,
+        "median": 544.246,
+        "p95": 589.004,
+        "min": 530.859,
+        "max": 599.258
+      },
+      "decode_ms": {
+        "count": 5,
+        "median": 30.446,
+        "p95": 31.898,
+        "min": 30.17,
+        "max": 32.174
+      },
+      "private_ws_bytes": {
+        "count": 5,
+        "median": 182239232,
+        "p95": 182426010,
+        "max": 182468608
+      },
+      "peak_ws_bytes": {
+        "count": 5,
+        "median": 428548096,
+        "p95": 428815155,
+        "max": 428855296
+      }
+    }
+  ],
+  "decode_corpus": [
+    {
+      "id": "png_tiny",
+      "category": "tiny",
+      "format": "PNG",
+      "rel_path": "test_images-main\\test_images-main\\imageio16.png",
+      "size_bytes": 436,
+      "heavy_sample": false,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "Unified",
+        "decoded_width": 16,
+        "decoded_height": 16,
+        "src_width": 16,
+        "src_height": 16,
+        "hr": 0,
+        "iterations_ms": [
+          0.5022,
+          0.4852,
+          0.4671,
+          0.5142,
+          0.467
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 0.485,
+          "p95": 0.512,
+          "min": 0.467,
+          "max": 0.514
+        },
+        "private_ws_bytes": 2342912,
+        "peak_ws_bytes": 15400960,
+        "private_commit_bytes": 3715072
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "Wuffs PNG (Unified)",
+        "decoded_width": 16,
+        "decoded_height": 16,
+        "src_width": 16,
+        "src_height": 16,
+        "hr": 0,
+        "iterations_ms": [
+          0.63,
+          0.575,
+          0.5806,
+          0.5964,
+          0.5252
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 0.581,
+          "p95": 0.623,
+          "min": 0.525,
+          "max": 0.63
+        },
+        "private_ws_bytes": 2301952,
+        "peak_ws_bytes": 15482880,
+        "private_commit_bytes": 3702784
+      }
+    },
+    {
+      "id": "jpeg_std",
+      "category": "standard",
+      "format": "JPEG",
+      "rel_path": "zoltan-tasi-CLJeQCr2F_A-unsplash.jpg",
+      "size_bytes": 537579,
+      "heavy_sample": false,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "Unified",
+        "decoded_width": 425,
+        "decoded_height": 512,
+        "src_width": 896,
+        "src_height": 1080,
+        "hr": 0,
+        "iterations_ms": [
+          28.593,
+          29.4469,
+          28.7967,
+          28.3392,
+          29.1984
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 28.797,
+          "p95": 29.397,
+          "min": 28.339,
+          "max": 29.447
+        },
+        "private_ws_bytes": 4161536,
+        "peak_ws_bytes": 25563136,
+        "private_commit_bytes": 6152192
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "TurboJPEG (Unified)",
+        "decoded_width": 896,
+        "decoded_height": 1080,
+        "src_width": 896,
+        "src_height": 1080,
+        "hr": 0,
+        "iterations_ms": [
+          27.5293,
+          25.8132,
+          25.9002,
+          26.7779,
+          26.6802
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 26.68,
+          "p95": 27.379,
+          "min": 25.813,
+          "max": 27.529
+        },
+        "private_ws_bytes": 2314240,
+        "peak_ws_bytes": 25497600,
+        "private_commit_bytes": 4304896
+      }
+    },
+    {
+      "id": "cbz_comic",
+      "category": "archive",
+      "format": "CBZ",
+      "rel_path": "wuffs\\test.cbz",
+      "size_bytes": 245182456,
+      "heavy_sample": true,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 2,
+        "loader_name": "Unified",
+        "decoded_width": 512,
+        "decoded_height": 512,
+        "src_width": 0,
+        "src_height": 0,
+        "hr": 0,
+        "iterations_ms": [
+          19.2538,
+          19.5159
+        ],
+        "stats_ms": {
+          "count": 2,
+          "median": 19.385,
+          "p95": 19.503,
+          "min": 19.254,
+          "max": 19.516
+        },
+        "private_ws_bytes": 2347008,
+        "peak_ws_bytes": 56201216,
+        "private_commit_bytes": 4243456
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 2,
+        "loader_name": "Wuffs BMP (Unified)",
+        "decoded_width": 1920,
+        "decoded_height": 1920,
+        "src_width": 1920,
+        "src_height": 1920,
+        "hr": 0,
+        "iterations_ms": [
+          10.8732,
+          10.7304
+        ],
+        "stats_ms": {
+          "count": 2,
+          "median": 10.802,
+          "p95": 10.866,
+          "min": 10.73,
+          "max": 10.873
+        },
+        "private_ws_bytes": 2297856,
+        "peak_ws_bytes": 41336832,
+        "private_commit_bytes": 4214784
+      }
+    },
+    {
+      "id": "jpeg_highres",
+      "category": "highres",
+      "format": "JPEG",
+      "rel_path": "tile\\premium_photo-1785748650208-d90f7fff7e42.jpg",
+      "size_bytes": 10784080,
+      "heavy_sample": false,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "Unified",
+        "decoded_width": 512,
+        "decoded_height": 342,
+        "src_width": 7349,
+        "src_height": 4899,
+        "hr": 0,
+        "iterations_ms": [
+          417.6919,
+          406.6785,
+          409.8439,
+          409.7811,
+          402.9327
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 409.781,
+          "p95": 416.122,
+          "min": 402.933,
+          "max": 417.692
+        },
+        "private_ws_bytes": 2486272,
+        "peak_ws_bytes": 137437184,
+        "private_commit_bytes": 4427776
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "TurboJPEG (Unified)",
+        "decoded_width": 7349,
+        "decoded_height": 4899,
+        "src_width": 7349,
+        "src_height": 4899,
+        "hr": 0,
+        "iterations_ms": [
+          455.8733,
+          458.8409,
+          453.5212,
+          450.3118,
+          456.9906
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 455.873,
+          "p95": 458.471,
+          "min": 450.312,
+          "max": 458.841
+        },
+        "private_ws_bytes": 2281472,
+        "peak_ws_bytes": 278917120,
+        "private_commit_bytes": 3977216
+      }
+    },
+    {
+      "id": "jpeg_titan",
+      "category": "titan",
+      "format": "JPEG",
+      "rel_path": "tile\\noirlab2424a.jpg",
+      "size_bytes": 125826161,
+      "heavy_sample": true,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 2,
+        "loader_name": "TurboJPEG (1/8 Scaled)",
+        "decoded_width": 512,
+        "decoded_height": 436,
+        "src_width": 21057,
+        "src_height": 17915,
+        "hr": 0,
+        "iterations_ms": [
+          1295.6578,
+          1312.0574
+        ],
+        "stats_ms": {
+          "count": 2,
+          "median": 1303.858,
+          "p95": 1311.237,
+          "min": 1295.658,
+          "max": 1312.057
+        },
+        "private_ws_bytes": 2658304,
+        "peak_ws_bytes": 172785664,
+        "private_commit_bytes": 4620288
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 2,
+        "loader_name": "TurboJPEG (Unified)",
+        "decoded_width": 21057,
+        "decoded_height": 17915,
+        "src_width": 21057,
+        "src_height": 17915,
+        "hr": 0,
+        "iterations_ms": [
+          2058.0858,
+          2077.2336
+        ],
+        "stats_ms": {
+          "count": 2,
+          "median": 2067.66,
+          "p95": 2076.276,
+          "min": 2058.086,
+          "max": 2077.234
+        },
+        "private_ws_bytes": 2269184,
+        "peak_ws_bytes": 1651486720,
+        "private_commit_bytes": 3731456
+      }
+    },
+    {
+      "id": "png_tall",
+      "category": "highres",
+      "format": "PNG",
+      "rel_path": "tile\\639420212-93ccabbc-4887-49aa-a63f-cfe31e0ee809.png",
+      "size_bytes": 8372625,
+      "heavy_sample": false,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "Streaming PNG",
+        "decoded_width": 60,
+        "decoded_height": 512,
+        "src_width": 1469,
+        "src_height": 12627,
+        "hr": 0,
+        "iterations_ms": [
+          123.3248,
+          123.937,
+          123.5682,
+          126.0045,
+          124.6552
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 123.937,
+          "p95": 125.735,
+          "min": 123.325,
+          "max": 126.004
+        },
+        "private_ws_bytes": 2412544,
+        "peak_ws_bytes": 15552512,
+        "private_commit_bytes": 4034560
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "Wuffs PNG (Unified)",
+        "decoded_width": 1469,
+        "decoded_height": 12627,
+        "src_width": 1469,
+        "src_height": 12627,
+        "hr": 0,
+        "iterations_ms": [
+          66.6817,
+          64.8349,
+          66.6505,
+          68.8929,
+          68.6502
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 66.682,
+          "p95": 68.844,
+          "min": 64.835,
+          "max": 68.893
+        },
+        "private_ws_bytes": 2297856,
+        "peak_ws_bytes": 98545664,
+        "private_commit_bytes": 3698688
+      }
+    },
+    {
+      "id": "png_16bit",
+      "category": "highres",
+      "format": "PNG",
+      "rel_path": "wuffs\\png-rgba64be.png",
+      "size_bytes": 156941417,
+      "heavy_sample": true,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 2,
+        "loader_name": "Streaming PNG",
+        "decoded_width": 512,
+        "decoded_height": 341,
+        "src_width": 6000,
+        "src_height": 4000,
+        "hr": 0,
+        "iterations_ms": [
+          597.5989,
+          604.3371
+        ],
+        "stats_ms": {
+          "count": 2,
+          "median": 600.968,
+          "p95": 604.0,
+          "min": 597.599,
+          "max": 604.337
+        },
+        "private_ws_bytes": 2437120,
+        "peak_ws_bytes": 16306176,
+        "private_commit_bytes": 4726784
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 2,
+        "loader_name": "Wuffs PNG (Unified)",
+        "decoded_width": 6000,
+        "decoded_height": 4000,
+        "src_width": 6000,
+        "src_height": 4000,
+        "hr": 0,
+        "iterations_ms": [
+          554.5274,
+          558.5021
+        ],
+        "stats_ms": {
+          "count": 2,
+          "median": 556.515,
+          "p95": 558.303,
+          "min": 554.527,
+          "max": 558.502
+        },
+        "private_ws_bytes": 2301952,
+        "peak_ws_bytes": 368689152,
+        "private_commit_bytes": 3702784
+      }
+    },
+    {
+      "id": "png_titan_2gb",
+      "category": "titan",
+      "format": "PNG",
+      "rel_path": "tile\\noirlab2424a 拷贝.png",
+      "size_bytes": 1991578652,
+      "heavy_sample": true,
+      "preview": {
+        "status": "error",
+        "warmup": 1,
+        "iters": 2,
+        "loader_name": "",
+        "decoded_width": 0,
+        "decoded_height": 0,
+        "src_width": 21057,
+        "src_height": 17915,
+        "hr": 2147500037,
+        "iterations_ms": [
+          0.4307,
+          0.4244
+        ],
+        "stats_ms": {
+          "count": 2,
+          "median": 0.428,
+          "p95": 0.43,
+          "min": 0.424,
+          "max": 0.431
+        },
+        "private_ws_bytes": 2289664,
+        "peak_ws_bytes": 15269888,
+        "private_commit_bytes": 3661824
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 2,
+        "loader_name": "Wuffs PNG (Unified)",
+        "decoded_width": 21057,
+        "decoded_height": 17915,
+        "src_width": 21057,
+        "src_height": 17915,
+        "hr": 0,
+        "iterations_ms": [
+          7895.5887,
+          7826.5698
+        ],
+        "stats_ms": {
+          "count": 2,
+          "median": 7861.079,
+          "p95": 7892.138,
+          "min": 7826.57,
+          "max": 7895.589
+        },
+        "private_ws_bytes": 2297856,
+        "peak_ws_bytes": 8042975232,
+        "private_commit_bytes": 3715072
+      }
+    },
+    {
+      "id": "raw_nef",
+      "category": "raw",
+      "format": "NEF",
+      "rel_path": "格式测试\\sample1.nef",
+      "size_bytes": 17619214,
+      "heavy_sample": false,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "WIC (Fallback) [WIC Native Transform]",
+        "decoded_width": 340,
+        "decoded_height": 512,
+        "src_width": 2844,
+        "src_height": 4284,
+        "hr": 0,
+        "iterations_ms": [
+          198.4109,
+          216.1669,
+          212.5155,
+          187.0264,
+          183.1504
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 198.411,
+          "p95": 215.437,
+          "min": 183.15,
+          "max": 216.167
+        },
+        "private_ws_bytes": 2486272,
+        "peak_ws_bytes": 136302592,
+        "private_commit_bytes": 4820992
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "WIC (Fallback) [2844×4284]",
+        "decoded_width": 2844,
+        "decoded_height": 4284,
+        "src_width": 2844,
+        "src_height": 4284,
+        "hr": 0,
+        "iterations_ms": [
+          190.3614,
+          179.8487,
+          181.6155,
+          186.1023,
+          180.5426
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 181.615,
+          "p95": 189.51,
+          "min": 179.849,
+          "max": 190.361
+        },
+        "private_ws_bytes": 2605056,
+        "peak_ws_bytes": 131411968,
+        "private_commit_bytes": 4583424
+      }
+    },
+    {
+      "id": "raw_cr2_50mp",
+      "category": "raw",
+      "format": "CR2",
+      "rel_path": "raw\\RAW_CANON_EOS_5DS.CR2",
+      "size_bytes": 67127952,
+      "heavy_sample": false,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "LibRaw Thumb",
+        "decoded_width": 512,
+        "decoded_height": 341,
+        "src_width": 8688,
+        "src_height": 5792,
+        "hr": 0,
+        "iterations_ms": [
+          99.3978,
+          100.3709,
+          104.8866,
+          100.4475,
+          100.0021
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 100.371,
+          "p95": 103.999,
+          "min": 99.398,
+          "max": 104.887
+        },
+        "private_ws_bytes": 2342912,
+        "peak_ws_bytes": 99528704,
+        "private_commit_bytes": 4517888
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "LibRaw (Unified)",
+        "decoded_width": 8688,
+        "decoded_height": 5792,
+        "src_width": 8688,
+        "src_height": 5792,
+        "hr": 0,
+        "iterations_ms": [
+          154.8466,
+          154.5881,
+          155.6233,
+          156.9674,
+          154.5017
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 154.847,
+          "p95": 156.699,
+          "min": 154.502,
+          "max": 156.967
+        },
+        "private_ws_bytes": 2510848,
+        "peak_ws_bytes": 229191680,
+        "private_commit_bytes": 4448256
+      }
+    },
+    {
+      "id": "raw_3fr",
+      "category": "raw",
+      "format": "3FR",
+      "rel_path": "raw\\RAW_HASSELBLAD_CFV.3FR",
+      "size_bytes": 22810624,
+      "heavy_sample": false,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "LibRaw ThumbBmp",
+        "decoded_width": 218,
+        "decoded_height": 218,
+        "src_width": 218,
+        "src_height": 218,
+        "hr": 0,
+        "iterations_ms": [
+          10.4027,
+          10.51,
+          11.1599,
+          10.5759,
+          10.7917
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 10.576,
+          "p95": 11.086,
+          "min": 10.403,
+          "max": 11.16
+        },
+        "private_ws_bytes": 3010560,
+        "peak_ws_bytes": 39784448,
+        "private_commit_bytes": 4988928
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "LibRaw (Unified)",
+        "decoded_width": 218,
+        "decoded_height": 218,
+        "src_width": 218,
+        "src_height": 218,
+        "hr": 0,
+        "iterations_ms": [
+          0.5614,
+          0.4743,
+          0.5041,
+          0.4387,
+          0.5264
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 0.504,
+          "p95": 0.554,
+          "min": 0.439,
+          "max": 0.561
+        },
+        "private_ws_bytes": 3010560,
+        "peak_ws_bytes": 16871424,
+        "private_commit_bytes": 4976640
+      }
+    },
+    {
+      "id": "avif_12bit",
+      "category": "modern",
+      "format": "AVIF",
+      "rel_path": "avif\\avif-yuv444p12le.avif",
+      "size_bytes": 2126010,
+      "heavy_sample": false,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "Unified",
+        "decoded_width": 512,
+        "decoded_height": 341,
+        "src_width": 6000,
+        "src_height": 4000,
+        "hr": 0,
+        "iterations_ms": [
+          185.5143,
+          192.9525,
+          204.9603,
+          182.1676,
+          188.8527
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 188.853,
+          "p95": 202.559,
+          "min": 182.168,
+          "max": 204.96
+        },
+        "private_ws_bytes": 4214784,
+        "peak_ws_bytes": 189616128,
+        "private_commit_bytes": 6434816
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "libavif (Unified)",
+        "decoded_width": 6000,
+        "decoded_height": 4000,
+        "src_width": 6000,
+        "src_height": 4000,
+        "hr": 0,
+        "iterations_ms": [
+          286.1837,
+          285.4186,
+          274.489,
+          286.1576,
+          306.8139
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 286.158,
+          "p95": 302.688,
+          "min": 274.489,
+          "max": 306.814
+        },
+        "private_ws_bytes": 3321856,
+        "peak_ws_bytes": 569434112,
+        "private_commit_bytes": 4796416
+      }
+    },
+    {
+      "id": "avif_hdr",
+      "category": "modern",
+      "format": "AVIF",
+      "rel_path": "Hdr\\bug\\Winter-HDR.avif",
+      "size_bytes": 2638816,
+      "heavy_sample": false,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "Unified",
+        "decoded_width": 512,
+        "decoded_height": 341,
+        "src_width": 6000,
+        "src_height": 4000,
+        "hr": 0,
+        "iterations_ms": [
+          72.204,
+          74.4847,
+          60.7928,
+          73.986,
+          71.9901
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 72.204,
+          "p95": 74.385,
+          "min": 60.793,
+          "max": 74.485
+        },
+        "private_ws_bytes": 4009984,
+        "peak_ws_bytes": 109780992,
+        "private_commit_bytes": 6201344
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "libavif (Unified)",
+        "decoded_width": 6000,
+        "decoded_height": 4000,
+        "src_width": 6000,
+        "src_height": 4000,
+        "hr": 0,
+        "iterations_ms": [
+          517.7225,
+          574.3294,
+          520.8087,
+          555.1303,
+          532.0788
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 532.079,
+          "p95": 570.49,
+          "min": 517.722,
+          "max": 574.329
+        },
+        "private_ws_bytes": 3162112,
+        "peak_ws_bytes": 490307584,
+        "private_commit_bytes": 4538368
+      }
+    },
+    {
+      "id": "jxl_std",
+      "category": "modern",
+      "format": "JXL",
+      "rel_path": "jxl\\zoltan-tasi-CLJeQCr2F_A-unsplash.jxl",
+      "size_bytes": 420610,
+      "heavy_sample": false,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "libjxl (Sampled DC)",
+        "decoded_width": 425,
+        "decoded_height": 512,
+        "src_width": 896,
+        "src_height": 1080,
+        "hr": 0,
+        "iterations_ms": [
+          17.7369,
+          17.7881,
+          17.3958,
+          19.4325,
+          16.6943
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 17.737,
+          "p95": 19.104,
+          "min": 16.694,
+          "max": 19.433
+        },
+        "private_ws_bytes": 3624960,
+        "peak_ws_bytes": 45383680,
+        "private_commit_bytes": 5652480
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "libjxl (Unified)",
+        "decoded_width": 896,
+        "decoded_height": 1080,
+        "src_width": 896,
+        "src_height": 1080,
+        "hr": 0,
+        "iterations_ms": [
+          17.898,
+          14.7838,
+          17.2665,
+          15.1944,
+          15.9494
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 15.949,
+          "p95": 17.772,
+          "min": 14.784,
+          "max": 17.898
+        },
+        "private_ws_bytes": 4624384,
+        "peak_ws_bytes": 45977600,
+        "private_commit_bytes": 6750208
+      }
+    },
+    {
+      "id": "jxl_highres",
+      "category": "modern",
+      "format": "JXL",
+      "rel_path": "tile\\noirlab2424a.jxl",
+      "size_bytes": 13377671,
+      "heavy_sample": false,
+      "preview": {
+        "status": "error",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "",
+        "decoded_width": 0,
+        "decoded_height": 0,
+        "src_width": 21057,
+        "src_height": 17915,
+        "hr": 2147500037,
+        "iterations_ms": [
+          7.52,
+          6.7748,
+          7.1538,
+          6.8018,
+          7.3047
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 7.154,
+          "p95": 7.477,
+          "min": 6.775,
+          "max": 7.52
+        },
+        "private_ws_bytes": 2666496,
+        "peak_ws_bytes": 30134272,
+        "private_commit_bytes": 4337664
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "libjxl (Unified)",
+        "decoded_width": 21057,
+        "decoded_height": 17915,
+        "src_width": 21057,
+        "src_height": 17915,
+        "hr": 0,
+        "iterations_ms": [
+          2881.0471,
+          3092.5167,
+          2995.7334,
+          2897.902,
+          2907.158
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 2907.158,
+          "p95": 3073.16,
+          "min": 2881.047,
+          "max": 3092.517
+        },
+        "private_ws_bytes": 6123520,
+        "peak_ws_bytes": 3025338368,
+        "private_commit_bytes": 8384512
+      }
+    },
+    {
+      "id": "heic_std",
+      "category": "modern",
+      "format": "HEIC",
+      "rel_path": "Hdr\\DJI_1_0616_D.heic",
+      "size_bytes": 4544334,
+      "heavy_sample": false,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "FFmpeg SIMD + libheif",
+        "decoded_width": 512,
+        "decoded_height": 384,
+        "src_width": 6000,
+        "src_height": 4500,
+        "hr": 0,
+        "iterations_ms": [
+          87.2561,
+          81.8141,
+          83.5029,
+          96.4436,
+          88.7094
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 87.256,
+          "p95": 94.897,
+          "min": 81.814,
+          "max": 96.444
+        },
+        "private_ws_bytes": 31948800,
+        "peak_ws_bytes": 58859520,
+        "private_commit_bytes": 34840576
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "FFmpeg SIMD + libheif",
+        "decoded_width": 6000,
+        "decoded_height": 4500,
+        "src_width": 6000,
+        "src_height": 4500,
+        "hr": 0,
+        "iterations_ms": [
+          71.6525,
+          70.4448,
+          72.1402,
+          75.4501,
+          72.3303
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 72.14,
+          "p95": 74.826,
+          "min": 70.445,
+          "max": 75.45
+        },
+        "private_ws_bytes": 40349696,
+        "peak_ws_bytes": 209899520,
+        "private_commit_bytes": 44527616
+      }
+    },
+    {
+      "id": "heic_titan",
+      "category": "titan",
+      "format": "HEIC",
+      "rel_path": "tile\\space.heic",
+      "size_bytes": 110155368,
+      "heavy_sample": true,
+      "preview": {
+        "status": "error",
+        "warmup": 1,
+        "iters": 2,
+        "loader_name": "",
+        "decoded_width": 0,
+        "decoded_height": 0,
+        "src_width": 14558,
+        "src_height": 8418,
+        "hr": 2147500037,
+        "iterations_ms": [
+          36.0637,
+          36.3744
+        ],
+        "stats_ms": {
+          "count": 2,
+          "median": 36.219,
+          "p95": 36.359,
+          "min": 36.064,
+          "max": 36.374
+        },
+        "private_ws_bytes": 2338816,
+        "peak_ws_bytes": 126164992,
+        "private_commit_bytes": 4395008
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 2,
+        "loader_name": "FFmpeg SIMD + libheif",
+        "decoded_width": 14557,
+        "decoded_height": 8418,
+        "src_width": 14557,
+        "src_height": 8418,
+        "hr": 0,
+        "iterations_ms": [
+          1942.9418,
+          2000.9472
+        ],
+        "stats_ms": {
+          "count": 2,
+          "median": 1971.945,
+          "p95": 1998.047,
+          "min": 1942.942,
+          "max": 2000.947
+        },
+        "private_ws_bytes": 113696768,
+        "peak_ws_bytes": 1133690880,
+        "private_commit_bytes": 116166656
+      }
+    },
+    {
+      "id": "svg_d2d",
+      "category": "vector",
+      "format": "SVG",
+      "rel_path": "svg\\QuickViewLogo.svg",
+      "size_bytes": 6676,
+      "heavy_sample": false,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "SVG XML",
+        "decoded_width": 512,
+        "decoded_height": 512,
+        "src_width": 3402,
+        "src_height": 3402,
+        "hr": 0,
+        "iterations_ms": [
+          13.9936,
+          12.766,
+          13.1129,
+          13.8647,
+          13.1678
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 13.168,
+          "p95": 13.968,
+          "min": 12.766,
+          "max": 13.994
+        },
+        "private_ws_bytes": 6627328,
+        "peak_ws_bytes": 31162368,
+        "private_commit_bytes": 8867840
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "SVG XML",
+        "decoded_width": 3402,
+        "decoded_height": 3402,
+        "src_width": 3401,
+        "src_height": 3401,
+        "hr": 0,
+        "iterations_ms": [
+          0.3169,
+          0.2788,
+          0.2865,
+          0.2965,
+          0.2821
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 0.286,
+          "p95": 0.313,
+          "min": 0.279,
+          "max": 0.317
+        },
+        "private_ws_bytes": 2289664,
+        "peak_ws_bytes": 15290368,
+        "private_commit_bytes": 3747840
+      }
+    },
+    {
+      "id": "svg_heavy",
+      "category": "vector",
+      "format": "SVG",
+      "rel_path": "svg\\sample_5184×3456.svg",
+      "size_bytes": 7905340,
+      "heavy_sample": false,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "SVG XML",
+        "decoded_width": 512,
+        "decoded_height": 341,
+        "src_width": 6912,
+        "src_height": 4608,
+        "hr": 0,
+        "iterations_ms": [
+          482.0452,
+          485.4299,
+          487.7356,
+          489.5999,
+          514.7153
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 487.736,
+          "p95": 509.692,
+          "min": 482.045,
+          "max": 514.715
+        },
+        "private_ws_bytes": 11259904,
+        "peak_ws_bytes": 134975488,
+        "private_commit_bytes": 13586432
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "SVG XML",
+        "decoded_width": 6912,
+        "decoded_height": 4608,
+        "src_width": 6912,
+        "src_height": 4608,
+        "hr": 0,
+        "iterations_ms": [
+          153.1682,
+          151.2278,
+          150.1859,
+          147.6832,
+          149.349
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 150.186,
+          "p95": 152.78,
+          "min": 147.683,
+          "max": 153.168
+        },
+        "private_ws_bytes": 2265088,
+        "peak_ws_bytes": 38854656,
+        "private_commit_bytes": 3661824
+      }
+    },
+    {
+      "id": "psd_layered",
+      "category": "pro",
+      "format": "PSD",
+      "rel_path": "psd\\酒店场景2.psd",
+      "size_bytes": 242731390,
+      "heavy_sample": true,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 2,
+        "loader_name": "PSD Preview (Header)",
+        "decoded_width": 20,
+        "decoded_height": 12,
+        "src_width": 2560,
+        "src_height": 1440,
+        "hr": 0,
+        "iterations_ms": [
+          0.5039,
+          0.4625
+        ],
+        "stats_ms": {
+          "count": 2,
+          "median": 0.483,
+          "p95": 0.502,
+          "min": 0.463,
+          "max": 0.504
+        },
+        "private_ws_bytes": 2293760,
+        "peak_ws_bytes": 15409152,
+        "private_commit_bytes": 3756032
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 2,
+        "loader_name": "PSD Composite",
+        "decoded_width": 2560,
+        "decoded_height": 1440,
+        "src_width": 2560,
+        "src_height": 1440,
+        "hr": 0,
+        "iterations_ms": [
+          32.2553,
+          31.5713
+        ],
+        "stats_ms": {
+          "count": 2,
+          "median": 31.913,
+          "p95": 32.221,
+          "min": 31.571,
+          "max": 32.255
+        },
+        "private_ws_bytes": 2289664,
+        "peak_ws_bytes": 42360832,
+        "private_commit_bytes": 3743744
+      }
+    },
+    {
+      "id": "psb_large",
+      "category": "pro",
+      "format": "PSB",
+      "rel_path": "psd\\sample_5184×3456.psb",
+      "size_bytes": 107445526,
+      "heavy_sample": true,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 2,
+        "loader_name": "PSD Preview (Header)",
+        "decoded_width": 20,
+        "decoded_height": 14,
+        "src_width": 5184,
+        "src_height": 3456,
+        "hr": 0,
+        "iterations_ms": [
+          0.8675,
+          0.6442
+        ],
+        "stats_ms": {
+          "count": 2,
+          "median": 0.756,
+          "p95": 0.856,
+          "min": 0.644,
+          "max": 0.868
+        },
+        "private_ws_bytes": 2289664,
+        "peak_ws_bytes": 15478784,
+        "private_commit_bytes": 3756032
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 2,
+        "loader_name": "PSB Composite",
+        "decoded_width": 5184,
+        "decoded_height": 3456,
+        "src_width": 5184,
+        "src_height": 3456,
+        "hr": 0,
+        "iterations_ms": [
+          79.5798,
+          81.6963
+        ],
+        "stats_ms": {
+          "count": 2,
+          "median": 80.638,
+          "p95": 81.59,
+          "min": 79.58,
+          "max": 81.696
+        },
+        "private_ws_bytes": 2285568,
+        "peak_ws_bytes": 194105344,
+        "private_commit_bytes": 3641344
+      }
+    },
+    {
+      "id": "tif_titan",
+      "category": "titan",
+      "format": "TIFF",
+      "rel_path": "tile\\noirlab2610a.tif",
+      "size_bytes": 199096956,
+      "heavy_sample": true,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 2,
+        "loader_name": "MiniTIFF (Sampled)",
+        "decoded_width": 512,
+        "decoded_height": 288,
+        "src_width": 7680,
+        "src_height": 4320,
+        "hr": 0,
+        "iterations_ms": [
+          11.3337,
+          11.517
+        ],
+        "stats_ms": {
+          "count": 2,
+          "median": 11.425,
+          "p95": 11.508,
+          "min": 11.334,
+          "max": 11.517
+        },
+        "private_ws_bytes": 2326528,
+        "peak_ws_bytes": 30687232,
+        "private_commit_bytes": 4435968
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 2,
+        "loader_name": "MiniTIFF",
+        "decoded_width": 7680,
+        "decoded_height": 4320,
+        "src_width": 7680,
+        "src_height": 4320,
+        "hr": 0,
+        "iterations_ms": [
+          55.9388,
+          54.2858
+        ],
+        "stats_ms": {
+          "count": 2,
+          "median": 55.112,
+          "p95": 55.856,
+          "min": 54.286,
+          "max": 55.939
+        },
+        "private_ws_bytes": 2510848,
+        "peak_ws_bytes": 347377664,
+        "private_commit_bytes": 4096000
+      }
+    },
+    {
+      "id": "tif_multipage",
+      "category": "pro",
+      "format": "TIFF",
+      "rel_path": "multipage_test.tif",
+      "size_bytes": 186584,
+      "heavy_sample": false,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "Unified",
+        "decoded_width": 512,
+        "decoded_height": 358,
+        "src_width": 1000,
+        "src_height": 700,
+        "hr": 0,
+        "iterations_ms": [
+          5.1649,
+          5.5002,
+          5.4182,
+          5.2069,
+          5.0495
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 5.207,
+          "p95": 5.484,
+          "min": 5.05,
+          "max": 5.5
+        },
+        "private_ws_bytes": 3059712,
+        "peak_ws_bytes": 21843968,
+        "private_commit_bytes": 5079040
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "MiniTIFF",
+        "decoded_width": 1000,
+        "decoded_height": 700,
+        "src_width": 1000,
+        "src_height": 700,
+        "hr": 0,
+        "iterations_ms": [
+          4.5454,
+          4.2121,
+          3.9045,
+          3.9887,
+          3.9708
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 3.989,
+          "p95": 4.479,
+          "min": 3.905,
+          "max": 4.545
+        },
+        "private_ws_bytes": 2965504,
+        "peak_ws_bytes": 20140032,
+        "private_commit_bytes": 4702208
+      }
+    },
+    {
+      "id": "webp_anim",
+      "category": "animated",
+      "format": "WebP",
+      "rel_path": "动画\\animated-webp-3.webp",
+      "size_bytes": 2058520,
+      "heavy_sample": false,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "Unified",
+        "decoded_width": 512,
+        "decoded_height": 212,
+        "src_width": 1280,
+        "src_height": 531,
+        "hr": 0,
+        "iterations_ms": [
+          10.613,
+          11.8328,
+          13.0602,
+          11.2385,
+          11.6959
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 11.696,
+          "p95": 12.815,
+          "min": 10.613,
+          "max": 13.06
+        },
+        "private_ws_bytes": 3264512,
+        "peak_ws_bytes": 25833472,
+        "private_commit_bytes": 5468160
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "WebPAnimator",
+        "decoded_width": 1280,
+        "decoded_height": 531,
+        "src_width": 1280,
+        "src_height": 531,
+        "hr": 0,
+        "iterations_ms": [
+          10.1661,
+          11.1478,
+          10.7776,
+          10.7276,
+          10.3897
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 10.728,
+          "p95": 11.074,
+          "min": 10.166,
+          "max": 11.148
+        },
+        "private_ws_bytes": 2383872,
+        "peak_ws_bytes": 25612288,
+        "private_commit_bytes": 3907584
+      }
+    },
+    {
+      "id": "pdf_doc",
+      "category": "document",
+      "format": "PDF",
+      "rel_path": "文档测试\\股票魔法师2.pdf",
+      "size_bytes": 10352086,
+      "heavy_sample": false,
+      "preview": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "MuPDF 1.28",
+        "decoded_width": 396,
+        "decoded_height": 512,
+        "src_width": 0,
+        "src_height": 0,
+        "hr": 0,
+        "iterations_ms": [
+          4.5334,
+          4.6237,
+          5.1769,
+          4.808,
+          4.6929
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 4.693,
+          "p95": 5.103,
+          "min": 4.533,
+          "max": 5.177
+        },
+        "private_ws_bytes": 6701056,
+        "peak_ws_bytes": 21692416,
+        "private_commit_bytes": 9355264
+      },
+      "full": {
+        "status": "ok",
+        "warmup": 1,
+        "iters": 5,
+        "loader_name": "MuPDF 1.28",
+        "decoded_width": 2967,
+        "decoded_height": 3840,
+        "src_width": 2967,
+        "src_height": 3840,
+        "hr": 0,
+        "iterations_ms": [
+          42.3177,
+          44.2121,
+          40.9054,
+          41.3405,
+          40.2153
+        ],
+        "stats_ms": {
+          "count": 5,
+          "median": 41.34,
+          "p95": 43.833,
+          "min": 40.215,
+          "max": 44.212
+        },
+        "private_ws_bytes": 4788224,
+        "peak_ws_bytes": 110465024,
+        "private_commit_bytes": 6934528
+      }
+    }
+  ],
+  "flip_stress": {
+    "status": "ok",
+    "exit_code": 0,
+    "requested_flips": 70,
+    "completed_flips": 70,
+    "commit_ms": {
+      "count": 70,
+      "median": 33.928,
+      "p95": 141.815,
+      "min": 21.285,
+      "max": 304.829
+    },
+    "present_ms": {
+      "count": 70,
+      "median": 46.489,
+      "p95": 152.0,
+      "min": 26.464,
+      "max": 320.454
+    },
+    "steady_private_ws_bytes": {
+      "count": 70,
+      "median": 200087552,
+      "p95": 404778598,
+      "max": 451080192
+    },
+    "steady_private_commit_bytes": {
+      "count": 70,
+      "median": 549668864,
+      "p95": 914839347,
+      "max": 959225856
+    },
+    "final_private_ws_bytes": 393920512,
+    "final_private_commit_bytes": 930480128,
+    "peak_ws_bytes": 541372416,
+    "steps": [
+      {
+        "index": 1,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0002_item.heic",
+        "commit_ms": 190.2059,
+        "present_ms": 194.0353,
+        "private_ws_bytes": 425603072,
+        "private_commit_bytes": 933343232,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 2,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0003_item.heic",
+        "commit_ms": 65.9058,
+        "present_ms": 71.7215,
+        "private_ws_bytes": 434143232,
+        "private_commit_bytes": 946638848,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 3,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0004_item.avif",
+        "commit_ms": 33.1279,
+        "present_ms": 47.1157,
+        "private_ws_bytes": 445652992,
+        "private_commit_bytes": 954343424,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 4,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0005_item.avif",
+        "commit_ms": 27.4169,
+        "present_ms": 46.7489,
+        "private_ws_bytes": 451080192,
+        "private_commit_bytes": 959225856,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 5,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0006_item.avif",
+        "commit_ms": 36.2928,
+        "present_ms": 47.7229,
+        "private_ws_bytes": 348872704,
+        "private_commit_bytes": 856412160,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 6,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0007_item.avif",
+        "commit_ms": 38.1829,
+        "present_ms": 47.7952,
+        "private_ws_bytes": 244891648,
+        "private_commit_bytes": 543817728,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 7,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0008_item.avif",
+        "commit_ms": 30.4369,
+        "present_ms": 47.0881,
+        "private_ws_bytes": 140869632,
+        "private_commit_bytes": 441167872,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 8,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0009_item.avif",
+        "commit_ms": 26.9906,
+        "present_ms": 33.997,
+        "private_ws_bytes": 141357056,
+        "private_commit_bytes": 441176064,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 9,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0010_item.avif",
+        "commit_ms": 27.97,
+        "present_ms": 33.6749,
+        "private_ws_bytes": 141361152,
+        "private_commit_bytes": 441704448,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 10,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0011_item.avif",
+        "commit_ms": 37.8883,
+        "present_ms": 56.6403,
+        "private_ws_bytes": 142450688,
+        "private_commit_bytes": 442101760,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 11,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0012_item.avif",
+        "commit_ms": 65.9775,
+        "present_ms": 85.7637,
+        "private_ws_bytes": 198742016,
+        "private_commit_bytes": 544321536,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 12,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0013_item.avif",
+        "commit_ms": 43.0536,
+        "present_ms": 59.1347,
+        "private_ws_bytes": 235474944,
+        "private_commit_bytes": 563445760,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 13,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0014_item.avif",
+        "commit_ms": 26.123,
+        "present_ms": 37.5888,
+        "private_ws_bytes": 244088832,
+        "private_commit_bytes": 625344512,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 14,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0015_item.png",
+        "commit_ms": 165.9042,
+        "present_ms": 175.1517,
+        "private_ws_bytes": 358400000,
+        "private_commit_bytes": 688455680,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 15,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0016_item.avif",
+        "commit_ms": 63.8577,
+        "present_ms": 74.5204,
+        "private_ws_bytes": 267509760,
+        "private_commit_bytes": 581046272,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 16,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0017_item.avif",
+        "commit_ms": 37.1664,
+        "present_ms": 49.438,
+        "private_ws_bytes": 281751552,
+        "private_commit_bytes": 635269120,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 17,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0018_item.avif",
+        "commit_ms": 29.9559,
+        "present_ms": 40.8709,
+        "private_ws_bytes": 328380416,
+        "private_commit_bytes": 672956416,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 18,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0019_item.jpg",
+        "commit_ms": 66.1473,
+        "present_ms": 74.4173,
+        "private_ws_bytes": 300355584,
+        "private_commit_bytes": 677773312,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 19,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0020_item.avif",
+        "commit_ms": 36.1483,
+        "present_ms": 47.4428,
+        "private_ws_bytes": 252485632,
+        "private_commit_bytes": 629985280,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 20,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0021_item.avif",
+        "commit_ms": 31.8317,
+        "present_ms": 47.0577,
+        "private_ws_bytes": 247750656,
+        "private_commit_bytes": 625262592,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 21,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0022_item.avif",
+        "commit_ms": 32.0805,
+        "present_ms": 45.4741,
+        "private_ws_bytes": 253386752,
+        "private_commit_bytes": 630878208,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 22,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0023_item.avif",
+        "commit_ms": 28.2567,
+        "present_ms": 46.0408,
+        "private_ws_bytes": 244965376,
+        "private_commit_bytes": 622473216,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 23,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0024_item.avif",
+        "commit_ms": 33.1307,
+        "present_ms": 46.4971,
+        "private_ws_bytes": 208687104,
+        "private_commit_bytes": 586268672,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 24,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0025_item.avif",
+        "commit_ms": 28.8852,
+        "present_ms": 45.9305,
+        "private_ws_bytes": 200077312,
+        "private_commit_bytes": 576913408,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 25,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0026_item.avif",
+        "commit_ms": 27.6351,
+        "present_ms": 32.4289,
+        "private_ws_bytes": 196231168,
+        "private_commit_bytes": 578621440,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 26,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0027_item.avif",
+        "commit_ms": 45.1206,
+        "present_ms": 54.1371,
+        "private_ws_bytes": 163291136,
+        "private_commit_bytes": 543170560,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 27,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0028_item.avif",
+        "commit_ms": 29.3296,
+        "present_ms": 44.7733,
+        "private_ws_bytes": 208973824,
+        "private_commit_bytes": 558456832,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 28,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0029_item.heic",
+        "commit_ms": 46.7758,
+        "present_ms": 54.1133,
+        "private_ws_bytes": 195878912,
+        "private_commit_bytes": 572227584,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 29,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0030_item.heic",
+        "commit_ms": 81.3628,
+        "present_ms": 94.3759,
+        "private_ws_bytes": 261201920,
+        "private_commit_bytes": 687243264,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 30,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0031_item.heic",
+        "commit_ms": 63.9312,
+        "present_ms": 73.3647,
+        "private_ws_bytes": 331366400,
+        "private_commit_bytes": 806592512,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 31,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0032_item.png",
+        "commit_ms": 33.8527,
+        "present_ms": 39.6709,
+        "private_ws_bytes": 281092096,
+        "private_commit_bytes": 579371008,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 32,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0033_item.heic",
+        "commit_ms": 112.3716,
+        "present_ms": 120.5237,
+        "private_ws_bytes": 341090304,
+        "private_commit_bytes": 644702208,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 33,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0034_item.avif",
+        "commit_ms": 52.038,
+        "present_ms": 56.6545,
+        "private_ws_bytes": 304988160,
+        "private_commit_bytes": 609931264,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 34,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0035_item.jxl",
+        "commit_ms": 76.9793,
+        "present_ms": 91.9333,
+        "private_ws_bytes": 250945536,
+        "private_commit_bytes": 555016192,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 35,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0036_item.avif",
+        "commit_ms": 39.1842,
+        "present_ms": 54.4751,
+        "private_ws_bytes": 199024640,
+        "private_commit_bytes": 501583872,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 36,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0037_item.HEIC",
+        "commit_ms": 100.7509,
+        "present_ms": 109.221,
+        "private_ws_bytes": 266215424,
+        "private_commit_bytes": 621158400,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 37,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0038_item.heic",
+        "commit_ms": 304.8294,
+        "present_ms": 320.4543,
+        "private_ws_bytes": 296992768,
+        "private_commit_bytes": 670203904,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 38,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0039_item.heic",
+        "commit_ms": 110.0303,
+        "present_ms": 123.7044,
+        "private_ws_bytes": 302092288,
+        "private_commit_bytes": 703897600,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 39,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0040_item.heic",
+        "commit_ms": 46.2773,
+        "present_ms": 56.7696,
+        "private_ws_bytes": 355573760,
+        "private_commit_bytes": 800190464,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 40,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0041_item.avif",
+        "commit_ms": 62.4194,
+        "present_ms": 73.7583,
+        "private_ws_bytes": 343355392,
+        "private_commit_bytes": 813527040,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 41,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0042_item.avif",
+        "commit_ms": 26.7239,
+        "present_ms": 37.2864,
+        "private_ws_bytes": 297791488,
+        "private_commit_bytes": 748728320,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 42,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0043_item.jpg",
+        "commit_ms": 28.5061,
+        "present_ms": 40.7259,
+        "private_ws_bytes": 261840896,
+        "private_commit_bytes": 663040000,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 43,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0044_item.png",
+        "commit_ms": 35.4789,
+        "present_ms": 54.9229,
+        "private_ws_bytes": 221065216,
+        "private_commit_bytes": 512073728,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 44,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0045_item.jxl",
+        "commit_ms": 37.8162,
+        "present_ms": 51.5369,
+        "private_ws_bytes": 173199360,
+        "private_commit_bytes": 465797120,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 45,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0046_item.png",
+        "commit_ms": 27.5987,
+        "present_ms": 46.4818,
+        "private_ws_bytes": 173326336,
+        "private_commit_bytes": 466538496,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 46,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0047_item.jpg",
+        "commit_ms": 23.2764,
+        "present_ms": 29.2807,
+        "private_ws_bytes": 169771008,
+        "private_commit_bytes": 462966784,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 47,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0048_item.jpg",
+        "commit_ms": 21.9821,
+        "present_ms": 39.4849,
+        "private_ws_bytes": 171515904,
+        "private_commit_bytes": 465555456,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 48,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0049_item.jpg",
+        "commit_ms": 23.8999,
+        "present_ms": 32.3341,
+        "private_ws_bytes": 193294336,
+        "private_commit_bytes": 486465536,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 49,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0050_item.avif",
+        "commit_ms": 25.816,
+        "present_ms": 40.3065,
+        "private_ws_bytes": 174190592,
+        "private_commit_bytes": 468221952,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 50,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0051_item.avif",
+        "commit_ms": 35.6794,
+        "present_ms": 40.3079,
+        "private_ws_bytes": 181739520,
+        "private_commit_bytes": 476524544,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 51,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0052_item.jpg",
+        "commit_ms": 62.101,
+        "present_ms": 75.0924,
+        "private_ws_bytes": 200097792,
+        "private_commit_bytes": 481423360,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 52,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0053_item.png",
+        "commit_ms": 63.0868,
+        "present_ms": 74.6585,
+        "private_ws_bytes": 185298944,
+        "private_commit_bytes": 479342592,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 53,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0054_item.avif",
+        "commit_ms": 22.7948,
+        "present_ms": 42.2919,
+        "private_ws_bytes": 191254528,
+        "private_commit_bytes": 484175872,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 54,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0055_item.avif",
+        "commit_ms": 30.7273,
+        "present_ms": 43.1172,
+        "private_ws_bytes": 187338752,
+        "private_commit_bytes": 491134976,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 55,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0056_item.jpg",
+        "commit_ms": 33.0076,
+        "present_ms": 39.7842,
+        "private_ws_bytes": 197959680,
+        "private_commit_bytes": 482693120,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 56,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0057_item.png",
+        "commit_ms": 36.5862,
+        "present_ms": 41.6321,
+        "private_ws_bytes": 181735424,
+        "private_commit_bytes": 475770880,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 57,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0058_item.avif",
+        "commit_ms": 31.4586,
+        "present_ms": 43.2006,
+        "private_ws_bytes": 181776384,
+        "private_commit_bytes": 475766784,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 58,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0059_item.avif",
+        "commit_ms": 23.3984,
+        "present_ms": 42.3748,
+        "private_ws_bytes": 175476736,
+        "private_commit_bytes": 469475328,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 59,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0060_item.jpg",
+        "commit_ms": 31.9343,
+        "present_ms": 42.2521,
+        "private_ws_bytes": 167112704,
+        "private_commit_bytes": 461094912,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 60,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0061_item.png",
+        "commit_ms": 32.6787,
+        "present_ms": 42.4485,
+        "private_ws_bytes": 162914304,
+        "private_commit_bytes": 456892416,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 61,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0062_item.jpg",
+        "commit_ms": 34.9156,
+        "present_ms": 42.4285,
+        "private_ws_bytes": 154947584,
+        "private_commit_bytes": 448860160,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 62,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0063_item.jpg",
+        "commit_ms": 34.003,
+        "present_ms": 42.9368,
+        "private_ws_bytes": 151441408,
+        "private_commit_bytes": 445341696,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 63,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0064_item.jpg",
+        "commit_ms": 31.9444,
+        "present_ms": 41.896,
+        "private_ws_bytes": 147243008,
+        "private_commit_bytes": 441131008,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 64,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0065_item.jpg",
+        "commit_ms": 33.1807,
+        "present_ms": 42.8749,
+        "private_ws_bytes": 143044608,
+        "private_commit_bytes": 436928512,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 65,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0066_item.jpg",
+        "commit_ms": 33.4203,
+        "present_ms": 43.0595,
+        "private_ws_bytes": 134688768,
+        "private_commit_bytes": 428564480,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 66,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0067_item.jpg",
+        "commit_ms": 35.3091,
+        "present_ms": 42.3951,
+        "private_ws_bytes": 132853760,
+        "private_commit_bytes": 426745856,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 67,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0068_item.jpg",
+        "commit_ms": 21.2849,
+        "present_ms": 26.4638,
+        "private_ws_bytes": 132833280,
+        "private_commit_bytes": 426745856,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 68,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0069_item.jpg",
+        "commit_ms": 21.9332,
+        "present_ms": 26.8609,
+        "private_ws_bytes": 132833280,
+        "private_commit_bytes": 426745856,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 69,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0070_item.jpg",
+        "commit_ms": 27.8883,
+        "present_ms": 42.6252,
+        "private_ws_bytes": 132833280,
+        "private_commit_bytes": 426745856,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      },
+      {
+        "index": 70,
+        "file": "D:\\Works\\Personal\\Coding\\QuickView\\bench\\.tmp_flip_seq\\0001_item.heic",
+        "commit_ms": 204.29,
+        "present_ms": 209.2122,
+        "private_ws_bytes": 379326464,
+        "private_commit_bytes": 892223488,
+        "peak_ws_bytes": 541372416,
+        "error": false
+      }
+    ]
+  }
+}

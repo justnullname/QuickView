@@ -36,6 +36,7 @@ using namespace ColorMath;
 
 // --- Controller Refactoring Constants & Declarations ---
 static void ExitPassthroughMode(HWND hwnd);
+static void EnsureBootHydrated(HWND hwnd);
 static D2D1_MATRIX_3X2_F CombineWithCurrentTransform(ID2D1DeviceContext* ctx, const D2D1_MATRIX_3X2_F& transform);
 static UINT GetSvgSurfaceSizeLimit();
 
@@ -43,6 +44,7 @@ static UINT GetSvgSurfaceSizeLimit();
 #include "TileManager.h" // [Infinity Engine]
 #include "ToolProcessProtocol.h"
 #include "ThumbWorker.h"
+#include "BenchHooks.h"
 #include "ThumbWorkerProtocol.h"
 #include "ProcessRouter.h"
 #include "InputController.h"  // Quantum Stream: Warp Mode
@@ -183,6 +185,8 @@ constexpr UINT WM_APP_INDEXER_QUERY_DONE = WM_APP + 69;
 constexpr UINT WM_APP_DECODER_CONFIG_CHANGED = WM_APP + 70;
 constexpr UINT WM_APP_PLUGIN_MANIFEST_READY = WM_APP + 71;
 constexpr UINT WM_APP_PLUGIN_AUTO_UPDATE_DONE = WM_APP + 72;
+constexpr UINT WM_APP_BENCH_NEXT_FLIP = WM_APP + 73;
+constexpr UINT_PTR TIMER_ID_BENCH_GUARD = 3099;
 
 static bool IsAnyDocumentPath(std::wstring_view path) {
     return QuickView::IsDocumentPath(path) ||
@@ -1915,6 +1919,9 @@ static std::wstring ResolveAppDataIniPath(bool isPackaged) {
 }
 
 std::wstring GetConfigPath(bool forcePortableCheck) {
+    if (!QuickView::Bench::State().configPath.empty()) {
+        return QuickView::Bench::State().configPath;
+    }
     const bool isPackaged = SystemInfo::IsPackagedApp();
     std::wstring portablePath;
     if (!isPackaged) {
@@ -6346,6 +6353,7 @@ void DrainPendingConfigSaves() {
 } // namespace
 
 void SaveConfig() {
+    if (QuickView::Bench::IsActive()) return;
     bool shouldSpawnWorker = false;
     AcquireSRWLockExclusive(&s_configSnapshotLock);
     s_pendingConfigSnapshot = g_config;
@@ -6366,6 +6374,7 @@ void SaveConfig() {
 }
 
 void SaveConfigSync() {
+    if (QuickView::Bench::IsActive()) return;
     AcquireSRWLockExclusive(&s_configSnapshotLock);
     s_pendingConfigSnapshot = g_config;
     s_pendingHotkeysSnapshot = g_hotkeys;
@@ -7002,6 +7011,12 @@ void LoadConfig() {
     g_config.SrAutoTriggerMaxSourceMp = ph.GetSrAutoTriggerMaxSourceMp();
     g_config.SrAutoTriggerMaxWidth = static_cast<int>(ph.GetSrAutoTriggerMaxWidth());
     g_config.SrAutoTriggerMaxHeight = static_cast<int>(ph.GetSrAutoTriggerMaxHeight());
+    if (QuickView::Bench::IsActive()) {
+        g_config.CheckUpdates = false;
+        g_config.AutoUpdatePlugins = false;
+        g_config.FileAssocAutoRepair = false;
+        g_config.AlwaysShowFilmstrip = false;
+    }
 }
 
 
@@ -10027,10 +10042,187 @@ static int RunIndexerWorkerEntry(int argc, LPWSTR* argv) {
     return rc;
 }
 
+static int RunBenchDecodeEntry() {
+    auto& st = QuickView::Bench::State();
+    const bool comInit = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+
+    struct ScopedPluginHostInit {
+        ScopedPluginHostInit() {
+            auto& ph = QuickView::PluginHost::Instance();
+            ph.RefreshRegistry();
+            const std::wstring iniPath = GetConfigPath();
+            if (!iniPath.empty()) {
+                ph.LoadConfig(iniPath.c_str());
+            }
+        }
+        ~ScopedPluginHostInit() { QuickView::PluginHost::Instance().Shutdown(); }
+    } pluginHostInit;
+
+    CImageLoader loader;
+    Microsoft::WRL::ComPtr<IWICImagingFactory> wicFactory;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(&wicFactory))) && wicFactory) {
+        loader.Initialize(wicFactory.Get());
+    }
+
+    const std::wstring& inputPath = st.inputPath;
+    const bool isPreview = (st.decodeMode == "preview");
+    const std::wstring_view ext = QuickView::ExtensionOf(inputPath);
+    const bool isArchive = QuickView::ExtEqualsIgnoreCase(ext, L".cbz") || QuickView::ExtEqualsIgnoreCase(ext, L".cbr");
+
+    uint32_t srcW = 0;
+    uint32_t srcH = 0;
+    uint32_t decW = 0;
+    uint32_t decH = 0;
+    std::wstring finalLoaderName;
+    HRESULT lastHr = E_FAIL;
+    bool budgetCapped = false;
+
+    if (!isArchive) {
+        const auto hdr = loader.PeekHeader(inputPath.c_str());
+        if (hdr.width > 0 && hdr.height > 0) {
+            srcW = static_cast<uint32_t>(hdr.width);
+            srcH = static_cast<uint32_t>(hdr.height);
+        }
+    }
+
+    auto runOne = [&](double& outMs) -> HRESULT {
+        const uint64_t t0 = QuickView::Bench::QueryQpc();
+        HRESULT hr = E_FAIL;
+        if (isPreview) {
+            CImageLoader::ThumbData td{};
+            hr = loader.LoadThumbnail(inputPath.c_str(), 512, &td, true, true);
+            if (SUCCEEDED(hr) && td.isValid) {
+                decW = static_cast<uint32_t>(td.width);
+                decH = static_cast<uint32_t>(td.height);
+                if (!td.loaderName.empty()) finalLoaderName = td.loaderName;
+            }
+        } else if (isArchive) {
+            auto arc = QuickView::IArchive::OpenCached(inputPath);
+            if (arc && arc->IsValid()) {
+                size_t bestIdx = SIZE_MAX;
+                std::wstring bestName;
+                const size_t cnt = arc->GetEntryCount();
+                for (size_t idx = 0; idx < cnt; ++idx) {
+                    const auto& ent = arc->GetEntry(idx);
+                    if (ent.uncompSize == 0 || ent.uncompSize > 128ULL * 1024ULL * 1024ULL) continue;
+                    std::wstring ename = arc->GetEntryName(idx);
+                    if (!QuickView::IsPlaylistImageExtension(QuickView::ExtensionOf(ename))) continue;
+                    if (bestIdx == SIZE_MAX || _wcsicmp(ename.c_str(), bestName.c_str()) < 0) {
+                        bestIdx = idx;
+                        bestName = std::move(ename);
+                    }
+                }
+                if (bestIdx != SIZE_MAX) {
+                    const auto& ent = arc->GetEntry(bestIdx);
+                    std::vector<uint8_t> buf(static_cast<size_t>(ent.uncompSize));
+                    const size_t got = arc->ExtractEntry(bestIdx, buf.data(), buf.size());
+                    if (got > 0) {
+                        QuickView::RawImageFrame rawFrame;
+                        std::wstring ldr;
+                        CImageLoader::ImageMetadata meta;
+                        hr = loader.LoadToFrameFromMemory(buf.data(), got, &rawFrame, nullptr, 0, 0, &ldr, &meta, -1.0f, nullptr, true, bestName.c_str());
+                        if (SUCCEEDED(hr) && rawFrame.IsValid()) {
+                            decW = static_cast<uint32_t>(rawFrame.width);
+                            decH = static_cast<uint32_t>(rawFrame.height);
+                            srcW = meta.Width > 0 ? meta.Width : decW;
+                            srcH = meta.Height > 0 ? meta.Height : decH;
+                            if (!ldr.empty()) finalLoaderName = ldr;
+                        }
+                    }
+                }
+                arc->PurgeState();
+            }
+        } else {
+            QuickView::RawImageFrame rawFrame;
+            std::wstring ldr;
+            CImageLoader::ImageMetadata meta;
+            hr = loader.LoadToFrame(inputPath.c_str(), &rawFrame, nullptr, 0, 0, &ldr, {}, &meta, false, false);
+            if (FAILED(hr) || !rawFrame.IsValid()) {
+                QuickView::MappedFile mmf(inputPath.c_str());
+                if (mmf.IsValid()) {
+                    hr = SafeFullDecodeFromMemory(mmf.data(), mmf.size(), &rawFrame);
+                    if (SUCCEEDED(hr) && ldr.empty()) ldr = L"FullDecodeFromMemory";
+                }
+            }
+            if (SUCCEEDED(hr) && rawFrame.IsValid()) {
+                decW = static_cast<uint32_t>(rawFrame.width);
+                decH = static_cast<uint32_t>(rawFrame.height);
+                if (meta.Width > 0) srcW = meta.Width;
+                if (meta.Height > 0) srcH = meta.Height;
+                if (srcW == 0) srcW = decW;
+                if (srcH == 0) srcH = decH;
+                if (!ldr.empty()) finalLoaderName = ldr;
+                if (srcW > 1 && srcH > 1 && (decW + 1 < srcW || decH + 1 < srcH)) {
+                    budgetCapped = true;
+                }
+            }
+        }
+        const uint64_t t1 = QuickView::Bench::QueryQpc();
+        outMs = QuickView::Bench::QpcDeltaMs(t0, t1);
+        return hr;
+    };
+
+    for (int w = 0; w < st.warmupIters; ++w) {
+        double dummyMs = 0.0;
+        lastHr = runOne(dummyMs);
+    }
+
+    std::vector<double> iterMs;
+    iterMs.reserve(static_cast<size_t>(st.measureIters));
+    bool anySuccess = false;
+    for (int it = 0; it < st.measureIters; ++it) {
+        double ms = 0.0;
+        const HRESULT hr = runOne(ms);
+        lastHr = hr;
+        if (SUCCEEDED(hr)) anySuccess = true;
+        iterMs.push_back(ms);
+    }
+
+    const auto mem = QuickView::Bench::SampleMemory();
+    const char* statusStr = !anySuccess ? "error" : (budgetCapped ? "budget_capped" : "ok");
+
+    std::string json;
+    json.reserve(2048);
+    char numBuf[1024]{};
+    json += "{\n";
+    json += "  \"status\": "; QuickView::Bench::AppendJsonEscaped(json, statusStr); json += ",\n";
+    json += "  \"decode_mode\": "; QuickView::Bench::AppendJsonEscaped(json, st.decodeMode); json += ",\n";
+    json += "  \"path\": "; QuickView::Bench::AppendJsonEscaped(json, QuickView::Bench::WideToUtf8Bench(inputPath)); json += ",\n";
+    json += "  \"loader_name\": "; QuickView::Bench::AppendJsonEscaped(json, QuickView::Bench::WideToUtf8Bench(finalLoaderName)); json += ",\n";
+    snprintf(numBuf, sizeof(numBuf),
+        "  \"decoded_width\": %u,\n"
+        "  \"decoded_height\": %u,\n"
+        "  \"src_width\": %u,\n"
+        "  \"src_height\": %u,\n"
+        "  \"hr\": %u,\n"
+        "  \"private_ws_bytes\": %llu,\n"
+        "  \"working_set_bytes\": %llu,\n"
+        "  \"peak_ws_bytes\": %llu,\n"
+        "  \"private_commit_bytes\": %llu,\n"
+        "  \"iterations_ms\": [",
+        decW, decH, srcW, srcH, static_cast<unsigned int>(lastHr),
+        static_cast<unsigned long long>(mem.privateWsBytes),
+        static_cast<unsigned long long>(mem.workingSetBytes),
+        static_cast<unsigned long long>(mem.peakWsBytes),
+        static_cast<unsigned long long>(mem.privateCommitBytes));
+    json += numBuf;
+    for (size_t i = 0; i < iterMs.size(); ++i) {
+        snprintf(numBuf, sizeof(numBuf), "%.4f", iterMs[i]);
+        json += numBuf;
+        if (i + 1 < iterMs.size()) json += ", ";
+    }
+    json += "]\n}\n";
+    QuickView::Bench::WriteUtf8File(st.outPath, json);
+
+    if (comInit) CoUninitialize();
+    return anySuccess ? 0 : 1;
+}
+
 static bool TryRunToolProcessFromCommandLine(int argc, LPWSTR* argv, int* outExitCode) {
     if (!outExitCode || !argv) return false;
 
-    enum class ToolMode { None, DecodeWorker, ThumbWorker, IndexerWorker, Uninstall };
+    enum class ToolMode { None, DecodeWorker, ThumbWorker, IndexerWorker, Uninstall, BenchDecode };
     ToolMode mode = ToolMode::None;
 
     for (int i = 1; i < argc; ++i) {
@@ -10039,6 +10231,7 @@ static bool TryRunToolProcessFromCommandLine(int argc, LPWSTR* argv, int* outExi
         if (_wcsicmp(argv[i], L"--thumb-worker") == 0)  { mode = ToolMode::ThumbWorker; break; }
         if (_wcsicmp(argv[i], L"--indexer-worker") == 0){ mode = ToolMode::IndexerWorker; break; }
         if (_wcsicmp(argv[i], L"--uninstall") == 0)     { mode = ToolMode::Uninstall; break; }
+        if (_wcsicmp(argv[i], L"--bench-decode") == 0)  { mode = ToolMode::BenchDecode; break; }
     }
 
     if (mode == ToolMode::None) {
@@ -10049,6 +10242,7 @@ static bool TryRunToolProcessFromCommandLine(int argc, LPWSTR* argv, int* outExi
         case ToolMode::DecodeWorker:  *outExitCode = RunDecodeWorker(argc, argv); break;
         case ToolMode::ThumbWorker:   *outExitCode = RunThumbWorkerEntry(argc, argv); break;
         case ToolMode::IndexerWorker: *outExitCode = RunIndexerWorkerEntry(argc, argv); break;
+        case ToolMode::BenchDecode:   *outExitCode = RunBenchDecodeEntry(); break;
         case ToolMode::Uninstall: {
             SettingsOverlay::UnregisterAssociations();
             // Shut down running QuickViewPeek.exe & warm-standby peek viewer and delete HKCU Run entry cleanly without loading QVX DLLs.
@@ -10546,6 +10740,42 @@ static void SyncAnimationPlaybackTimer(HWND hwnd, const ImageResource& resource)
     SyncAnimationPlaybackTimers(hwnd);
 }
 
+static void BenchHandleFirstFrameCommitted(HWND hwnd) {
+    auto& st = QuickView::Bench::State();
+    if (!QuickView::Bench::IsActive() || st.firstFrameDone) return;
+
+    st.tCommitQpc = QuickView::Bench::QueryQpc();
+    DwmFlush();
+    st.tPresentQpc = QuickView::Bench::QueryQpc();
+    st.firstFrameDone = true;
+    st.firstFramePendingOnPaint = false;
+
+    const auto& pane = GetPaneContext(PaneSlot::Primary);
+    st.width = pane.metadata.Width;
+    st.height = pane.metadata.Height;
+    if (st.width == 0 && pane.resource.bitmap) {
+        const auto sz = pane.resource.bitmap->GetPixelSize();
+        st.width = sz.width;
+        st.height = sz.height;
+    }
+    st.isTitan = IsActiveTitanBitmapView(pane.metadata);
+    st.isWebViewSvg = pane.resource.isWebView;
+    st.loaderNameUtf8 = QuickView::Bench::WideToUtf8Bench(pane.metadata.LoaderName);
+
+    if (st.mode == QuickView::Bench::BenchMode::FirstFrame) {
+        KillTimer(hwnd, TIMER_ID_BENCH_GUARD);
+        const auto mem = QuickView::Bench::SampleMemory();
+        QuickView::Bench::WriteFirstFrameResult("ok", !pane.path.empty() ? pane.path : g_imagePath, mem);
+        PostQuitMessage(0);
+    } else if (st.mode == QuickView::Bench::BenchMode::Flip) {
+        KillTimer(hwnd, TIMER_ID_BENCH_GUARD);
+        EnsureBootHydrated(hwnd);
+        GetPaneContext(PaneSlot::Primary).navigator.EnsureMaterialized();
+        st.flipSequenceStarted = true;
+        PostMessageW(hwnd, WM_APP_BENCH_NEXT_FLIP, 0, 0);
+    }
+}
+
 static bool TryPresentBootPreloadedFrame(HWND hwnd, const std::wstring& initialImagePath) {
     if (initialImagePath.empty() || !g_renderEngine || !g_compEngine) return false;
 
@@ -10719,6 +10949,18 @@ static bool TryPresentBootPreloadedFrame(HWND hwnd, const std::wstring& initialI
     SetCursor(g_currentCursor);
 
     g_isBootingWithImage = false;
+    if (QuickView::Bench::IsActive()) {
+        auto& benchSt = QuickView::Bench::State();
+        uint64_t ds = 0, de = 0;
+        if (QuickView::BootPreloader::Instance().GetDecodeTimestamps(ds, de)) {
+            benchSt.tDecodeStartQpc = ds;
+            benchSt.tDecodeEndQpc = de;
+        }
+        if (!waitingWebViewReveal) {
+            BenchHandleFirstFrameCommitted(hwnd);
+        }
+        return true;
+    }
     PostMessageW(hwnd, WM_DEFERRED_BOOT_HYDRATE, 0, 0);
     return true;
 }
@@ -11483,11 +11725,13 @@ static void EnsureBootHydrated(HWND hwnd) {
         RequestRepaint(PaintLayer::Static);
     }
 
-    if (!SystemInfo::IsPackagedApp() && !g_isPeekViewerMode && g_config.CheckUpdates && IsWindow(hwnd)) {
+    if (!SystemInfo::IsPackagedApp() && !g_isPeekViewerMode && g_config.CheckUpdates && !QuickView::Bench::IsActive() && IsWindow(hwnd)) {
         SetTimer(hwnd, TIMER_ID_UPDATE_CHECK, 5000, nullptr);
     }
 
-    SyncAutoFilmstripState(hwnd);
+    if (!QuickView::Bench::IsActive()) {
+        SyncAutoFilmstripState(hwnd);
+    }
 }
 
 static void SyncAutoFilmstripState(HWND hwnd, bool immediateTransition) {
@@ -11856,6 +12100,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
     // === Priority 0: Fast headless tool-process dispatch before any GUI/HWND probing ===
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv) {
+        QuickView::Bench::ParseArgs(argc, argv);
+    }
 
     int toolExitCode = 0;
     if (argv && TryRunToolProcessFromCommandLine(argc, argv, &toolExitCode)) {
@@ -11944,7 +12191,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
 
     // === Priority 2: Chrome-level process routing ===
     // Happens BEFORE LoadConfig / COM / D2D initialization.
-    if (!g_isPeekViewerMode && !isViewerChild) {
+    if (!g_isPeekViewerMode && !isViewerChild && !QuickView::Bench::IsActive()) {
         auto routeResult = QuickView::ProcessRouter::TryRoute(true);
         if (routeResult == QuickView::ProcessRouter::RouteResult::RoutedToMaster) {
             if (argv) LocalFree(argv);
@@ -12425,6 +12672,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, [[maybe_unused]] LPWSTR lpCm
     } else {
         // No file specified - stay on welcome screen and request repaint
         RequestRepaint(PaintLayer::All);
+    }
+
+    if (QuickView::Bench::IsActive()) {
+        SetTimer(hwnd, TIMER_ID_BENCH_GUARD, 25000, nullptr);
     }
 
     if (g_isPeekViewerMode) {
@@ -16964,6 +17215,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if (!g_webContentHost->IsReprojectionActive()) {
                 MaybeSyncWebContentRaster(hwnd);
             }
+            if (QuickView::Bench::IsActive()) {
+                auto& benchSt = QuickView::Bench::State();
+                if (!benchSt.firstFrameDone) {
+                    BenchHandleFirstFrameCommitted(hwnd);
+                } else if (benchSt.flipSequenceStarted && benchSt.flipWaitingImageEvent) {
+                    benchSt.flipWaitingImageEvent = false;
+                    benchSt.flipPendingOnPaint = true;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
         }
         return 0;
     }
@@ -17000,6 +17261,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             g_isLoading = false;
             SyncDecodeProgressTimer(hwnd);
             RequestRepaint(PaintLayer::Dynamic);
+        }
+        if (QuickView::Bench::IsActive()) {
+            auto& benchSt = QuickView::Bench::State();
+            if (!benchSt.firstFrameDone) {
+                BenchHandleFirstFrameCommitted(hwnd);
+            } else if (benchSt.flipSequenceStarted && benchSt.flipWaitingImageEvent) {
+                benchSt.flipWaitingImageEvent = false;
+                benchSt.flipPendingOnPaint = true;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
         }
         return 0;
     }
@@ -17161,6 +17432,41 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         return 0;
 
+    case WM_APP_BENCH_NEXT_FLIP: {
+        auto& st = QuickView::Bench::State();
+        if (st.mode != QuickView::Bench::BenchMode::Flip || !st.flipSequenceStarted) return 0;
+        if (st.flipDoneCount >= st.flipTargetCount) {
+            KillTimer(hwnd, TIMER_ID_BENCH_GUARD);
+            QuickView::Bench::WriteFlipResult("ok");
+            PostQuitMessage(0);
+            return 0;
+        }
+        st.currentFlipStartQpc = QuickView::Bench::QueryQpc();
+        st.flipWaitingImageEvent = true;
+        st.flipPendingOnPaint = false;
+        st.currentFlipError = false;
+        st.expectedFlipImageId = 0;
+        SetTimer(hwnd, TIMER_ID_BENCH_GUARD, 15000, nullptr);
+        const ImageID prevId = g_currentImageId.load();
+        Navigate(hwnd, 1);
+        const ImageID newId = g_currentImageId.load();
+        if (newId != 0 && newId != prevId) {
+            st.expectedFlipImageId = newId;
+        }
+        auto& nav = GetPaneContext(PaneSlot::Primary).navigator;
+        const std::wstring curFile = (nav.Index() >= 0 && nav.Index() < static_cast<int>(nav.Count()))
+            ? nav.GetFile(nav.Index())
+            : GetPaneContext(PaneSlot::Primary).path;
+        st.currentFlipFileUtf8 = QuickView::Bench::WideToUtf8Bench(curFile);
+        if (st.expectedFlipImageId == 0) {
+            // Navigation did not advance (e.g. single file or end of list)
+            KillTimer(hwnd, TIMER_ID_BENCH_GUARD);
+            QuickView::Bench::WriteFlipResult("nav_stopped");
+            PostQuitMessage(1);
+        }
+        return 0;
+    }
+
     case WM_BOOT_FRAME_READY: {
         if (g_waitingBootFrame) {
             g_waitingBootFrame = false;
@@ -17220,6 +17526,34 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (wParam == GAMUT_DEBOUNCE_TIMER_ID) {
             KillTimer(hwnd, GAMUT_DEBOUNCE_TIMER_ID);
             ScheduleGamutWarningAnalysisImpl(hwnd);
+            return 0;
+        }
+
+        if (wParam == TIMER_ID_BENCH_GUARD) {
+            KillTimer(hwnd, TIMER_ID_BENCH_GUARD);
+            auto& st = QuickView::Bench::State();
+            if (st.mode == QuickView::Bench::BenchMode::FirstFrame && !st.firstFrameDone) {
+                QuickView::Bench::WriteFirstFrameResult("timeout", g_imagePath, QuickView::Bench::SampleMemory());
+                PostQuitMessage(1);
+            } else if (st.mode == QuickView::Bench::BenchMode::Flip) {
+                if (!st.firstFrameDone) {
+                    QuickView::Bench::WriteFlipResult("first_frame_timeout");
+                    PostQuitMessage(1);
+                } else if (st.flipSequenceStarted && st.flipWaitingImageEvent) {
+                    st.flipWaitingImageEvent = false;
+                    const uint64_t nowQpc = QuickView::Bench::QueryQpc();
+                    QuickView::Bench::FlipStepRecord rec{};
+                    rec.index = st.flipDoneCount + 1;
+                    rec.fileUtf8 = st.currentFlipFileUtf8;
+                    rec.commitMs = QuickView::Bench::QpcDeltaMs(st.currentFlipStartQpc, nowQpc);
+                    rec.presentMs = rec.commitMs;
+                    rec.mem = QuickView::Bench::SampleMemory();
+                    rec.error = true;
+                    st.flipSteps.push_back(std::move(rec));
+                    ++st.flipDoneCount;
+                    PostMessageW(hwnd, WM_APP_BENCH_NEXT_FLIP, 0, 0);
+                }
+            }
             return 0;
         }
 
@@ -22530,6 +22864,7 @@ void ProcessEngineEvents(HWND hwnd) {
                     }
                 }
 
+                bool committedInitialWindowHere = false;
                 if (!IsWindowVisible(hwnd)) {
                     if (g_uiRenderer) {
                         RECT rcUi = GetEffectiveClientRect(hwnd);
@@ -22538,6 +22873,7 @@ void ProcessEngineEvents(HWND hwnd) {
                     }
                     if (g_compEngine) {
                         g_compEngine->Commit();
+                        committedInitialWindowHere = true;
                     }
                     ShowInitialWindow(hwnd);
                     g_currentCursor = LoadCursor(nullptr, IDC_ARROW);
@@ -22555,6 +22891,29 @@ void ProcessEngineEvents(HWND hwnd) {
                     g_webContentHost && !g_webContentHost->IsSurfaceRevealed();
                 if (!waitingWebViewReveal) {
                     g_isLoading = false;
+                }
+                if (QuickView::Bench::IsActive()) {
+                    auto& benchSt = QuickView::Bench::State();
+                    const bool isFakeBaseFrame =
+                        evt.loaderName.contains(L"Fake Base") ||
+                        (evt.rawFrame && !evt.rawFrame->IsSvg() && !evt.rawFrame->IsWebView() &&
+                         (evt.rawFrame->width <= 1 || evt.rawFrame->height <= 1));
+                    if (!isFakeBaseFrame && !waitingWebViewReveal) {
+                        if (!benchSt.firstFrameDone) {
+                            if (benchSt.tDecodeEndQpc == 0) {
+                                benchSt.tDecodeEndQpc = QuickView::Bench::QueryQpc();
+                            }
+                            if (committedInitialWindowHere) {
+                                BenchHandleFirstFrameCommitted(hwnd);
+                            } else {
+                                benchSt.firstFramePendingOnPaint = true;
+                            }
+                        } else if (benchSt.flipSequenceStarted && benchSt.flipWaitingImageEvent &&
+                                   evt.imageId == benchSt.expectedFlipImageId) {
+                            benchSt.flipWaitingImageEvent = false;
+                            benchSt.flipPendingOnPaint = true;
+                        }
+                    }
                 }
                 // Initial fullscreen/maximized auto-fit can raise the desired backing-surface
                 // size without any user interaction. Upgrade immediately for non-preview frames.
@@ -22637,6 +22996,20 @@ void ProcessEngineEvents(HWND hwnd) {
             
             if (evt.imageId != g_currentImageId.load()) break;
             g_isLoading = false;
+            if (QuickView::Bench::IsActive()) {
+                auto& benchSt = QuickView::Bench::State();
+                if (!benchSt.firstFrameDone && benchSt.mode == QuickView::Bench::BenchMode::FirstFrame) {
+                    KillTimer(hwnd, TIMER_ID_BENCH_GUARD);
+                    QuickView::Bench::WriteFirstFrameResult("error", evt.filePath, QuickView::Bench::SampleMemory());
+                    benchSt.firstFrameDone = true;
+                    PostQuitMessage(1);
+                } else if (benchSt.flipSequenceStarted && benchSt.flipWaitingImageEvent &&
+                           evt.imageId == benchSt.expectedFlipImageId) {
+                    benchSt.flipWaitingImageEvent = false;
+                    benchSt.currentFlipError = true;
+                    benchSt.flipPendingOnPaint = true;
+                }
+            }
             needsRepaint = true;
             break;
         }
@@ -22829,6 +23202,19 @@ void ProcessEngineEvents(HWND hwnd) {
             if (g_imageEngine) {
                 // [Infinity Engine] TileManager already updated by ImageEngine::PollState
                 // Just trigger repaint
+                if (QuickView::Bench::IsActive()) {
+                    auto& benchSt = QuickView::Bench::State();
+                    if (!benchSt.firstFrameDone) {
+                        if (benchSt.tDecodeEndQpc == 0) {
+                            benchSt.tDecodeEndQpc = QuickView::Bench::QueryQpc();
+                        }
+                        benchSt.firstFramePendingOnPaint = true;
+                    } else if (benchSt.flipSequenceStarted && benchSt.flipWaitingImageEvent &&
+                               evt.imageId == benchSt.expectedFlipImageId) {
+                        benchSt.flipWaitingImageEvent = false;
+                        benchSt.flipPendingOnPaint = true;
+                    }
+                }
                 needsRepaint = true;
             }
         } else {
@@ -23377,6 +23763,15 @@ void StartNavigation(HWND hwnd, std::wstring path, [[maybe_unused]] bool showOSD
     // [ImageID] Compute stable hash from path - this is the new primary identifier
     ImageID myImageId = ComputePathHash(path);
     g_currentImageId.store(myImageId);
+    if (QuickView::Bench::IsActive()) {
+        auto& benchSt = QuickView::Bench::State();
+        if (!benchSt.firstFrameDone && benchSt.tDecodeStartQpc == 0) {
+            benchSt.tDecodeStartQpc = QuickView::Bench::QueryQpc();
+        }
+        if (benchSt.flipSequenceStarted && benchSt.flipWaitingImageEvent) {
+            benchSt.expectedFlipImageId = myImageId;
+        }
+    }
     
     // [Fix] Only reset Runtime State if loading a NEW file.
     // If reloading the same file (e.g. RAW Toggle), preserve g_runtime.ForceRawDecode.
@@ -24522,6 +24917,29 @@ void OnPaint(HWND hwnd) {
     
     // Commit DirectComposition (Required for UI layer visibility)
     if (g_compEngine) g_compEngine->Commit();
+    if (QuickView::Bench::IsActive()) {
+        auto& benchSt = QuickView::Bench::State();
+        if (!benchSt.firstFrameDone && benchSt.firstFramePendingOnPaint) {
+            BenchHandleFirstFrameCommitted(hwnd);
+        } else if (benchSt.flipSequenceStarted && benchSt.flipPendingOnPaint) {
+            benchSt.flipPendingOnPaint = false;
+            KillTimer(hwnd, TIMER_ID_BENCH_GUARD);
+            const uint64_t tCommit = QuickView::Bench::QueryQpc();
+            DwmFlush();
+            const uint64_t tPresent = QuickView::Bench::QueryQpc();
+
+            QuickView::Bench::FlipStepRecord rec{};
+            rec.index = benchSt.flipDoneCount + 1;
+            rec.fileUtf8 = benchSt.currentFlipFileUtf8;
+            rec.commitMs = QuickView::Bench::QpcDeltaMs(benchSt.currentFlipStartQpc, tCommit);
+            rec.presentMs = QuickView::Bench::QpcDeltaMs(benchSt.currentFlipStartQpc, tPresent);
+            rec.mem = QuickView::Bench::SampleMemory();
+            rec.error = benchSt.currentFlipError;
+            benchSt.flipSteps.push_back(std::move(rec));
+            ++benchSt.flipDoneCount;
+            PostMessageW(hwnd, WM_APP_BENCH_NEXT_FLIP, 0, 0);
+        }
+    }
 }
 
 void PerformSmartZoom(HWND hwnd, float newTotalScale, const POINT* centerPt, bool forceWindowLock, bool animateDisplay) {

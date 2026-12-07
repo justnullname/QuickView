@@ -218,9 +218,19 @@ void BootPreloader::Start(const std::wstring& imagePath) {
 
         // Prefer LoadToFrame with existing MMF so GainMap HDR, HDR headroom, and
         // cooperative cancellation all stay intact during boot decode.
+        {
+            LARGE_INTEGER liStart{};
+            QueryPerformanceCounter(&liStart);
+            data->decodeStartQpc.store(static_cast<uint64_t>(liStart.QuadPart), std::memory_order_release);
+        }
         hr = loader.LoadToFrame(data->path.c_str(), frame.get(), nullptr, 0, 0, &ldr,
                                 checkCancel, &meta, true, false, targetHdrHeadroomStops,
                                 QuickView::ColorPrimaries::SRGB, data->mmf);
+        {
+            LARGE_INTEGER liEnd{};
+            QueryPerformanceCounter(&liEnd);
+            data->decodeEndQpc.store(static_cast<uint64_t>(liEnd.QuadPart), std::memory_order_release);
+        }
 
         if (SUCCEEDED(hr) && frame->IsValid() && !st.stop_requested()) {
             if (frame->IsWebView()) {
@@ -337,6 +347,18 @@ std::shared_ptr<RawImageFrame> BootPreloader::TakeFrame(CImageLoader::ImageMetad
     }
 
     return nullptr;
+}
+
+bool BootPreloader::GetDecodeTimestamps(uint64_t& outStartQpc, uint64_t& outEndQpc) const {
+    std::shared_ptr<BootPreloadData> data;
+    {
+        std::lock_guard lock(m_mutex);
+        data = m_data;
+    }
+    if (!data) return false;
+    outStartQpc = data->decodeStartQpc.load(std::memory_order_acquire);
+    outEndQpc = data->decodeEndQpc.load(std::memory_order_acquire);
+    return outStartQpc > 0 && outEndQpc >= outStartQpc;
 }
 
 bool BootPreloader::IsTitan() const {
