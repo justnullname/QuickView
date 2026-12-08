@@ -8,6 +8,7 @@ vcpkg_from_github(
         fix-dependencies.patch
         fix-jxl-static.diff
         fix-pkgconfig.diff
+        add-flush-dc-image.patch
 )
 
 vcpkg_check_features(OUT_FEATURE_OPTIONS FEATURE_OPTIONS

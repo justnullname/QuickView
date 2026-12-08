@@ -52,13 +52,15 @@ FormatKind DetectIsoBmffBrand(std::span<const uint8_t> h) noexcept {
         return FormatKind::Unknown;
     };
     const FormatKind major = check_brand(h.data() + 8);
-    if (major != FormatKind::Unknown) return major;
+    if (major == FormatKind::Avif || major == FormatKind::Raw) return major;
 
+    FormatKind fallback = major;
     for (size_t off = 16u; off + 4u <= h.size(); off += 4u) {
         const FormatKind compat = check_brand(h.data() + off);
-        if (compat != FormatKind::Unknown) return compat;
+        if (compat == FormatKind::Avif || compat == FormatKind::Raw) return compat;
+        if (fallback == FormatKind::Unknown && compat != FormatKind::Unknown) fallback = compat;
     }
-    return FormatKind::Heif;
+    return fallback != FormatKind::Unknown ? fallback : FormatKind::Heif;
 }
 
 // Step 2: 64-byte magic sniffing with ICO secondary validation, WBMP ftyp guard, and TGA 3-check.
@@ -260,6 +262,17 @@ public:
         return std::unexpected(last_err);
     }
 
+    std::expected<std::unique_ptr<IAnimationDecoder>, DecodeError> CreateAnimationDecoder(
+        qv::core::IByteSource& src, std::string_view ext_utf8) override {
+        const FormatKind kind = DetectFormat(src, ext_utf8);
+        switch (kind) {
+            case FormatKind::WebP: return CreateWebPAnimationDecoder(src);
+            case FormatKind::Avif: return CreateAvifAnimationDecoder(src);
+            case FormatKind::Jxl:  return CreateJxlAnimationDecoder(src);
+            default:               return std::unexpected(DecodeError::UnsupportedFormat);
+        }
+    }
+
 private:
     struct Entry {
         std::unique_ptr<IDecoder> decoder;
@@ -363,6 +376,8 @@ std::unique_ptr<CodecRegistry> CreateDefaultCodecRegistry() {
     auto reg = std::make_unique<CodecRegistryImpl>();
     reg->RegisterDecoder(CreateJpegDecoder(), 100);
     reg->RegisterDecoder(CreateWuffsDecoder(), 90);
+    reg->RegisterDecoder(CreateJxlDecoder(), 88);
+    reg->RegisterDecoder(CreateAvifDecoder(), 86);
     reg->RegisterDecoder(CreateWebPDecoder(), 85);
     reg->RegisterDecoder(CreateTiffDecoder(), 80);
     reg->RegisterDecoder(CreatePsdDecoder(), 75);

@@ -45,3 +45,10 @@
 - **ASan 测试栈预提交防误报**：`QuickView7Tests` 统一配置 `/STACK:4194304,1048576`（保留 4 MiB / 预提交 1 MiB 栈），规避 Win11 Build 29712 下 Clang ASan 对 Guard Page 扩展的偶发 `stack-overflow` 误报。
 - **静态 IAT 隔离与 M2-A 体积基线**：`libraw::raw` 引入的 `ws2_32.dll` 通过 `/DELAYLOAD:ws2_32.dll`（链接 `delayimp.lib`）隔离至延迟导入表，`unrar-mini` 中未调用的 `advapi32.dll` 引用由 Full-LTO `/OPT:REF` 自动裁除；`QuickView7.exe` PE 静态 IAT 维持 **3 个 DLL**（`KERNEL32.dll`、`USER32.dll`、`GDI32.dll`），M2-A `Release-LTO` 实测体积基线为 **`2.86 MiB`（3,001,344 B）**。
 - **M2-C 热页复用调优追踪项**：`png_16bit` 已提速至 `502.89 ms`（反超 v6 的 `556.52 ms`，Peak WS 省 85 MB）；`png_tall` 74 MiB 帧缓冲因每次 `VirtualAlloc`/`MEM_RELEASE` 产生约 40 ms demand-zero page fault（实测 `110.24 ms` vs v6 `66.68 ms`），须在 M2-C 于 `win_vmem.cpp` 引入有界空闲自动退水的热页复用槽，确保零单样本倒退。
+
+## 12. M2-B 工程不变量与 M2-C1 交接项
+- **377MP JXL 原生 1:8 DC 流式直出补丁**：`custom-ports/libjxl/add-flush-dc-image.patch`（64 行分条带 `OpsinToLinear` + 4096 项 sRGB OETF LUT + 强制 `Alpha=255`）在 `Release-LTO` 下实测 377MP `noirlab2424a.jxl` Preview 为 `494.3 ms` / Peak WS `237.2 MiB` / 稳态 Private WS `4.57 MiB`（端到端首帧 `536.0 ms` / `258.5 MB`），较 v6 耗时降 6 倍、峰值内存降 11 倍。
+- **AVIF 高位对齐、测试栈预提交与 M2-B 体积基线**：`codec_avif` 的 `P010`/`YUV444P10` 统一采用 MSB 高位对齐（10-bit `<<6`、12-bit `<<4`）；`QuickView7Tests` 栈预提交提升至 `/STACK:4194304,2097152`（保留 4 MiB / 预提交 2 MiB）；M2-B `Release-LTO` 体积基线为 **`6.10 MiB`（`6,391,808 B`）**，PE 静态 IAT 维持 **3 个 DLL**（`KERNEL32.dll`、`USER32.dll`、`GDI32.dll`）。
+- **M2-C1 交接项**：
+  1. `viewer_session` 接入 `MipPyramid` 与状态栏时，需严格分离“GPU 纹理实际尺寸（供 Shader UV 采样）”与“逻辑原图尺寸（供 HUD 展示与 100% 缩放计算）”，并解除当前 `> 100MP` 仅停留在 6MP DC 基图的阶段性限制；
+  2. `codec_jxl.cpp`（597 行）与 `viewer_session.cpp`（598 行）已触及 600 行软红线，后续严禁直接追加逻辑，新增功能必须拆分至独立协作模块。

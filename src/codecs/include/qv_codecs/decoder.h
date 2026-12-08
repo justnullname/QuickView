@@ -105,6 +105,17 @@ public:
     }
 };
 
+class IAnimationDecoder {
+public:
+    virtual ~IAnimationDecoder() = default;
+    virtual uint32_t TotalFrames() const noexcept = 0;
+    virtual uint32_t LoopCount() const noexcept = 0; // 0 = infinite loop
+    virtual uint32_t FrameDelayMs(uint32_t frame_index) const noexcept = 0; // Guaranteed >= 10ms fallback->100ms
+    virtual std::expected<qv::core::PixelFrame, DecodeError> DecodeNextFrame(const bool* cancel_flag) = 0;
+    virtual std::expected<qv::core::PixelFrame, DecodeError> SeekToFrame(
+        uint32_t frame_index, const bool* cancel_flag) = 0;
+};
+
 class CodecRegistry {
 public:
     virtual ~CodecRegistry() = default;
@@ -112,6 +123,8 @@ public:
     virtual ProbeInfo DetectAndProbe(qv::core::IByteSource& src, std::string_view ext_utf8) = 0;
     virtual std::expected<qv::core::PixelFrame, DecodeError> DecodeAuto(
         qv::core::IByteSource& src, std::string_view ext_utf8, const DecodeRequest& req) = 0;
+    virtual std::expected<std::unique_ptr<IAnimationDecoder>, DecodeError> CreateAnimationDecoder(
+        qv::core::IByteSource& src, std::string_view ext_utf8) = 0;
 };
 
 // 3-step priority format detection (RAW/vector ext -> 64B magic w/ ICO/TGA/WBMP guards -> ext fallback).
@@ -125,14 +138,29 @@ DecodeLane ClassifyDecodeLane(const ProbeInfo& info, uint64_t file_size_bytes) n
 std::unique_ptr<IDecoder> CreateJpegDecoder();
 std::unique_ptr<IDecoder> CreateWuffsDecoder();
 std::unique_ptr<IDecoder> CreateWebPDecoder();
+std::unique_ptr<IDecoder> CreateJxlDecoder();
+std::unique_ptr<IDecoder> CreateAvifDecoder();
 std::unique_ptr<IDecoder> CreateTiffDecoder();
 std::unique_ptr<IDecoder> CreatePsdDecoder();
 std::unique_ptr<IDecoder> CreateExrHdrDecoder();
 std::unique_ptr<IDecoder> CreateIcoAniDecoder();
 std::unique_ptr<IDecoder> CreateStbEpsTgaDecoder();
 std::unique_ptr<IDecoder> CreateRawDecoder();
+
+// Built-in animation decoder factories.
+std::expected<std::unique_ptr<IAnimationDecoder>, DecodeError> CreateWebPAnimationDecoder(
+    qv::core::IByteSource& src);
+std::expected<std::unique_ptr<IAnimationDecoder>, DecodeError> CreateAvifAnimationDecoder(
+    qv::core::IByteSource& src);
+std::expected<std::unique_ptr<IAnimationDecoder>, DecodeError> CreateJxlAnimationDecoder(
+    qv::core::IByteSource& src);
+
 std::unique_ptr<CodecRegistry> CreateDefaultCodecRegistry();
 
 uint32_t GetCodecsLayerVersion() noexcept;
+
+// Maps ISO/IEC 23008-12 irot (CCW 90*angle) + imir (axis 0=vertical, 1=horizontal) to EXIF 1..8.
+uint8_t MapAvifTransformToExifOrientation(
+    bool has_irot, uint8_t irot_angle, bool has_imir, uint8_t imir_axis) noexcept;
 
 } // namespace qv::codecs

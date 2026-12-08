@@ -118,6 +118,8 @@ add_library(qv_core STATIC
     core/src/frame_cache.cpp
     core/src/file_navigator.cpp
     core/src/raw_pairing.cpp
+    core/src/mip_pyramid.cpp
+    core/src/tile_scheduler.cpp
 )
 target_include_directories(qv_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/core/include"
@@ -138,6 +140,11 @@ add_library(qv_codecs STATIC
     codecs/src/codec_png_fast.cpp
     codecs/src/codec_wuffs.cpp
     codecs/src/codec_webp.cpp
+    codecs/src/codec_jxl.cpp
+    codecs/src/codec_avif.cpp
+    codecs/src/anim_webp.cpp
+    codecs/src/anim_avif.cpp
+    codecs/src/anim_jxl.cpp
     codecs/src/codec_tiff_lzw.cpp
     codecs/src/codec_tiff.cpp
     codecs/src/codec_psd.cpp
@@ -165,6 +172,15 @@ target_link_libraries(qv_codecs
         libjpeg-turbo::turbojpeg-static
         WebP::webpdemux
         WebP::webpdecoder
+        libjxl::jxl
+        libjxl::jxl_threads
+        libjxl::jxl_cms
+        brotli::common
+        brotli::dec
+        lcms2::lcms2
+        avif
+        dav1d::dav1d
+        yuv
         libraw::raw
         tinyexr
         unrar-mini
@@ -305,6 +321,8 @@ if(TARGET GTest::gtest_main)
         tests_v7/CodecSecurityAndLimitsTests.cpp
         tests_v7/ArchiveVfsTests.cpp
         tests_v7/RawPairingTests.cpp
+        tests_v7/MipPyramidTests.cpp
+        tests_v7/JxlAvifAndAnimTests.cpp
         tests_v7/PalAndRouterTests.cpp
         tests_v7/RhiTakeoverTests.cpp
     )
@@ -328,7 +346,7 @@ if(TARGET GTest::gtest_main)
     qv7_apply_common_flags(QuickView7Tests GTEST)
     qv7_link_asan_runtime(QuickView7Tests)
     if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_link_options(QuickView7Tests PRIVATE /STACK:4194304,1048576)
+        target_link_options(QuickView7Tests PRIVATE /STACK:4194304,2097152)
     endif()
     add_test(NAME QuickView7Tests COMMAND QuickView7Tests)
 endif()

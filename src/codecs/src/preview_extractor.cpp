@@ -184,6 +184,52 @@ std::expected<PreviewResult, DecodeError> ExtractFastPreview(
     if (kind == FormatKind::Png) {
         return ExtractPngPreview(src, req);
     }
+    if (kind == FormatKind::Jxl) {
+        auto dec = CreateJxlDecoder();
+        DecodeRequest dreq{};
+        dreq.target_max_edge = req.target_max_edge;
+        dreq.is_thumbnail = true;
+        dreq.fast_first_frame_preview = true;
+        dreq.allow_yuv_output = false;
+        dreq.cancel_flag = req.cancel_flag;
+        // For >32 MiB JXL files, stream only the first 8 MiB prefix to extract 1:8 DC (Audit 02 #3).
+        constexpr uint64_t kJxlPrefixThreshold = 32ull * kMiB;
+        constexpr size_t   kJxlPrefixCap = 8u * 1024u * 1024u;
+        std::expected<qv::core::PixelFrame, DecodeError> decoded = std::unexpected(DecodeError::CorruptData);
+        if (src.Size() > kJxlPrefixThreshold) {
+            if (src.IsMapped()) {
+                auto mv = src.MappedView();
+                SliceByteSource prefix_src(mv.subspan(0, std::min(mv.size(), kJxlPrefixCap)));
+                decoded = dec->Decode(prefix_src, dreq);
+            } else {
+                std::vector<uint8_t> prefix(kJxlPrefixCap);
+                const size_t got = src.ReadAt(0, std::span<uint8_t>(prefix));
+                prefix.resize(got);
+                SliceByteSource prefix_src(prefix);
+                decoded = dec->Decode(prefix_src, dreq);
+            }
+        } else {
+            decoded = dec->Decode(src, dreq);
+        }
+        if (!decoded.has_value()) return std::unexpected(decoded.error());
+        PreviewResult out{};
+        out.frame = std::move(*decoded);
+        out.used_streaming_downsample = true;
+        return out;
+    }
+    if (kind == FormatKind::Avif) {
+        auto dec = CreateAvifDecoder();
+        DecodeRequest dreq{};
+        dreq.target_max_edge = req.target_max_edge;
+        dreq.is_thumbnail = true;
+        dreq.allow_yuv_output = false;
+        dreq.cancel_flag = req.cancel_flag;
+        auto decoded = dec->Decode(src, dreq);
+        if (!decoded.has_value()) return std::unexpected(decoded.error());
+        PreviewResult out{};
+        out.frame = std::move(*decoded);
+        return out;
+    }
     if (kind == FormatKind::WebP) {
         auto dec = CreateWebPDecoder();
         DecodeRequest dreq{};

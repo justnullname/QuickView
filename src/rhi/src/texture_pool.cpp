@@ -57,6 +57,61 @@ uint8_t* PremultiplyRgbaOrBgra8(const uint8_t* src, uint32_t w, uint32_t h, uint
     return out;
 }
 
+// Downconverts RGBA16U or RGBA16F to Straight BGRA8 as a safe fallback until M2-C HDR RHI arrives.
+float HalfToFloatSafe(uint16_t h) noexcept {
+    const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16u;
+    const uint32_t exp = (static_cast<uint32_t>(h) >> 10u) & 0x1Fu;
+    const uint32_t mant = static_cast<uint32_t>(h) & 0x03FFu;
+    uint32_t fbits = 0;
+    if (exp == 0u) {
+        if (mant == 0u) {
+            fbits = sign;
+        } else {
+            float v = static_cast<float>(mant) / 1024.0f * (1.0f / 16384.0f);
+            return sign ? -v : v;
+        }
+    } else if (exp == 31u) {
+        return 0.0f;
+    } else {
+        fbits = sign | ((exp + 112u) << 23u) | (mant << 13u);
+    }
+    float f = 0.0f;
+    std::memcpy(&f, &fbits, sizeof(f));
+    return f;
+}
+
+uint8_t* DownconvertRgba16ToBgra8(const uint8_t* src, uint32_t w, uint32_t h,
+                                  uint32_t src_stride, bool is_fp16) noexcept {
+    const size_t dst_stride = static_cast<size_t>(w) * 4u;
+    uint8_t* out = qv::core::AllocFrameBytes(dst_stride * h);
+    if (!out) return nullptr;
+    for (uint32_t y = 0; y < h; ++y) {
+        const auto* s = reinterpret_cast<const uint16_t*>(src + static_cast<size_t>(y) * src_stride);
+        uint8_t* d = out + static_cast<size_t>(y) * dst_stride;
+        if (is_fp16) {
+            for (uint32_t x = 0; x < w; ++x) {
+                const auto to_u8 = [](float v) noexcept -> uint8_t {
+                    if (!(v > 0.0f)) return 0u;
+                    if (v >= 1.0f) return 255u;
+                    return static_cast<uint8_t>(v * 255.0f + 0.5f);
+                };
+                d[x * 4u + 0u] = to_u8(HalfToFloatSafe(s[x * 4u + 2u]));
+                d[x * 4u + 1u] = to_u8(HalfToFloatSafe(s[x * 4u + 1u]));
+                d[x * 4u + 2u] = to_u8(HalfToFloatSafe(s[x * 4u + 0u]));
+                d[x * 4u + 3u] = to_u8(HalfToFloatSafe(s[x * 4u + 3u]));
+            }
+        } else {
+            for (uint32_t x = 0; x < w; ++x) {
+                d[x * 4u + 0u] = static_cast<uint8_t>(s[x * 4u + 2u] >> 8u);
+                d[x * 4u + 1u] = static_cast<uint8_t>(s[x * 4u + 1u] >> 8u);
+                d[x * 4u + 2u] = static_cast<uint8_t>(s[x * 4u + 0u] >> 8u);
+                d[x * 4u + 3u] = static_cast<uint8_t>(s[x * 4u + 3u] >> 8u);
+            }
+        }
+    }
+    return out;
+}
+
 bool CreateImmutableTex2D(ID3D11Device* dev, uint32_t w, uint32_t h, DXGI_FORMAT fmt,
                           const void* pixels, uint32_t stride,
                           ComRef<ID3D11Texture2D>& out_tex,
@@ -138,6 +193,8 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
     } else if (frame.format == qv::core::PixelFormat::BGRA8 ||
                frame.format == qv::core::PixelFormat::BGRX8 ||
                frame.format == qv::core::PixelFormat::RGBA8 ||
+               frame.format == qv::core::PixelFormat::RGBA16U ||
+               frame.format == qv::core::PixelFormat::RGBA16F ||
                frame.format == qv::core::PixelFormat::GRAY8) {
         const auto& p0 = frame.planes[0];
         uint32_t up_w = p0.width ? p0.width : frame.width;
@@ -145,8 +202,21 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
         uint32_t up_stride = p0.stride;
         const uint8_t* up_ptr = p0.ptr;
 
+        ScopedFrameBuf conv16_buf{};
+        qv::core::PixelFormat eff_fmt = frame.format;
+        if (frame.format == qv::core::PixelFormat::RGBA16U ||
+            frame.format == qv::core::PixelFormat::RGBA16F) {
+            conv16_buf.ptr = DownconvertRgba16ToBgra8(
+                up_ptr, up_w, up_h, up_stride, frame.format == qv::core::PixelFormat::RGBA16F);
+            if (!conv16_buf.ptr) return kInvalidTexture;
+            up_ptr = conv16_buf.ptr;
+            up_stride = up_w * 4u;
+            eff_fmt = qv::core::PixelFormat::BGRA8;
+            entry.src_format = eff_fmt;
+        }
+
         ScopedFrameBuf scaled_buf{};
-        if ((up_w > limit || up_h > limit) && frame.format != qv::core::PixelFormat::GRAY8) {
+        if ((up_w > limit || up_h > limit) && eff_fmt != qv::core::PixelFormat::GRAY8) {
             const double ratio = std::min(static_cast<double>(limit) / up_w,
                                           static_cast<double>(limit) / up_h);
             const uint32_t dw = std::max<uint32_t>(1u, static_cast<uint32_t>(up_w * ratio));
@@ -161,8 +231,8 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
 
         ScopedFrameBuf premul_buf{};
         bool premul = frame.color.is_premultiplied;
-        if (frame.format != qv::core::PixelFormat::BGRX8 &&
-            frame.format != qv::core::PixelFormat::GRAY8 &&
+        if (eff_fmt != qv::core::PixelFormat::BGRX8 &&
+            eff_fmt != qv::core::PixelFormat::GRAY8 &&
             frame.color.has_alpha && !frame.color.is_premultiplied) {
             premul_buf.ptr = PremultiplyRgbaOrBgra8(up_ptr, up_w, up_h, up_stride);
             if (!premul_buf.ptr) return kInvalidTexture;
@@ -173,9 +243,9 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
 
         DXGI_FORMAT dxgi_fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
         size_t bpp = 4u;
-        if (frame.format == qv::core::PixelFormat::RGBA8) {
+        if (eff_fmt == qv::core::PixelFormat::RGBA8) {
             dxgi_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
-        } else if (frame.format == qv::core::PixelFormat::GRAY8) {
+        } else if (eff_fmt == qv::core::PixelFormat::GRAY8) {
             dxgi_fmt = DXGI_FORMAT_R8_UNORM;
             bpp = 1u;
         }

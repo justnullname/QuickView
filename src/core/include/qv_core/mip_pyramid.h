@@ -1,11 +1,17 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 
 namespace qv::core {
 
+class MemoryBudgetGovernor;
+
 inline constexpr uint32_t kTileSizePx = 512;
 inline constexpr uint8_t  kMaxLodLevel = 8; // 1:1 (LOD 0) .. 1:256 (LOD 8)
+inline constexpr size_t   kTileBytesDefault = static_cast<size_t>(kTileSizePx) * kTileSizePx * 4u; // 1 MiB
+inline constexpr int32_t  kPrefetchRingPenalty = -100000000; // -1e8 penalty for off-screen prefetch ring
 
 struct TileKey {
     uint32_t x : 14;
@@ -56,18 +62,48 @@ struct ViewportRectNorm {
     float vel_y = 0.0f;
 };
 
+struct TileEvictionRecord {
+    TileKey       key{};
+    TileAtlasSlot atlas_slot{};
+    bool          was_gpu_resident = false;
+};
+
+struct CpuReadyTile {
+    TileKey  key{};
+    uint64_t generation_id = 0;
+    void*    cpu_slot = nullptr;
+    size_t   cpu_bytes = kTileBytesDefault;
+};
+
+using TileCpuReleaseFn = void (*)(void* ctx, void* cpu_slot);
+
 class MipPyramid {
 public:
     virtual ~MipPyramid() = default;
     virtual void Reset(uint32_t full_w, uint32_t full_h, uint64_t generation_id) = 0;
+    virtual void SetBasePreviewRatio(float base_preview_ratio) noexcept = 0;
+    virtual void SetCpuTileReleaseCallback(TileCpuReleaseFn fn, void* ctx) noexcept = 0;
     virtual uint8_t SelectBestLod(float current_scale, uint8_t base_min_lod) const noexcept = 0;
     virtual uint32_t PlanVisibleRequests(const ViewportRectNorm& vp,
                                          std::span<TileRequest> out_requests) = 0;
+    // Monotonic transition: never downgrades GpuResident/CpuReady back to Empty on cancel.
     virtual void MarkTileDecoding(TileKey key, uint64_t gen_id) noexcept = 0;
     virtual void MarkTileCancelSafe(TileKey key, uint64_t gen_id) noexcept = 0;
     virtual void MarkTileCpuReady(TileKey key, uint64_t gen_id, void* cpu_slot) noexcept = 0;
     virtual void MarkTileGpuResident(TileKey key, uint64_t gen_id, TileAtlasSlot slot) noexcept = 0;
     virtual TileAtlasSlot ResolveWithFallback(TileKey key, uint8_t* out_resolved_lod) const noexcept = 0;
+    virtual TileState GetTileState(TileKey key) const noexcept = 0;
+    virtual uint32_t ResetQueuedForLod(uint8_t lod) noexcept = 0;
+    virtual uint32_t ResetAllPending() noexcept = 0;
+    virtual uint32_t PopEvictedGpuTiles(std::span<TileEvictionRecord> out_records) noexcept = 0;
+    virtual uint32_t PopCpuReadyTiles(std::span<CpuReadyTile> out_tiles) noexcept = 0;
+    virtual void RequeueCpuReadyTile(const CpuReadyTile& tile) noexcept = 0;
+    virtual uint32_t ResidentTileCount() const noexcept = 0;
+    virtual uint64_t CurrentGeneration() const noexcept = 0;
 };
+
+std::unique_ptr<MipPyramid> CreateMipPyramid(
+    MemoryBudgetGovernor* governor = nullptr,
+    uint32_t max_resident_tiles = 0);
 
 } // namespace qv::core

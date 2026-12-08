@@ -12,8 +12,7 @@ namespace {
 uint64_t HashPath64(std::string_view path_utf8) noexcept {
     uint64_t h = 14695981039346656037ull;
     for (unsigned char c : path_utf8) {
-        const unsigned char lo = (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c + 32) : c;
-        h ^= lo;
+        h ^= (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c + 32) : c;
         h *= 1099511628211ull;
     }
     return h;
@@ -30,12 +29,8 @@ std::string_view ExtractParentDirView(std::string_view p) noexcept {
 }
 
 std::string_view ExtractExtViewLocal(std::string_view p) noexcept {
-    const size_t slash = p.find_last_of("\\/");
-    const size_t dot = p.find_last_of('.');
-    if (dot == std::string_view::npos || (slash != std::string_view::npos && dot < slash)) {
-        return {};
-    }
-    return p.substr(dot);
+    const size_t slash = p.find_last_of("\\/"), dot = p.find_last_of('.');
+    return (dot == std::string_view::npos || (slash != std::string_view::npos && dot < slash)) ? std::string_view{} : p.substr(dot);
 }
 
 } // namespace
@@ -51,12 +46,8 @@ ViewerSession::ViewerSession(AppServices& services)
 }
 
 ViewerSession::~ViewerSession() {
-    if (dir_watcher_) {
-        dir_watcher_->Stop();
-    }
-    if (boot_slot_) {
-        boot_slot_->bound_window.store(nullptr, std::memory_order_release);
-    }
+    if (dir_watcher_) dir_watcher_->Stop();
+    if (boot_slot_) boot_slot_->bound_window.store(nullptr, std::memory_order_release);
     if (primary_tex_ != qv::rhi::kInvalidTexture && services_.rhi) {
         services_.rhi->ReleaseTexture(primary_tex_);
         primary_tex_ = qv::rhi::kInvalidTexture;
@@ -136,9 +127,13 @@ void ViewerSession::ConsumeBootFrame0IfReady() {
     f0.bg_mode = static_cast<qv::rhi::CanvasBgMode>(cfg.bg_mode);
     f0.bg_rgba8 = cfg.bg_color_rgba8;
 
+    uint64_t src_pixels = 0;
     if (ok && decoded.IsValid()) {
-        img_raw_w_ = decoded.source_width ? decoded.source_width : decoded.width;
-        img_raw_h_ = decoded.source_height ? decoded.source_height : decoded.height;
+        const uint32_t logical_src_w = decoded.source_width ? decoded.source_width : decoded.width;
+        const uint32_t logical_src_h = decoded.source_height ? decoded.source_height : decoded.height;
+        src_pixels = static_cast<uint64_t>(logical_src_w) * logical_src_h;
+        img_raw_w_ = decoded.width;
+        img_raw_h_ = decoded.height;
         img_pix_fmt_ = decoded.format;
         img_yuv_mat_ = decoded.color.yuv_matrix;
         img_yuv_full_ = decoded.color.yuv_full_range;
@@ -159,21 +154,24 @@ void ViewerSession::ConsumeBootFrame0IfReady() {
             init_scale, static_cast<float>(client_w_), static_cast<float>(client_h_),
             0.0f, 0.0f, true);
 
-        f0.bgra_pixels = decoded.planes[0].ptr;
-        f0.img_w = decoded.width;
-        f0.img_h = decoded.height;
-        f0.stride = decoded.planes[0].stride;
-        f0.exif_orientation = decoded.exif_orientation;
-        f0.has_alpha = decoded.color.has_alpha;
-        f0.use_nearest = (img_raw_w_ <= 256u && img_raw_h_ <= 256u) || (init_scale >= 3.0f);
-        f0.dst_rect[0] = org.x;
-        f0.dst_rect[1] = org.y;
-        f0.dst_rect[2] = static_cast<float>(vis_dim.width) * init_scale;
-        f0.dst_rect[3] = static_cast<float>(vis_dim.height) * init_scale;
+        if (decoded.format == qv::core::PixelFormat::BGRA8 ||
+            decoded.format == qv::core::PixelFormat::BGRX8) {
+            f0.bgra_pixels = decoded.planes[0].ptr;
+            f0.img_w = decoded.width;
+            f0.img_h = decoded.height;
+            f0.stride = decoded.planes[0].stride;
+            f0.exif_orientation = decoded.exif_orientation;
+            f0.has_alpha = decoded.color.has_alpha;
+            f0.use_nearest = (img_raw_w_ <= 256u && img_raw_h_ <= 256u) || (init_scale >= 3.0f);
+            f0.dst_rect[0] = org.x;
+            f0.dst_rect[1] = org.y;
+            f0.dst_rect[2] = static_cast<float>(vis_dim.width) * init_scale;
+            f0.dst_rect[3] = static_cast<float>(vis_dim.height) * init_scale;
+        }
 
         if (bench.mode == BenchMode::FirstFrame) {
-            bench.img_width = img_raw_w_;
-            bench.img_height = img_raw_h_;
+            bench.img_width = logical_src_w;
+            bench.img_height = logical_src_h;
         }
 
         boot_full_frame_ = std::move(decoded);
@@ -203,7 +201,8 @@ void ViewerSession::ConsumeBootFrame0IfReady() {
 
     window_->PostWindowAppMsg(kMsgDeferredHydrate, 0, 0);
 
-    if (was_downsampled && !path.empty() && bench.mode != BenchMode::FirstFrame) {
+    if (was_downsampled && !path.empty() && bench.mode != BenchMode::FirstFrame &&
+        src_pixels <= 100'000'000ull) {
         SubmitActiveDecode(navigator_->CurrentIndex(), path, true);
     }
 
@@ -293,10 +292,7 @@ void ViewerSession::RunDeferredHydration() {
     const bool is_bench = (services_.bench.mode != BenchMode::None);
     window_->ApplyPostFrame0Hydration(/*enable_drag_drop=*/!is_bench);
 
-    if (services_.bench.mode == BenchMode::FirstFrame) {
-        return;
-    }
-
+    if (services_.bench.mode == BenchMode::FirstFrame) return;
     if (navigator_->IsSeedOnly()) {
         (void)navigator_->HydrateDirectory();
         frame_cache_->SetCurrentIndex(navigator_->CurrentIndex());
@@ -320,22 +316,16 @@ void ViewerSession::RunDeferredHydration() {
         }
     }
 
-    if (services_.rhi->IsTakeoverCommitted(window_->NativeHandle())) {
+    if (window_ && services_.rhi->IsTakeoverCommitted(window_->NativeHandle())) {
         ScheduleNeighborsPrefetch(+1);
     }
 }
 
 void ViewerSession::OpenPathInSession(std::string_view path_utf8, bool bring_to_front) {
     if (path_utf8.empty() || !window_) return;
-    if (services_.file_system->IsDirectory(path_utf8)) {
-        (void)navigator_->OpenDirectory(path_utf8);
-    } else {
-        (void)navigator_->SeedSingleFile(path_utf8);
-        (void)navigator_->HydrateDirectory();
-    }
-    if (bring_to_front) {
-        ::SetForegroundWindow(static_cast<HWND>(window_->NativeHandle()));
-    }
+    if (services_.file_system->IsDirectory(path_utf8)) { (void)navigator_->OpenDirectory(path_utf8); }
+    else { (void)navigator_->SeedSingleFile(path_utf8); (void)navigator_->HydrateDirectory(); }
+    if (bring_to_front) ::SetForegroundWindow(static_cast<HWND>(window_->NativeHandle()));
     if (const auto* cur = navigator_->CurrentItem()) {
         frame_cache_->SetCurrentIndex(navigator_->CurrentIndex());
         SubmitActiveDecode(navigator_->CurrentIndex(), cur->full_path_utf8,
@@ -419,11 +409,18 @@ void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_
 
         auto src = c->session->services_.platform->OpenByteSource(c->path, true);
         if (src) {
+            const std::string_view ext = ExtractExtViewLocal(c->path);
             qv::codecs::DecodeRequest req{};
             req.allow_yuv_output = c->allow_yuv;
             req.cancel_flag = cancel_flag;
-            auto dec = c->session->services_.codecs->DecodeAuto(
-                *src, ExtractExtViewLocal(c->path), req);
+            const auto probe = c->session->services_.codecs->DetectAndProbe(*src, ext);
+            if (probe.width > 16384u || probe.height > 16384u ||
+                static_cast<uint64_t>(probe.width) * probe.height > 100'000'000ull) {
+                req.fast_first_frame_preview = true;
+                req.target_max_edge = 4096u;
+                req.allow_yuv_output = false;
+            }
+            auto dec = c->session->services_.codecs->DecodeAuto(*src, ext, req);
             if (dec.has_value()) {
                 res->frame = std::move(*dec);
                 res->ok = true;
@@ -570,15 +567,18 @@ void ViewerSession::ApplyFrameToViewAndPresent(const qv::core::PixelFrame& frame
 
     void* hwnd = window_->NativeHandle();
     if (services_.rhi->IsGpuReady()) {
-        if (primary_tex_ != qv::rhi::kInvalidTexture) {
-            services_.rhi->ReleaseTexture(primary_tex_);
-        }
-        primary_tex_ = services_.rhi->UploadPixelFrame(frame, false);
-        img_raw_w_ = frame.width;
-        img_raw_h_ = frame.height;
-        RenderCanvasGpu(false);
-        if (!services_.rhi->IsTakeoverCommitted(hwnd)) {
-            (void)services_.rhi->CommitAtomicTakeover(hwnd);
+        const auto new_tex = services_.rhi->UploadPixelFrame(frame, false);
+        if (new_tex != qv::rhi::kInvalidTexture) {
+            if (primary_tex_ != qv::rhi::kInvalidTexture) {
+                services_.rhi->ReleaseTexture(primary_tex_);
+            }
+            primary_tex_ = new_tex;
+            img_raw_w_ = frame.width;
+            img_raw_h_ = frame.height;
+            RenderCanvasGpu(false);
+            if (!services_.rhi->IsTakeoverCommitted(hwnd)) {
+                (void)services_.rhi->CommitAtomicTakeover(hwnd);
+            }
         }
     } else if (frame.format == qv::core::PixelFormat::BGRA8) {
         const auto& cfg = services_.config_store.Config();
