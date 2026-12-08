@@ -357,9 +357,12 @@ bool DCompPresenter::EnsureSwapChain(IDXGIFactory2* factory, ID3D11Device* devic
         }
         slot->rtv.Reset();
         if (FAILED(slot->swap_chain->ResizeBuffers(2, w, h, fmt, 0))) {
-            return false;
+            // Some drivers disallow in-place 8-bit <-> FP16 ResizeBuffers; recreate cleanly.
+            slot->swap_chain.Reset();
+            slot->has_presented_frame = false;
         }
-    } else {
+    }
+    if (!slot->swap_chain) {
         DXGI_SWAP_CHAIN_DESC1 scd{};
         scd.Width = w;
         scd.Height = h;
@@ -377,6 +380,19 @@ bool DCompPresenter::EnsureSwapChain(IDXGIFactory2* factory, ID3D11Device* devic
         }
         if (slot->root_visual) {
             (void)slot->root_visual->SetContent(slot->swap_chain.Get());
+        }
+    }
+
+    // Bind scRGB FP16 (G10_NONE_P709) or standard sRGB (G22_NONE_P709) color space on SwapChain3.
+    ComRef<IDXGISwapChain3> sc3;
+    if (SUCCEEDED(slot->swap_chain->QueryInterface(__uuidof(IDXGISwapChain3),
+                                                   reinterpret_cast<void**>(sc3.Put()))) && sc3) {
+        const DXGI_COLOR_SPACE_TYPE cs = hdr_scrgb ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
+                                                   : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        UINT support = 0;
+        if (SUCCEEDED(sc3->CheckColorSpaceSupport(cs, &support)) &&
+            (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) != 0) {
+            (void)sc3->SetColorSpace1(cs);
         }
     }
 
@@ -507,6 +523,11 @@ void DCompPresenter::SetRootOpacity(IDCompositionDevice* dcomp_dev, HWND hwnd, f
 bool DCompPresenter::IsTakeoverCommitted(HWND hwnd) const noexcept {
     const WindowSlot* slot = FindSlot(hwnd);
     return slot ? slot->takeover_committed : false;
+}
+
+bool DCompPresenter::IsSwapChainHdrScRgb(HWND hwnd) const noexcept {
+    const WindowSlot* slot = FindSlot(hwnd);
+    return (slot && slot->swap_chain) ? slot->hdr_scrgb : false;
 }
 
 void DCompPresenter::ResetGpuResources() noexcept {

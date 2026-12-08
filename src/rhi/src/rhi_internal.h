@@ -80,13 +80,25 @@ struct RhiDynamicApi {
 const RhiDynamicApi& GetRhiDynamicApi() noexcept;
 
 struct TextureEntry {
-    RhiTextureHandle              handle = kInvalidTexture;
-    qv::core::PixelFormat         src_format = qv::core::PixelFormat::Unknown;
-    uint32_t                      plane_count = 0;
-    ComRef<ID3D11Texture2D>       textures[3]{};
+    RhiTextureHandle                 handle = kInvalidTexture;
+    qv::core::PixelFormat            src_format = qv::core::PixelFormat::Unknown;
+    uint32_t                         logical_width = 0;
+    uint32_t                         logical_height = 0;
+    uint32_t                         tex_width = 0;
+    uint32_t                         tex_height = 0;
+    uint32_t                         plane_count = 0;
+    bool                             is_lut3d = false;
+    bool                             has_gain_map = false;
+    bool                             is_premultiplied = false;
+    uint32_t                         yuv_matrix_packed = 0;
+    GainMapUniforms                  gain_map_uniforms{};
+    ComRef<ID3D11Texture2D>          textures[3]{};
     ComRef<ID3D11ShaderResourceView> srvs[3]{};
-    size_t                        vram_bytes = 0;
-    bool                          is_premultiplied = false;
+    ComRef<ID3D11Texture2D>          gain_map_tex;
+    ComRef<ID3D11ShaderResourceView> gain_map_srv;
+    ComRef<ID3D11Texture3D>          lut3d_tex;
+    ComRef<ID3D11ShaderResourceView> lut3d_srv;
+    size_t                           vram_bytes = 0;
 };
 
 class TexturePool {
@@ -96,6 +108,7 @@ public:
 
     RhiTextureHandle UploadFrame(ID3D11Device* device, uint32_t max_tex_extent,
                                  const qv::core::PixelFrame& frame, bool gen_mips);
+    RhiTextureHandle CreateOrUpdateLut3D(ID3D11Device* device, uint32_t dim, const uint16_t* rgba16f);
     const TextureEntry* Find(RhiTextureHandle handle) const noexcept;
     void Release(RhiTextureHandle handle) noexcept;
     void ReleaseAll() noexcept;
@@ -106,6 +119,44 @@ private:
     std::vector<TextureEntry>       entries_;
 };
 
+class TileAtlasPool {
+public:
+    explicit TileAtlasPool(qv::core::MemoryBudgetGovernor* governor) noexcept;
+    ~TileAtlasPool();
+
+    qv::core::TileAtlasSlot UploadTile(ID3D11Device* device, ID3D11DeviceContext* ctx,
+                                       const qv::core::PixelFrame& tile_frame, qv::core::TileKey key);
+    void EvictSlot(qv::core::TileAtlasSlot slot) noexcept;
+    TileIndirectionView UpdateIndirection(ID3D11Device* device, ID3D11DeviceContext* ctx,
+                                          uint32_t logical_w, uint32_t logical_h,
+                                          uint8_t base_min_lod, const qv::core::MipPyramid& pyramid);
+    ID3D11ShaderResourceView* AtlasSrv() const noexcept { return atlas_srv_.Get(); }
+    ID3D11ShaderResourceView* IndirectionSrv() const noexcept { return indir_srv_.Get(); }
+    void ReleaseAll() noexcept;
+
+private:
+    bool EnsureAtlasCreated(ID3D11Device* device) noexcept;
+    bool EnsureIndirectionCreated(ID3D11Device* device, uint32_t grid_w, uint32_t grid_h) noexcept;
+
+    static constexpr uint32_t kAtlasTilesX = 4u;
+    static constexpr uint32_t kAtlasTilesY = 4u;
+    static constexpr uint32_t kAtlasSlices = 4u; // 64 slots = 64 MiB VRAM
+    static constexpr uint32_t kMaxSlots = kAtlasTilesX * kAtlasTilesY * kAtlasSlices;
+    static constexpr uint32_t kIndirLevels = 9u;
+    static constexpr RhiTextureHandle kAtlasSyntheticHandle = 0x7000000000000001ull;
+    static constexpr RhiTextureHandle kIndirSyntheticHandle = 0x7000000000000002ull;
+
+    qv::core::MemoryBudgetGovernor*  governor_ = nullptr;
+    ComRef<ID3D11Texture2D>          atlas_tex_;
+    ComRef<ID3D11ShaderResourceView> atlas_srv_;
+    ComRef<ID3D11Texture2D>          indir_tex_;
+    ComRef<ID3D11ShaderResourceView> indir_srv_;
+    uint32_t                         indir_w_ = 0;
+    uint32_t                         indir_h_ = 0;
+    size_t                           atlas_vram_bytes_ = 0;
+    bool                             slot_used_[kMaxSlots]{};
+};
+
 class UberCanvasPass {
 public:
     bool Initialize(ID3D11Device* device) noexcept;
@@ -113,16 +164,49 @@ public:
 
     void Draw(ID3D11DeviceContext* ctx,
               const TextureEntry* primary,
+              const TextureEntry* secondary,
+              const TextureEntry* lut3d,
+              const TileIndirectionView* tile_view,
+              const TileAtlasPool* tile_atlas,
               const UberCanvasUniforms& u) noexcept;
 
 private:
-    ComRef<ID3D11VertexShader> vs_;
-    ComRef<ID3D11PixelShader>  ps_;
-    ComRef<ID3D11Buffer>       cbuffer_;
-    ComRef<ID3D11SamplerState> samp_point_;
-    ComRef<ID3D11SamplerState> samp_linear_;
-    ComRef<ID3D11BlendState>   blend_copy_;
+    ComRef<ID3D11VertexShader>    vs_;
+    ComRef<ID3D11PixelShader>     ps_;
+    ComRef<ID3D11Buffer>          cbuffer_main_;
+    ComRef<ID3D11Buffer>          cbuffer_gain_;
+    ComRef<ID3D11Buffer>          cbuffer_tile_;
+    ComRef<ID3D11SamplerState>    samp_point_;
+    ComRef<ID3D11SamplerState>    samp_linear_;
+    ComRef<ID3D11BlendState>      blend_copy_;
     ComRef<ID3D11RasterizerState> rast_no_cull_;
+};
+
+class ImageAnalysisPass {
+public:
+    bool Initialize(ID3D11Device* device) noexcept;
+    void Shutdown() noexcept;
+
+    ImageAnalysisResult Run(ID3D11Device* device, ID3D11DeviceContext* ctx,
+                            const TextureEntry* primary,
+                            const TextureEntry* lut3d,
+                            bool run_gamut_check) noexcept;
+
+private:
+    bool EnsureFineMask(ID3D11Device* device, uint32_t w, uint32_t h) noexcept;
+
+    ComRef<ID3D11ComputeShader>       cs_hist_;
+    ComRef<ID3D11ComputeShader>       cs_gamut_coarse_;
+    ComRef<ID3D11ComputeShader>       cs_gamut_fine_;
+    ComRef<ID3D11Buffer>              cbuffer_;
+    ComRef<ID3D11Buffer>              counts_buf_;
+    ComRef<ID3D11UnorderedAccessView> counts_uav_;
+    ComRef<ID3D11Buffer>              counts_staging_;
+    ComRef<ID3D11Texture2D>           fine_mask_tex_;
+    ComRef<ID3D11UnorderedAccessView> fine_mask_uav_;
+    ComRef<ID3D11SamplerState>        samp_linear_;
+    uint32_t                          fine_w_ = 0;
+    uint32_t                          fine_h_ = 0;
 };
 
 class DCompPresenter {
@@ -143,29 +227,30 @@ public:
     void SetTransparentBackdrop(HWND hwnd, bool transparent) noexcept;
     void SetRootOpacity(IDCompositionDevice* dcomp_dev, HWND hwnd, float opacity) noexcept;
     bool IsTakeoverCommitted(HWND hwnd) const noexcept;
+    bool IsSwapChainHdrScRgb(HWND hwnd) const noexcept;
     void ResetGpuResources() noexcept;
 
 private:
     struct WindowSlot {
-        HWND                          hwnd = nullptr;
-        HDC                           f0_mem_dc = nullptr;
-        HBITMAP                       f0_dib = nullptr;
-        uint32_t*                     f0_bits = nullptr;
-        uint32_t                      f0_w = 0;
-        uint32_t                      f0_h = 0;
-        bool                          f0_valid = false;
+        HWND                           hwnd = nullptr;
+        HDC                            f0_mem_dc = nullptr;
+        HBITMAP                        f0_dib = nullptr;
+        uint32_t*                      f0_bits = nullptr;
+        uint32_t                       f0_w = 0;
+        uint32_t                       f0_h = 0;
+        bool                           f0_valid = false;
 
-        ComRef<IDXGISwapChain1>       swap_chain;
+        ComRef<IDXGISwapChain1>        swap_chain;
         ComRef<ID3D11RenderTargetView> rtv;
-        ComRef<IDCompositionTarget>   dcomp_target;
-        ComRef<IDCompositionVisual>   root_visual;
-        uint32_t                      sc_w = 0;
-        uint32_t                      sc_h = 0;
-        bool                          hdr_scrgb = false;
-        bool                          has_presented_frame = false;
-        bool                          takeover_committed = false;
-        bool                          transparent_backdrop = false;
-        float                         root_opacity = 1.0f;
+        ComRef<IDCompositionTarget>    dcomp_target;
+        ComRef<IDCompositionVisual>    root_visual;
+        uint32_t                       sc_w = 0;
+        uint32_t                       sc_h = 0;
+        bool                           hdr_scrgb = false;
+        bool                           has_presented_frame = false;
+        bool                           takeover_committed = false;
+        bool                           transparent_backdrop = false;
+        float                          root_opacity = 1.0f;
     };
 
     WindowSlot* GetOrCreateSlot(HWND hwnd) noexcept;

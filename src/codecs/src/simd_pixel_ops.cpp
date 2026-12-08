@@ -54,6 +54,19 @@ namespace HWY_NAMESPACE {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
+inline void Store3Bytes(uint8_t* dst, uint32_t v) noexcept {
+    const uint16_t lo = static_cast<uint16_t>(v);
+    std::memcpy(dst, &lo, 2u);
+    dst[2] = static_cast<uint8_t>(v >> 16u);
+}
+
+inline void Store6Bytes(uint8_t* dst, uint64_t v) noexcept {
+    const uint32_t lo = static_cast<uint32_t>(v);
+    const uint16_t hi = static_cast<uint16_t>(v >> 32u);
+    std::memcpy(dst, &lo, 4u);
+    std::memcpy(dst + 4u, &hi, 2u);
+}
+
 void PngUnfilterRowImpl(uint8_t filter_type, uint8_t* curr, const uint8_t* prev,
                         size_t row_bytes, uint32_t bpp) {
     if (!curr || row_bytes == 0u || filter_type == 0u) return;
@@ -79,14 +92,13 @@ void PngUnfilterRowImpl(uint8_t filter_type, uint8_t* curr, const uint8_t* prev,
         if (bpp == 0u || bpp >= row_bytes) return;
         if (bpp == 3u) {
             const hn::FixedTag<uint8_t, 4> d4;
+            const hn::FixedTag<uint32_t, 1> du32;
             size_t i = 3u;
             if (7u <= row_bytes) {
                 auto prev_px = hn::LoadU(d4, curr);
                 for (; i + 4u <= row_bytes; i += 3u) {
-                    const uint8_t keep = curr[i + 3u];
                     prev_px = hn::Add(hn::LoadU(d4, curr + i), prev_px);
-                    hn::StoreU(prev_px, d4, curr + i);
-                    curr[i + 3u] = keep;
+                    Store3Bytes(curr + i, hn::GetLane(hn::BitCast(du32, prev_px)));
                 }
             }
             for (; i < row_bytes; ++i) {
@@ -111,14 +123,13 @@ void PngUnfilterRowImpl(uint8_t filter_type, uint8_t* curr, const uint8_t* prev,
         }
         if (bpp == 6u) {
             const hn::FixedTag<uint8_t, 8> d8f;
+            const hn::FixedTag<uint64_t, 1> du64;
             size_t i = 6u;
             if (14u <= row_bytes) {
                 auto prev_px = hn::LoadU(d8f, curr);
                 for (; i + 8u <= row_bytes; i += 6u) {
-                    const uint8_t k0 = curr[i + 6u], k1 = curr[i + 7u];
                     prev_px = hn::Add(hn::LoadU(d8f, curr + i), prev_px);
-                    hn::StoreU(prev_px, d8f, curr + i);
-                    curr[i + 6u] = k0; curr[i + 7u] = k1;
+                    Store6Bytes(curr + i, hn::GetLane(hn::BitCast(du64, prev_px)));
                 }
             }
             for (; i < row_bytes; ++i) {
@@ -161,17 +172,24 @@ void PngUnfilterRowImpl(uint8_t filter_type, uint8_t* curr, const uint8_t* prev,
         if (bpp == 3u || bpp == 4u) {
             const hn::FixedTag<uint8_t, 4> d4;
             const hn::FixedTag<uint16_t, 4> d16;
+            const hn::FixedTag<uint32_t, 1> du32;
             size_t i = bpp;
             if (bpp + 4u <= row_bytes) {
                 auto left = hn::LoadU(d4, curr);
-                for (; i + 4u <= row_bytes; i += bpp) {
-                    const uint8_t keep = (bpp == 3u) ? curr[i + 3u] : 0u;
-                    const auto up = hn::LoadU(d4, prev + i);
-                    const auto sum = hn::Add(hn::PromoteTo(d16, left), hn::PromoteTo(d16, up));
-                    const auto avg = hn::DemoteTo(d4, hn::ShiftRight<1>(sum));
-                    left = hn::Add(hn::LoadU(d4, curr + i), avg);
-                    hn::StoreU(left, d4, curr + i);
-                    if (bpp == 3u) curr[i + 3u] = keep;
+                if (bpp == 3u) {
+                    for (; i + 4u <= row_bytes; i += 3u) {
+                        const auto up = hn::LoadU(d4, prev + i);
+                        const auto sum = hn::Add(hn::PromoteTo(d16, left), hn::PromoteTo(d16, up));
+                        left = hn::Add(hn::LoadU(d4, curr + i), hn::DemoteTo(d4, hn::ShiftRight<1>(sum)));
+                        Store3Bytes(curr + i, hn::GetLane(hn::BitCast(du32, left)));
+                    }
+                } else {
+                    for (; i + 4u <= row_bytes; i += 4u) {
+                        const auto up = hn::LoadU(d4, prev + i);
+                        const auto sum = hn::Add(hn::PromoteTo(d16, left), hn::PromoteTo(d16, up));
+                        left = hn::Add(hn::LoadU(d4, curr + i), hn::DemoteTo(d4, hn::ShiftRight<1>(sum)));
+                        hn::StoreU(left, d4, curr + i);
+                    }
                 }
             }
             for (; i < row_bytes; ++i) {
@@ -201,25 +219,32 @@ void PngUnfilterRowImpl(uint8_t filter_type, uint8_t* curr, const uint8_t* prev,
         if (bpp == 3u || bpp == 4u) {
             const hn::FixedTag<uint8_t, 4> d4;
             const hn::FixedTag<int16_t, 4> di16;
+            const hn::FixedTag<uint32_t, 1> du32;
+            const auto mask_ff = hn::Set(di16, static_cast<int16_t>(0xFF));
             size_t i = bpp;
             if (bpp + 4u <= row_bytes) {
                 auto a = hn::PromoteTo(di16, hn::LoadU(d4, curr));
                 auto c = hn::PromoteTo(di16, hn::LoadU(d4, prev));
-                for (; i + 4u <= row_bytes; i += bpp) {
-                    const uint8_t keep = (bpp == 3u) ? curr[i + 3u] : 0u;
-                    const auto b = hn::PromoteTo(di16, hn::LoadU(d4, prev + i));
+                auto step = [&](size_t off) HWY_ATTR {
+                    const auto b = hn::PromoteTo(di16, hn::LoadU(d4, prev + off));
                     const auto pa = hn::Abs(hn::Sub(b, c));
                     const auto pb = hn::Abs(hn::Sub(a, c));
                     const auto pc = hn::Abs(hn::Sub(hn::Add(a, b), hn::Add(c, c)));
                     const auto use_a = hn::And(hn::Le(pa, pb), hn::Le(pa, pc));
                     const auto use_b = hn::Le(pb, pc);
                     const auto pred = hn::IfThenElse(use_a, a, hn::IfThenElse(use_b, b, c));
-                    const auto pred8 = hn::DemoteTo(d4, pred);
-                    const auto res8 = hn::Add(hn::LoadU(d4, curr + i), pred8);
-                    hn::StoreU(res8, d4, curr + i);
-                    if (bpp == 3u) curr[i + 3u] = keep;
-                    a = hn::PromoteTo(di16, res8);
+                    a = hn::And(hn::Add(hn::PromoteTo(di16, hn::LoadU(d4, curr + off)), pred), mask_ff);
                     c = b;
+                    return hn::DemoteTo(d4, a);
+                };
+                if (bpp == 3u) {
+                    for (; i + 4u <= row_bytes; i += 3u) {
+                        Store3Bytes(curr + i, hn::GetLane(hn::BitCast(du32, step(i))));
+                    }
+                } else {
+                    for (; i + 4u <= row_bytes; i += 4u) {
+                        hn::StoreU(step(i), d4, curr + i);
+                    }
                 }
             }
             for (; i < row_bytes; ++i) {
@@ -231,26 +256,32 @@ void PngUnfilterRowImpl(uint8_t filter_type, uint8_t* curr, const uint8_t* prev,
         if (bpp == 6u || bpp == 8u) {
             const hn::FixedTag<uint8_t, 8> d8f;
             const hn::FixedTag<int16_t, 8> di16;
+            const hn::FixedTag<uint64_t, 1> du64;
+            const auto mask_ff = hn::Set(di16, static_cast<int16_t>(0xFF));
             size_t i = bpp;
             if (bpp + 8u <= row_bytes) {
                 auto a = hn::PromoteTo(di16, hn::LoadU(d8f, curr));
                 auto c = hn::PromoteTo(di16, hn::LoadU(d8f, prev));
-                for (; i + 8u <= row_bytes; i += bpp) {
-                    const uint8_t k0 = (bpp == 6u) ? curr[i + 6u] : 0u;
-                    const uint8_t k1 = (bpp == 6u) ? curr[i + 7u] : 0u;
-                    const auto b = hn::PromoteTo(di16, hn::LoadU(d8f, prev + i));
+                auto step = [&](size_t off) HWY_ATTR {
+                    const auto b = hn::PromoteTo(di16, hn::LoadU(d8f, prev + off));
                     const auto pa = hn::Abs(hn::Sub(b, c));
                     const auto pb = hn::Abs(hn::Sub(a, c));
                     const auto pc = hn::Abs(hn::Sub(hn::Add(a, b), hn::Add(c, c)));
                     const auto use_a = hn::And(hn::Le(pa, pb), hn::Le(pa, pc));
                     const auto use_b = hn::Le(pb, pc);
                     const auto pred = hn::IfThenElse(use_a, a, hn::IfThenElse(use_b, b, c));
-                    const auto pred8 = hn::DemoteTo(d8f, pred);
-                    const auto res8 = hn::Add(hn::LoadU(d8f, curr + i), pred8);
-                    hn::StoreU(res8, d8f, curr + i);
-                    if (bpp == 6u) { curr[i + 6u] = k0; curr[i + 7u] = k1; }
-                    a = hn::PromoteTo(di16, res8);
+                    a = hn::And(hn::Add(hn::PromoteTo(di16, hn::LoadU(d8f, curr + off)), pred), mask_ff);
                     c = b;
+                    return hn::DemoteTo(d8f, a);
+                };
+                if (bpp == 6u) {
+                    for (; i + 8u <= row_bytes; i += 6u) {
+                        Store6Bytes(curr + i, hn::GetLane(hn::BitCast(du64, step(i))));
+                    }
+                } else {
+                    for (; i + 8u <= row_bytes; i += 8u) {
+                        hn::StoreU(step(i), d8f, curr + i);
+                    }
                 }
             }
             for (; i < row_bytes; ++i) {

@@ -52,3 +52,9 @@
 - **M2-C1 交接项**：
   1. `viewer_session` 接入 `MipPyramid` 与状态栏时，需严格分离“GPU 纹理实际尺寸（供 Shader UV 采样）”与“逻辑原图尺寸（供 HUD 展示与 100% 缩放计算）”，并解除当前 `> 100MP` 仅停留在 6MP DC 基图的阶段性限制；
   2. `codec_jxl.cpp`（597 行）与 `viewer_session.cpp`（598 行）已触及 600 行软红线，后续严禁直接追加逻辑，新增功能必须拆分至独立协作模块。
+
+## 13. M2-C1 工程不变量、实证性能与 M2-C2 交接项
+- **PNG `bpp=3/6` Store-to-Load Forwarding Stall 根除与 `simd_pixel_ops.cpp` 冻结**：`simd_pixel_ops.cpp` 修复 `Sub`/`Average`/`Paeth` 中 `bpp=3/6` 重叠 4/8B 写入再回填 1/2B 导致的 x86 Store-to-Load Forwarding Stall（改用无重叠 `Store3Bytes`/`Store6Bytes` + 寄存器内 `int16` 累加器）后，`png_tall`（74 MiB）`Release-LTO` 全解码实测从 `112.60 ms` 降至 **`49.32 ms`**（反超 v6 `66.68 ms` 26%）；`simd_pixel_ops.cpp` 已达 **600 行**软红线，与 `codec_jxl.cpp`（597 行）、`viewer_session.cpp`（598 行）一并冻结，严禁再追加逻辑。
+- **`/fp:fast` 位级非有限值过滤、`lcms2` 3D LUT 与双轨色域警告**：`color_math.cpp` / `color_pipeline.cpp` 在 Clang `/fp:fast`（`-ffinite-math-only`）下统一采用整数位级 `NaN/±Inf` 过滤（`IsHalfFinite` / `IsFiniteFast`），严防编译器吞掉异常浮点校验；`lcms2` 33³ 3D LUT 走 `TYPE_RGB_16` + `cmsFLAGS_NOOPTIMIZE` + 缓存内置 profile（纯变换 `0.333 ms`）；矩阵型/LUT 型色域警告分别对齐 v6 `0.005`（D50 XYZ 线性矩阵）与 `0.002`（双向往返）容差并直接编码于 `RGBA16F` 3D LUT Alpha 通道。
+- **着色器体积、HDR scRGB 切换与 M2-C1 体积基线**：`uber_canvas.hlsl` 全能 PS 离线字节码为 `86.3 KiB`（`88,360 B`，热态 GPU 接管 `338–374 ms` 零回归，驱动冷缓存首次编译 `893 ms`，后续可按需拆分 `PSMainFastSdr`）；`dcomp_presenter.cpp` 补齐 `IDXGISwapChain3::SetColorSpace1` 8-bit ↔ `R16G16B16A16_FLOAT` scRGB 动态切换；M2-C1 `Release-LTO` 体积基线为 **`6.195 MiB`（`6,495,744 B`）**（含 `src/app/res/icc/` 3 个内嵌 Fallback ICC），PE 静态 IAT 维持 **3 个 DLL**（`KERNEL32.dll`、`USER32.dll`、`GDI32.dll`）。
+- **M2-C2 交接项**：通过新建协作者模块将 `ColorPipeline` / `DisplayColorMonitor` / 内嵌 ICC / `scRGB` 切换 / `MipPyramid+TileAtlas` 接入主看图会话，实现真机端到端实测验图与后端双遍红队审计。

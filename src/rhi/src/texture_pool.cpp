@@ -1,5 +1,6 @@
 #include "rhi_internal.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -12,27 +13,24 @@ struct ScopedFrameBuf {
     ~ScopedFrameBuf() { qv::core::FreeFrameBytes(nullptr, ptr); }
 };
 
-// Downsamples packed 4-byte-per-pixel plane when source exceeds GPU max texture extent (audit 02#13).
-uint8_t* DownsamplePacked4(const uint8_t* src, uint32_t src_w, uint32_t src_h,
-                           uint32_t src_stride, uint32_t dst_w, uint32_t dst_h) noexcept {
-    uint8_t* out = qv::core::AllocFrameBytes(static_cast<size_t>(dst_w) * dst_h * 4u);
+uint8_t* DownsamplePacked(const uint8_t* src, uint32_t src_w, uint32_t src_h,
+                          uint32_t src_stride, uint32_t dst_w, uint32_t dst_h, size_t bpp) noexcept {
+    uint8_t* out = qv::core::AllocFrameBytes(static_cast<size_t>(dst_w) * dst_h * bpp);
     if (!out) return nullptr;
     for (uint32_t y = 0; y < dst_h; ++y) {
         const uint32_t sy = std::min<uint32_t>(src_h - 1u,
             static_cast<uint32_t>((static_cast<uint64_t>(y) * src_h) / dst_h));
         const uint8_t* srow = src + static_cast<size_t>(sy) * src_stride;
-        uint8_t* drow = out + static_cast<size_t>(y) * dst_w * 4u;
+        uint8_t* drow = out + static_cast<size_t>(y) * dst_w * bpp;
         for (uint32_t x = 0; x < dst_w; ++x) {
             const uint32_t sx = std::min<uint32_t>(src_w - 1u,
                 static_cast<uint32_t>((static_cast<uint64_t>(x) * src_w) / dst_w));
-            std::memcpy(drow + x * 4u, srow + sx * 4u, 4u);
+            std::memcpy(drow + static_cast<size_t>(x) * bpp, srow + static_cast<size_t>(sx) * bpp, bpp);
         }
     }
     return out;
 }
 
-// Converts Straight Alpha 8-bit 4-channel pixels to Premultiplied Alpha so hardware bilinear
-// filtering never bleeds dark fringes on transparent edges (Safeguard #3).
 uint8_t* PremultiplyRgbaOrBgra8(const uint8_t* src, uint32_t w, uint32_t h, uint32_t src_stride) noexcept {
     const size_t dst_stride = static_cast<size_t>(w) * 4u;
     uint8_t* out = qv::core::AllocFrameBytes(dst_stride * h);
@@ -57,7 +55,6 @@ uint8_t* PremultiplyRgbaOrBgra8(const uint8_t* src, uint32_t w, uint32_t h, uint
     return out;
 }
 
-// Downconverts RGBA16U or RGBA16F to Straight BGRA8 as a safe fallback until M2-C HDR RHI arrives.
 float HalfToFloatSafe(uint16_t h) noexcept {
     const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16u;
     const uint32_t exp = (static_cast<uint32_t>(h) >> 10u) & 0x1Fu;
@@ -67,7 +64,7 @@ float HalfToFloatSafe(uint16_t h) noexcept {
         if (mant == 0u) {
             fbits = sign;
         } else {
-            float v = static_cast<float>(mant) / 1024.0f * (1.0f / 16384.0f);
+            const float v = static_cast<float>(mant) / 1024.0f * (1.0f / 16384.0f);
             return sign ? -v : v;
         }
     } else if (exp == 31u) {
@@ -112,6 +109,13 @@ uint8_t* DownconvertRgba16ToBgra8(const uint8_t* src, uint32_t w, uint32_t h,
     return out;
 }
 
+bool SupportsTex2DFormat(ID3D11Device* dev, DXGI_FORMAT fmt) noexcept {
+    UINT support = 0;
+    if (!dev || FAILED(dev->CheckFormatSupport(fmt, &support))) return false;
+    return (support & D3D11_FORMAT_SUPPORT_TEXTURE2D) != 0 &&
+           (support & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE) != 0;
+}
+
 bool CreateImmutableTex2D(ID3D11Device* dev, uint32_t w, uint32_t h, DXGI_FORMAT fmt,
                           const void* pixels, uint32_t stride,
                           ComRef<ID3D11Texture2D>& out_tex,
@@ -148,6 +152,57 @@ bool CreateImmutableTex2D(ID3D11Device* dev, uint32_t w, uint32_t h, DXGI_FORMAT
     return true;
 }
 
+void UploadOptionalGainMap(ID3D11Device* dev, const qv::core::GainMapData& gm,
+                           TextureEntry& entry, size_t& io_vram_bytes) noexcept {
+    if (!gm.pixels || gm.width == 0 || gm.height == 0 || gm.stride == 0) return;
+
+    DXGI_FORMAT gm_fmt = DXGI_FORMAT_R8_UNORM;
+    const uint8_t* gm_ptr = gm.pixels;
+    uint32_t gm_stride = gm.stride;
+    size_t gm_bpp = 1u;
+    ScopedFrameBuf rgba_expanded{};
+
+    if (gm.channels == 4u) {
+        gm_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+        gm_bpp = 4u;
+    } else if (gm.channels == 3u) {
+        rgba_expanded.ptr = qv::core::AllocFrameBytes(static_cast<size_t>(gm.width) * gm.height * 4u);
+        if (!rgba_expanded.ptr) return;
+        for (uint32_t y = 0; y < gm.height; ++y) {
+            const uint8_t* s = gm.pixels + static_cast<size_t>(y) * gm.stride;
+            uint8_t* d = rgba_expanded.ptr + static_cast<size_t>(y) * gm.width * 4u;
+            for (uint32_t x = 0; x < gm.width; ++x) {
+                d[x * 4u + 0u] = s[x * 3u + 0u];
+                d[x * 4u + 1u] = s[x * 3u + 1u];
+                d[x * 4u + 2u] = s[x * 3u + 2u];
+                d[x * 4u + 3u] = 255u;
+            }
+        }
+        gm_ptr = rgba_expanded.ptr;
+        gm_stride = gm.width * 4u;
+        gm_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+        gm_bpp = 4u;
+    }
+
+    if (!CreateImmutableTex2D(dev, gm.width, gm.height, gm_fmt, gm_ptr, gm_stride,
+                              entry.gain_map_tex, entry.gain_map_srv)) {
+        return;
+    }
+    entry.has_gain_map = true;
+    for (int c = 0; c < 3; ++c) {
+        entry.gain_map_uniforms.gain_map_min[c] = gm.gain_map_min[c];
+        entry.gain_map_uniforms.gain_map_max[c] = gm.gain_map_max[c];
+        entry.gain_map_uniforms.gamma[c] = std::max(gm.gamma[c], 0.001f); // Audit 02#12 clamp
+        entry.gain_map_uniforms.offset_sdr[c] = gm.offset_sdr[c];
+        entry.gain_map_uniforms.offset_hdr[c] = gm.offset_hdr[c];
+    }
+    entry.gain_map_uniforms.hdr_capacity_min = gm.hdr_capacity_min;
+    entry.gain_map_uniforms.hdr_capacity_max = gm.hdr_capacity_max;
+    entry.gain_map_uniforms.base_is_hdr = gm.base_is_hdr ? 1.0f : 0.0f;
+    entry.gain_map_uniforms.channels = (gm.channels >= 3u) ? 3u : 1u;
+    io_vram_bytes += static_cast<size_t>(gm.width) * gm.height * gm_bpp;
+}
+
 } // namespace
 
 TexturePool::TexturePool(qv::core::MemoryBudgetGovernor* governor) noexcept
@@ -165,28 +220,64 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
 
     TextureEntry entry{};
     entry.src_format = frame.format;
+    entry.logical_width = frame.source_width ? frame.source_width : frame.width;
+    entry.logical_height = frame.source_height ? frame.source_height : frame.height;
+    entry.yuv_matrix_packed = PackYuvMatrixUniform(frame.color.yuv_matrix, frame.color.yuv_full_range);
 
-    if (frame.format == qv::core::PixelFormat::YUV420P8 ||
-        frame.format == qv::core::PixelFormat::YUV444P8) {
+    if (frame.format == qv::core::PixelFormat::NV12 || frame.format == qv::core::PixelFormat::P010) {
+        const bool is16 = (frame.format == qv::core::PixelFormat::P010);
+        const DXGI_FORMAT y_fmt = is16 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
+        const DXGI_FORMAT uv_fmt = is16 ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
+        const auto& py = frame.planes[0];
+        const auto& puv = frame.planes[1];
+        if (!py.ptr || !puv.ptr || py.width == 0 || py.height == 0 || puv.width == 0 || puv.height == 0 ||
+            py.width > limit || py.height > limit || puv.width > limit || puv.height > limit) {
+            return kInvalidTexture;
+        }
+        const size_t vram = static_cast<size_t>(py.width) * py.height * (is16 ? 2u : 1u) +
+                            static_cast<size_t>(puv.width) * puv.height * (is16 ? 4u : 2u);
+        if (governor_ && !governor_->TryAcquire(qv::core::BudgetDomain::GpuVramPool, vram)) {
+            return kInvalidTexture;
+        }
+        if (!CreateImmutableTex2D(device, py.width, py.height, y_fmt, py.ptr, py.stride,
+                                  entry.textures[0], entry.srvs[0]) ||
+            !CreateImmutableTex2D(device, puv.width, puv.height, uv_fmt, puv.ptr, puv.stride,
+                                  entry.textures[1], entry.srvs[1])) {
+            if (governor_) governor_->Release(qv::core::BudgetDomain::GpuVramPool, vram);
+            return kInvalidTexture;
+        }
+        entry.tex_width = py.width;
+        entry.tex_height = py.height;
+        entry.plane_count = 2;
+        entry.vram_bytes = vram;
+        entry.is_premultiplied = true;
+    } else if (frame.format == qv::core::PixelFormat::YUV420P8 ||
+               frame.format == qv::core::PixelFormat::YUV444P8 ||
+               frame.format == qv::core::PixelFormat::YUV444P10) {
+        const bool is16 = (frame.format == qv::core::PixelFormat::YUV444P10);
+        const DXGI_FORMAT p_fmt = is16 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
+        const size_t bpc = is16 ? 2u : 1u;
         size_t total_vram = 0;
         for (int p = 0; p < 3; ++p) {
             const auto& pl = frame.planes[p];
             if (!pl.ptr || pl.width == 0 || pl.height == 0 || pl.width > limit || pl.height > limit) {
                 return kInvalidTexture;
             }
-            total_vram += static_cast<size_t>(pl.width) * pl.height;
+            total_vram += static_cast<size_t>(pl.width) * pl.height * bpc;
         }
         if (governor_ && !governor_->TryAcquire(qv::core::BudgetDomain::GpuVramPool, total_vram)) {
             return kInvalidTexture;
         }
         for (int p = 0; p < 3; ++p) {
             const auto& pl = frame.planes[p];
-            if (!CreateImmutableTex2D(device, pl.width, pl.height, DXGI_FORMAT_R8_UNORM,
+            if (!CreateImmutableTex2D(device, pl.width, pl.height, p_fmt,
                                       pl.ptr, pl.stride, entry.textures[p], entry.srvs[p])) {
                 if (governor_) governor_->Release(qv::core::BudgetDomain::GpuVramPool, total_vram);
                 return kInvalidTexture;
             }
         }
+        entry.tex_width = frame.planes[0].width;
+        entry.tex_height = frame.planes[0].height;
         entry.plane_count = 3;
         entry.vram_bytes = total_vram;
         entry.is_premultiplied = true;
@@ -202,18 +293,41 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
         uint32_t up_stride = p0.stride;
         const uint8_t* up_ptr = p0.ptr;
 
-        ScopedFrameBuf conv16_buf{};
         qv::core::PixelFormat eff_fmt = frame.format;
-        if (frame.format == qv::core::PixelFormat::RGBA16U ||
-            frame.format == qv::core::PixelFormat::RGBA16F) {
-            conv16_buf.ptr = DownconvertRgba16ToBgra8(
-                up_ptr, up_w, up_h, up_stride, frame.format == qv::core::PixelFormat::RGBA16F);
-            if (!conv16_buf.ptr) return kInvalidTexture;
-            up_ptr = conv16_buf.ptr;
-            up_stride = up_w * 4u;
-            eff_fmt = qv::core::PixelFormat::BGRA8;
-            entry.src_format = eff_fmt;
+        DXGI_FORMAT dxgi_fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
+        size_t bpp = 4u;
+        ScopedFrameBuf conv16_buf{};
+
+        if (frame.format == qv::core::PixelFormat::RGBA16F) {
+            if (SupportsTex2DFormat(device, DXGI_FORMAT_R16G16B16A16_FLOAT)) {
+                dxgi_fmt = DXGI_FORMAT_R16G16B16A16_FLOAT;
+                bpp = 8u;
+            } else {
+                // Hardware fallback to 8-bit when 16-bit float is unsupported (audit 02#13)
+                conv16_buf.ptr = DownconvertRgba16ToBgra8(up_ptr, up_w, up_h, up_stride, true);
+                if (!conv16_buf.ptr) return kInvalidTexture;
+                up_ptr = conv16_buf.ptr;
+                up_stride = up_w * 4u;
+                eff_fmt = qv::core::PixelFormat::BGRA8;
+            }
+        } else if (frame.format == qv::core::PixelFormat::RGBA16U) {
+            if (SupportsTex2DFormat(device, DXGI_FORMAT_R16G16B16A16_UNORM)) {
+                dxgi_fmt = DXGI_FORMAT_R16G16B16A16_UNORM;
+                bpp = 8u;
+            } else {
+                conv16_buf.ptr = DownconvertRgba16ToBgra8(up_ptr, up_w, up_h, up_stride, false);
+                if (!conv16_buf.ptr) return kInvalidTexture;
+                up_ptr = conv16_buf.ptr;
+                up_stride = up_w * 4u;
+                eff_fmt = qv::core::PixelFormat::BGRA8;
+            }
+        } else if (eff_fmt == qv::core::PixelFormat::RGBA8) {
+            dxgi_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+        } else if (eff_fmt == qv::core::PixelFormat::GRAY8) {
+            dxgi_fmt = DXGI_FORMAT_R8_UNORM;
+            bpp = 1u;
         }
+        entry.src_format = eff_fmt;
 
         ScopedFrameBuf scaled_buf{};
         if ((up_w > limit || up_h > limit) && eff_fmt != qv::core::PixelFormat::GRAY8) {
@@ -221,18 +335,17 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
                                           static_cast<double>(limit) / up_h);
             const uint32_t dw = std::max<uint32_t>(1u, static_cast<uint32_t>(up_w * ratio));
             const uint32_t dh = std::max<uint32_t>(1u, static_cast<uint32_t>(up_h * ratio));
-            scaled_buf.ptr = DownsamplePacked4(up_ptr, up_w, up_h, up_stride, dw, dh);
+            scaled_buf.ptr = DownsamplePacked(up_ptr, up_w, up_h, up_stride, dw, dh, bpp);
             if (!scaled_buf.ptr) return kInvalidTexture;
             up_w = dw;
             up_h = dh;
-            up_stride = dw * 4u;
+            up_stride = static_cast<uint32_t>(dw * bpp);
             up_ptr = scaled_buf.ptr;
         }
 
         ScopedFrameBuf premul_buf{};
         bool premul = frame.color.is_premultiplied;
-        if (eff_fmt != qv::core::PixelFormat::BGRX8 &&
-            eff_fmt != qv::core::PixelFormat::GRAY8 &&
+        if ((eff_fmt == qv::core::PixelFormat::BGRA8 || eff_fmt == qv::core::PixelFormat::RGBA8) &&
             frame.color.has_alpha && !frame.color.is_premultiplied) {
             premul_buf.ptr = PremultiplyRgbaOrBgra8(up_ptr, up_w, up_h, up_stride);
             if (!premul_buf.ptr) return kInvalidTexture;
@@ -241,16 +354,7 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
             premul = true;
         }
 
-        DXGI_FORMAT dxgi_fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
-        size_t bpp = 4u;
-        if (eff_fmt == qv::core::PixelFormat::RGBA8) {
-            dxgi_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
-        } else if (eff_fmt == qv::core::PixelFormat::GRAY8) {
-            dxgi_fmt = DXGI_FORMAT_R8_UNORM;
-            bpp = 1u;
-        }
-
-        const size_t vram = static_cast<size_t>(up_w) * up_h * bpp;
+        size_t vram = static_cast<size_t>(up_w) * up_h * bpp;
         if (governor_ && !governor_->TryAcquire(qv::core::BudgetDomain::GpuVramPool, vram)) {
             return kInvalidTexture;
         }
@@ -259,10 +363,76 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
             if (governor_) governor_->Release(qv::core::BudgetDomain::GpuVramPool, vram);
             return kInvalidTexture;
         }
+        entry.tex_width = up_w;
+        entry.tex_height = up_h;
         entry.plane_count = 1;
         entry.vram_bytes = vram;
         entry.is_premultiplied = premul;
     } else {
+        return kInvalidTexture;
+    }
+
+    // Upload optional ISO 21496-1 GainMap secondary texture onto the same bundle handle.
+    if (frame.gain_map && frame.gain_map->pixels) {
+        size_t gm_vram = 0;
+        UploadOptionalGainMap(device, *frame.gain_map, entry, gm_vram);
+        if (gm_vram > 0) {
+            if (!governor_ || governor_->TryAcquire(qv::core::BudgetDomain::GpuVramPool, gm_vram)) {
+                entry.vram_bytes += gm_vram;
+            }
+        }
+    }
+
+    entry.handle = next_handle_++;
+    entries_.push_back(std::move(entry));
+    return entries_.back().handle;
+}
+
+RhiTextureHandle TexturePool::CreateOrUpdateLut3D(ID3D11Device* device, uint32_t dim,
+                                                  const uint16_t* rgba16f) {
+    if (!device || !rgba16f || (dim != 17u && dim != 33u && dim != 65u)) {
+        return kInvalidTexture;
+    }
+
+    const size_t row_pitch = static_cast<size_t>(dim) * 8u;
+    const size_t slice_pitch = row_pitch * dim;
+    const size_t vram = slice_pitch * dim;
+    if (governor_ && !governor_->TryAcquire(qv::core::BudgetDomain::GpuVramPool, vram)) {
+        return kInvalidTexture;
+    }
+
+    D3D11_TEXTURE3D_DESC td{};
+    td.Width = dim;
+    td.Height = dim;
+    td.Depth = dim;
+    td.MipLevels = 1;
+    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+    D3D11_SUBRESOURCE_DATA init{};
+    init.pSysMem = rgba16f;
+    init.SysMemPitch = static_cast<UINT>(row_pitch);
+    init.SysMemSlicePitch = static_cast<UINT>(slice_pitch);
+
+    TextureEntry entry{};
+    entry.is_lut3d = true;
+    entry.tex_width = dim;
+    entry.tex_height = dim;
+    entry.vram_bytes = vram;
+
+    if (FAILED(device->CreateTexture3D(&td, &init, entry.lut3d_tex.Put()))) {
+        if (governor_) governor_->Release(qv::core::BudgetDomain::GpuVramPool, vram);
+        return kInvalidTexture;
+    }
+
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format = td.Format;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
+    sd.Texture3D.MostDetailedMip = 0;
+    sd.Texture3D.MipLevels = 1;
+    if (FAILED(device->CreateShaderResourceView(entry.lut3d_tex.Get(), &sd, entry.lut3d_srv.Put()))) {
+        if (governor_) governor_->Release(qv::core::BudgetDomain::GpuVramPool, vram);
         return kInvalidTexture;
     }
 

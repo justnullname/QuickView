@@ -111,6 +111,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     app.services.governor = qv::core::CreateMemoryBudgetGovernor();
     const auto hw_mem = qv::pal::QueryHardwareMemory();
     app.services.governor->ConfigureForHardware(hw_mem.total_ram_bytes, 512ull * 1024ull * 1024ull);
+    app.services.governor->RegisterPressureTrimmer(&qv::pal::TrimWin32HotVmemSlots, nullptr);
 
     app.services.scheduler = qv::core::CreateJobScheduler(2u);
     app.services.codecs = qv::codecs::CreateDefaultCodecRegistry();

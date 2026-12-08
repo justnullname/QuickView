@@ -41,7 +41,8 @@ constexpr UINT kWmAppGpuReady = WM_APP + 1u;
 class D3D11RhiDevice final : public IRhiDevice {
 public:
     explicit D3D11RhiDevice(qv::core::MemoryBudgetGovernor* governor) noexcept
-        : tex_pool_(governor) {}
+        : tex_pool_(governor),
+          tile_atlas_(governor) {}
 
     ~D3D11RhiDevice() override {
         JoinInitThread();
@@ -119,6 +120,11 @@ public:
         if (context_) context_->Flush();
     }
 
+    bool IsSwapChainHdrScRgb(void* native_hwnd) const noexcept override {
+        std::lock_guard<std::mutex> lk(mtx_);
+        return presenter_.IsSwapChainHdrScRgb(static_cast<HWND>(native_hwnd));
+    }
+
     void SetTransparentBackdrop(void* native_hwnd, bool transparent) noexcept override {
         std::lock_guard<std::mutex> lk(mtx_);
         presenter_.SetTransparentBackdrop(static_cast<HWND>(native_hwnd), transparent);
@@ -146,20 +152,30 @@ public:
     }
 
     RhiTextureHandle CreateOrUpdateLut3D(uint32_t dim, const uint16_t* rgba16f) override {
-        (void)dim;
-        (void)rgba16f;
-        return kInvalidTexture; // M2 LUT3D pipeline
+        if (!IsGpuReady()) return kInvalidTexture;
+        std::lock_guard<std::mutex> lk(mtx_);
+        return tex_pool_.CreateOrUpdateLut3D(device_.Get(), dim, rgba16f);
     }
 
     qv::core::TileAtlasSlot UploadTileToAtlas(
         const qv::core::PixelFrame& tile_frame, qv::core::TileKey key) override {
-        (void)tile_frame;
-        (void)key;
-        return qv::core::TileAtlasSlot{}; // M2 Titan pyramid
+        if (!IsGpuReady()) return qv::core::TileAtlasSlot{};
+        std::lock_guard<std::mutex> lk(mtx_);
+        return tile_atlas_.UploadTile(device_.Get(), context_.Get(), tile_frame, key);
     }
 
     void EvictTileSlot(qv::core::TileAtlasSlot slot) noexcept override {
-        (void)slot;
+        std::lock_guard<std::mutex> lk(mtx_);
+        tile_atlas_.EvictSlot(slot);
+    }
+
+    TileIndirectionView UpdateTileIndirection(
+        uint32_t logical_w, uint32_t logical_h, uint8_t base_min_lod,
+        const qv::core::MipPyramid& pyramid) override {
+        if (!IsGpuReady()) return TileIndirectionView{};
+        std::lock_guard<std::mutex> lk(mtx_);
+        return tile_atlas_.UpdateIndirection(
+            device_.Get(), context_.Get(), logical_w, logical_h, base_min_lod, pyramid);
     }
 
     void ReleaseTexture(RhiTextureHandle handle) noexcept override {
@@ -179,13 +195,12 @@ public:
                     RhiTextureHandle lut3d_tex,
                     const TileIndirectionView* tile_view,
                     const UberCanvasUniforms& u) override {
-        (void)secondary_tex;
-        (void)lut3d_tex;
-        (void)tile_view;
         if (!IsGpuReady()) return;
         std::lock_guard<std::mutex> lk(mtx_);
         const auto* primary = tex_pool_.Find(primary_tex);
-        canvas_pass_.Draw(context_.Get(), primary, u);
+        const auto* secondary = tex_pool_.Find(secondary_tex);
+        const auto* lut3d = tex_pool_.Find(lut3d_tex);
+        canvas_pass_.Draw(context_.Get(), primary, secondary, lut3d, tile_view, &tile_atlas_, u);
     }
 
     void EndFrameAndPresent(void* native_hwnd, bool vsync) override {
@@ -199,6 +214,77 @@ public:
         if (dcomp_device_ && presenter_.IsTakeoverCommitted(static_cast<HWND>(native_hwnd))) {
             (void)dcomp_device_->Commit();
         }
+    }
+
+    ImageAnalysisResult RunImageAnalysis(RhiTextureHandle primary_tex,
+                                         RhiTextureHandle lut3d_tex,
+                                         bool run_gamut_check) override {
+        if (!IsGpuReady()) return ImageAnalysisResult{};
+        std::lock_guard<std::mutex> lk(mtx_);
+        const auto* primary = tex_pool_.Find(primary_tex);
+        const auto* lut3d = tex_pool_.Find(lut3d_tex);
+        return analysis_pass_.Run(device_.Get(), context_.Get(), primary, lut3d, run_gamut_check);
+    }
+
+    bool RenderCanvasToRgba8ForTesting(uint32_t dst_w, uint32_t dst_h,
+                                       RhiTextureHandle primary_tex,
+                                       RhiTextureHandle secondary_tex,
+                                       RhiTextureHandle lut3d_tex,
+                                       const TileIndirectionView* tile_view,
+                                       const UberCanvasUniforms& u,
+                                       uint8_t* out_rgba8) override {
+        if (!IsGpuReady() || !out_rgba8 || dst_w == 0 || dst_h == 0) return false;
+        std::lock_guard<std::mutex> lk(mtx_);
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = dst_w;
+        td.Height = dst_h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET;
+        detail::ComRef<ID3D11Texture2D> rt_tex;
+        detail::ComRef<ID3D11RenderTargetView> rtv;
+        if (FAILED(device_->CreateTexture2D(&td, nullptr, rt_tex.Put())) ||
+            FAILED(device_->CreateRenderTargetView(rt_tex.Get(), nullptr, rtv.Put()))) {
+            return false;
+        }
+
+        td.Usage = D3D11_USAGE_STAGING;
+        td.BindFlags = 0;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        detail::ComRef<ID3D11Texture2D> stg_tex;
+        if (FAILED(device_->CreateTexture2D(&td, nullptr, stg_tex.Put()))) {
+            return false;
+        }
+
+        ID3D11RenderTargetView* rtvs[1] = {rtv.Get()};
+        context_->OMSetRenderTargets(1, rtvs, nullptr);
+        const float clear_col[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        context_->ClearRenderTargetView(rtv.Get(), clear_col);
+        D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(dst_w), static_cast<float>(dst_h), 0.0f, 1.0f};
+        context_->RSSetViewports(1, &vp);
+
+        const auto* primary = tex_pool_.Find(primary_tex);
+        const auto* secondary = tex_pool_.Find(secondary_tex);
+        const auto* lut3d = tex_pool_.Find(lut3d_tex);
+        canvas_pass_.Draw(context_.Get(), primary, secondary, lut3d, tile_view, &tile_atlas_, u);
+
+        context_->OMSetRenderTargets(0, nullptr, nullptr);
+        context_->CopyResource(stg_tex.Get(), rt_tex.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context_->Map(stg_tex.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+            return false;
+        }
+        const uint8_t* src = static_cast<const uint8_t*>(mapped.pData);
+        for (uint32_t y = 0; y < dst_h; ++y) {
+            std::memcpy(out_rgba8 + static_cast<size_t>(y) * dst_w * 4u,
+                        src + static_cast<size_t>(y) * mapped.RowPitch,
+                        static_cast<size_t>(dst_w) * 4u);
+        }
+        context_->Unmap(stg_tex.Get(), 0);
+        return true;
     }
 
     bool SimulateDeviceLostForTesting(void* native_hwnd) override {
@@ -216,7 +302,9 @@ private:
 
     void ShutdownGpuLocked() noexcept {
         gpu_ready_.store(false, std::memory_order_release);
+        tile_atlas_.ReleaseAll();
         tex_pool_.ReleaseAll();
+        analysis_pass_.Shutdown();
         canvas_pass_.Shutdown();
         presenter_.ResetGpuResources();
         dcomp_device_.Reset();
@@ -335,6 +423,9 @@ private:
         if (!canvas_pass_.Initialize(device_.Get())) {
             return false;
         }
+        if (!analysis_pass_.Initialize(device_.Get())) {
+            return false;
+        }
 
         gpu_ready_.store(true, std::memory_order_release);
         return true;
@@ -353,7 +444,9 @@ private:
     detail::ComRef<ID3D11DeviceContext>  context_;
     detail::ComRef<IDCompositionDevice>  dcomp_device_;
     detail::TexturePool                  tex_pool_;
+    detail::TileAtlasPool                tile_atlas_;
     detail::UberCanvasPass               canvas_pass_;
+    detail::ImageAnalysisPass            analysis_pass_;
     detail::DCompPresenter               presenter_;
 };
 

@@ -56,6 +56,11 @@ enum UberCanvasFlags : uint32_t {
     UBER_FLAG_HAS_GAIN_MAP         = 1u << 2,
     UBER_FLAG_USE_TILE_ATLAS       = 1u << 3,
     UBER_FLAG_INPUT_PREMULTIPLIED  = 1u << 4,
+    UBER_FLAG_HDR_OUTPUT           = 1u << 5,
+    UBER_FLAG_HDR_CONTENT          = 1u << 6,
+    UBER_FLAG_APPLY_TONEMAP        = 1u << 7,
+    UBER_FLAG_SOFT_PROOF           = 1u << 8,
+    UBER_FLAG_HAS_SECONDARY        = 1u << 9,
 };
 
 // Explicitly 16-byte aligned and free of C++ bool to match HLSL cbuffer packing 1:1 (144 bytes).
@@ -90,12 +95,49 @@ constexpr uint32_t PackYuvMatrixUniform(qv::core::YuvMatrix mat, bool full_range
     return static_cast<uint32_t>(mat) | (full_range ? 0x100u : 0u);
 }
 
+struct alignas(16) GainMapUniforms {
+    float    gain_map_min[3] = {0.0f, 0.0f, 0.0f};
+    float    hdr_capacity_min = 0.0f;
+    float    gain_map_max[3] = {1.0f, 1.0f, 1.0f};
+    float    hdr_capacity_max = 1.5f;
+    float    gamma[3] = {1.0f, 1.0f, 1.0f};
+    float    base_is_hdr = 0.0f;
+    float    offset_sdr[3] = {0.015625f, 0.015625f, 0.015625f};
+    uint32_t channels = 1u;
+    float    offset_hdr[3] = {0.015625f, 0.015625f, 0.015625f};
+    uint32_t _pad = 0u;
+};
+static_assert(sizeof(GainMapUniforms) == 80,
+              "GainMapUniforms must match 5 x float4 HLSL cbuffer layout");
+
 struct TileIndirectionView {
     RhiTextureHandle tile_atlas_tex = kInvalidTexture;
     RhiTextureHandle indirection_lut_tex = kInvalidTexture;
     uint32_t         atlas_tiles_x = 0;
     uint32_t         atlas_tiles_y = 0;
+    uint32_t         indirection_width = 0;
+    uint32_t         indirection_height = 0;
     uint8_t          base_min_lod = 0;
+    uint8_t          max_lod = 8;
+};
+
+struct TileIndirectionEntry {
+    uint16_t slice = 0;
+    uint16_t tile_x = 0;
+    uint16_t tile_y = 0;
+    uint16_t valid = 0;
+};
+
+struct ImageAnalysisResult {
+    uint32_t hist_r[256] = {};
+    uint32_t hist_g[256] = {};
+    uint32_t hist_b[256] = {};
+    uint32_t hist_luma[256] = {};
+    uint32_t total_pixels = 0;
+    uint32_t gamut_coarse_oob_pixels = 0;
+    uint32_t gamut_fine_oob_pixels = 0;
+    bool     ran_fine_pass = false;
+    bool     succeeded = false;
 };
 
 class IRhiDevice {
@@ -114,6 +156,7 @@ public:
     virtual bool IsTakeoverCommitted(void* native_hwnd) const noexcept = 0;
     virtual bool CommitAtomicTakeover(void* native_hwnd) noexcept = 0;
     virtual void ResizeWindow(void* native_hwnd, uint32_t width, uint32_t height, bool hdr_scrgb) = 0;
+    virtual bool IsSwapChainHdrScRgb(void* native_hwnd) const noexcept = 0;
     virtual void SetTransparentBackdrop(void* native_hwnd, bool transparent) noexcept = 0;
     virtual void SetRootOpacity(void* native_hwnd, float opacity) noexcept = 0;
     virtual uint32_t MaxTextureExtent() const noexcept = 0;
@@ -124,6 +167,9 @@ public:
     virtual qv::core::TileAtlasSlot UploadTileToAtlas(
         const qv::core::PixelFrame& tile_frame, qv::core::TileKey key) = 0;
     virtual void EvictTileSlot(qv::core::TileAtlasSlot slot) noexcept = 0;
+    virtual TileIndirectionView UpdateTileIndirection(
+        uint32_t logical_w, uint32_t logical_h, uint8_t base_min_lod,
+        const qv::core::MipPyramid& pyramid) = 0;
     virtual void ReleaseTexture(RhiTextureHandle handle) noexcept = 0;
 
     virtual void BeginFrame(void* native_hwnd, uint32_t clear_rgba8) = 0;
@@ -132,6 +178,20 @@ public:
                             const TileIndirectionView* tile_view,
                             const UberCanvasUniforms& u) = 0;
     virtual void EndFrameAndPresent(void* native_hwnd, bool vsync) = 0;
+
+    // Runs GPU 256-bucket histogram + 256px coarse / 1024px fine gamut overflow Compute Shaders.
+    virtual ImageAnalysisResult RunImageAnalysis(RhiTextureHandle primary_tex,
+                                                 RhiTextureHandle lut3d_tex,
+                                                 bool run_gamut_check) = 0;
+
+    // Offscreen single-pass draw + RGBA8 readback helper for deterministic GPU shader tests.
+    virtual bool RenderCanvasToRgba8ForTesting(uint32_t dst_w, uint32_t dst_h,
+                                               RhiTextureHandle primary_tex,
+                                               RhiTextureHandle secondary_tex,
+                                               RhiTextureHandle lut3d_tex,
+                                               const TileIndirectionView* tile_view,
+                                               const UberCanvasUniforms& u,
+                                               uint8_t* out_rgba8) = 0;
 
     // Simulates device loss & exercises clean D3D11 + SwapChain + DComp recovery in tests.
     virtual bool SimulateDeviceLostForTesting(void* native_hwnd) = 0;

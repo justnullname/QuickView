@@ -49,12 +49,19 @@ function(qv7_apply_common_flags target_name opt_mode)
                 set(_qv7_opt "/O2")
             endif()
 
-            target_compile_options(${target_name} PRIVATE
-                ${_qv7_opt} /Zc:inline /fp:fast ${_qv7_gs} /Z7
-                /clang:-flto=full
-                /clang:-fwhole-program-vtables
-                /clang:-fvirtual-function-elimination
-            )
+            if("${opt_mode}" STREQUAL "GTEST")
+                target_compile_options(${target_name} PRIVATE
+                    ${_qv7_opt} /Zc:inline /fp:precise ${_qv7_gs} /Z7
+                    /clang:-flto=full
+                )
+            else()
+                target_compile_options(${target_name} PRIVATE
+                    ${_qv7_opt} /Zc:inline /fp:fast ${_qv7_gs} /Z7
+                    /clang:-flto=full
+                    /clang:-fwhole-program-vtables
+                    /clang:-fvirtual-function-elimination
+                )
+            endif()
         endif()
     endif()
 
@@ -153,6 +160,8 @@ add_library(qv_codecs STATIC
     codecs/src/codec_stb_eps_tga.cpp
     codecs/src/codec_raw.cpp
     codecs/src/archive_vfs.cpp
+    codecs/src/color_math.cpp
+    codecs/src/color_pipeline.cpp
 )
 target_include_directories(qv_codecs PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/codecs/include"
@@ -194,6 +203,8 @@ qv7_apply_common_flags(qv_codecs SPEED)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(_qv7_gen_shader_dir "${CMAKE_CURRENT_BINARY_DIR}/generated_shaders")
 set(_qv7_uber_canvas_hdr "${_qv7_gen_shader_dir}/uber_canvas_bytecode.h")
+set(_qv7_analysis_cs_hdr "${_qv7_gen_shader_dir}/image_analysis_bytecode.h")
+set(_qv7_tonemap_hlsli "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/tone_map_common.hlsli")
 add_custom_command(
     OUTPUT "${_qv7_uber_canvas_hdr}"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/v7_gates/compile_hlsl_to_header.py"
@@ -203,17 +214,35 @@ add_custom_command(
         --spec "PSMain:ps_5_0:kUberCanvasPsBytecode"
     DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/uber_canvas.hlsl"
+        "${_qv7_tonemap_hlsli}"
         "${CMAKE_SOURCE_DIR}/tools/v7_gates/compile_hlsl_to_header.py"
     COMMENT "Offline FXC compiling uber_canvas.hlsl -> uber_canvas_bytecode.h"
     VERBATIM
 )
-add_custom_target(qv_rhi_shaders DEPENDS "${_qv7_uber_canvas_hdr}")
+add_custom_command(
+    OUTPUT "${_qv7_analysis_cs_hdr}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/v7_gates/compile_hlsl_to_header.py"
+        --hlsl "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/image_analysis_cs.hlsl"
+        --out "${_qv7_analysis_cs_hdr}"
+        --spec "CSHistogram256:cs_5_0:kHistogram256CsBytecode"
+        --spec "CSGamutCoarse:cs_5_0:kGamutCoarseCsBytecode"
+        --spec "CSGamutFine:cs_5_0:kGamutFineCsBytecode"
+    DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/image_analysis_cs.hlsl"
+        "${_qv7_tonemap_hlsli}"
+        "${CMAKE_SOURCE_DIR}/tools/v7_gates/compile_hlsl_to_header.py"
+    COMMENT "Offline FXC compiling image_analysis_cs.hlsl -> image_analysis_bytecode.h"
+    VERBATIM
+)
+add_custom_target(qv_rhi_shaders DEPENDS "${_qv7_uber_canvas_hdr}" "${_qv7_analysis_cs_hdr}")
 
 add_library(qv_rhi STATIC
     rhi/src/d3d11_device.cpp
     rhi/src/dcomp_presenter.cpp
     rhi/src/texture_pool.cpp
+    rhi/src/tile_atlas.cpp
     rhi/src/uber_canvas_pass.cpp
+    rhi/src/analysis_pass.cpp
 )
 add_dependencies(qv_rhi qv_rhi_shaders)
 target_compile_definitions(qv_rhi PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -249,6 +278,7 @@ add_library(qv_pal_win32 STATIC
     pal_win32/src/process_router.cpp
     pal_win32/src/win_dwm_backdrop.cpp
     pal_win32/src/win_window.cpp
+    pal_win32/src/display_color_monitor.cpp
 )
 target_include_directories(qv_pal_win32 PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/pal_win32/include"
@@ -325,6 +355,7 @@ if(TARGET GTest::gtest_main)
         tests_v7/JxlAvifAndAnimTests.cpp
         tests_v7/PalAndRouterTests.cpp
         tests_v7/RhiTakeoverTests.cpp
+        tests_v7/ColorPipelineTests.cpp
     )
     target_link_libraries(QuickView7Tests PRIVATE
         qv_core

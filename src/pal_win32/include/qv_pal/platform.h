@@ -25,6 +25,54 @@ struct HardwareMemoryInfo {
     uint64_t avail_ram_bytes = 0;
 };
 
+struct DisplayColorState {
+    uint64_t             monitor_id = 0;
+    bool                 is_valid = false;
+    bool                 is_hdr_active = false;
+    bool                 is_hdr_supported = false;
+    bool                 is_wcg_acm_active = false;
+    float                max_luminance_nits = 80.0f;
+    float                sdr_white_nits = 80.0f;
+    float                red_xy[2] = {0.64f, 0.33f};
+    float                green_xy[2] = {0.30f, 0.60f};
+    float                blue_xy[2] = {0.15f, 0.06f};
+    float                white_xy[2] = {0.3127f, 0.3290f};
+    uint64_t             monitor_icc_hash64 = 0;
+    std::vector<uint8_t> monitor_icc_bytes;
+
+    // Enforces audit 02#11 safety clamps: SDR white <=0 -> 80 nits, HDR peak <400 -> 1000 nits.
+    float EffectiveSdrWhiteNits() const noexcept;
+    float EffectivePeakNits(float peak_nits_override = 0.0f) const noexcept;
+    float HdrHeadroomStops(float peak_nits_override = 0.0f) const noexcept;
+};
+
+// Pure debounce helper for cross-monitor GainMap reload throttling (250ms & >= 0.05 stops, audit 02#11).
+struct CrossMonitorReloadDebouncer {
+    uint64_t last_reload_ms = 0;
+    float    last_headroom_stops = -1.0f;
+    bool     has_baseline = false;
+
+    bool ShouldTriggerReload(float new_headroom_stops, uint64_t now_ms) noexcept;
+    void Reset() noexcept;
+};
+
+class IDisplayColorMonitor {
+public:
+    virtual ~IDisplayColorMonitor() = default;
+    virtual bool QueryForWindow(void* native_hwnd, DisplayColorState& out_state) = 0;
+    virtual bool QueryForPrimaryMonitor(DisplayColorState& out_state) = 0;
+    virtual void InvalidateCache() noexcept = 0;
+    virtual size_t CachedMonitorCount() const noexcept = 0;
+};
+
+struct HotVmemStats {
+    size_t cached_slot_count = 0;
+    size_t cached_bytes = 0;
+    uint64_t hit_count = 0;
+    uint64_t miss_count = 0;
+    uint64_t release_count = 0;
+};
+
 enum class BackdropStyle : uint8_t {
     Opaque = 0,
     TransparentOverlay = 1,
@@ -147,6 +195,14 @@ std::string Utf16ToUtf8(std::u16string_view utf16);
 // Win32 VirtualAlloc / VirtualFree hooks for qv::core::ScratchArena and large PixelFrames.
 qv::core::VirtualMemOps GetWin32VirtualMemOps() noexcept;
 qv::core::FrameAllocHooks GetWin32FrameAllocHooks() noexcept;
+// Bounded hot-page slot trimmer (MEM_RELEASE) for MemoryBudgetGovernor pressure/standby callbacks.
+void TrimWin32HotVmemSlots(void* unused_ctx = nullptr) noexcept;
+// Direct hot-page pool entrypoints & stats (also testable under Debug-ASan without weakening frame ASan).
+void* AllocHotVmemBytes(size_t bytes) noexcept;
+void FreeHotVmemBytes(void* ptr) noexcept;
+void TrimExpiredHotVmemSlots(uint64_t now_ms, uint64_t idle_ttl_ms = 2000u) noexcept;
+HotVmemStats GetHotVmemStats() noexcept;
+void ResetHotVmemForTesting() noexcept;
 
 // Zero-DLL command line parser (tokenizes Win32 quote/backslash rules without shell32.dll).
 std::vector<std::string> ParseCommandLineUtf8(std::u16string_view raw_cmd_line);
@@ -165,5 +221,6 @@ std::unique_ptr<qv::core::IFileSystem> CreateWin32FileSystem();
 std::unique_ptr<IFileWatcher> CreateWin32FileWatcher();
 std::unique_ptr<IProcessRouter> CreateWin32ProcessRouter(std::string_view pipe_tag = "QuickView7");
 std::unique_ptr<IWindow> CreateWin32Window(const WindowCreateDesc& desc, const WindowCallbacks& cb);
+std::unique_ptr<IDisplayColorMonitor> CreateWin32DisplayColorMonitor();
 
 } // namespace qv::pal

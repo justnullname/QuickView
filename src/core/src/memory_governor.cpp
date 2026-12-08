@@ -56,11 +56,19 @@ public:
         evictors_[idx] = EvictorEntry{fn, owner_ctx};
     }
 
+    void RegisterPressureTrimmer(PressureTrimFn fn, void* owner_ctx) noexcept override {
+        std::lock_guard<std::mutex> lock(mu_);
+        trimmer_fn_ = fn;
+        trimmer_ctx_ = owner_ctx;
+    }
+
     bool TryAcquire(BudgetDomain domain, size_t bytes) noexcept override {
         const size_t idx = static_cast<size_t>(domain);
         if (idx >= static_cast<size_t>(BudgetDomain::Count)) return false;
 
         EvictorEntry evictor{};
+        PressureTrimFn trimmer_fn = nullptr;
+        void* trimmer_ctx = nullptr;
         size_t bytes_to_evict = 0;
 
         {
@@ -86,12 +94,17 @@ public:
                 bytes_to_evict = b.current_bytes - max_remaining_before;
             }
             evictor = evictors_[idx];
+            trimmer_fn = trimmer_fn_;
+            trimmer_ctx = trimmer_ctx_;
         }
 
-        // Invoke evictor outside lock to prevent deadlocks when evictor calls Release().
+        // Invoke evictor & OS trimmer outside lock to prevent deadlocks when evictor calls Release().
         if (evictor.fn && bytes_to_evict > 0) {
             const size_t evicted = evictor.fn(evictor.owner_ctx, bytes_to_evict);
             (void)evicted;
+        }
+        if (trimmer_fn) {
+            trimmer_fn(trimmer_ctx);
         }
 
         std::lock_guard<std::mutex> lock(mu_);
@@ -117,17 +130,24 @@ public:
     void TrimAllForStandby() noexcept override {
         std::array<EvictorEntry, static_cast<size_t>(BudgetDomain::Count)> snapshot_evictors{};
         std::array<size_t, static_cast<size_t>(BudgetDomain::Count)> snapshot_bytes{};
+        PressureTrimFn trimmer_fn = nullptr;
+        void* trimmer_ctx = nullptr;
         {
             std::lock_guard<std::mutex> lock(mu_);
             snapshot_evictors = evictors_;
             for (size_t i = 0; i < snapshot_bytes.size(); ++i) {
                 snapshot_bytes[i] = domains_[i].current_bytes;
             }
+            trimmer_fn = trimmer_fn_;
+            trimmer_ctx = trimmer_ctx_;
         }
         for (size_t i = 0; i < snapshot_evictors.size(); ++i) {
             if (snapshot_evictors[i].fn && snapshot_bytes[i] > 0) {
                 snapshot_evictors[i].fn(snapshot_evictors[i].owner_ctx, snapshot_bytes[i]);
             }
+        }
+        if (trimmer_fn) {
+            trimmer_fn(trimmer_ctx);
         }
     }
 
@@ -147,6 +167,8 @@ private:
     mutable std::mutex                                              mu_;
     std::array<DomainBudget, static_cast<size_t>(BudgetDomain::Count)> domains_{};
     std::array<EvictorEntry, static_cast<size_t>(BudgetDomain::Count)> evictors_{};
+    PressureTrimFn                                                  trimmer_fn_ = nullptr;
+    void*                                                           trimmer_ctx_ = nullptr;
 };
 
 } // namespace

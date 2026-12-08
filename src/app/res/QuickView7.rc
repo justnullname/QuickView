@@ -33,3 +33,8 @@ BEGIN
 END
 
 1 RT_MANIFEST "QuickView7.manifest"
+
+// Embedded fallback ICC profiles (480 bytes each, matching FallbackColorSpace)
+101 RCDATA "icc\\DisplayP3.icc"
+102 RCDATA "icc\\AdobeRGB.icc"
+103 RCDATA "icc\\ProPhoto.icc"
