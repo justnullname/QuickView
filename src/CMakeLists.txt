@@ -256,6 +256,7 @@ add_custom_target(qv_rhi_shaders DEPENDS "${_qv7_uber_canvas_hdr}" "${_qv7_analy
 
 add_library(qv_rhi STATIC
     rhi/src/d3d11_device.cpp
+    rhi/src/dcomp_frame0_gdi.cpp
     rhi/src/dcomp_presenter.cpp
     rhi/src/texture_pool.cpp
     rhi/src/tile_atlas.cpp
@@ -404,6 +405,7 @@ if(TARGET GTest::gtest_main)
         tests_v7/RhiTakeoverTests.cpp
         tests_v7/ColorPipelineTests.cpp
         tests_v7/SvgAndFallbackTests.cpp
+        tests_v7/WebViewSvgPolicyTests.cpp
     )
     target_link_libraries(QuickView7Tests PRIVATE
         qv_core

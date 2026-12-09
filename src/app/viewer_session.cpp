@@ -187,6 +187,10 @@ void ViewerSession::ConsumeBootFrame0IfReady() {
         boot_full_frame_ = std::move(decoded);
     } else if (wv_deferred) {
         img_logical_w_ = def_w; img_logical_h_ = def_h; img_raw_w_ = 0; img_raw_h_ = 0;
+        const float fit = qv::core::ComputeFitScale(
+            static_cast<float>(std::max(1u, def_w)), static_cast<float>(std::max(1u, def_h)),
+            static_cast<float>(client_w_), static_cast<float>(client_h_));
+        view_.scale = std::min(1.0f, fit); view_.pan_x = 0.0f; view_.pan_y = 0.0f;
     }
 
     (void)services_.rhi->PresentFrame0Gdi(f0);
@@ -337,7 +341,14 @@ void ViewerSession::RunDeferredHydration() {
 
 void ViewerSession::OpenPathInSession(std::string_view path_utf8, bool bring_to_front) {
     if (path_utf8.empty() || !window_) return;
-    window_->KillTimerId(kTimerAnimFrame); if (media_bridge_) media_bridge_->StopAnimation();
+    window_->KillTimerId(kTimerAnimFrame);
+    window_->KillTimerId(kTimerSvgRoi);
+    if (media_bridge_) media_bridge_->StopAnimation();
+    if (services_.rhi) services_.rhi->SetWebViewVisualTransform(window_->NativeHandle(), false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
+    InvalidateSvgRoi();
+    view_.scale = 1.0f; view_.pan_x = 0.0f; view_.pan_y = 0.0f;
+    view_.transform = qv::core::TransformState{};
+    qv::core::CancelSmoothZoom(view_);
     if (services_.file_system->IsDirectory(path_utf8)) { (void)navigator_->OpenDirectory(path_utf8); }
     else { (void)navigator_->SeedSingleFile(path_utf8); (void)navigator_->HydrateDirectory(); }
     if (bring_to_front) ::SetForegroundWindow(static_cast<HWND>(window_->NativeHandle()));
@@ -350,7 +361,11 @@ void ViewerSession::OpenPathInSession(std::string_view path_utf8, bool bring_to_
 
 bool ViewerSession::NavigateStep(int32_t delta) {
     if (delta == 0 || !window_) return false;
-    window_->KillTimerId(kTimerAnimFrame); if (media_bridge_) media_bridge_->StopAnimation();
+    window_->KillTimerId(kTimerAnimFrame);
+    window_->KillTimerId(kTimerSvgRoi);
+    if (media_bridge_) media_bridge_->StopAnimation();
+    if (services_.rhi) services_.rhi->SetWebViewVisualTransform(window_->NativeHandle(), false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
+    InvalidateSvgRoi();
     const bool moved = (delta > 0) ? navigator_->Next() : navigator_->Prev();
     if (!moved) return false;
 

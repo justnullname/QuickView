@@ -165,6 +165,12 @@ public:
     virtual bool IsSwapChainHdrScRgb(void* native_hwnd) const noexcept = 0;
     virtual void SetTransparentBackdrop(void* native_hwnd, bool transparent) noexcept = 0;
     virtual void SetRootOpacity(void* native_hwnd, float opacity) noexcept = 0;
+    virtual void* GetOrCreateWebViewVisual(void* native_hwnd) noexcept = 0;
+    virtual void SetWebViewVisualTransform(void* native_hwnd, bool visible,
+                                           float offset_x, float offset_y,
+                                           float scale_x, float scale_y,
+                                           float clip_w, float clip_h,
+                                           uint32_t backdrop_rgba8) noexcept = 0;
     virtual uint32_t MaxTextureExtent() const noexcept = 0;
     virtual bool IsTexturePremultiplied(RhiTextureHandle handle) const noexcept = 0;
 

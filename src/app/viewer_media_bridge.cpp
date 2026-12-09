@@ -85,10 +85,20 @@ ViewerMediaBridge::~ViewerMediaBridge() {
 }
 
 void ViewerMediaBridge::StopAnimation() noexcept {
+    ++active_gen_;
     anim_decoder_.reset();
     anim_src_.reset();
     anim_frame_idx_ = 0u;
     anim_loops_done_ = 0u;
+    is_static_svg_ = false;
+    is_static_svg_masked_ = false;
+    is_webview_svg_ = false;
+    webview_allow_roi_ = false;
+    webview_surface_ready_ = false;
+    webview_surface_ = {};
+    if (webview_host_) {
+        webview_host_->Deactivate();
+    }
 }
 
 void ViewerMediaBridge::Shutdown() noexcept {
@@ -98,10 +108,6 @@ void ViewerMediaBridge::Shutdown() noexcept {
         webview_host_->Shutdown();
         webview_host_.reset();
     }
-    is_static_svg_ = false;
-    is_static_svg_masked_ = false;
-    is_webview_svg_ = false;
-    webview_allow_roi_ = false;
 }
 
 std::expected<qv::core::PixelFrame, qv::codecs::DecodeError> ViewerMediaBridge::DecodeWithPalFallback(
@@ -162,14 +168,13 @@ std::expected<qv::core::PixelFrame, qv::codecs::DecodeError> ViewerMediaBridge::
 void ViewerMediaBridge::OnImageActivated(void* native_hwnd,
                                          std::string_view path_utf8,
                                          const qv::core::PixelFrame& frame,
-                                         float display_zoom,
                                          uint32_t viewport_w,
                                          uint32_t viewport_h,
-                                         uint32_t max_texture_dim,
                                          bool dir_has_other_web_files,
                                          qv::pal::IPlatform& platform,
                                          qv::codecs::CodecRegistry& codecs,
-                                         qv::pal::WebViewFrameReadyFn on_wv_frame,
+                                         qv::rhi::IRhiDevice& rhi,
+                                         qv::pal::WebViewSurfaceReadyFn on_wv_ready,
                                          void* cb_ctx) {
     ++active_gen_;
     active_path_utf8_.assign(path_utf8);
@@ -177,6 +182,8 @@ void ViewerMediaBridge::OnImageActivated(void* native_hwnd,
     is_static_svg_masked_ = false;
     is_webview_svg_ = false;
     webview_allow_roi_ = false;
+    webview_surface_ready_ = false;
+    webview_surface_ = {};
     anim_decoder_.reset();
     anim_src_.reset();
     anim_frame_idx_ = 0u;
@@ -190,22 +197,25 @@ void ViewerMediaBridge::OnImageActivated(void* native_hwnd,
             const auto prof = qv::codecs::ClassifySvgFeatures(svg_text);
             svg_intrinsic_w_ = frame.source_width ? frame.source_width : frame.width;
             svg_intrinsic_h_ = frame.source_height ? frame.source_height : frame.height;
-            if (prof.needs_webview && native_hwnd && on_wv_frame) {
-                if (!webview_host_) {
-                    webview_host_ = qv::pal::CreateWin32WebViewSvgHost();
+            if (prof.needs_webview && native_hwnd && on_wv_ready) {
+                void* dcomp_visual = rhi.GetOrCreateWebViewVisual(native_hwnd);
+                if (dcomp_visual) {
+                    if (!webview_host_) {
+                        webview_host_ = qv::pal::CreateWin32WebViewSvgHost();
+                    }
+                    qv::pal::WebViewSvgDocument doc{};
+                    doc.utf8_svg = std::move(svg_text);
+                    doc.intrinsic_w = static_cast<float>(std::max(1u, svg_intrinsic_w_));
+                    doc.intrinsic_h = static_cast<float>(std::max(1u, svg_intrinsic_h_));
+                    doc.heavy_filter_count = prof.heavy_filter_count;
+                    doc.has_animation = prof.has_anim_or_script;
+                    webview_allow_roi_ = qv::pal::ComputeWebViewSurfaceCap(prof.heavy_filter_count).allow_viewbox_roi;
+                    is_webview_svg_ = webview_host_->PresentSvg(
+                        native_hwnd, dcomp_visual, doc, active_gen_,
+                        viewport_w, viewport_h, rhi.MaxTextureExtent(),
+                        on_wv_ready, nullptr, cb_ctx);
+                    if (is_webview_svg_) return;
                 }
-                qv::pal::WebViewSvgDocument doc{};
-                doc.utf8_svg = std::move(svg_text);
-                doc.intrinsic_w = static_cast<float>(std::max(1u, svg_intrinsic_w_));
-                doc.intrinsic_h = static_cast<float>(std::max(1u, svg_intrinsic_h_));
-                doc.heavy_filter_count = prof.heavy_filter_count;
-                doc.has_animation = prof.has_anim_or_script;
-                webview_allow_roi_ = qv::pal::ComputeWebViewSurfaceCap(prof.heavy_filter_count).allow_viewbox_roi;
-                is_webview_svg_ = webview_host_->PresentSvg(
-                    native_hwnd, doc, active_gen_, display_zoom,
-                    viewport_w, viewport_h, max_texture_dim,
-                    on_wv_frame, nullptr, cb_ctx);
-                return;
             }
             is_static_svg_ = true;
             is_static_svg_masked_ = prof.has_mask_or_pattern;
@@ -215,8 +225,15 @@ void ViewerMediaBridge::OnImageActivated(void* native_hwnd,
         }
     }
 
-    if (!is_webview_svg_ && webview_host_ && webview_host_->IsRuntimeAlive()) {
-        webview_host_->NotifyInactive(dir_has_other_web_files, qv::pal::SteadyClockMs());
+    if (!is_webview_svg_) {
+        if (native_hwnd) {
+            rhi.SetWebViewVisualTransform(native_hwnd, false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
+        }
+        if (webview_host_ && webview_host_->IsRuntimeAlive()) {
+            webview_host_->NotifyInactive(dir_has_other_web_files, qv::pal::SteadyClockMs());
+        } else if (webview_host_) {
+            webview_host_->Deactivate();
+        }
     }
 
     // Arm animation decoder for animated GIF / APNG / ANI / WebP / AVIF / JXL.
@@ -242,6 +259,35 @@ void ViewerMediaBridge::OnImageActivated(void* native_hwnd,
     }
 }
 
+bool ViewerMediaBridge::AcceptWebViewSurfaceReady(uint64_t generation_id,
+                                                  const qv::pal::WebViewSvgSurfaceInfo& info) noexcept {
+    if (!is_webview_svg_ || generation_id != active_gen_ || info.bounds_w == 0 || info.bounds_h == 0) {
+        return false;
+    }
+    webview_surface_ = info;
+    webview_surface_ready_ = true;
+    return true;
+}
+
+void ViewerMediaBridge::SyncWebViewVisual(void* native_hwnd,
+                                          const qv::core::ViewState& view,
+                                          uint32_t client_w,
+                                          uint32_t client_h,
+                                          uint32_t backdrop_rgba8,
+                                          qv::rhi::IRhiDevice& rhi) const noexcept {
+    if (!native_hwnd) return;
+    if (!is_webview_svg_ || !webview_surface_ready_) {
+        rhi.SetWebViewVisualTransform(native_hwnd, false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
+        return;
+    }
+    const auto t = qv::pal::ComputeWebViewVisualTransform(
+        static_cast<float>(std::max(1u, svg_intrinsic_w_)),
+        static_cast<float>(std::max(1u, svg_intrinsic_h_)),
+        view.scale, view.pan_x, view.pan_y, client_w, client_h, webview_surface_);
+    rhi.SetWebViewVisualTransform(
+        native_hwnd, true, t.offset_x, t.offset_y, t.scale_x, t.scale_y, t.clip_w, t.clip_h, backdrop_rgba8);
+}
+
 bool ViewerMediaBridge::SvgSourceNeedsWebView(qv::core::IByteSource& src, std::string_view ext_utf8) {
     if (!IsSvgExt(ext_utf8)) return false;
     std::string svg_text;
@@ -259,8 +305,14 @@ bool ViewerMediaBridge::RefreshSvgRoiIfNeeded(const qv::core::ViewState& view,
     const auto vt = qv::core::ComputeVisualTransform(view.transform);
     const bool want_wv_roi = is_webview_svg_ && webview_allow_roi_ && webview_host_ != nullptr;
     const bool want_static_roi = is_static_svg_ && svg_roi_decoder_ != nullptr;
-    if ((!want_wv_roi && !want_static_roi) || view.scale <= 1.15f || active_path_utf8_.empty() ||
+    if ((!want_wv_roi && !want_static_roi) || active_path_utf8_.empty() ||
         vt.total_rot_steps != 0u || vt.phys_flip_h || client_w == 0 || client_h == 0) {
+        return false;
+    }
+    if (view.scale <= 1.15f) {
+        if (want_wv_roi && webview_surface_.is_roi) {
+            (void)webview_host_->ResetViewportRoi();
+        }
         return false;
     }
 
@@ -291,9 +343,8 @@ bool ViewerMediaBridge::RefreshSvgRoiIfNeeded(const qv::core::ViewState& view,
     const float roi_pan_y = (vis_t + vis_b) * 0.5f - static_cast<float>(client_h) * 0.5f;
 
     if (want_wv_roi) {
-        (void)webview_host_->UpdateViewportRoiNorm(
-            rreq.norm_rect, vis_w, vis_h, roi_pan_x, roi_pan_y, max_texture_dim);
-        return false; // Delivered asynchronously via WebViewFrameReadyFn with meta.is_roi == true
+        (void)webview_host_->UpdateViewportRoiNorm(rreq.norm_rect, vis_w, vis_h, max_texture_dim);
+        return false; // Delivered asynchronously via WebViewSurfaceReadyFn with info.is_roi == true
     }
 
     // Preserve exact 1:1 isotropic scale (dst_w / roi_w == dst_h / roi_h == view.scale, zero stretch!).

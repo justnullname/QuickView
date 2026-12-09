@@ -137,6 +137,24 @@ public:
         presenter_.SetRootOpacity(dcomp_device_.Get(), static_cast<HWND>(native_hwnd), opacity);
     }
 
+    void* GetOrCreateWebViewVisual(void* native_hwnd) noexcept override {
+        if (!IsGpuReady() || !native_hwnd) return nullptr;
+        std::lock_guard<std::mutex> lk(mtx_);
+        return presenter_.GetOrCreateWebViewVisual(dcomp_device_.Get(), static_cast<HWND>(native_hwnd));
+    }
+
+    void SetWebViewVisualTransform(void* native_hwnd, bool visible,
+                                   float offset_x, float offset_y,
+                                   float scale_x, float scale_y,
+                                   float clip_w, float clip_h,
+                                   uint32_t backdrop_rgba8) noexcept override {
+        if (!IsGpuReady() || !native_hwnd) return;
+        std::lock_guard<std::mutex> lk(mtx_);
+        presenter_.SetWebViewVisualTransform(
+            dcomp_device_.Get(), static_cast<HWND>(native_hwnd),
+            visible, offset_x, offset_y, scale_x, scale_y, clip_w, clip_h, backdrop_rgba8);
+    }
+
     uint32_t MaxTextureExtent() const noexcept override {
         return max_tex_extent_.load(std::memory_order_relaxed);
     }

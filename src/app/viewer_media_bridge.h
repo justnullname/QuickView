@@ -8,6 +8,7 @@
 #include "qv_pal/explorer_cursor.h"
 #include "qv_pal/platform.h"
 #include "qv_pal/webview_svg_host.h"
+#include "qv_rhi/rhi_device.h"
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -51,15 +52,24 @@ public:
     void OnImageActivated(void* native_hwnd,
                           std::string_view path_utf8,
                           const qv::core::PixelFrame& frame,
-                          float display_zoom,
                           uint32_t viewport_w,
                           uint32_t viewport_h,
-                          uint32_t max_texture_dim,
                           bool dir_has_other_web_files,
                           qv::pal::IPlatform& platform,
                           qv::codecs::CodecRegistry& codecs,
-                          qv::pal::WebViewFrameReadyFn on_wv_frame,
+                          qv::rhi::IRhiDevice& rhi,
+                          qv::pal::WebViewSurfaceReadyFn on_wv_ready,
                           void* cb_ctx);
+
+    bool AcceptWebViewSurfaceReady(uint64_t generation_id,
+                                   const qv::pal::WebViewSvgSurfaceInfo& info) noexcept;
+
+    void SyncWebViewVisual(void* native_hwnd,
+                           const qv::core::ViewState& view,
+                           uint32_t client_w,
+                           uint32_t client_h,
+                           uint32_t backdrop_rgba8,
+                           qv::rhi::IRhiDevice& rhi) const noexcept;
 
     // Quick check for Frame 0: returns true if .svg/.svgz requires WebView2 (avoids flashing broken static preview).
     static bool SvgSourceNeedsWebView(qv::core::IByteSource& src, std::string_view ext_utf8);
@@ -78,7 +88,10 @@ public:
     bool IsAnimationActive() const noexcept { return anim_decoder_ != nullptr; }
     bool IsStaticSvgActive() const noexcept { return is_static_svg_; }
     bool IsStaticSvgMasked() const noexcept { return is_static_svg_masked_; }
+    bool IsWebViewSvgActive() const noexcept { return is_webview_svg_; }
+    bool IsWebViewSurfaceReady() const noexcept { return is_webview_svg_ && webview_surface_ready_; }
     bool IsWebViewRoiAllowed() const noexcept { return is_webview_svg_ && webview_allow_roi_; }
+    uint64_t ActiveGeneration() const noexcept { return active_gen_; }
 
     // Periodic idle retention tick for WebView2 (30s / 180s auto-release).
     void TickRetention(uint64_t now_ms) noexcept;
@@ -106,6 +119,8 @@ private:
     bool        is_static_svg_masked_ = false;
     bool        is_webview_svg_ = false;
     bool        webview_allow_roi_ = false;
+    bool        webview_surface_ready_ = false;
+    qv::pal::WebViewSvgSurfaceInfo webview_surface_{};
     uint32_t    svg_intrinsic_w_ = 0;
     uint32_t    svg_intrinsic_h_ = 0;
     uint32_t    anim_frame_idx_ = 0;

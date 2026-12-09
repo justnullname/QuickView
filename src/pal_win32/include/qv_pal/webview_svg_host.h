@@ -1,5 +1,4 @@
 #pragma once
-#include "qv_core/pixel_frame.h"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -11,6 +10,12 @@ struct WebViewSurfacePolicy {
     uint32_t max_axis_px = 4096u;
     uint64_t max_pixels = 16'000'000ull;
     bool     allow_viewbox_roi = true;
+};
+
+struct WebViewInitialSurfaceSize {
+    uint32_t width = 1;
+    uint32_t height = 1;
+    bool     is_track_b = false;
 };
 
 struct WebViewRoiProjection {
@@ -32,11 +37,42 @@ struct WebViewSvgDocument {
     bool        has_animation = false;
 };
 
+struct WebViewSvgSurfaceInfo {
+    uint32_t bounds_w = 0;
+    uint32_t bounds_h = 0;
+    bool     is_roi = false;
+    float    roi_norm[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+};
+
+struct WebViewVisualTransform {
+    float offset_x = 0.0f;
+    float offset_y = 0.0f;
+    float scale_x = 1.0f;
+    float scale_y = 1.0f;
+    float clip_w = 0.0f;
+    float clip_h = 0.0f;
+};
+
 // Pure tiered cap policy for complex SVGs:
 //   heavy_filter_count >= 4 -> 1536px cap, no ROI (sharp gemini.svg while preventing Skia OOM)
 //   heavy_filter_count 1..3 -> 2048px cap, no ROI
 //   heavy_filter_count == 0 -> up to 4096px full-doc & viewBox ROI lossless reprojection
 WebViewSurfacePolicy ComputeWebViewSurfaceCap(uint32_t heavy_filter_count) noexcept;
+
+// Pure initial WebView2 backing surface size calculation (Track A vs Track B).
+// Track B renders directly at capped full resolution (e.g. 65x65 gemini.svg -> 1536x1536 @ R=1.0).
+WebViewInitialSurfaceSize ComputeWebViewInitialSurfaceSize(
+    float intrinsic_w, float intrinsic_h,
+    uint32_t heavy_filter_count,
+    uint32_t viewport_w, uint32_t viewport_h,
+    uint32_t max_texture_dim) noexcept;
+
+// Pure DComp visual affine transform from SVG logical viewport state & active surface (full or ROI).
+WebViewVisualTransform ComputeWebViewVisualTransform(
+    float intrinsic_w, float intrinsic_h,
+    float view_scale, float pan_x, float pan_y,
+    uint32_t client_w, uint32_t client_h,
+    const WebViewSvgSurfaceInfo& surface) noexcept;
 
 // Pure 403 network sandbox URI allowlist:
 // Allows only about:, data:, blob:, and the exact active virtual document URL.
@@ -51,15 +87,7 @@ WebViewRoiProjection ComputeWebViewSvgRoi(
     uint32_t heavy_filter_count,
     bool currently_in_roi) noexcept;
 
-struct WebViewFrameMeta {
-    bool     is_roi = false;
-    float    roi_pan_x = 0.0f;
-    float    roi_pan_y = 0.0f;
-    uint32_t roi_dst_w = 0;
-    uint32_t roi_dst_h = 0;
-};
-
-using WebViewFrameReadyFn = void (*)(void* ctx, uint64_t generation_id, qv::core::PixelFrame&& frame, const WebViewFrameMeta& meta);
+using WebViewSurfaceReadyFn = void (*)(void* ctx, uint64_t generation_id, const WebViewSvgSurfaceInfo& info);
 using WebViewFailedFn = void (*)(void* ctx, uint64_t generation_id);
 
 class IWebViewSvgHost {
@@ -69,26 +97,32 @@ public:
 
     virtual ~IWebViewSvgHost() = default;
 
-    // Presents (or hot-swaps inside existing ICoreWebView2) a complex SVG document.
-    // Permanently locks RasterizationScale = 1.0 and ShouldDetectMonitorScaleChanges = FALSE.
+    // Presents (or hot-swaps inside existing ICoreWebView2CompositionController) a complex SVG directly
+    // onto the supplied DComp visual. Permanently locks RasterizationScale = 1.0,
+    // ShouldDetectMonitorScaleChanges = FALSE, and DefaultBackgroundColor = {0, 0, 0, 0}.
     virtual bool PresentSvg(void* native_hwnd,
+                            void* dcomp_visual,
                             const WebViewSvgDocument& doc,
                             uint64_t generation_id,
-                            float display_zoom,
                             uint32_t viewport_w,
                             uint32_t viewport_h,
                             uint32_t max_texture_dim,
-                            WebViewFrameReadyFn on_frame,
+                            WebViewSurfaceReadyFn on_ready,
                             WebViewFailedFn on_failed,
                             void* callback_ctx) = 0;
 
-    // Updates viewBox ROI from normalized [nL, nT, nR, nB] rect & screen-aligned target box (only when heavy_filter_count == 0).
+    // Updates viewBox ROI from normalized [nL, nT, nR, nB] rect (only when heavy_filter_count == 0).
     virtual bool UpdateViewportRoiNorm(const float norm_rect[4],
                                        uint32_t dst_w, uint32_t dst_h,
-                                       float pan_x, float pan_y,
                                        uint32_t max_texture_dim) = 0;
 
-    // Marks host inactive and arms 30s (cold) or 180s (warm) idle retention release.
+    // Restores full-document viewBox and initial surface bounds after zooming back out.
+    virtual bool ResetViewportRoi() = 0;
+
+    // Immediately hides WebView2, detaches DComp RootVisualTarget, and drops any in-flight callbacks.
+    virtual void Deactivate() noexcept = 0;
+
+    // Marks host inactive (calls Deactivate) and arms 30s (cold) or 180s (warm) idle retention release.
     virtual void NotifyInactive(bool directory_has_other_web_files, uint64_t now_ms) noexcept = 0;
 
     // Periodic tick to release Chromium runtime after idle TTL expires.

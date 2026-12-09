@@ -36,6 +36,72 @@ WebViewSurfacePolicy ComputeWebViewSurfaceCap(uint32_t heavy_filter_count) noexc
     return pol;
 }
 
+WebViewInitialSurfaceSize ComputeWebViewInitialSurfaceSize(
+    float intrinsic_w, float intrinsic_h,
+    uint32_t heavy_filter_count,
+    uint32_t viewport_w, uint32_t viewport_h,
+    uint32_t max_texture_dim) noexcept {
+    const auto cap = ComputeWebViewSurfaceCap(heavy_filter_count);
+    const uint32_t limit = std::min(cap.max_axis_px, std::max(256u, max_texture_dim));
+    const float cw = std::max(1.0f, intrinsic_w > 0.0f ? intrinsic_w : 512.0f);
+    const float ch = std::max(1.0f, intrinsic_h > 0.0f ? intrinsic_h : 512.0f);
+    const float max_c = std::max(cw, ch);
+
+    const bool track_b = (heavy_filter_count > 0u);
+    double target_long = static_cast<double>(limit);
+    if (!track_b) {
+        const float vp_long = static_cast<float>(std::max(viewport_w, viewport_h));
+        const float desired = std::max({max_c, vp_long, 512.0f});
+        target_long = static_cast<double>(std::clamp(desired, 256.0f, static_cast<float>(limit)));
+    }
+
+    double scale = target_long / static_cast<double>(max_c);
+    const double area = (static_cast<double>(cw) * scale) * (static_cast<double>(ch) * scale);
+    if (area > static_cast<double>(cap.max_pixels)) {
+        scale *= std::sqrt(static_cast<double>(cap.max_pixels) / area);
+    }
+
+    WebViewInitialSurfaceSize out{};
+    out.width = std::clamp(static_cast<uint32_t>(std::lround(static_cast<double>(cw) * scale)), 16u, limit);
+    out.height = std::clamp(static_cast<uint32_t>(std::lround(static_cast<double>(ch) * scale)), 16u, limit);
+    out.is_track_b = track_b;
+    return out;
+}
+
+WebViewVisualTransform ComputeWebViewVisualTransform(
+    float intrinsic_w, float intrinsic_h,
+    float view_scale, float pan_x, float pan_y,
+    uint32_t client_w, uint32_t client_h,
+    const WebViewSvgSurfaceInfo& surface) noexcept {
+    const float iw = std::max(1.0f, intrinsic_w);
+    const float ih = std::max(1.0f, intrinsic_h);
+    const float sw = iw * std::max(0.0001f, view_scale);
+    const float sh = ih * std::max(0.0001f, view_scale);
+    const float img_l = (static_cast<float>(client_w) - sw) * 0.5f + pan_x;
+    const float img_t = (static_cast<float>(client_h) - sh) * 0.5f + pan_y;
+
+    const float nL = surface.is_roi ? surface.roi_norm[0] : 0.0f;
+    const float nT = surface.is_roi ? surface.roi_norm[1] : 0.0f;
+    const float nR = surface.is_roi ? surface.roi_norm[2] : 1.0f;
+    const float nB = surface.is_roi ? surface.roi_norm[3] : 1.0f;
+
+    const float dst_x = img_l + nL * sw;
+    const float dst_y = img_t + nT * sh;
+    const float dst_w = std::max(1.0f, (nR - nL) * sw);
+    const float dst_h = std::max(1.0f, (nB - nT) * sh);
+    const float bw = static_cast<float>(std::max(1u, surface.bounds_w));
+    const float bh = static_cast<float>(std::max(1u, surface.bounds_h));
+
+    WebViewVisualTransform out{};
+    out.offset_x = dst_x;
+    out.offset_y = dst_y;
+    out.scale_x = dst_w / bw;
+    out.scale_y = dst_h / bh;
+    out.clip_w = bw;
+    out.clip_h = bh;
+    return out;
+}
+
 bool IsWebViewUriAllowed(std::string_view uri_utf8, std::string_view active_doc_url_utf8) noexcept {
     if (uri_utf8.empty()) return false;
     if (StartsWithAsciiI(uri_utf8, "about:") ||

@@ -110,53 +110,16 @@ void ViewerSession::InvalidateSvgRoi() noexcept {
 }
 
 void ViewerSession::ActivateMediaForPath(std::string_view path_utf8, const qv::core::PixelFrame& frame) {
-    if (!media_bridge_ || !window_ || services_.bench.mode != BenchMode::None) return;
+    if (!media_bridge_ || !window_ || !services_.rhi || services_.bench.mode != BenchMode::None) return;
     media_bridge_->OnImageActivated(
-        window_->NativeHandle(), path_utf8, frame, view_.scale,
-        client_w_, client_h_, services_.rhi->MaxTextureExtent(),
-        navigator_->Count() > 1u, *services_.platform, *services_.codecs,
-        [](void* ctx, uint64_t, qv::core::PixelFrame&& wv_frame, const qv::pal::WebViewFrameMeta& meta) {
+        window_->NativeHandle(), path_utf8, frame,
+        client_w_, client_h_, navigator_->Count() > 1u,
+        *services_.platform, *services_.codecs, *services_.rhi,
+        [](void* ctx, uint64_t gen, const qv::pal::WebViewSvgSurfaceInfo& info) {
             auto* self = static_cast<ViewerSession*>(ctx);
-            if (!self->window_ || !self->services_.rhi->IsGpuReady() || !wv_frame.IsValid()) return;
-            if (meta.is_roi) {
-                self->InvalidateSvgRoi();
-                self->svg_roi_tex_ = self->services_.rhi->UploadPixelFrame(wv_frame, false);
-                if (self->svg_roi_tex_ != qv::rhi::kInvalidTexture) {
-                    self->svg_roi_pan_x_ = meta.roi_pan_x;
-                    self->svg_roi_pan_y_ = meta.roi_pan_y;
-                    self->svg_roi_w_ = meta.roi_dst_w;
-                    self->svg_roi_h_ = meta.roi_dst_h;
-                    self->svg_roi_valid_ = true;
-                    self->RenderCanvasGpu(false);
-                }
-                return;
-            }
-            self->InvalidateSvgRoi();
-            const bool had_primary = (self->primary_tex_ != qv::rhi::kInvalidTexture);
-            if (had_primary) {
-                self->services_.rhi->ReleaseTexture(self->primary_tex_);
-                self->primary_tex_ = qv::rhi::kInvalidTexture;
-            }
-            self->primary_tex_ = self->services_.rhi->UploadPixelFrame(wv_frame, false);
-            if (self->primary_tex_ != qv::rhi::kInvalidTexture) {
-                self->img_raw_w_ = wv_frame.width;
-                self->img_raw_h_ = wv_frame.height;
-                if (self->img_logical_w_ == 0 || self->img_logical_h_ == 0) {
-                    self->img_logical_w_ = wv_frame.width;
-                    self->img_logical_h_ = wv_frame.height;
-                }
-                self->img_pix_fmt_ = wv_frame.format;
-                if (!had_primary) {
-                    const auto vis = qv::core::ComputeVisualDimensions(self->img_logical_w_, self->img_logical_h_, self->view_.transform);
-                    const float fit = qv::core::ComputeFitScale(
-                        static_cast<float>(vis.width), static_cast<float>(vis.height),
-                        static_cast<float>(self->client_w_), static_cast<float>(self->client_h_));
-                    self->view_.scale = std::min(1.0f, fit);
-                    self->view_.pan_x = 0.0f;
-                    self->view_.pan_y = 0.0f;
-                }
-                self->RenderCanvasGpu(false);
-            }
+            if (!self->window_ || !self->media_bridge_ || !self->services_.rhi->IsGpuReady()) return;
+            if (!self->media_bridge_->AcceptWebViewSurfaceReady(gen, info)) return;
+            self->RenderCanvasGpu(false);
         },
         this);
     if (media_bridge_->IsAnimationActive()) window_->SetTimerMs(kTimerAnimFrame, 33u);
@@ -168,6 +131,19 @@ void ViewerSession::RenderCanvasGpu(bool vsync) {
     void* hwnd = window_->NativeHandle();
 
     const auto& cfg = services_.config_store.Config();
+    if (media_bridge_ && media_bridge_->IsWebViewSurfaceReady()) {
+        uint32_t bg_c = cfg.bg_color_rgba8;
+        if (overlay_transparent_) bg_c = 0x00000000u;
+        else if (cfg.bg_mode == static_cast<uint32_t>(qv::rhi::CanvasBgMode::LightSolid)) bg_c = 0xFFF2F2F2u;
+        else if (cfg.bg_mode == static_cast<uint32_t>(qv::rhi::CanvasBgMode::Checkerboard)) bg_c = 0xFF1E1E1Eu;
+        media_bridge_->SyncWebViewVisual(hwnd, view_, client_w_, client_h_, bg_c, *services_.rhi);
+        // Clear top RHI SwapChain to alpha=0 so mid-layer WebView2 visual shines through
+        // while reserving the top SwapChain layer for M3 GPU SDF liquid-glass overlays/OSD.
+        services_.rhi->BeginFrame(hwnd, 0x00000000u);
+        services_.rhi->EndFrameAndPresent(hwnd, vsync);
+        return;
+    }
+
     const auto vt = qv::core::ComputeVisualTransform(view_.transform);
 
     const bool use_svg_roi = svg_roi_valid_ && svg_roi_tex_ != qv::rhi::kInvalidTexture &&
@@ -184,7 +160,9 @@ void ViewerSession::RenderCanvasGpu(bool vsync) {
     u.zoom_scale = use_svg_roi ? 1.0f : view_.scale;
     u.ortho_rot_flip = use_svg_roi ? 0u : qv::rhi::PackOrthoRotFlipD4(vt.total_rot_steps, vt.phys_flip_h);
 
-    const bool auto_nearest = !use_svg_roi && (view_.scale >= 1.0f) &&
+    const bool is_svg_active = media_bridge_ &&
+                               (media_bridge_->IsStaticSvgActive() || media_bridge_->IsWebViewSvgActive());
+    const bool auto_nearest = !use_svg_roi && !is_svg_active && (view_.scale >= 1.0f) &&
                               ((img_logical_w_ <= 256u && img_logical_h_ <= 256u) ||
                                view_.scale >= 3.0f ||
                                (shannon_entropy_ <= 5.8f && view_.scale >= 1.25f));
@@ -519,6 +497,10 @@ void ViewerSession::OnAppMessage(uint32_t msg_offset, uint64_t wparam, int64_t) 
             img_raw_w_ = 0; img_raw_h_ = 0;
             view_.transform = qv::core::TransformState{};
             qv::core::CancelSmoothZoom(view_);
+            const float fit = qv::core::ComputeFitScale(
+                static_cast<float>(std::max(1u, img_logical_w_)), static_cast<float>(std::max(1u, img_logical_h_)),
+                static_cast<float>(client_w_), static_cast<float>(client_h_));
+            view_.scale = std::min(1.0f, fit); view_.pan_x = 0.0f; view_.pan_y = 0.0f;
             const size_t slash = res->path_utf8.find_last_of("\\/");
             window_->SetTitle((slash == std::string::npos) ? std::string_view(res->path_utf8) : std::string_view(res->path_utf8).substr(slash + 1));
             RenderCanvasGpu(false);
@@ -540,8 +522,25 @@ void ViewerSession::OnAppMessage(uint32_t msg_offset, uint64_t wparam, int64_t) 
             } else {
                 ScheduleNeighborsPrefetch(pending_coalesce_delta_ != 0 ? pending_coalesce_delta_ : +1);
             }
-        } else if (services_.bench.mode == BenchMode::Flip && services_.bench.flip_step_in_flight) {
-            CompleteBenchFlipStep(true);
+        } else {
+            // Decode failed: scrub stale canvas & WebView visual so previous image never lingers.
+            InvalidateSvgRoi();
+            if (titan_bridge_) titan_bridge_->Clear(services_.rhi.get());
+            if (media_bridge_) media_bridge_->StopAnimation();
+            if (services_.rhi) {
+                if (primary_tex_ != qv::rhi::kInvalidTexture) {
+                    services_.rhi->ReleaseTexture(primary_tex_);
+                    primary_tex_ = qv::rhi::kInvalidTexture;
+                }
+                services_.rhi->SetWebViewVisualTransform(window_->NativeHandle(), false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
+            }
+            img_logical_w_ = 0; img_logical_h_ = 0; img_raw_w_ = 0; img_raw_h_ = 0;
+            const size_t slash = res->path_utf8.find_last_of("\\/");
+            window_->SetTitle((slash == std::string::npos) ? std::string_view(res->path_utf8) : std::string_view(res->path_utf8).substr(slash + 1));
+            RenderCanvasGpu(false);
+            if (services_.bench.mode == BenchMode::Flip && services_.bench.flip_step_in_flight) {
+                CompleteBenchFlipStep(true);
+            }
         }
     }
 }
