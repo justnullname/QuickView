@@ -1,6 +1,7 @@
 #include "boot_pipeline.h"
 #include "viewer_media_bridge.h"
 #include "qv_codecs/exif_parser.h"
+#include "qv_core/str_util.h"
 #include <algorithm>
 #include <cmath>
 
@@ -15,6 +16,17 @@ std::string_view GetExtView(std::string_view p) noexcept {
         return {};
     }
     return p.substr(dot);
+}
+
+bool IsHeavyBootExt(std::string_view ext) noexcept {
+    return qv::core::EqualsIgnoreCaseAscii(ext, ".heic") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".heif") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".hif") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".jxr") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".wdp") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".hdp") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".pdf") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".ai");
 }
 
 } // namespace
@@ -72,6 +84,7 @@ std::unique_ptr<ViewerSession> BootCreateViewerWindow(
         job.generation_id = gen;
         job.priority = 10000;
         job.requires_disk_io = true;
+        job.is_heavy_format = IsHeavyBootExt(GetExtView(initial_path_utf8));
         job.ctx = jctx;
         job.cleanup_fn = [](void* p) { delete static_cast<Frame0JobCtx*>(p); };
         job.run_fn = [](void* p, const bool* cancel_flag) {

@@ -107,7 +107,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
         }
     }
 
-    // 5. Initialize MemoryBudgetGovernor, 2-thread fast-boot JobScheduler, CodecRegistry & Thin RHI.
+    // 5. Initialize MemoryBudgetGovernor, 1+N lane-isolated JobScheduler, CodecRegistry & Thin RHI.
     app.services.governor = qv::core::CreateMemoryBudgetGovernor();
     const auto hw_mem = qv::pal::QueryHardwareMemory();
     // Pass 0 dedicated VRAM before Frame 0 (zero sync DXGI stall -> 384 MiB default);
@@ -115,7 +115,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     app.services.governor->ConfigureForHardware(hw_mem.total_ram_bytes, 0ull);
     app.services.governor->RegisterPressureTrimmer(&qv::pal::TrimWin32HotVmemSlots, nullptr);
 
-    app.services.scheduler = qv::core::CreateJobScheduler(2u);
+    app.services.scheduler = qv::core::CreateJobScheduler(0u);
     app.services.codecs = qv::codecs::CreateDefaultCodecRegistry();
     app.services.rhi = qv::rhi::CreateD3D11RhiDevice(app.services.governor.get());
     app.services.app_ctx = &app;
@@ -149,7 +149,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     if (app.router) {
         app.router->Shutdown();
     }
+    if (app.services.scheduler) {
+        app.services.scheduler->CancelLane(qv::core::JobLane::InteractiveDecode);
+        app.services.scheduler->CancelLane(qv::core::JobLane::PrefetchAndMip);
+        app.services.scheduler->CancelLane(qv::core::JobLane::ThumbnailAndIo);
+        app.services.scheduler->CancelLane(qv::core::JobLane::ComputeAndPlugin);
+        app.services.scheduler->WaitAllIdle();
+    }
     app.sessions.clear();
-    app.services.scheduler->WaitAllIdle();
     return static_cast<int>(msg.wParam);
 }

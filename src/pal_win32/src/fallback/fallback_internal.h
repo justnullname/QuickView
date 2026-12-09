@@ -12,7 +12,8 @@ bool RasterizeMetafile(qv::core::IByteSource& src, uint32_t max_edge,
                        qv::core::PixelFrame& out_frame);
 
 bool RasterizeWic(qv::core::IByteSource& src, uint32_t target_max_edge,
-                  qv::core::PixelFrame& out_frame);
+                  qv::core::PixelFrame& out_frame,
+                  const bool* cancel_flag = nullptr);
 void ShutdownWicWorker() noexcept;
 
 std::unique_ptr<IFallbackRasterizer> CreateWin32FallbackRasterizer();

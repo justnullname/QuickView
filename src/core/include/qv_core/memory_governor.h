@@ -100,6 +100,13 @@ struct JobDesc {
     void*    ctx = nullptr;
 };
 
+struct JobSchedulerStats {
+    uint32_t fast_thread_count = 0;
+    uint32_t heavy_thread_count = 0;
+    uint64_t dropped_stale_jobs = 0;
+    uint64_t atomic_cancels = 0;
+};
+
 class JobScheduler {
 public:
     virtual ~JobScheduler() = default;
@@ -109,6 +116,7 @@ public:
     virtual void SetStorageIsSsd(char drive_letter_ascii, bool is_ssd) noexcept = 0;
     virtual bool IsLaneIdle(JobLane lane) const noexcept = 0;
     virtual void WaitAllIdle() noexcept = 0;
+    virtual JobSchedulerStats GetStats() const noexcept = 0;
 };
 
 std::unique_ptr<JobScheduler> CreateJobScheduler(uint32_t worker_threads = 0);

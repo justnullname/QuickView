@@ -276,8 +276,9 @@ public:
         return RasterizeMetafile(src, max_edge, out_frame);
     }
     bool RasterizeWicFallback(qv::core::IByteSource& src, uint32_t target_max_edge,
-                              qv::core::PixelFrame& out_frame) override {
-        return RasterizeWic(src, target_max_edge, out_frame);
+                              qv::core::PixelFrame& out_frame,
+                              const bool* cancel_flag = nullptr) override {
+        return RasterizeWic(src, target_max_edge, out_frame, cancel_flag);
     }
 };
 

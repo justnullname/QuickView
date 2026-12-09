@@ -2,7 +2,11 @@
 #include "qv_pal/platform.h"
 #include <gtest/gtest.h>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -206,6 +210,171 @@ TEST(MemoryGovernorTests, UpdateGpuVramBudgetHandlesIntegratedAndDiscreteGpus) {
     // High-end dGPU: 12 GiB dedicated + 16 GiB shared -> clamped to ceiling 1024 MiB.
     gov->UpdateGpuVramBudget(12ull * kGiB, 16ull * kGiB);
     EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).hard_cap_bytes, 1024ull * kMiB);
+}
+
+TEST(MemoryGovernorTests, OnePlusNLaneIsolationKeepsFastLaneUnder50MsWhileHeavyBlocked) {
+    // 1 dedicated Fast thread + N Heavy threads (auto-sized clamp(hw-1, 2, 8)).
+    auto sched = qv::core::CreateJobScheduler(0);
+    const auto init_stats = sched->GetStats();
+    EXPECT_EQ(init_stats.fast_thread_count, 1u);
+    EXPECT_GE(init_stats.heavy_thread_count, 2u);
+    EXPECT_LE(init_stats.heavy_thread_count, 8u);
+
+    struct Gate {
+        std::mutex              mtx;
+        std::condition_variable cv;
+        std::atomic<uint32_t>   entered{0};
+        bool                    release = false;
+    };
+    Gate gate{};
+
+    // Saturate every Heavy pool thread with blocking Compute/WIC-like jobs.
+    const uint32_t heavy_n = init_stats.heavy_thread_count;
+    for (uint32_t i = 0; i < heavy_n; ++i) {
+        qv::core::JobDesc heavy{};
+        heavy.lane = qv::core::JobLane::ComputeAndPlugin;
+        heavy.is_heavy_format = true;
+        heavy.ctx = &gate;
+        heavy.run_fn = [](void* p, const bool* cancel_flag) {
+            auto* g = static_cast<Gate*>(p);
+            g->entered.fetch_add(1, std::memory_order_acq_rel);
+            std::unique_lock<std::mutex> lk(g->mtx);
+            g->cv.wait(lk, [&]() {
+                return g->release || (cancel_flag && *cancel_flag);
+            });
+        };
+        ASSERT_TRUE(sched->Submit(heavy));
+    }
+
+    // Wait until all Heavy threads are genuinely blocked inside the gate.
+    const auto wait_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (gate.entered.load(std::memory_order_acquire) < heavy_n &&
+           std::chrono::steady_clock::now() < wait_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_EQ(gate.entered.load(std::memory_order_acquire), heavy_n);
+
+    // While all Heavy threads are blocked, execute 5 consecutive Fast interactive jobs;
+    // every single job must complete in < 50 ms!
+    for (int i = 0; i < 5; ++i) {
+        struct FastPing {
+            std::mutex              mtx;
+            std::condition_variable cv;
+            bool                    done = false;
+        };
+        FastPing ping{};
+        const uint64_t gen = sched->BumpGeneration(qv::core::JobLane::InteractiveDecode);
+        qv::core::JobDesc fast{};
+        fast.lane = qv::core::JobLane::InteractiveDecode;
+        fast.generation_id = gen;
+        fast.is_heavy_format = false;
+        fast.ctx = &ping;
+        fast.run_fn = [](void* p, const bool*) {
+            auto* fp = static_cast<FastPing*>(p);
+            {
+                std::lock_guard<std::mutex> lk(fp->mtx);
+                fp->done = true;
+            }
+            fp->cv.notify_one();
+        };
+
+        const auto t0 = std::chrono::steady_clock::now();
+        ASSERT_TRUE(sched->Submit(fast));
+        {
+            std::unique_lock<std::mutex> lk(ping.mtx);
+            ASSERT_TRUE(ping.cv.wait_for(lk, std::chrono::milliseconds(200), [&]() { return ping.done; }));
+        }
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        EXPECT_LT(elapsed_ms, 50) << "Fast lane job #" << i << " took " << elapsed_ms << " ms";
+    }
+
+    // Cancel and release blocked Heavy jobs, verify atomic_cancels telemetry increments.
+    sched->CancelLane(qv::core::JobLane::ComputeAndPlugin);
+    {
+        std::lock_guard<std::mutex> lk(gate.mtx);
+        gate.release = true;
+    }
+    gate.cv.notify_all();
+    sched->WaitAllIdle();
+
+    const auto end_stats = sched->GetStats();
+    EXPECT_GE(end_stats.atomic_cancels, 1u);
+}
+
+TEST(MemoryGovernorTests, TeardownCancelAndDrainPreventsSessionUafAndFallbackRace) {
+    auto sched = qv::core::CreateJobScheduler(0);
+    auto platform = qv::pal::CreateWin32Platform();
+    ASSERT_NE(platform, nullptr);
+
+    // 1. Concurrent lazy initialization of FallbackRasterizer() across 4 threads (0 data race).
+    std::atomic<qv::pal::IFallbackRasterizer*> first_ptr{nullptr};
+    std::vector<std::thread> racers;
+    for (int i = 0; i < 4; ++i) {
+        racers.emplace_back([&]() {
+            auto* p = &platform->FallbackRasterizer();
+            qv::pal::IFallbackRasterizer* expected = nullptr;
+            if (!first_ptr.compare_exchange_strong(expected, p, std::memory_order_acq_rel)) {
+                EXPECT_EQ(expected, p);
+            }
+        });
+    }
+    for (auto& t : racers) t.join();
+    EXPECT_NE(first_ptr.load(), nullptr);
+
+    // 2. High-frequency rapid switch + immediate session teardown stress (0 ASan UAF).
+    struct MockSession {
+        qv::core::JobScheduler* sched = nullptr;
+        std::vector<uint64_t>   owned_buffer;
+        std::atomic<uint64_t>   touches{0};
+
+        explicit MockSession(qv::core::JobScheduler* s) : sched(s), owned_buffer(256, 0xCAFEBABEull) {}
+        ~MockSession() {
+            // Exact same cancel + drain contract as ViewerSession::~ViewerSession().
+            sched->CancelLane(qv::core::JobLane::InteractiveDecode);
+            sched->CancelLane(qv::core::JobLane::PrefetchAndMip);
+            sched->CancelLane(qv::core::JobLane::ComputeAndPlugin);
+            sched->WaitAllIdle();
+            owned_buffer.clear();
+        }
+    };
+
+    for (int round = 0; round < 32; ++round) {
+        auto sess = std::make_unique<MockSession>(sched.get());
+        for (int burst = 0; burst < 12; ++burst) {
+            const uint64_t gen = sched->BumpGeneration(qv::core::JobLane::InteractiveDecode);
+            qv::core::JobDesc job{};
+            job.lane = qv::core::JobLane::InteractiveDecode;
+            job.generation_id = gen;
+            job.is_heavy_format = ((burst % 3) == 0);
+            job.ctx = sess.get();
+            job.run_fn = [](void* p, const bool* cancel_flag) {
+                auto* s = static_cast<MockSession*>(p);
+                for (int k = 0; k < 64; ++k) {
+                    if (cancel_flag && std::atomic_ref<const bool>(*cancel_flag).load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    s->touches.fetch_add(s->owned_buffer[static_cast<size_t>(k)], std::memory_order_relaxed);
+                }
+            };
+            (void)sched->Submit(job);
+
+            qv::core::JobDesc pref{};
+            pref.lane = qv::core::JobLane::PrefetchAndMip;
+            pref.ctx = sess.get();
+            pref.run_fn = [](void* p, const bool* cancel_flag) {
+                auto* s = static_cast<MockSession*>(p);
+                if (cancel_flag && std::atomic_ref<const bool>(*cancel_flag).load(std::memory_order_acquire)) return;
+                s->touches.fetch_add(s->owned_buffer[0], std::memory_order_relaxed);
+            };
+            (void)sched->Submit(pref);
+        }
+        // Destroy immediately while workers are actively churning on raw MockSession*.
+        sess.reset();
+    }
+
+    const auto stats = sched->GetStats();
+    EXPECT_GT(stats.dropped_stale_jobs, 0u);
 }
 
 } // namespace

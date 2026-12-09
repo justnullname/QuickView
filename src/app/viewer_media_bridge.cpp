@@ -144,7 +144,16 @@ std::expected<qv::core::PixelFrame, qv::codecs::DecodeError> ViewerMediaBridge::
             return out;
         }
     }
-    if (fb.RasterizeWicFallback(src, req.target_max_edge, out) && out.IsValid()) {
+    if (fb.RasterizeWicFallback(src, req.target_max_edge, out, req.cancel_flag) && out.IsValid()) {
+        const bool is_hdr_like =
+            (out.color.transfer == qv::core::TransferFn::PQ ||
+             out.color.transfer == qv::core::TransferFn::HLG ||
+             out.color.transfer == qv::core::TransferFn::Linear ||
+             out.format == qv::core::PixelFormat::RGBA16F ||
+             out.format == qv::core::PixelFormat::RGBA32F);
+        if (is_hdr_like && !req.is_thumbnail && out.color.scanned_peak_scrgb <= 0.0f) {
+            out.color.scanned_peak_scrgb = qv::codecs::EstimateFramePeakScRgb(out, out.color.transfer, 99.9f);
+        }
         return out;
     }
     return built_in;

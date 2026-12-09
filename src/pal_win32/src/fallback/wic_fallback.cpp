@@ -4,6 +4,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
@@ -25,7 +26,6 @@ struct Ole32Api {
     HRESULT(WINAPI* CoInitializeEx)(LPVOID, DWORD) = nullptr;
     void(WINAPI* CoUninitialize)() = nullptr;
     HRESULT(WINAPI* CoCreateInstance)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID*) = nullptr;
-    HRESULT(WINAPI* CreateStreamOnHGlobal)(HGLOBAL, BOOL, LPSTREAM*) = nullptr;
 };
 
 const Ole32Api& GetOle32Api() noexcept {
@@ -40,10 +40,12 @@ const Ole32Api& GetOle32Api() noexcept {
             reinterpret_cast<void*>(::GetProcAddress(m, "CoUninitialize")));
         s_api.CoCreateInstance = reinterpret_cast<HRESULT(WINAPI*)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID*)>(
             reinterpret_cast<void*>(::GetProcAddress(m, "CoCreateInstance")));
-        s_api.CreateStreamOnHGlobal = reinterpret_cast<HRESULT(WINAPI*)(HGLOBAL, BOOL, LPSTREAM*)>(
-            reinterpret_cast<void*>(::GetProcAddress(m, "CreateStreamOnHGlobal")));
     });
     return s_api;
+}
+
+bool IsCancelled(const bool* cancel_flag) noexcept {
+    return cancel_flag && std::atomic_ref<const bool>(*cancel_flag).load(std::memory_order_acquire);
 }
 
 // Pin Store HEIF/HEVC codec DLLs once loaded so RTWorkQ background threads never race LdrUnloadDll.
@@ -63,65 +65,89 @@ void PinStoreCodecModulesIfLoaded() noexcept {
     }
 }
 
-bool RasterizeWicOnWorker(IWICImagingFactory* factory,
-                          const Ole32Api& ole,
-                          qv::core::IByteSource& src,
-                          uint32_t target_max_edge,
-                          qv::core::PixelFrame& out_frame) {
-    if (!factory || !ole.CreateStreamOnHGlobal) return false;
-    const uint64_t total = src.Size();
-    if (total == 0 || total > kWicMaxInputBytes) return false;
+// Detect extended-range / FP16 / FP32 / FixedPoint / 16-bit WIC formats (e.g. HDR JXR).
+// These must bypass slow software IWICBitmapScaler and preserve linear scRGB HDR via RGBA16F.
+bool IsWicHighDynamicOrWideFormat(const WICPixelFormatGUID& fmt) noexcept {
+    return fmt == GUID_WICPixelFormat64bppRGBAHalf ||
+           fmt == GUID_WICPixelFormat64bppPRGBAHalf ||
+           fmt == GUID_WICPixelFormat64bppRGBHalf ||
+           fmt == GUID_WICPixelFormat48bppRGBHalf ||
+           fmt == GUID_WICPixelFormat128bppRGBAFloat ||
+           fmt == GUID_WICPixelFormat128bppPRGBAFloat ||
+           fmt == GUID_WICPixelFormat128bppRGBFloat ||
+           fmt == GUID_WICPixelFormat96bppRGBFloat ||
+           fmt == GUID_WICPixelFormat32bppGrayFloat ||
+           fmt == GUID_WICPixelFormat16bppGrayHalf ||
+           fmt == GUID_WICPixelFormat32bppRGBE ||
+           fmt == GUID_WICPixelFormat64bppRGBAFixedPoint ||
+           fmt == GUID_WICPixelFormat64bppRGBFixedPoint ||
+           fmt == GUID_WICPixelFormat48bppRGBFixedPoint ||
+           fmt == GUID_WICPixelFormat96bppRGBFixedPoint ||
+           fmt == GUID_WICPixelFormat128bppRGBAFixedPoint ||
+           fmt == GUID_WICPixelFormat16bppGrayFixedPoint ||
+           fmt == GUID_WICPixelFormat32bppGrayFixedPoint ||
+           fmt == GUID_WICPixelFormat32bppRGBA1010102XR ||
+           fmt == GUID_WICPixelFormat32bppRGBA1010102 ||
+           fmt == GUID_WICPixelFormat32bppBGR101010 ||
+           fmt == GUID_WICPixelFormat64bppRGBA ||
+           fmt == GUID_WICPixelFormat64bppPRGBA ||
+           fmt == GUID_WICPixelFormat64bppRGB ||
+           fmt == GUID_WICPixelFormat48bppRGB ||
+           fmt == GUID_WICPixelFormat48bppBGR;
+}
 
-    const size_t len = static_cast<size_t>(total);
-    HGLOBAL hglob = ::GlobalAlloc(GMEM_MOVEABLE, len + 64u);
-    if (!hglob) return false;
-    void* dst_mem = ::GlobalLock(hglob);
-    if (!dst_mem) {
-        ::GlobalFree(hglob);
-        return false;
-    }
-    bool copy_ok = false;
-    if (src.IsMapped()) {
-        const auto view = src.MappedView();
-        if (view.size() >= len) {
-            std::memcpy(dst_mem, view.data(), len);
-            copy_ok = true;
-        }
-    } else {
-        copy_ok = (src.ReadAt(0, std::span<uint8_t>(static_cast<uint8_t*>(dst_mem), len)) == len);
-    }
-    if (copy_ok) {
-        std::memset(static_cast<uint8_t*>(dst_mem) + len, 0, 64u);
-    }
-    ::GlobalUnlock(hglob);
-    if (!copy_ok) {
-        ::GlobalFree(hglob);
-        return false;
-    }
-
-    ComPtr<IStream> stream;
-    HRESULT hr = ole.CreateStreamOnHGlobal(hglob, TRUE, &stream);
-    if (FAILED(hr) || !stream) {
-        ::GlobalFree(hglob);
-        return false;
-    }
-    ULARGE_INTEGER ulen{};
-    ulen.QuadPart = len;
-    (void)stream->SetSize(ulen);
-
-    ComPtr<IWICBitmapDecoder> decoder;
-    hr = factory->CreateDecoderFromStream(
-        stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder);
-    PinStoreCodecModulesIfLoaded();
-    if (FAILED(hr) || !decoder) return false;
+bool DecodeWicFrame(IWICImagingFactory* factory,
+                    IWICBitmapDecoder* decoder,
+                    uint32_t target_max_edge,
+                    const bool* cancel_flag,
+                    qv::core::PixelFrame& out_frame) {
+    if (!factory || !decoder || IsCancelled(cancel_flag)) return false;
 
     ComPtr<IWICBitmapFrameDecode> frame;
-    hr = decoder->GetFrame(0, &frame);
-    if (FAILED(hr) || !frame) return false;
+    HRESULT hr = decoder->GetFrame(0, &frame);
+    if (FAILED(hr) || !frame || IsCancelled(cancel_flag)) return false;
 
     UINT w = 0, h = 0;
     hr = frame->GetSize(&w, &h);
     if (FAILED(hr) || w == 0 || h == 0) return false;
+
+    WICPixelFormatGUID src_fmt{};
+    hr = frame->GetPixelFormat(&src_fmt);
+    if (FAILED(hr)) return false;
+
+    const bool is_hdr_or_wide = IsWicHighDynamicOrWideFormat(src_fmt);
+    if (is_hdr_or_wide) {
+        // Skip IWICBitmapScaler entirely for HDR/wide formats (avoids multi-second software scaling)
+        // and convert directly to linear scRGB RGBA16F.
+        const uint64_t fp16_bytes = static_cast<uint64_t>(w) * static_cast<uint64_t>(h) * 8ull;
+        if (fp16_bytes > kWicMaxPixelBytes) return false;
+
+        ComPtr<IWICFormatConverter> converter;
+        hr = factory->CreateFormatConverter(&converter);
+        if (FAILED(hr) || !converter) return false;
+        hr = converter->Initialize(
+            frame.Get(), GUID_WICPixelFormat64bppRGBAHalf,
+            WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
+        if (FAILED(hr) || IsCancelled(cancel_flag)) return false;
+
+        auto pf = qv::core::AllocateRgba16fFrame(w, h);
+        if (!pf.IsValid()) return false;
+
+        const UINT buf_size = static_cast<UINT>(static_cast<size_t>(pf.planes[0].stride) * h);
+        hr = converter->CopyPixels(nullptr, pf.planes[0].stride, buf_size, pf.planes[0].ptr);
+        PinStoreCodecModulesIfLoaded();
+        if (FAILED(hr) || IsCancelled(cancel_flag)) return false;
+
+        pf.source_width = w;
+        pf.source_height = h;
+        pf.color.primaries = qv::core::ColorPrimaries::SRGB;
+        pf.color.transfer = qv::core::TransferFn::Linear;
+        pf.color.nominal_bits = 16;
+        pf.color.is_premultiplied = false;
+        pf.color.has_alpha = true;
+        out_frame = std::move(pf);
+        return true;
+    }
 
     const uint64_t raw_bytes = static_cast<uint64_t>(w) * static_cast<uint64_t>(h) * 4ull;
     uint32_t dst_w = w;
@@ -152,7 +178,7 @@ bool RasterizeWicOnWorker(IWICImagingFactory* factory,
     hr = converter->Initialize(
         source.Get(), GUID_WICPixelFormat32bppBGRA,
         WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
-    if (FAILED(hr)) return false;
+    if (FAILED(hr) || IsCancelled(cancel_flag)) return false;
 
     auto pf = qv::core::AllocateBgra8Frame(dst_w, dst_h);
     if (!pf.IsValid()) return false;
@@ -160,7 +186,7 @@ bool RasterizeWicOnWorker(IWICImagingFactory* factory,
     const UINT buf_size = static_cast<UINT>(static_cast<size_t>(pf.planes[0].stride) * dst_h);
     hr = converter->CopyPixels(nullptr, pf.planes[0].stride, buf_size, pf.planes[0].ptr);
     PinStoreCodecModulesIfLoaded();
-    if (FAILED(hr)) return false;
+    if (FAILED(hr) || IsCancelled(cancel_flag)) return false;
 
     pf.source_width = w;
     pf.source_height = h;
@@ -170,12 +196,81 @@ bool RasterizeWicOnWorker(IWICImagingFactory* factory,
     return true;
 }
 
+bool RasterizeWicOnWorker(IWICImagingFactory* factory,
+                          qv::core::IByteSource& src,
+                          uint32_t target_max_edge,
+                          const bool* cancel_flag,
+                          qv::core::PixelFrame& out_frame) {
+    if (!factory || IsCancelled(cancel_flag)) return false;
+    const uint64_t total = src.Size();
+    if (total == 0 || total > kWicMaxInputBytes) return false;
+
+    // 1. Primary path: IWICStream::InitializeFromMemory (zero HGlobal IStream, avoids MF ByteStream hang).
+    if (total <= 0xFFFFFFFFull) {
+        std::vector<uint8_t> mem_buf;
+        const uint8_t* data_ptr = nullptr;
+        size_t data_len = 0;
+        if (src.IsMapped()) {
+            const auto view = src.MappedView();
+            if (view.size() >= static_cast<size_t>(total)) {
+                data_ptr = view.data();
+                data_len = static_cast<size_t>(total);
+            }
+        } else {
+            mem_buf.resize(static_cast<size_t>(total));
+            if (src.ReadAt(0, mem_buf) == mem_buf.size()) {
+                data_ptr = mem_buf.data();
+                data_len = mem_buf.size();
+            }
+        }
+
+        if (data_ptr && data_len > 0 && !IsCancelled(cancel_flag)) {
+            ComPtr<IWICStream> wic_stream;
+            if (SUCCEEDED(factory->CreateStream(&wic_stream)) && wic_stream &&
+                SUCCEEDED(wic_stream->InitializeFromMemory(
+                    const_cast<BYTE*>(data_ptr), static_cast<DWORD>(data_len)))) {
+                ComPtr<IWICBitmapDecoder> decoder;
+                const HRESULT hr = factory->CreateDecoderFromStream(
+                    wic_stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder);
+                PinStoreCodecModulesIfLoaded();
+                if (SUCCEEDED(hr) && decoder &&
+                    DecodeWicFrame(factory, decoder.Get(), target_max_edge, cancel_flag, out_frame)) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // 2. Fallback path: CreateDecoderFromFilename with real disk path for Store HEIF/codec edge cases.
+    if (IsCancelled(cancel_flag)) return false;
+    const std::string_view disk_path = src.SourcePathUtf8();
+    if (!disk_path.empty()) {
+        const std::u16string wpath = Utf8ToUtf16(disk_path);
+        if (!wpath.empty()) {
+            ComPtr<IWICBitmapDecoder> decoder;
+            const HRESULT hr = factory->CreateDecoderFromFilename(
+                reinterpret_cast<const wchar_t*>(wpath.c_str()), nullptr, GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand, &decoder);
+            PinStoreCodecModulesIfLoaded();
+            if (SUCCEEDED(hr) && decoder &&
+                DecodeWicFrame(factory, decoder.Get(), target_max_edge, cancel_flag, out_frame)) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
 // Lazy-started resident MTA WIC worker: zero cold-boot cost, persistent IWICImagingFactory,
 // explicit Shutdown() from Win32Platform destructor (never blocks during static teardown).
 class WicResidentWorker {
 public:
-    bool Execute(qv::core::IByteSource& src, uint32_t target_max_edge, qv::core::PixelFrame& out_frame) {
+    bool Execute(qv::core::IByteSource& src, uint32_t target_max_edge,
+                 qv::core::PixelFrame& out_frame, const bool* cancel_flag) {
+        if (IsCancelled(cancel_flag)) return false;
         std::lock_guard<std::mutex> call_lk(call_mtx_);
+        if (IsCancelled(cancel_flag)) return false;
         {
             std::lock_guard<std::mutex> lk(mtx_);
             if (shutting_down_) return false;
@@ -185,6 +280,7 @@ public:
             }
             req_src_ = &src;
             req_max_edge_ = target_max_edge;
+            req_cancel_ = cancel_flag;
             req_out_ = &out_frame;
             req_ok_ = false;
             has_job_ = true;
@@ -234,6 +330,7 @@ private:
         for (;;) {
             qv::core::IByteSource* src = nullptr;
             uint32_t max_edge = 0;
+            const bool* cancel = nullptr;
             qv::core::PixelFrame* out = nullptr;
             {
                 std::unique_lock<std::mutex> lk(mtx_);
@@ -241,11 +338,12 @@ private:
                 if (shutting_down_) break;
                 src = req_src_;
                 max_edge = req_max_edge_;
+                cancel = req_cancel_;
                 out = req_out_;
                 has_job_ = false;
             }
             const bool ok = (factory && src && out)
-                                ? RasterizeWicOnWorker(factory.Get(), ole, *src, max_edge, *out)
+                                ? RasterizeWicOnWorker(factory.Get(), *src, max_edge, cancel, *out)
                                 : false;
             {
                 std::lock_guard<std::mutex> lk(mtx_);
@@ -272,6 +370,7 @@ private:
     bool                    job_done_ = false;
     qv::core::IByteSource*  req_src_ = nullptr;
     uint32_t                req_max_edge_ = 0;
+    const bool*             req_cancel_ = nullptr;
     qv::core::PixelFrame*   req_out_ = nullptr;
     bool                    req_ok_ = false;
 };
@@ -284,8 +383,8 @@ WicResidentWorker& GetWicWorker() noexcept {
 } // namespace
 
 bool RasterizeWic(qv::core::IByteSource& src, uint32_t target_max_edge,
-                  qv::core::PixelFrame& out_frame) {
-    return GetWicWorker().Execute(src, target_max_edge, out_frame);
+                  qv::core::PixelFrame& out_frame, const bool* cancel_flag) {
+    return GetWicWorker().Execute(src, target_max_edge, out_frame, cancel_flag);
 }
 
 void ShutdownWicWorker() noexcept {

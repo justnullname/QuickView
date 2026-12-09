@@ -1,0 +1,219 @@
+#include "viewer_session.h"
+#include "qv_codecs/exif_parser.h"
+#include "qv_core/str_util.h"
+#include <algorithm>
+#include <cstdint>
+
+namespace qv::app {
+
+namespace {
+
+uint64_t HashPath64Jobs(std::string_view path_utf8) noexcept {
+    uint64_t h = 14695981039346656037ull;
+    for (unsigned char c : path_utf8) {
+        h ^= (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c + 32) : c;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+std::string_view ExtractExtViewJobs(std::string_view p) noexcept {
+    const size_t slash = p.find_last_of("\\/");
+    const size_t dot = p.find_last_of('.');
+    return (dot == std::string_view::npos || (slash != std::string_view::npos && dot < slash))
+               ? std::string_view{}
+               : p.substr(dot);
+}
+
+// Route WIC/HEIF/JXR/PDF/RAW/heavy formats to the Heavy multi-core pool so they never
+// starve the dedicated Fast interactive lane when rapidly switching regular images.
+bool IsHeavyInteractiveExt(std::string_view ext) noexcept {
+    return qv::core::EqualsIgnoreCaseAscii(ext, ".heic") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".heif") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".hif") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".jxr") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".wdp") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".hdp") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".pdf") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".ai") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".psd") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".psb") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".tif") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".tiff") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".exr") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".hdr") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".dng") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".cr2") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".cr3") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".nef") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".arw") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".orf") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".rw2") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".raf") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".avif") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".avifs") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".jxl");
+}
+
+} // namespace
+
+ViewerSession::~ViewerSession() {
+    alive_ = false;
+    if (window_) window_->KillTimerId(kTimerAnimFrame);
+    if (boot_slot_) boot_slot_->bound_window.store(nullptr, std::memory_order_release);
+    if (dir_watcher_) dir_watcher_->Stop();
+
+    // Cancel and synchronously drain all background jobs holding raw ViewerSession*
+    // BEFORE tearing down any member or GPU/window resource (eliminates teardown UAF).
+    if (services_.scheduler) {
+        services_.scheduler->CancelLane(qv::core::JobLane::InteractiveDecode);
+        services_.scheduler->CancelLane(qv::core::JobLane::PrefetchAndMip);
+        services_.scheduler->CancelLane(qv::core::JobLane::ComputeAndPlugin);
+        services_.scheduler->WaitAllIdle();
+    }
+
+    if (media_bridge_) media_bridge_->Shutdown();
+    if (titan_bridge_) titan_bridge_->Clear(services_.rhi.get());
+    if (color_bridge_) color_bridge_->ReleaseGpuResources(services_.rhi.get());
+    if (primary_tex_ != qv::rhi::kInvalidTexture && services_.rhi) {
+        services_.rhi->ReleaseTexture(primary_tex_);
+    }
+    if (svg_roi_tex_ != qv::rhi::kInvalidTexture && services_.rhi) {
+        services_.rhi->ReleaseTexture(svg_roi_tex_);
+    }
+    primary_tex_ = qv::rhi::kInvalidTexture;
+    svg_roi_tex_ = qv::rhi::kInvalidTexture;
+}
+
+void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_utf8, bool allow_yuv) {
+    const uint64_t gen = services_.scheduler->BumpGeneration(qv::core::JobLane::InteractiveDecode);
+    active_decode_gen_ = gen;
+
+    struct DecodeTaskCtx {
+        ViewerSession* session = nullptr;
+        uint64_t       gen = 0;
+        int64_t        nav_index = -1;
+        uint64_t       key_hash = 0;
+        std::string    path;
+        bool           allow_yuv = true;
+    };
+
+    const std::string_view ext_v = ExtractExtViewJobs(path_utf8);
+    auto* tctx = new DecodeTaskCtx{
+        this, gen, nav_index, HashPath64Jobs(path_utf8), std::string(path_utf8), allow_yuv
+    };
+
+    qv::core::JobDesc job{};
+    job.lane = qv::core::JobLane::InteractiveDecode;
+    job.generation_id = gen;
+    job.priority = 1000;
+    job.requires_disk_io = true;
+    job.is_heavy_format = IsHeavyInteractiveExt(ext_v);
+    job.ctx = tctx;
+    job.cleanup_fn = [](void* p) { delete static_cast<DecodeTaskCtx*>(p); };
+    job.run_fn = [](void* p, const bool* cancel_flag) {
+        auto* c = static_cast<DecodeTaskCtx*>(p);
+        if (cancel_flag && *cancel_flag) return;
+
+        auto res = std::make_unique<AsyncDecodeResult>();
+        res->generation = c->gen;
+        res->nav_index = c->nav_index;
+        res->key_hash = c->key_hash;
+        res->path_utf8 = c->path;
+
+        auto src = c->session->services_.platform->OpenByteSource(c->path, true);
+        if (src) {
+            const std::string_view ext = ExtractExtViewJobs(c->path);
+            qv::codecs::DecodeRequest req{};
+            req.allow_yuv_output = c->allow_yuv;
+            req.cancel_flag = cancel_flag;
+            const auto probe = c->session->services_.codecs->DetectAndProbe(*src, ext);
+            if (c->session->services_.bench.mode == BenchMode::None && probe.is_vector &&
+                ViewerMediaBridge::SvgSourceNeedsWebView(*src, ext)) {
+                res->is_webview_deferred = true;
+                res->deferred_w = probe.width;
+                res->deferred_h = probe.height;
+                res->ok = true;
+            } else {
+                if (probe.width > 16384u || probe.height > 16384u ||
+                    static_cast<uint64_t>(probe.width) * probe.height > 100'000'000ull) {
+                    req.fast_first_frame_preview = true;
+                    req.target_max_edge = 4096u;
+                    req.allow_yuv_output = false;
+                }
+                auto dec = ViewerMediaBridge::DecodeWithPalFallback(
+                    *c->session->services_.codecs, *c->session->services_.platform, *src, ext, req);
+                if (dec.has_value()) {
+                    res->frame = std::move(*dec);
+                    res->ok = true;
+                }
+            }
+        }
+        if (cancel_flag && *cancel_flag) return;
+
+        {
+            std::lock_guard<std::mutex> lk(c->session->completed_mtx_);
+            c->session->latest_decode_ = std::move(res);
+        }
+        if (c->session->window_) {
+            c->session->window_->PostWindowAppMsg(kMsgDecodeReady, 0, 0);
+        }
+    };
+
+    (void)services_.scheduler->Submit(job);
+}
+
+void ViewerSession::ScheduleNeighborsPrefetch(int32_t last_step_dir) {
+    if (!services_.scheduler->IsLaneIdle(qv::core::JobLane::InteractiveDecode)) return;
+    const size_t total = navigator_->Count();
+    if (total <= 1) return;
+
+    const int64_t cur = navigator_->CurrentIndex();
+    const int32_t dir = (last_step_dir >= 0) ? 1 : -1;
+    const int64_t offsets[2] = {dir, -dir};
+    const int32_t prios[2] = {100, 50};
+    const uint64_t gen = services_.scheduler->BumpGeneration(qv::core::JobLane::PrefetchAndMip);
+
+    for (int i = 0; i < 2; ++i) {
+        int64_t idx = cur + offsets[i];
+        if (idx < 0) idx += static_cast<int64_t>(total);
+        if (idx >= static_cast<int64_t>(total)) idx %= static_cast<int64_t>(total);
+        if (idx == cur) continue;
+
+        const auto* item = navigator_->ItemAt(static_cast<size_t>(idx));
+        if (!item || item->is_cloud_placeholder || item->size_bytes > 16ull * 1024ull * 1024ull) continue;
+        const std::string_view pext = ExtractExtViewJobs(item->full_path_utf8);
+        if (qv::core::EqualsIgnoreCaseAscii(pext, ".heic") || qv::core::EqualsIgnoreCaseAscii(pext, ".heif") ||
+            qv::core::EqualsIgnoreCaseAscii(pext, ".hif") || qv::core::EqualsIgnoreCaseAscii(pext, ".pdf") ||
+            qv::core::EqualsIgnoreCaseAscii(pext, ".jxr") || qv::core::EqualsIgnoreCaseAscii(pext, ".wdp") ||
+            qv::core::EqualsIgnoreCaseAscii(pext, ".hdp")) {
+            continue;
+        }
+        const uint64_t kh = HashPath64Jobs(item->full_path_utf8);
+        if (frame_cache_->Contains(kh)) continue;
+
+        struct PrefetchCtx { ViewerSession* session; int64_t nav_index; uint64_t key_hash; std::string path; };
+        auto* pctx = new PrefetchCtx{this, idx, kh, item->full_path_utf8};
+        qv::core::JobDesc job{qv::core::JobLane::PrefetchAndMip, gen, prios[i], true, false, false,
+            [](void* p, const bool* cancel_flag) {
+                auto* c = static_cast<PrefetchCtx*>(p);
+                if ((cancel_flag && *cancel_flag) || c->session->frame_cache_->Contains(c->key_hash)) return;
+                auto src = c->session->services_.platform->OpenByteSource(c->path, true);
+                if (!src) return;
+                const std::string_view ext = ExtractExtViewJobs(c->path);
+                const auto fast = qv::codecs::ProbeImageHeaderFast(*src, ext);
+                if (fast.valid && (fast.width > 8192u || fast.height > 8192u ||
+                                   static_cast<uint64_t>(fast.width) * fast.height > 36'000'000ull)) return;
+                qv::codecs::DecodeRequest req{}; req.allow_yuv_output = true; req.cancel_flag = cancel_flag;
+                auto dec = ViewerMediaBridge::DecodeWithPalFallback(
+                    *c->session->services_.codecs, *c->session->services_.platform, *src, ext, req);
+                if (dec.has_value() && !(cancel_flag && *cancel_flag) && dec->total_cpu_bytes <= 16u * 1024u * 1024u) {
+                    (void)c->session->frame_cache_->Insert(c->nav_index, c->key_hash, std::move(*dec));
+                }
+            },
+            [](void* p) { delete static_cast<PrefetchCtx*>(p); }, pctx};
+        (void)services_.scheduler->Submit(job);
+    }
+}
+
+} // namespace qv::app

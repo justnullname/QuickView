@@ -326,6 +326,7 @@ add_executable(QuickView7 WIN32
     app/main.cpp
     app/boot_pipeline.cpp
     app/viewer_session.cpp
+    app/viewer_session_jobs.cpp
     app/viewer_session_input.cpp
     app/viewer_color_bridge.cpp
     app/viewer_titan_bridge.cpp

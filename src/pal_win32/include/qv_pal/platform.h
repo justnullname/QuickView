@@ -101,7 +101,8 @@ public:
     virtual bool RasterizeMetafileFallback(qv::core::IByteSource& src, uint32_t max_edge,
                                            qv::core::PixelFrame& out_frame) = 0;
     virtual bool RasterizeWicFallback(qv::core::IByteSource& src, uint32_t target_max_edge,
-                                      qv::core::PixelFrame& out_frame) = 0;
+                                      qv::core::PixelFrame& out_frame,
+                                      const bool* cancel_flag = nullptr) = 0;
 };
 
 class IFileWatcher {

@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 
 namespace qv::core {
 
@@ -15,6 +16,8 @@ public:
     virtual std::span<const uint8_t> MappedView() const noexcept = 0;
     // Reads up to dst.size() bytes starting at offset; returns bytes read.
     virtual size_t ReadAt(uint64_t offset, std::span<uint8_t> dst) noexcept = 0;
+    // Optional UTF-8 disk path when backed by a real file (empty for memory/archive streams).
+    virtual std::string_view SourcePathUtf8() const noexcept { return {}; }
 };
 
 } // namespace qv::core

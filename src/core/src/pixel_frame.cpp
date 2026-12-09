@@ -55,6 +55,29 @@ PixelFrame AllocateBgra8Frame(uint32_t width, uint32_t height) noexcept {
     return f;
 }
 
+PixelFrame AllocateRgba16fFrame(uint32_t width, uint32_t height) noexcept {
+    PixelFrame f{};
+    if (width == 0 || height == 0) return f;
+    const uint64_t raw_stride = static_cast<uint64_t>(width) * 8ull;
+    const uint64_t aligned_stride = (raw_stride + 63ull) & ~63ull;
+    const uint64_t total = aligned_stride * static_cast<uint64_t>(height);
+    if (aligned_stride > 0xFFFFFFFFull || total == 0 || total > 512ull * 1024ull * 1024ull) {
+        return f;
+    }
+    uint8_t* ptr = AllocFrameBytes(static_cast<size_t>(total));
+    if (!ptr) return f;
+    f.width = width;
+    f.height = height;
+    f.format = PixelFormat::RGBA16F;
+    f.planes[0].ptr = ptr;
+    f.planes[0].width = width;
+    f.planes[0].height = height;
+    f.planes[0].stride = static_cast<uint32_t>(aligned_stride);
+    f.free_fn = &FreeFrameBytes;
+    f.total_cpu_bytes = static_cast<size_t>(total);
+    return f;
+}
+
 PixelFrame::~PixelFrame() {
     Release();
 }

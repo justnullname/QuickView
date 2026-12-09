@@ -15,26 +15,36 @@ namespace {
 constexpr size_t kLaneCount = 4;
 
 struct QueuedJob {
-    JobDesc job{};
+    JobDesc  job{};
     uint64_t seq = 0;
 };
 
+// 1 + N lane-isolated JobScheduler:
+// - 1 dedicated Fast interactive thread: executes standard InteractiveDecode jobs exclusively,
+//   guaranteeing < 50 ms responsiveness even when Heavy/WIC/Titan jobs block all Heavy threads.
+// - N Heavy pool threads (clamp(hw_cores - 1, 2, 8)): execute heavy/WIC/Titan interactive jobs,
+//   PrefetchAndMip, ThumbnailAndIo, and ComputeAndPlugin.
 class JobSchedulerImpl final : public JobScheduler {
 public:
-    explicit JobSchedulerImpl(uint32_t worker_threads) {
-        if (worker_threads == 0) {
+    explicit JobSchedulerImpl(uint32_t heavy_threads) {
+        if (heavy_threads == 0) {
             const uint32_t hw = std::thread::hardware_concurrency();
-            worker_threads = std::clamp<uint32_t>(hw > 2 ? hw / 2 : 2, 2, 6);
+            heavy_threads = std::clamp<uint32_t>(hw > 1u ? (hw - 1u) : 2u, 2u, 8u);
+        } else {
+            heavy_threads = std::clamp<uint32_t>(heavy_threads, 1u, 8u);
         }
+        heavy_thread_count_ = heavy_threads;
+
         for (size_t i = 0; i < kLaneCount; ++i) {
             lane_gen_[i].store(1, std::memory_order_relaxed);
             lane_inflight_[i].store(0, std::memory_order_relaxed);
         }
         drive_is_ssd_.fill(true);
 
-        workers_.reserve(worker_threads);
-        for (uint32_t i = 0; i < worker_threads; ++i) {
-            workers_.emplace_back([this]() { WorkerLoop(); });
+        fast_worker_ = std::thread([this]() { FastWorkerLoop(); });
+        heavy_workers_.reserve(heavy_threads);
+        for (uint32_t i = 0; i < heavy_threads; ++i) {
+            heavy_workers_.emplace_back([this]() { HeavyWorkerLoop(); });
         }
     }
 
@@ -44,14 +54,24 @@ public:
             stopping_ = true;
             for (size_t i = 0; i < kLaneCount; ++i) {
                 lane_gen_[i].fetch_add(1, std::memory_order_release);
+                for (bool* tok : active_cancels_[i]) {
+                    if (tok && !std::atomic_ref<bool>(*tok).exchange(true, std::memory_order_acq_rel)) {
+                        atomic_cancels_.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
             }
         }
-        cv_.notify_all();
-        for (auto& t : workers_) {
+        fast_cv_.notify_all();
+        heavy_cv_.notify_all();
+        if (fast_worker_.joinable()) fast_worker_.join();
+        for (auto& t : heavy_workers_) {
             if (t.joinable()) t.join();
         }
-        // Clean up any remaining unexecuted jobs.
         std::lock_guard<std::mutex> lock(mu_);
+        while (!fast_queue_.empty()) {
+            CleanupJob(fast_queue_.front().job);
+            fast_queue_.pop_front();
+        }
         for (auto& q : queues_) {
             while (!q.empty()) {
                 CleanupJob(q.front().job);
@@ -67,8 +87,16 @@ public:
         std::vector<JobDesc> dropped;
         {
             std::lock_guard<std::mutex> lock(mu_);
-            for (auto& tok : active_cancels_[idx]) {
-                if (tok) std::atomic_ref<bool>(*tok).store(true, std::memory_order_release);
+            for (bool* tok : active_cancels_[idx]) {
+                if (tok && !std::atomic_ref<bool>(*tok).exchange(true, std::memory_order_acq_rel)) {
+                    atomic_cancels_.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            if (idx == 0) {
+                while (!fast_queue_.empty()) {
+                    dropped.push_back(fast_queue_.front().job);
+                    fast_queue_.pop_front();
+                }
             }
             auto& q = queues_[idx];
             while (!q.empty()) {
@@ -76,8 +104,12 @@ public:
                 q.pop_front();
             }
         }
-        for (const auto& j : dropped) {
-            CleanupJob(j);
+        if (!dropped.empty()) {
+            dropped_stale_jobs_.fetch_add(static_cast<uint64_t>(dropped.size()), std::memory_order_relaxed);
+            for (const auto& j : dropped) {
+                CleanupJob(j);
+            }
+            idle_cv_.notify_all();
         }
         return next;
     }
@@ -88,6 +120,8 @@ public:
             CleanupJob(job);
             return false;
         }
+        const bool route_fast = (job.lane == JobLane::InteractiveDecode) &&
+                                !job.is_heavy_format && !job.is_titan_format;
         std::vector<JobDesc> dropped;
         bool accepted = false;
         {
@@ -99,23 +133,38 @@ public:
                 if (job.generation_id != 0 && job.generation_id < cur_gen) {
                     dropped.push_back(job);
                 } else {
-                    // Lane 0 single-slot latest-generation wins: discard older pending Lane 0 jobs.
                     if (job.lane == JobLane::InteractiveDecode) {
-                        while (!queues_[idx].empty()) {
-                            dropped.push_back(queues_[idx].front().job);
-                            queues_[idx].pop_front();
+                        // Latest-generation wins on InteractiveDecode: discard older queued fast & heavy slots.
+                        while (!fast_queue_.empty()) {
+                            dropped.push_back(fast_queue_.front().job);
+                            fast_queue_.pop_front();
+                        }
+                        while (!queues_[0].empty()) {
+                            dropped.push_back(queues_[0].front().job);
+                            queues_[0].pop_front();
                         }
                     }
-                    queues_[idx].push_back(QueuedJob{job, ++seq_counter_});
+                    if (route_fast) {
+                        fast_queue_.push_back(QueuedJob{job, ++seq_counter_});
+                    } else {
+                        queues_[idx].push_back(QueuedJob{job, ++seq_counter_});
+                    }
                     accepted = true;
                 }
             }
         }
-        for (const auto& j : dropped) {
-            CleanupJob(j);
+        if (!dropped.empty()) {
+            dropped_stale_jobs_.fetch_add(static_cast<uint64_t>(dropped.size()), std::memory_order_relaxed);
+            for (const auto& j : dropped) {
+                CleanupJob(j);
+            }
         }
         if (accepted) {
-            cv_.notify_one();
+            if (route_fast) {
+                fast_cv_.notify_one();
+            } else {
+                heavy_cv_.notify_one();
+            }
             return true;
         }
         return false;
@@ -139,12 +188,15 @@ public:
         const size_t idx = static_cast<size_t>(lane);
         if (idx >= kLaneCount) return true;
         std::lock_guard<std::mutex> lock(mu_);
-        return queues_[idx].empty() && lane_inflight_[idx].load(std::memory_order_acquire) == 0;
+        const bool fast_empty = (idx != 0) || fast_queue_.empty();
+        return fast_empty && queues_[idx].empty() &&
+               lane_inflight_[idx].load(std::memory_order_acquire) == 0;
     }
 
     void WaitAllIdle() noexcept override {
         std::unique_lock<std::mutex> lock(mu_);
         idle_cv_.wait(lock, [this]() {
+            if (!fast_queue_.empty()) return false;
             for (size_t i = 0; i < kLaneCount; ++i) {
                 if (!queues_[i].empty() || lane_inflight_[i].load(std::memory_order_acquire) > 0) {
                     return false;
@@ -154,6 +206,15 @@ public:
         });
     }
 
+    JobSchedulerStats GetStats() const noexcept override {
+        JobSchedulerStats s{};
+        s.fast_thread_count = 1u;
+        s.heavy_thread_count = heavy_thread_count_;
+        s.dropped_stale_jobs = dropped_stale_jobs_.load(std::memory_order_relaxed);
+        s.atomic_cancels = atomic_cancels_.load(std::memory_order_relaxed);
+        return s;
+    }
+
 private:
     static void CleanupJob(const JobDesc& job) noexcept {
         if (job.cleanup_fn) {
@@ -161,10 +222,11 @@ private:
         }
     }
 
-    bool HasRunnableJobLocked() const noexcept {
+    bool HasHeavyRunnableJobLocked() const noexcept {
         if (!queues_[0].empty()) return true;
-        const bool lane0_busy = (lane_inflight_[0].load(std::memory_order_acquire) > 0);
-        if (!lane0_busy && !queues_[1].empty() &&
+        const bool lane0_idle = fast_queue_.empty() &&
+                                (lane_inflight_[0].load(std::memory_order_acquire) == 0);
+        if (lane0_idle && !queues_[1].empty() &&
             lane_inflight_[1].load(std::memory_order_acquire) == 0) {
             return true;
         }
@@ -172,8 +234,8 @@ private:
         return false;
     }
 
-    bool PopNextJobLocked(JobDesc& out_job) noexcept {
-        // Priority 0: InteractiveDecode (always runs first)
+    bool PopNextHeavyJobLocked(JobDesc& out_job) noexcept {
+        // Priority 0: Heavy/WIC/Titan InteractiveDecode
         if (!queues_[0].empty()) {
             out_job = queues_[0].front().job;
             queues_[0].pop_front();
@@ -181,7 +243,8 @@ private:
             return true;
         }
         // Priority 1: PrefetchAndMip (strictly serial & only when Lane 0 is completely idle)
-        const bool lane0_idle = (lane_inflight_[0].load(std::memory_order_acquire) == 0);
+        const bool lane0_idle = fast_queue_.empty() &&
+                                (lane_inflight_[0].load(std::memory_order_acquire) == 0);
         if (lane0_idle && !queues_[1].empty() &&
             lane_inflight_[1].load(std::memory_order_acquire) == 0) {
             out_job = queues_[1].front().job;
@@ -202,7 +265,7 @@ private:
             lane_inflight_[2].fetch_add(1, std::memory_order_acq_rel);
             return true;
         }
-        // Priority 3: ComputeAndPlugin
+        // Priority 3: ComputeAndPlugin (Titan tiles / SR / OCR / Gamut CS)
         if (!queues_[3].empty()) {
             out_job = queues_[3].front().job;
             queues_[3].pop_front();
@@ -212,61 +275,83 @@ private:
         return false;
     }
 
-    void WorkerLoop() {
+    void ExecuteJob(const JobDesc& job) {
+        const size_t idx = static_cast<size_t>(job.lane);
+        const uint64_t cur_gen = lane_gen_[idx].load(std::memory_order_acquire);
+        const bool stale = (job.generation_id != 0 && job.generation_id < cur_gen);
+        if (stale) {
+            dropped_stale_jobs_.fetch_add(1, std::memory_order_relaxed);
+        } else if (job.run_fn) {
+            bool cancel_flag = false;
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                if (stopping_ || (job.generation_id != 0 &&
+                                  job.generation_id < lane_gen_[idx].load(std::memory_order_acquire))) {
+                    std::atomic_ref<bool>(cancel_flag).store(true, std::memory_order_release);
+                }
+                active_cancels_[idx].push_back(&cancel_flag);
+            }
+            job.run_fn(job.ctx, &cancel_flag);
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                auto& vec = active_cancels_[idx];
+                vec.erase(std::remove(vec.begin(), vec.end(), &cancel_flag), vec.end());
+            }
+        }
+        CleanupJob(job);
+
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            lane_inflight_[idx].fetch_sub(1, std::memory_order_acq_rel);
+        }
+        heavy_cv_.notify_all();
+        idle_cv_.notify_all();
+    }
+
+    void FastWorkerLoop() {
         for (;;) {
             JobDesc job{};
             {
                 std::unique_lock<std::mutex> lock(mu_);
-                cv_.wait(lock, [this]() { return stopping_ || HasRunnableJobLocked(); });
-                if (stopping_) {
-                    return;
-                }
-                if (!PopNextJobLocked(job)) {
-                    continue;
-                }
+                fast_cv_.wait(lock, [this]() { return stopping_ || !fast_queue_.empty(); });
+                if (stopping_) return;
+                if (fast_queue_.empty()) continue;
+                job = fast_queue_.front().job;
+                fast_queue_.pop_front();
+                lane_inflight_[0].fetch_add(1, std::memory_order_acq_rel);
             }
+            ExecuteJob(job);
+        }
+    }
 
-            const size_t idx = static_cast<size_t>(job.lane);
-            const uint64_t cur_gen = lane_gen_[idx].load(std::memory_order_acquire);
-            const bool stale = (job.generation_id != 0 && job.generation_id < cur_gen);
-            if (!stale && job.run_fn) {
-                auto cancel_tok = std::make_shared<bool>(false);
-                {
-                    std::lock_guard<std::mutex> lock(mu_);
-                    if (stopping_ || (job.generation_id != 0 &&
-                                      job.generation_id < lane_gen_[idx].load(std::memory_order_acquire))) {
-                        std::atomic_ref<bool>(*cancel_tok).store(true, std::memory_order_release);
-                    }
-                    active_cancels_[idx].push_back(cancel_tok);
-                }
-                job.run_fn(job.ctx, cancel_tok.get());
-                {
-                    std::lock_guard<std::mutex> lock(mu_);
-                    auto& vec = active_cancels_[idx];
-                    vec.erase(std::remove(vec.begin(), vec.end(), cancel_tok), vec.end());
-                }
-            }
-            CleanupJob(job);
-
+    void HeavyWorkerLoop() {
+        for (;;) {
+            JobDesc job{};
             {
-                std::lock_guard<std::mutex> lock(mu_);
-                lane_inflight_[idx].fetch_sub(1, std::memory_order_acq_rel);
+                std::unique_lock<std::mutex> lock(mu_);
+                heavy_cv_.wait(lock, [this]() { return stopping_ || HasHeavyRunnableJobLocked(); });
+                if (stopping_) return;
+                if (!PopNextHeavyJobLocked(job)) continue;
             }
-            // Waking waiting workers (e.g. Lane 1 waiting for Lane 0 to go idle) & WaitAllIdle.
-            cv_.notify_all();
-            idle_cv_.notify_all();
+            ExecuteJob(job);
         }
     }
 
     mutable std::mutex                      mu_;
-    std::condition_variable                 cv_;
+    std::condition_variable                 fast_cv_;
+    std::condition_variable                 heavy_cv_;
     std::condition_variable                 idle_cv_;
+    std::deque<QueuedJob>                   fast_queue_{};
     std::array<std::deque<QueuedJob>, kLaneCount> queues_{};
-    std::array<std::vector<std::shared_ptr<bool>>, kLaneCount> active_cancels_{};
+    std::array<std::vector<bool*>, kLaneCount> active_cancels_{};
     std::array<std::atomic<uint64_t>, kLaneCount> lane_gen_{};
     std::array<std::atomic<uint32_t>, kLaneCount> lane_inflight_{};
     std::array<bool, 26>                    drive_is_ssd_{};
-    std::vector<std::thread>                workers_;
+    std::thread                             fast_worker_;
+    std::vector<std::thread>                heavy_workers_;
+    uint32_t                                heavy_thread_count_ = 0;
+    std::atomic<uint64_t>                   dropped_stale_jobs_{0};
+    std::atomic<uint64_t>                   atomic_cancels_{0};
     uint64_t                                seq_counter_ = 0;
     bool                                    stopping_ = false;
 };

@@ -98,8 +98,10 @@ bool IsSafeLocalFixedDrive(const std::u16string& wpath) noexcept {
 
 class WinByteSource final : public qv::core::IByteSource {
 public:
-    WinByteSource(HANDLE file, HANDLE mapping, const uint8_t* view, uint64_t size) noexcept
-        : file_(file), mapping_(mapping), view_(view), size_(size) {}
+    WinByteSource(HANDLE file, HANDLE mapping, const uint8_t* view, uint64_t size,
+                  std::string path_utf8) noexcept
+        : file_(file), mapping_(mapping), view_(view), size_(size),
+          path_utf8_(std::move(path_utf8)) {}
 
     ~WinByteSource() override {
         if (view_) ::UnmapViewOfFile(view_);
@@ -109,6 +111,7 @@ public:
 
     uint64_t Size() const noexcept override { return size_; }
     bool IsMapped() const noexcept override { return view_ != nullptr; }
+    std::string_view SourcePathUtf8() const noexcept override { return path_utf8_; }
 
     std::span<const uint8_t> MappedView() const noexcept override {
         if (!view_) return {};
@@ -150,6 +153,7 @@ private:
     HANDLE         mapping_ = nullptr;
     const uint8_t* view_ = nullptr;
     uint64_t       size_ = 0;
+    std::string    path_utf8_;
 };
 
 class StubGlyphRasterizer final : public qv::rhi::IGlyphRasterizer {
@@ -411,12 +415,12 @@ public:
                 auto* view = static_cast<const uint8_t*>(
                     ::MapViewOfFile(hmap, FILE_MAP_READ, 0, 0, 0));
                 if (view) {
-                    return std::make_unique<WinByteSource>(hf, hmap, view, size);
+                    return std::make_unique<WinByteSource>(hf, hmap, view, size, std::string(path_utf8));
                 }
                 ::CloseHandle(hmap);
             }
         }
-        return std::make_unique<WinByteSource>(hf, nullptr, nullptr, size);
+        return std::make_unique<WinByteSource>(hf, nullptr, nullptr, size, std::string(path_utf8));
     }
 
     bool IsCloudPlaceholder(std::string_view path_utf8) const noexcept override {
@@ -428,9 +432,9 @@ public:
 
     qv::rhi::IGlyphRasterizer& GlyphRasterizer() noexcept override { return glyph_stub_; }
     IFallbackRasterizer& FallbackRasterizer() noexcept override {
-        if (!fallback_rasterizer_) {
+        std::call_once(fallback_once_, [this]() {
             fallback_rasterizer_ = fallback::CreateWin32FallbackRasterizer();
-        }
+        });
         return *fallback_rasterizer_;
     }
 
@@ -449,6 +453,7 @@ private:
     std::string                          exe_dir_utf8_;
     std::string                          config_path_utf8_;
     StubGlyphRasterizer                  glyph_stub_;
+    std::once_flag                       fallback_once_;
     std::unique_ptr<IFallbackRasterizer> fallback_rasterizer_;
 };
 

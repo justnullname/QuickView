@@ -116,5 +116,7 @@ struct PixelFrame {
 
 // Allocates a 64-byte-aligned Straight BGRA8 PixelFrame owned via AllocFrameBytes / FreeFrameBytes.
 PixelFrame AllocateBgra8Frame(uint32_t width, uint32_t height) noexcept;
+// Allocates a 64-byte-aligned RGBA16F (linear scRGB HDR) PixelFrame owned via AllocFrameBytes / FreeFrameBytes.
+PixelFrame AllocateRgba16fFrame(uint32_t width, uint32_t height) noexcept;
 
 } // namespace qv::core
