@@ -1,105 +1,94 @@
-# QuickView v7.0 M2 后端收官正式基准报告 (`v7_m2_c2`)
+# QuickView v7.0 — M2 Golden Baseline & Acceptance Report
 
-- **生成日期**：`2026-12-08`
-- **构建预设**：`Release-LTO`（Clang-cl + Full-LTO `/opt:lldlto=3 /opt:lldltojobs=1` + `-fno-exceptions -fno-rtti` + Google Highway SIMD）
-- **测试平台**：Windows 10/11 Dev (Build 29716.1013) / AMD Ryzen 7 4800H (16 逻辑核) / 15.37 GiB RAM
-- **对照基线**：`bench/v6_baseline.json`（QuickView v6.x 含 D2D/GDI+/插件完整态）
-- **静态门禁与单测**：
-  - `tools/v7_gates/check_gates.py --src src --exe out/build/Release-LTO/src/QuickView7.exe`：**PASSED（126 源文件，0 errors, 0 warnings）**
-  - `Debug-ASan` 全量 `QuickView7Tests`：**97 / 97 PASSED（21 suites，0 内存泄漏 / 0 UB）**
+- **Branch**: `v7-dev`
+- **Target**: `out/build/Release-LTO/src/QuickView7.exe` (`x64`, Release-LTO)
+- **Golden JSON**: `bench/v7_golden_baseline.json`
+- **Corpus Manifest**: `bench/corpus_manifest_v7.json` (27 tiered S/M/L/Titan samples with SHA-256)
 
 ---
 
-## 1. 二进制体积与 PE 静态导入表（IAT）总账
+## 1. Gate Summary & Binary Footprint
 
-| 指标 | v6 基线 (`v6_baseline.json`) | v7 M2-C2 (`QuickView7.exe`) | 变化 / 门禁判定 |
+| Gate / Metric | v6 Baseline (`QuickView6.80.exe`) | v7 M2 Golden (`QuickView7.exe`) | Status |
 | :--- | ---: | ---: | :--- |
-| **Release-LTO `.exe` 总体积** | `11,322,880 B` (`10.80 MiB`) | **`7,438,336 B` (`7.09 MiB`)** | **`-34.3%`（-3.71 MiB），远优于 `< 8.50 MiB` 红线** |
-| **PE 静态导入 DLL 数量** | `30` 个（含 `d2d1.dll`, `gdiplus.dll`） | **`3` 个** | **死守 3 DLL（`<= 5` 门禁）** |
-| **PE 静态导入 DLL 明细** | 30 个系统/图形/COM DLL | `KERNEL32.dll`, `USER32.dll`, `GDI32.dll` | **0 `d2d1.dll` / 0 `gdiplus.dll` / 0 `windowscodecs.dll` / 0 `WebView2Loader.dll` / 0 `ole32.dll`** |
-
-> 说明：M2-C2 体积包含完整内置解码矩阵（TurboJPEG / Wuffs / Highway PNG Fast / libwebp / libjxl 0.13 + 1:8 DC 补丁 / libavif + dav1d / LibRaw / TinyEXR / unrar-mini / `LunaSVG 3.5.0` + `PlutoVG 1.3.3` / `lcms2` 3D LUT / 3 个内嵌 Fallback ICC `RCDATA 101..103`）、`UberCanvas` + `ImageAnalysis` 离线着色器、`WebView2` 矢量宿主、三大隔离兜底及 Explorer COM 游标（全部按需动态加载，零静态 IAT 增量）。
-
----
-
-## 2. 冷启首帧端到端对比（Suite 2：11 格式，1 Warmup + 5 Runs）
-
-### 2.1 应用内冷启附加耗时 `(t_commit - t_main - decode_ms)` 实测
-
-- 剥离 OS `CreateProcess`（~18–20 ms）与显示器单帧 VSync（`DwmFlush` ~12–16 ms）后，单进程实测 `jpeg_std`（896×1080）：
-  - `t_main -> t_commit` = **`10.43 ms`**
-  - `decode_ms` = **`4.60 ms`**
-  - **应用内附加耗时 `(t_commit - t_main - decode_ms)` = `5.82 ms`**（远优于 `< 12.0 ms` 优秀线，Frame 0 零 `d3d11`/`dcomp`/`dwmapi`/`lcms2`/`ole32`/`WebView2` 同步加载）
-  - Frame 0 瞬时 Private WS = **`8.55 MB`**，异步核显 GPU 热接管 `t_gpu_takeover_ms` = **`371.6 ms`**。
-
-### 2.2 11 格式冷启首帧全量对比（11/11 全部 `ok`）
-
-| 样本 ID | 格式 | 分辨率 | v6 Present 中位 | v7 Commit 中位 | v7 Present 中位 | v7 Present P95 | v7 Decode 中位 | v6 PWS | v7 PWS | 对比结论 |
-| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| `png_tiny` | PNG | 16×16 | `646.11 ms` | `30.29 ms` | **`46.59 ms`** | `82.49 ms` | `0.13 ms` | `17.5 MB` | **`14.4 MB`** | **13.9× 提速** |
-| `jpeg_std` | JPEG | 896×1080 | `481.71 ms` | `28.24 ms` | **`44.18 ms`** | **`49.14 ms`** | `5.08 ms` | `25.8 MB` | **`20.8 MB`** | **10.9× 提速（击穿 `<50ms`）** |
-| `jpeg_highres` | JPEG | 7349×4899 | `739.73 ms` | `126.99 ms` | **`140.83 ms`** | `143.33 ms` | `95.29 ms` | `194.3 MB` | **`13.3 MB`** | **5.3× 提速，内存降 14.6×** |
-| `raw_cr2_50mp` | CR2 | 8736×5856 | `754.23 ms` | `155.13 ms` | **`161.45 ms`** | `173.07 ms` | `131.06 ms` | `246.9 MB` | **`13.4 MB`** | **4.7× 提速，内存降 18.4×** |
-| `avif_12bit` | AVIF | 6000×4000 | `652.08 ms` | `270.96 ms` | **`278.45 ms`** | `293.95 ms` | `284.64 ms` | `240.4 MB` | **`13.8 MB`** | **2.3× 提速，内存降 17.4×** |
-| **`jxl_highres`** | **JXL** | **21057×17915 (377MP)** | `3322.82 ms` | `472.97 ms` | **`488.33 ms`** | `490.55 ms` | `440.45 ms` | `1517.4 MB` | **`75.6 MB`** | **6.8× 提速，内存降 20×（击穿 `<150MB`）** |
-| `heic_std` | HEIC | 6000×4500 | `664.16 ms` | `860.57 ms` | `869.99 ms` | `910.95 ms` | `842.11 ms` | `181.7 MB` | `234.0 MB` | M2 走系统 WIC 兜底（M4 接 `media_ffmpeg` 反超） |
-| `svg_d2d` | SVG | 3402×3402 | `507.10 ms` | `51.18 ms` | **`60.55 ms`** | `62.31 ms` | `8.48 ms` | `20.3 MB` | `25.5 MB` | **8.4× 提速（`LunaSVG 3.5`）** |
-| `svg_heavy` | SVG | 6912×4608 (`gemini.svg`) | `1718.78 ms` | `805.22 ms` | **`814.22 ms`** | `843.94 ms` | `782.84 ms` | `119.4 MB` | **`57.7 MB`** | **2.1× 提速，内存减半，零 OOM** |
-| `psd_layered` | PSD | 2560×1440 | `487.22 ms` | `77.41 ms` | **`91.78 ms`** | `92.98 ms` | `23.05 ms` | `41.2 MB` | `56.5 MB` | **5.3× 提速** |
-| `tif_titan` | TIFF | 7680×4320 | `544.25 ms` | `147.88 ms` | **`158.23 ms`** | `170.29 ms` | `137.96 ms` | `173.8 MB` | **`29.3 MB`** | **3.4× 提速，内存降 5.9×** |
+| **Executable Size** | 11,322,880 B (10.798 MiB) | **7,539,200 B (7.190 MiB)** (-33.4%) | PASS |
+| **PE Static IAT** | — | **3 DLLs** (`KERNEL32.dll`, `USER32.dll`, `GDI32.dll`) | PASS |
+| **Architecture Gate (`check_gates.py`)** | — | 137 source files, **0 errors, 0 warnings** | PASS |
+| **Debug-ASan Unit Tests (`QuickView7Tests`)** | — | **122 / 122 PASS** (24 suites, incl. Judge A MTF) | PASS |
+| **Judge A (100% Zoom MTF)** | — | `max_abs_diff == 0`, `MTF == 1.000 (>= 0.99)` (even & odd + subpixel pan) | PASS |
+| **Judge B (`gui_chaos_gate.py --seed 2026`)** | — | 12/12 hot-switches, 8/8 30ms/90ms interrupts, max UI ping **14.39 ms** (<150 ms), mem **572.0 MB → 270.2 MB**, 0 crashes | PASS |
+| **Fixtures Footprint (`tests/fixtures/`)** | — | **11,193 B (10.93 KiB)** (strictly `< 8 MiB`) | PASS |
 
 ---
 
-## 3. 25 样本固定语料无头解码对比（Suite 3：`--bench-decode`）
+## 2. First-Frame End-to-End Benchmark (v6 vs v7, 1 Warmup + 5 Runs)
 
-| 样本 ID | 格式 | Preview (v6 → v7) | Full (v6 → v7) | v7 Peak WS | 状态与说明 |
-| :--- | :--- | ---: | ---: | ---: | :--- |
-| `png_tiny` | PNG | `0.485` → **`0.005 ms`** | `0.581` → **`0.005 ms`** | `5.95 MB` | ok（116× 提速） |
-| `jpeg_std` | JPEG | `28.80` → **`26.86 ms`** | `26.68` → **`24.78 ms`** | `14.71 MB` | ok（反超 7.1%） |
-| `cbz_comic` | CBZ | `19.39` → **`1.38 ms`** | `10.80` → **`1.40 ms`** | `7.73 MB` | ok（`ArchiveVFS` 7.7× 提速） |
-| `jpeg_highres` | JPEG | `409.78` → **`397.36 ms`** | `455.87` → **`416.82 ms`** | `171.36 MB` | ok（反超 8.6%） |
-| `jpeg_titan` | JPEG | `1303.86` → **`1219.06 ms`** | `2067.66` → **`1820.35 ms`** | `1206.18 MB` | ok（反超 12.0%） |
-| `png_tall` | PNG | `123.94` → **`83.35 ms`** | `66.68` → **`49.57 ms`** | `87.25 MB` | ok（Highway SIMD 反超 25.7%） |
-| `png_16bit` | PNG | `600.97` → **`523.10 ms`** | `556.52` → **`497.05 ms`** | `271.02 MB` | ok（反超 10.7%） |
-| `png_titan_2gb` | PNG | `0.428` → `budget_capped` | `7861.08` → `budget_capped` | `13.23 MB` | 256 MiB 缩略图/流式安全熔断 |
-| `raw_nef` | NEF | `198.41` → **`134.70 ms`** | `181.62` → **`133.89 ms`** | `73.08 MB` | ok（反超 26.3%） |
-| `raw_cr2_50mp` | CR2 | `100.37` → **`63.00 ms`** | `154.85` → **`131.19 ms`** | `215.71 MB` | ok（反超 15.3%） |
-| `raw_3fr` | 3FR | `10.58` → **`0.23 ms`** | `0.504` → **`0.295 ms`** | `7.31 MB` | ok（反超 41.5%） |
-| `avif_12bit` | AVIF | `188.85` → `220.68 ms` | `286.16` → **`221.95 ms`** | `305.24 MB` | ok（Full YUV P010 直传反超 22.4%） |
-| `avif_hdr` | AVIF | `72.20` → **`68.95 ms`** | `532.08` → **`55.40 ms`** | `161.18 MB` | ok（Full **9.6× 提速**） |
-| `jxl_std` | JXL | `17.74` → **`5.32 ms`** | `15.95` → **`13.04 ms`** | `34.93 MB` | ok（反超 18.3%） |
-| `jxl_highres` | JXL | `7.15` → `480.84 ms` | `2907.16` → **`2798.91 ms`** | `2877.05 MB` | ok（原生 1:8 DC 补丁 + Full 反超） |
-| `heic_std` | HEIC | `87.26` → `310.84 ms` | `72.14` → `626.20 ms` | `423.50 MB` | WIC 兜底通过（M4 接 `media_ffmpeg`） |
-| `heic_titan` | HEIC | `36.22` → `error` | `1971.95` → `error` | `18.64 MB` | 待 M4 挂载 `media_ffmpeg` 插件 |
-| `svg_d2d` | SVG | `13.17` → **`2.09 ms`** | `0.286` → `21.65 ms` | `23.09 MB` | ok（v6 Full 仅建 D2D DOM，v7 真实光栅 2048px） |
-| `svg_heavy` | SVG | `487.74` → **`394.09 ms`** | `150.19` → `1837.44 ms` | `73.72 MB` | ok（`LunaSVG` 真实光栅，运行期路由 `WebView2` 1024px 封顶） |
-| `psd_layered` | PSD | `0.483` → **`0.153 ms`** | `31.91` → **`19.18 ms`** | `31.93 MB` | ok（反超 39.9%） |
-| `psb_large` | PSB | `0.756` → **`0.111 ms`** | `80.64` → **`37.88 ms`** | `125.47 MB` | ok（2.1× 提速） |
-| `tif_titan` | TIFF | `11.43` → `107.27 ms` | `55.11` → `109.02 ms` | `512.07 MB` | ok（单线程 TIFF，记入后续多线程条带优化） |
-| `tif_multipage` | TIFF | `5.21` → `5.49 ms` | `3.99` → `5.96 ms` | `8.66 MB` | ok |
-| `webp_anim` | WebP | `11.70` → **`6.49 ms`** | `10.73` → **`6.32 ms`** | `8.86 MB` | ok（反超 41.1%） |
-| `pdf_doc` | PDF | `4.69` → `20.42 ms` | `41.34` → **`22.45 ms`** | `127.28 MB` | ok（WinRT 隔离兜底反超 45.7%，M4 接 `decoder_mupdf`） |
+| Sample ID | Format | v6 Present Median | v7 Present Median | Speedup | v6 Private WS | v7 Private WS | Delta |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `png_tiny` | PNG | 646.11 ms | **48.33 ms** | **13.4x** | 17.5 MB | **14.5 MB** | -17.1% |
+| `jpeg_std` | JPEG | 481.71 ms | **41.04 ms** | **11.7x** | 25.8 MB | **21.1 MB** | -18.2% |
+| `jpeg_highres` | JPEG | 739.73 ms | **150.70 ms** | **4.9x** | 194.3 MB | **29.6 MB** | -84.8% |
+| `raw_cr2_50mp` | CR2 | 754.23 ms | **168.41 ms** | **4.5x** | 246.9 MB | **29.7 MB** | -88.0% |
+| `avif_12bit` | AVIF | 652.08 ms | **322.23 ms** | **2.0x** | 240.4 MB | **30.0 MB** | -87.5% |
+| `jxl_highres` | JXL | 3322.82 ms | **529.85 ms** | **6.3x** | 1517.4 MB | **85.7 MB** | -94.4% |
+| `heic_std` | HEIC | **664.16 ms** | 1028.94 ms | 0.65x | 181.7 MB | 233.7 MB | +28.6% |
+| `svg_d2d` | SVG | 507.10 ms | **70.60 ms** | **7.2x** | 20.3 MB | 21.7 MB | +6.9% |
+| `svg_heavy` | SVG | 1718.78 ms | **905.30 ms** | **1.9x** | 119.4 MB | **55.2 MB** | -53.8% |
+| `psd_layered` | PSD | 487.22 ms | **100.67 ms** | **4.8x** | 41.2 MB | 42.8 MB | +3.9% |
+| `tif_titan` | TIFF | 544.25 ms | **150.05 ms** | **3.6x** | 173.8 MB | **29.7 MB** | -82.9% |
+
+> **Continuous Flip Stress (70 Images)**:
+> - **v6**: Commit Median `33.93 ms`, Present Median `46.49 ms`, P95 `152.00 ms`, Steady PWS `190.8 MB`, Peak WS `516.3 MB`.
+> - **v7**: Commit Median **`23.73 ms`** (-30.1%), Present Median **`29.41 ms`** (-36.7%), P95 `517.56 ms`, Steady PWS **`166.1 MB`** (-12.9%), Peak WS `556.4 MB` (`70/70 ok`).
+
+> *Note*: `heic_std` (`1028.94 ms`) and 70-flip P95 (`517.56 ms`) are limited in M2 because `media_ffmpeg.qvx` is not yet mounted (currently falling back to system WIC), and will align with / surpass v6 after M4 plugin integration.
 
 ---
 
-## 4. 70 张混合格式连续翻页压力测试（Suite 4：`--bench-flip 70`）
+## 3. 7-Stage Pipeline Breakdown & Raw Decode Reference
 
-> 序列构成：33× AVIF（含 24MP 10/12-bit & GainMap）+ 17× JPEG + 11× HEIC（M2 走系统 WIC 串行兜底）+ 7× PNG + 2× JXL。
+`JobScheduler::GetStats()` telemetry across runs: `fast_thread_count = 1`, `heavy_thread_count = 8`, `dropped_stale_jobs = 0`, `atomic_cancels = 0`.
 
-| 指标 | v6 基线（含 `media_ffmpeg` 插件） | v7 M2-C2（无插件，WIC 兜底 HEIC） | 对比与分析 |
-| :--- | ---: | ---: | :--- |
-| **完成进度** | `70 / 70` | **`70 / 70` (`ok`)** | 100% 稳定无崩溃、无死锁 |
-| **单次翻页 Commit 中位 / P95** | `33.93 ms` / `141.82 ms` | **`16.37 ms`** / `517.60 ms` | **Commit 中位提速 51.8%**；P95 来自 11 张 WIC HEIC（已降 35%） |
-| **单次翻页 Present 中位 / P95** | `46.49 ms` / `152.00 ms` | **`27.92 ms`** / `526.06 ms` | **Present 中位提速 39.9%**；M4 挂 `media_ffmpeg` 后 P95 将直落 `<40 ms` |
-| **Steady Private WS 中位 / 末态** | `375.67 MB` (末态) | **`179.63 MB`** / **`249.24 MB`** | **中位 WS 省 196 MB，末态省 126 MB** |
-| **Steady Private Commit 中位 / 末态** | `887.38 MB` (末态) | **`380.02 MB`** / **`451.68 MB`** | **第 65~69 步稳态 `347 MB`（零泄漏/零爬升），第 70 步回绕 27MP WIC HEIC 单帧 +104 MB；末态较 v6 省 436 MB** |
-| **Peak Working Set** | `516.29 MB` | `557.68 MB` | 较修复前 `744.93 MB` 狂降 187 MB |
+| Format | Sample ID | `t0→main` | `io_open` | `probe` | `decode` | `color_scan` | `gpu_upload` | `first_present` | `gpu_takeover` | Raw Ref (`QuickView7RawDecodeRef`) |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PNG | `png_tiny` | 20.6 ms | 0.26 ms | 0.03 ms | 0.16 ms | 0.00 ms | 1.58 ms | 52.1 ms | 368.6 ms | 0.01 ms |
+| JPEG | `jpeg_std` | 19.8 ms | 0.22 ms | 0.03 ms | 5.37 ms | 0.00 ms | 1.79 ms | 49.7 ms | 383.8 ms | 24.46 ms |
+| JPEG | `jpeg_highres` | 19.6 ms | 0.28 ms | 0.03 ms | 96.27 ms | 0.01 ms | 47.61 ms | 148.3 ms | 515.1 ms | 437.32 ms |
+| WebP | `webp_anim` | 18.2 ms | 0.27 ms | 0.04 ms | 8.02 ms | 0.00 ms | 2.59 ms | 53.4 ms | 359.9 ms | 6.42 ms |
+| AVIF | `avif_12bit` | 18.2 ms | 0.26 ms | 0.05 ms | 301.53 ms | 0.00 ms | 60.64 ms | 333.1 ms | 715.8 ms | 286.59 ms |
+| JXL | `jxl_highres` | 17.0 ms | 0.16 ms | 0.06 ms | 503.27 ms | 0.01 ms | 8.98 ms | 547.6 ms | 881.1 ms | 2650.61 ms (full) |
+| HEIC | `heic_std` | 19.8 ms | 0.25 ms | 0.03 ms | 885.65 ms | 0.00 ms | 69.37 ms | 948.2 ms | 1330.6 ms | WIC fallback |
+| TIFF | `tif_titan` | 21.2 ms | 0.25 ms | 0.03 ms | 97.42 ms | 0.00 ms | 43.06 ms | 144.0 ms | 510.1 ms | 63.75 ms |
+| SVG | `svg_d2d` | 20.3 ms | 0.25 ms | 0.02 ms | 8.09 ms | 0.00 ms | 2.63 ms | 68.3 ms | 385.5 ms | 20.25 ms |
 
 ---
 
-## 5. M2-C2 收官结论与 M3/M4 追踪项
+## 4. Same-Source 377MP Titan Comparison (`noirlab2424a`, 21057×17915)
 
-1. **后端引擎封箱达标**：全部内置光栅/RAW/矢量/动图/归档/HDR 色彩/巨图瓦片金字塔/PAL 三大隔离兜底/Explorer COM 游标均已合龙并验证通过；`Release-LTO` 体积 **`7.09 MiB`（`7,438,336 B`）**（`< 8.50 MiB`）、静态 IAT **3 DLL**（0 `d2d1.dll`/0 `gdiplus.dll`）、`Debug-ASan` **97/97 全绿**。
-2. **明确追踪项**：
-   - **M2-C2 后端双遍红队审计**（下个新对话执行）：第 1 遍聚焦内存/并发/资源泄漏，第 2 遍逐条核对 `docs/v6_audit/01~02.md` 边界契约；审计完成后落盘 `AGENTS.md`、`docs/dev/architecture.md`、`docs/dev/adding_codec.md`。
-   - **`tif_titan` 多线程条带解码优化**与 **M4 挂载 `media_ffmpeg` / `decoder_mupdf` 插件**后复测全混合 70 连翻 P95 与 `heic_titan`。
+| File | File Size | v6 First-Frame | v7 First-Frame | Speedup | v6 Peak WS | v7 Peak WS | Memory Delta |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `noirlab2424a.tif` | 2158.59 MB | 728.33 ms | **348.08 ms** | **2.09x** | 3702.66 MB | **502.46 MB** | **-86.4%** |
+| `noirlab2424a.jpg` | 120.00 MB | 2102.43 ms | **1532.60 ms** | **1.37x** | 240.58 MB | **220.07 MB** | **-8.5%** |
+| `noirlab2424a.jxl` | 12.76 MB | 2862.19 ms | **539.43 ms** | **5.31x** | 2932.96 MB | **277.72 MB** | **-90.5%** |
+| `noirlab2424a 拷贝.png` | 1899.32 MB | **6670.86 ms** | 7894.49 ms | 0.85x | 3464.48 MB | **1953.56 MB** | **-43.6%** |
+
+### Fact-Check Findings on `noirlab2424a 拷贝.png` & `noirlab2424a-无损.jxl`
+1. **`noirlab2424a 拷贝.png` Chunk Inspection**: Contains only `IHDR` (21057×17915, 16-bit RGB), `pHYs`, `iTXt (XML:com.adobe.xmp)`, 1900 `IDAT` chunks, and `IEND`. **Zero `eXIf` chunk or embedded thumbnail**. v6 did NOT fast-preview via thumbnail — it spent 6.67 s and 3.46 GiB Peak WS decoding full PNG, whereas v7 decoded in 7.89 s with 1.95 GiB Peak WS (-43.6%).
+2. **`noirlab2424a-无损.jxl` (1669.01 MB) in v6 vs v7**:
+   - **v6**: Opens via `MasterWarmup(MMF)` in **9.70 s** (`decode_ms = 9059.47 ms`), consuming **3.17 GiB Peak WS** (`private_ws = 1.48 GiB`, `working_set = 3.16 GiB`).
+   - **v7**: Triggers the 2.5 GiB physical RAM headroom guard (`CheckTitanMasterMemoryBudget`, estimated lossless Modular expansion ~6.67 GiB), safely skipping decode without hanging or spiking RAM, and explicitly displays **`noirlab2424a-无损.jxl [Skipped: RAM Guard]`** in the window title (verified live in `gui_chaos_gate.py --seed 2026`).
+
+---
+
+## 5. Anti-Stub & Dead-Interface Audit (`src/app/` & `src/core/`)
+
+| Severity | Location | Finding | Action Taken |
+| :--- | :--- | :--- | :--- |
+| **P0** | `src/app/boot_pipeline.cpp` | Cold-start path bypassed 2.5 GiB RAM Guard, `ScopedSystemMemoryWatchdog`, and `.jxl` non-MMF streaming (`use_mmap = false`), diverging from `viewer_session_jobs.cpp`. | **Fixed**: Unified `.jxl` streaming + 2.5 GiB RAM Guard + `ram_guard_skipped` propagation across cold-start and hot-switch paths. |
+| **P1** | `src/app/viewer_session_input.cpp:188` | `UBER_FLAG_DEBUG_TILE_BORDERS` was unconditionally OR'd in production rendering whenever TileAtlas was active. | **Fixed**: Removed always-on debug border flag from production render path (net -17 lines in frozen file). |
+| **P1** | `src/app/viewer_session_jobs.cpp` & `viewer_session.cpp` | RAM Guard skip silently set window title to plain filename, indistinguishable from decode failure. | **Fixed**: Extracted `HandleDecodeFailure()` to `viewer_session.cpp` and append `[Skipped: RAM Guard]` whenever RAM Guard or `BudgetExceeded` trips. |
+| **P1** | `src/app/bench_hooks.cpp` | Missing 7-stage pipeline breakdown and `JobScheduler::GetStats()` telemetry in bench JSON. | **Fixed**: Extended `WriteFirstFrameBenchJson` & `WriteFlipBenchJson` with `pipeline_stages_ms` and `scheduler_stats` (100% backward-compatible). |
+| **P2** | `src/app/viewer_session.h:160` | `shannon_entropy_` initialized to `7.0f` and never updated (auto-nearest entropy branch always false). | **Tracked for M3**: Wire lightweight thumbnail entropy sampler or remove branch. |
+| **P2** | `src/core/src/job_scheduler.cpp:42,177` | `SetStorageIsSsd()` / `drive_is_ssd_` stored but not yet consulted in disk-I/O concurrency gating. | **Tracked for M3**: Connect Win32 storage seek-penalty probe + HDD queue cap. |
+| **P2** | `src/app/viewer_media_bridge.cpp:414` | `QueryExplorerCursorDeferred()` implemented but not yet wired into `FileNavigator` startup order. | **Tracked for M3**: Wire async Explorer sort-order sync. |
+| **P2** | `src/rhi/include/qv_rhi/rhi_device.h:197` | `RunImageAnalysis()` GPU histogram/gamut CS tested in `ColorPipelineTests`, awaiting M3 HUD consumer. | **Tracked for M3**: Wire to M3 GPU SDF Histogram / Gamut Warning HUD. |

@@ -185,7 +185,7 @@ void ViewerSession::RenderCanvasGpu(bool vsync) {
     const qv::rhi::TileIndirectionView* tile_view =
         (!use_svg_roi && titan_bridge_) ? titan_bridge_->ActiveTileView() : nullptr;
     if (tile_view) {
-        u.flags |= qv::rhi::UBER_FLAG_USE_TILE_ATLAS | qv::rhi::UBER_FLAG_DEBUG_TILE_BORDERS;
+        u.flags |= qv::rhi::UBER_FLAG_USE_TILE_ATLAS;
     }
 
     services_.rhi->BeginFrame(hwnd, clear_c);
@@ -525,24 +525,7 @@ void ViewerSession::OnAppMessage(uint32_t msg_offset, uint64_t wparam, int64_t) 
                 ScheduleNeighborsPrefetch(pending_coalesce_delta_ != 0 ? pending_coalesce_delta_ : +1);
             }
         } else {
-            // Decode failed: scrub stale canvas & WebView visual so previous image never lingers.
-            InvalidateSvgRoi();
-            if (titan_bridge_) titan_bridge_->Clear(services_.rhi.get());
-            if (media_bridge_) media_bridge_->StopAnimation();
-            if (services_.rhi) {
-                if (primary_tex_ != qv::rhi::kInvalidTexture) {
-                    services_.rhi->ReleaseTexture(primary_tex_);
-                    primary_tex_ = qv::rhi::kInvalidTexture;
-                }
-                services_.rhi->SetWebViewVisualTransform(window_->NativeHandle(), false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
-            }
-            img_logical_w_ = 0; img_logical_h_ = 0; img_raw_w_ = 0; img_raw_h_ = 0;
-            const size_t slash = res->path_utf8.find_last_of("\\/");
-            window_->SetTitle((slash == std::string::npos) ? std::string_view(res->path_utf8) : std::string_view(res->path_utf8).substr(slash + 1));
-            RenderCanvasGpu(false);
-            if (services_.bench.mode == BenchMode::Flip && services_.bench.flip_step_in_flight) {
-                CompleteBenchFlipStep(true);
-            }
+            HandleDecodeFailure(*res);
         }
     }
 }
@@ -566,7 +549,7 @@ void ViewerSession::CompleteBenchFlipStep(bool error) {
     ++bench.flip_completed;
 
     if (bench.flip_completed >= bench.flip_target_count) {
-        WriteFlipBenchJson(bench, "ok");
+        WriteFlipBenchJson(bench, "ok", services_.scheduler.get());
         if (window_) window_->Close();
         return;
     }

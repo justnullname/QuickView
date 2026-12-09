@@ -354,23 +354,30 @@ int RunHeadlessDecodeBenchmark(const BenchContext& ctx, qv::pal::IPlatform& plat
     return (status == "ok" || status == "budget_capped") ? 0 : 1;
 }
 
-void WriteFirstFrameBenchJson(const BenchContext& ctx, const char* status) {
+void WriteFirstFrameBenchJson(const BenchContext& ctx, const char* status,
+                              const qv::core::JobScheduler* scheduler) {
     const ProcessMemCounters mem = SampleProcessMemory();
+    const qv::core::JobSchedulerStats sstats =
+        scheduler ? scheduler->GetStats() : qv::core::JobSchedulerStats{};
+    const double t0_to_main_ms = QpcDeltaToMs(ctx.t0_qpc, ctx.t_main_qpc, ctx.qpc_freq);
+    const double io_open_map_ms = QpcDeltaToMs(ctx.t_io_open_start_qpc, ctx.t_io_open_end_qpc, ctx.qpc_freq);
+    const double probe_header_ms = QpcDeltaToMs(ctx.t_probe_start_qpc, ctx.t_probe_end_qpc, ctx.qpc_freq);
     const double commit_ms = QpcDeltaToMs(ctx.t0_qpc, ctx.t_commit_qpc, ctx.qpc_freq);
     const double present_ms = QpcDeltaToMs(ctx.t0_qpc, ctx.t_present_qpc, ctx.qpc_freq);
     const double frame0_ms = QpcDeltaToMs(ctx.t0_qpc, ctx.t_frame0_present_qpc, ctx.qpc_freq);
     const double takeover_ms = QpcDeltaToMs(ctx.t0_qpc, ctx.t_gpu_takeover_qpc, ctx.qpc_freq);
+    const double gpu_upload_ms = QpcDeltaToMs(ctx.t_gpu_upload_start_qpc, ctx.t_gpu_upload_end_qpc, ctx.qpc_freq);
     const double decode_ms = (ctx.t_decode_end_qpc > ctx.t_decode_start_qpc && ctx.t_decode_start_qpc > 0)
                                  ? QpcDeltaToMs(ctx.t_decode_start_qpc, ctx.t_decode_end_qpc, ctx.qpc_freq)
                                  : 0.0;
 
     std::string json;
-    json.reserve(1200);
+    json.reserve(2048);
     json += "{\n  \"status\": "; AppendJsonString(json, status);
     json += ",\n  \"path\": "; AppendJsonString(json, ctx.input_path_utf8);
     json += ",\n  \"loader_name\": "; AppendJsonString(json, ctx.loader_name_utf8);
 
-    char num[1024]{};
+    char num[1536]{};
     std::snprintf(num, sizeof(num),
         ",\n  \"width\": %u,\n  \"height\": %u,\n"
         "  \"is_titan\": %s,\n  \"is_webview_svg\": %s,\n"
@@ -381,6 +388,23 @@ void WriteFirstFrameBenchJson(const BenchContext& ctx, const char* status) {
         "  \"total_commit_ms\": %.4f,\n  \"total_present_ms\": %.4f,\n"
         "  \"t_frame0_present_ms\": %.4f,\n  \"t_gpu_takeover_ms\": %.4f,\n"
         "  \"decode_ms\": %.4f,\n"
+        "  \"pipeline_stages_ms\": {\n"
+        "    \"t0_to_main\": %.4f,\n"
+        "    \"io_open_map\": %.4f,\n"
+        "    \"probe_header\": %.4f,\n"
+        "    \"decode\": %.4f,\n"
+        "    \"color_scan\": %.4f,\n"
+        "    \"lut_bake\": %.4f,\n"
+        "    \"gpu_upload\": %.4f,\n"
+        "    \"first_present\": %.4f,\n"
+        "    \"gpu_takeover\": %.4f\n"
+        "  },\n"
+        "  \"scheduler_stats\": {\n"
+        "    \"fast_thread_count\": %u,\n"
+        "    \"heavy_thread_count\": %u,\n"
+        "    \"dropped_stale_jobs\": %llu,\n"
+        "    \"atomic_cancels\": %llu\n"
+        "  },\n"
         "  \"frame0_private_ws_bytes\": %llu,\n"
         "  \"private_ws_bytes\": %llu,\n  \"working_set_bytes\": %llu,\n"
         "  \"peak_ws_bytes\": %llu,\n  \"private_commit_bytes\": %llu\n}\n",
@@ -397,6 +421,11 @@ void WriteFirstFrameBenchJson(const BenchContext& ctx, const char* status) {
         static_cast<unsigned long long>(ctx.t_frame0_present_qpc),
         static_cast<unsigned long long>(ctx.t_gpu_takeover_qpc),
         commit_ms, present_ms, frame0_ms, takeover_ms, decode_ms,
+        t0_to_main_ms, io_open_map_ms, probe_header_ms, decode_ms,
+        ctx.color_scan_ms, ctx.lut_bake_ms, gpu_upload_ms, frame0_ms, takeover_ms,
+        sstats.fast_thread_count, sstats.heavy_thread_count,
+        static_cast<unsigned long long>(sstats.dropped_stale_jobs),
+        static_cast<unsigned long long>(sstats.atomic_cancels),
         static_cast<unsigned long long>(ctx.frame0_private_ws_bytes),
         static_cast<unsigned long long>(mem.private_ws_bytes),
         static_cast<unsigned long long>(mem.working_set_bytes),
@@ -406,22 +435,34 @@ void WriteFirstFrameBenchJson(const BenchContext& ctx, const char* status) {
     (void)WriteUtf8FileAtomic(ctx.out_path_utf8, json);
 }
 
-void WriteFlipBenchJson(const BenchContext& ctx, const char* status) {
+void WriteFlipBenchJson(const BenchContext& ctx, const char* status,
+                        const qv::core::JobScheduler* scheduler) {
     const ProcessMemCounters final_mem = SampleProcessMemory();
+    const qv::core::JobSchedulerStats sstats =
+        scheduler ? scheduler->GetStats() : qv::core::JobSchedulerStats{};
     std::string json;
     json.reserve(8192);
     json += "{\n  \"status\": "; AppendJsonString(json, status);
 
-    char hdr[512]{};
+    char hdr[768]{};
     std::snprintf(hdr, sizeof(hdr),
         ",\n  \"requested_flips\": %d,\n  \"completed_flips\": %zu,\n"
         "  \"final_private_ws_bytes\": %llu,\n  \"final_private_commit_bytes\": %llu,\n"
-        "  \"peak_ws_bytes\": %llu,\n  \"steps\": [\n",
+        "  \"peak_ws_bytes\": %llu,\n"
+        "  \"scheduler_stats\": {\n"
+        "    \"fast_thread_count\": %u,\n"
+        "    \"heavy_thread_count\": %u,\n"
+        "    \"dropped_stale_jobs\": %llu,\n"
+        "    \"atomic_cancels\": %llu\n"
+        "  },\n  \"steps\": [\n",
         ctx.flip_target_count,
         ctx.flip_steps.size(),
         static_cast<unsigned long long>(final_mem.private_ws_bytes),
         static_cast<unsigned long long>(final_mem.private_commit_bytes),
-        static_cast<unsigned long long>(final_mem.peak_ws_bytes));
+        static_cast<unsigned long long>(final_mem.peak_ws_bytes),
+        sstats.fast_thread_count, sstats.heavy_thread_count,
+        static_cast<unsigned long long>(sstats.dropped_stale_jobs),
+        static_cast<unsigned long long>(sstats.atomic_cancels));
     json += hdr;
 
     for (size_t i = 0; i < ctx.flip_steps.size(); ++i) {

@@ -49,19 +49,29 @@ std::unique_ptr<ViewerSession> BootCreateViewerWindow(
                           !services.file_system->IsDirectory(initial_path_utf8);
 
     if (has_file) {
-        auto pre_opened_src = services.platform->OpenByteSource(initial_path_utf8, true);
+        const std::string_view boot_ext = GetExtView(initial_path_utf8);
+        const bool boot_use_mmap = !qv::core::EqualsIgnoreCaseAscii(boot_ext, ".jxl");
+        const uint64_t t_io0 = QueryQpcNow();
+        auto pre_opened_src = services.platform->OpenByteSource(initial_path_utf8, boot_use_mmap);
+        const uint64_t t_io1 = QueryQpcNow();
+        const uint64_t t_pr0 = t_io1;
         if (pre_opened_src) {
-            const auto fast = qv::codecs::ProbeImageHeaderFast(*pre_opened_src, GetExtView(initial_path_utf8));
+            const auto fast = qv::codecs::ProbeImageHeaderFast(*pre_opened_src, boot_ext);
             if (fast.valid) {
                 peek_w = fast.width;
                 peek_h = fast.height;
                 peek_exif = fast.exif_orientation;
             }
         }
+        const uint64_t t_pr1 = QueryQpcNow();
 
         // 2. Submit Lane 0 Frame 0 decode in parallel BEFORE CreateWindowExW!
         boot_slot = std::make_shared<BootFrameSlot>();
         boot_slot->path_utf8.assign(initial_path_utf8);
+        boot_slot->t_io_open_start_qpc = t_io0;
+        boot_slot->t_io_open_end_qpc = t_io1;
+        boot_slot->t_probe_start_qpc = t_pr0;
+        boot_slot->t_probe_end_qpc = t_pr1;
 
         const uint32_t vp_max_edge = static_cast<uint32_t>(
             std::max<int32_t>(work_area[2], work_area[3]));
@@ -92,16 +102,18 @@ std::unique_ptr<ViewerSession> BootCreateViewerWindow(
             const uint64_t ts = QueryQpcNow();
             bool ok = false;
             bool downsampled = false;
+            bool ram_guard_skipped = false;
             bool wv_deferred = false;
             uint32_t def_w = 0, def_h = 0;
             qv::core::PixelFrame frame;
             std::string loader;
 
+            const std::string_view ext = GetExtView(c->slot->path_utf8);
+            const bool use_mmap = !qv::core::EqualsIgnoreCaseAscii(ext, ".jxl");
             if (!c->src) {
-                c->src = c->services->platform->OpenByteSource(c->slot->path_utf8, true);
+                c->src = c->services->platform->OpenByteSource(c->slot->path_utf8, use_mmap);
             }
             if (c->src) {
-                const std::string_view ext = GetExtView(c->slot->path_utf8);
                 const auto probe = c->services->codecs->DetectAndProbe(*c->src, ext);
                 loader.assign(probe.format_name);
 
@@ -129,15 +141,54 @@ std::unique_ptr<ViewerSession> BootCreateViewerWindow(
                     }
                     req.cancel_flag = cancel_flag;
 
-                    auto dec = ViewerMediaBridge::DecodeWithPalFallback(
-                        *c->services->codecs, *c->services->platform, *c->src, ext, req);
-                    if (dec.has_value()) {
-                        frame = std::move(*dec);
-                        ok = true;
-                        if (frame.is_partial_preview ||
-                            frame.source_width > frame.width ||
-                            frame.source_height > frame.height) {
-                            downsampled = true;
+                    const uint64_t px = static_cast<uint64_t>(probe.width) * probe.height;
+                    const bool is_giant = (probe.width > 16384u || probe.height > 16384u ||
+                                           px > 100'000'000ull || c->src->Size() > 256ull * 1024ull * 1024ull);
+                    bool allow_decode = true;
+                    bool local_cancel = false;
+                    if (is_giant) {
+                        req.target_max_edge = std::min<uint32_t>(
+                            req.target_max_edge ? req.target_max_edge : 4096u, 4096u);
+                        req.memory_guard_fn = &IsTitanSystemMemorySafe;
+                        const auto mem = qv::pal::QueryHardwareMemory();
+                        uint64_t est_peak = 64ull * qv::core::kTitanMiB;
+                        if (qv::core::EqualsIgnoreCaseAscii(ext, ".jxl")) {
+                            est_peak = (c->src->Size() > 256ull * qv::core::kTitanMiB && px > 100'000'000ull)
+                                           ? std::max<uint64_t>(px * 16ull, c->src->Size() * 4ull)
+                                           : std::min<uint64_t>(c->src->Size(), 512ull * qv::core::kTitanMiB);
+                        }
+                        allow_decode = qv::core::CheckTitanMasterMemoryBudget(
+                            est_peak, mem.avail_ram_bytes, mem.avail_pagefile_bytes);
+                        if (!allow_decode) {
+                            ram_guard_skipped = true;
+                        }
+                    }
+
+                    if (allow_decode) {
+                        std::unique_ptr<ScopedSystemMemoryWatchdog> watchdog;
+                        if (is_giant) {
+                            req.cancel_flag = &local_cancel;
+                            watchdog = std::make_unique<ScopedSystemMemoryWatchdog>(&local_cancel, cancel_flag);
+                        }
+                        auto dec = ViewerMediaBridge::DecodeWithPalFallback(
+                            *c->services->codecs, *c->services->platform, *c->src, ext, req);
+                        const bool mem_tripped = watchdog && watchdog->TrippedByMemory();
+                        watchdog.reset();
+                        if (dec.has_value()) {
+                            frame = std::move(*dec);
+                            ok = true;
+                            if (frame.is_partial_preview ||
+                                frame.source_width > frame.width ||
+                                frame.source_height > frame.height) {
+                                downsampled = true;
+                            }
+                        } else {
+                            if (mem_tripped || dec.error() == qv::codecs::DecodeError::BudgetExceeded) {
+                                ram_guard_skipped = true;
+                            }
+                            if (is_giant) {
+                                qv::pal::TrimWin32HotVmemSlots(nullptr);
+                            }
                         }
                     }
                 }
@@ -152,6 +203,7 @@ std::unique_ptr<ViewerSession> BootCreateViewerWindow(
                 c->slot->t_dec_end_qpc = te;
                 c->slot->was_downsampled = downsampled;
                 c->slot->succeeded = ok;
+                c->slot->ram_guard_skipped = ram_guard_skipped;
                 c->slot->is_webview_deferred = wv_deferred;
                 c->slot->deferred_w = def_w;
                 c->slot->deferred_h = def_h;

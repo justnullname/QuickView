@@ -406,6 +406,7 @@ if(TARGET GTest::gtest_main)
         tests_v7/ColorPipelineTests.cpp
         tests_v7/SvgAndFallbackTests.cpp
         tests_v7/WebViewSvgPolicyTests.cpp
+        tests_v7/SharpnessMtfTests.cpp
     )
     target_link_libraries(QuickView7Tests PRIVATE
         qv_core
@@ -428,6 +429,7 @@ if(TARGET GTest::gtest_main)
     target_compile_definitions(QuickView7Tests PRIVATE
         GTEST_HAS_EXCEPTIONS=0
         QV_TEST_IMG_DIR="${CMAKE_SOURCE_DIR}/Local-Files/test_img"
+        QV_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures"
     )
     qv7_apply_common_flags(QuickView7Tests GTEST)
     qv7_link_asan_runtime(QuickView7Tests)
@@ -436,3 +438,26 @@ if(TARGET GTest::gtest_main)
     endif()
     add_test(NAME QuickView7Tests COMMAND QuickView7Tests)
 endif()
+
+# ============================================================================
+# Standalone Raw Decode Reference Tool (isolated from QuickView7.exe)
+# ============================================================================
+add_executable(QuickView7RawDecodeRef
+    "${CMAKE_SOURCE_DIR}/tools/v7_gates/raw_decode_ref.cpp"
+)
+target_link_libraries(QuickView7RawDecodeRef PRIVATE
+    qv_pal_win32
+    qv_codecs
+    qv_core
+    kernel32.lib
+    user32.lib
+    gdi32.lib
+    advapi32.lib
+    ole32.lib
+    version.lib
+    shell32.lib
+    shlwapi.lib
+)
+target_compile_definitions(QuickView7RawDecodeRef PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+qv7_apply_common_flags(QuickView7RawDecodeRef SPEED)
+qv7_link_asan_runtime(QuickView7RawDecodeRef)

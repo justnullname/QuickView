@@ -157,6 +157,9 @@ void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_
                     }
                     allow_decode = qv::core::CheckTitanMasterMemoryBudget(
                         est_peak, mem.avail_ram_bytes, mem.avail_pagefile_bytes);
+                    if (!allow_decode) {
+                        res->ram_guard_skipped = true;
+                    }
                 }
                 if (allow_decode) {
                     std::unique_ptr<ScopedSystemMemoryWatchdog> watchdog;
@@ -166,12 +169,18 @@ void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_
                     }
                     auto dec = ViewerMediaBridge::DecodeWithPalFallback(
                         *c->session->services_.codecs, *c->session->services_.platform, *src, ext, req);
+                    const bool mem_tripped = watchdog && watchdog->TrippedByMemory();
                     watchdog.reset();
                     if (dec.has_value()) {
                         res->frame = std::move(*dec);
                         res->ok = true;
-                    } else if (is_giant) {
-                        qv::pal::TrimWin32HotVmemSlots(nullptr);
+                    } else {
+                        if (mem_tripped || dec.error() == qv::codecs::DecodeError::BudgetExceeded) {
+                            res->ram_guard_skipped = true;
+                        }
+                        if (is_giant) {
+                            qv::pal::TrimWin32HotVmemSlots(nullptr);
+                        }
                     }
                 }
             }

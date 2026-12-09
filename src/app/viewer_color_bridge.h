@@ -41,6 +41,8 @@ public:
 
     float DisplayHeadroomStops() const noexcept;
     bool IsHdrOutputActive() const noexcept { return last_hdr_active_; }
+    double LastColorScanMs() const noexcept { return last_color_scan_ms_; }
+    double LastLutBakeMs() const noexcept { return last_lut_bake_ms_; }
 
 private:
     void EnsureInitialized();
@@ -62,6 +64,8 @@ private:
     qv::codecs::Lut3DKey                           uploaded_lut_key_{};
     bool                                           has_uploaded_lut_ = false;
     qv::rhi::RhiTextureHandle                      lut3d_tex_ = qv::rhi::kInvalidTexture;
+    double                                         last_color_scan_ms_ = 0.0;
+    double                                         last_lut_bake_ms_ = 0.0;
 };
 
 } // namespace qv::app

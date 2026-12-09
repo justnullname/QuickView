@@ -2,6 +2,7 @@
 #include "qv_codecs/decoder.h"
 #include "qv_core/config_store.h"
 #include "qv_core/file_navigator.h"
+#include "qv_core/memory_governor.h"
 #include "qv_pal/platform.h"
 #include <cstdint>
 #include <span>
@@ -47,12 +48,20 @@ struct BenchContext {
     uint64_t    qpc_freq = 0;
     uint64_t    t0_qpc = 0;
     uint64_t    t_main_qpc = 0;
+    uint64_t    t_io_open_start_qpc = 0;
+    uint64_t    t_io_open_end_qpc = 0;
+    uint64_t    t_probe_start_qpc = 0;
+    uint64_t    t_probe_end_qpc = 0;
     uint64_t    t_decode_start_qpc = 0;
     uint64_t    t_decode_end_qpc = 0;
+    uint64_t    t_gpu_upload_start_qpc = 0;
+    uint64_t    t_gpu_upload_end_qpc = 0;
     uint64_t    t_commit_qpc = 0;
     uint64_t    t_present_qpc = 0;
     uint64_t    t_frame0_present_qpc = 0;
     uint64_t    t_gpu_takeover_qpc = 0;
+    double      color_scan_ms = 0.0;
+    double      lut_bake_ms = 0.0;
     uint64_t    frame0_private_ws_bytes = 0;
 
     uint32_t    img_width = 0;
@@ -86,7 +95,9 @@ void ParseBenchCommandLine(uint64_t t_main_qpc,
 // Headless --bench-decode runner (zero HWND / zero D3D11 / zero DComp).
 int RunHeadlessDecodeBenchmark(const BenchContext& ctx, qv::pal::IPlatform& platform);
 
-void WriteFirstFrameBenchJson(const BenchContext& ctx, const char* status);
-void WriteFlipBenchJson(const BenchContext& ctx, const char* status);
+void WriteFirstFrameBenchJson(const BenchContext& ctx, const char* status,
+                              const qv::core::JobScheduler* scheduler = nullptr);
+void WriteFlipBenchJson(const BenchContext& ctx, const char* status,
+                        const qv::core::JobScheduler* scheduler = nullptr);
 
 } // namespace qv::app

@@ -42,10 +42,15 @@ struct BootFrameSlot {
     qv::core::PixelFrame              frame;
     std::string                       loader_name;
     std::string                       path_utf8;
+    uint64_t                          t_io_open_start_qpc = 0;
+    uint64_t                          t_io_open_end_qpc = 0;
+    uint64_t                          t_probe_start_qpc = 0;
+    uint64_t                          t_probe_end_qpc = 0;
     uint64_t                          t_dec_start_qpc = 0;
     uint64_t                          t_dec_end_qpc = 0;
     bool                              was_downsampled = false;
     bool                              succeeded = false;
+    bool                              ram_guard_skipped = false;
     bool                              is_webview_deferred = false;
     uint32_t                          deferred_w = 0;
     uint32_t                          deferred_h = 0;
@@ -96,6 +101,7 @@ private:
         std::string          loader_name;
         qv::core::PixelFrame frame;
         bool                 ok = false;
+        bool                 ram_guard_skipped = false;
         bool                 is_webview_deferred = false;
         uint32_t             deferred_w = 0;
         uint32_t             deferred_h = 0;
@@ -125,6 +131,7 @@ private:
     bool DirectoryHasOtherWebFiles(std::string_view current_path_utf8) const noexcept;
     void ActivateMediaForPath(std::string_view path_utf8, const qv::core::PixelFrame& frame);
     void RefreshWindowTitle() noexcept;
+    void HandleDecodeFailure(const AsyncDecodeResult& res);
     void InvalidateSvgRoi() noexcept;
     void CompleteBenchFlipStep(bool error);
     void TriggerNextBenchFlipStep();

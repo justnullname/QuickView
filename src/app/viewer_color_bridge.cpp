@@ -1,4 +1,5 @@
 #include "viewer_color_bridge.h"
+#include "bench_hooks.h"
 #include "qv_codecs/color_math.h"
 #include <windows.h>
 #include <algorithm>
@@ -92,6 +93,7 @@ void ViewerColorBridge::RefreshDisplayState(void* native_hwnd, uint64_t now_ms,
 }
 
 void ViewerColorBridge::BindFrameColor(const qv::core::PixelFrame& frame, bool has_gain_map) {
+    const uint64_t t_scan0 = QueryQpcNow();
     frame_color_ = frame.color;
     frame_icc_copy_.clear();
     if (frame.color.icc_bytes && frame.color.icc_size > 0) {
@@ -121,6 +123,7 @@ void ViewerColorBridge::BindFrameColor(const qv::core::PixelFrame& frame, bool h
         frame_peak_scrgb_ = 1.0f;
     }
     has_frame_color_ = true;
+    last_color_scan_ms_ = QpcDeltaToMs(t_scan0, QueryQpcNow(), QueryQpcFrequency());
 }
 
 float ViewerColorBridge::DisplayHeadroomStops() const noexcept {
@@ -228,8 +231,10 @@ qv::rhi::RhiTextureHandle ViewerColorBridge::PrepareCanvasColor(
         }
     }
 
+    const uint64_t t_lut0 = QueryQpcNow();
     const auto& baked = color_pipeline_->AcquireLut3D(effective_meta, disp, ccfg);
     if (baked.is_identity || baked.rgba16f_data.empty()) {
+        last_lut_bake_ms_ = QpcDeltaToMs(t_lut0, QueryQpcNow(), QueryQpcFrequency());
         return qv::rhi::kInvalidTexture;
     }
 
@@ -242,6 +247,7 @@ qv::rhi::RhiTextureHandle ViewerColorBridge::PrepareCanvasColor(
         uploaded_lut_key_ = baked.key;
         has_uploaded_lut_ = (lut3d_tex_ != qv::rhi::kInvalidTexture);
     }
+    last_lut_bake_ms_ = QpcDeltaToMs(t_lut0, QueryQpcNow(), QueryQpcFrequency());
 
     if (lut3d_tex_ != qv::rhi::kInvalidTexture) {
         u.flags |= qv::rhi::UBER_FLAG_USE_LUT3D;

@@ -1,0 +1,238 @@
+{
+  "schema_version": 1,
+  "corpus_root_rel": "Local-Files\\test_img",
+  "core_8_formats": [
+    "PNG",
+    "JPEG",
+    "WebP",
+    "AVIF",
+    "JXL",
+    "HEIC/HEIF",
+    "TIFF",
+    "SVG"
+  ],
+  "tiers": [
+    "S",
+    "M",
+    "L",
+    "Titan"
+  ],
+  "samples": [
+    {
+      "id": "png_s",
+      "tier": "S",
+      "format": "PNG",
+      "rel_path": "test_images-main\\test_images-main\\imageio16.png",
+      "size_bytes": 436,
+      "sha256": "f8b7c1abd9e46742400b3a0bb90edd45aca0edfeb2f4b3d5c98b962265be9f9f"
+    },
+    {
+      "id": "jpg_s",
+      "tier": "S",
+      "format": "JPEG",
+      "rel_path": "zoltan-tasi-CLJeQCr2F_A-unsplash.jpg",
+      "size_bytes": 537579,
+      "sha256": "924a745bad432a31949d3c5edd0882a70c897b6d2025474eadf5c00a37068568"
+    },
+    {
+      "id": "jxl_s",
+      "tier": "S",
+      "format": "JXL",
+      "rel_path": "jxl\\zoltan-tasi-CLJeQCr2F_A-unsplash.jxl",
+      "size_bytes": 420610,
+      "sha256": "b73170a9a1b783b822deae84067b1ea93dfef8f455435e0216ceadb000b22b13"
+    },
+    {
+      "id": "svg_s",
+      "tier": "S",
+      "format": "SVG",
+      "rel_path": "svg\\QuickViewLogo.svg",
+      "size_bytes": 6676,
+      "sha256": "d61ad746d44a08a800b31c4e9628bc2f8cc0d01a0b55d2bc575348ef655ae99f"
+    },
+    {
+      "id": "svg_web",
+      "tier": "S",
+      "format": "SVG",
+      "rel_path": "svg\\gemini.svg",
+      "size_bytes": 8712,
+      "sha256": "cda2df6631d5fa227de3fa04ed78cf354f910ba92a9f086e7455655c10ad9d09"
+    },
+    {
+      "id": "tif_s",
+      "tier": "S",
+      "format": "TIFF",
+      "rel_path": "multipage_test.tif",
+      "size_bytes": 186584,
+      "sha256": "b402c49823e49aed741d9ebadb2e253790df9a3f5c301855451ca1ab5091cefe"
+    },
+    {
+      "id": "avif_s",
+      "tier": "S",
+      "format": "AVIF",
+      "rel_path": "动画\\baby-food-cereal.avifs",
+      "size_bytes": 195791,
+      "sha256": "995427e89507bc355359c8c6d93da19810d20cfa76e8c223ef40a47ba02ba73c"
+    },
+    {
+      "id": "png_m",
+      "tier": "M",
+      "format": "PNG",
+      "rel_path": "Hdr\\bug\\Winter-HDR\\1.png",
+      "size_bytes": 6619639,
+      "sha256": "5eddba66dfc8398c4f84c5859f3af12018a5b66439c3d4c2382eefb5bff479bb"
+    },
+    {
+      "id": "jpg_m",
+      "tier": "M",
+      "format": "JPEG",
+      "rel_path": "tile\\premium_photo-1785748650208-d90f7fff7e42.jpg",
+      "size_bytes": 10784080,
+      "sha256": "6c8f57237f296698fb66e9138744231cd6096614be6d1bb0eeea5a03e60e73ca"
+    },
+    {
+      "id": "webp_m",
+      "tier": "M",
+      "format": "WebP",
+      "rel_path": "动画\\animated-webp-3.webp",
+      "size_bytes": 2058520,
+      "sha256": "138476a1a7bc67581741c7b9df8bd0183a082a3057d59f6757dfdafe7b477f72"
+    },
+    {
+      "id": "avif_m",
+      "tier": "M",
+      "format": "AVIF",
+      "rel_path": "avif\\avif-yuv444p12le.avif",
+      "size_bytes": 2126010,
+      "sha256": "f0d30f15df65d9856f00f74062b975e52d0d9a482f44f2222551657ea3f54c69"
+    },
+    {
+      "id": "heic_m",
+      "tier": "M",
+      "format": "HEIC",
+      "rel_path": "Hdr\\DJI_1_0616_D.heic",
+      "size_bytes": 4544334,
+      "sha256": "d05bd18e138fe512e6ffcfab02d3a837382724abb2c35b8e4bf3b58063c5d966"
+    },
+    {
+      "id": "heif_m",
+      "tier": "M",
+      "format": "HEIF",
+      "rel_path": "格式测试\\sample1.heif",
+      "size_bytes": 2503495,
+      "sha256": "46ac93516093b70bfed23d11f651819a4fb946088a6a933d6a5d34f4fb967bad"
+    },
+    {
+      "id": "jxl_m",
+      "tier": "M",
+      "format": "JXL",
+      "rel_path": "tile\\noirlab2424a.jxl",
+      "size_bytes": 13377671,
+      "sha256": "7e64274c79acce89511b05bdef19f3fec5f6f559df7105034ff4a5fcaec8e19f"
+    },
+    {
+      "id": "svg_m",
+      "tier": "M",
+      "format": "SVG",
+      "rel_path": "svg\\sample_5184×3456.svg",
+      "size_bytes": 7905340,
+      "sha256": "bf29681a8b952f06b8d5a61a4ac5a18e0194e9f6a207e57ab6ab9b32f4e64801"
+    },
+    {
+      "id": "png_l",
+      "tier": "L",
+      "format": "PNG",
+      "rel_path": "wuffs\\png-rgba64be.png",
+      "size_bytes": 156941417,
+      "sha256": "b344c92439acc021ca1cd131cb61d163b0ed47ab25214987de51e57567a2260e"
+    },
+    {
+      "id": "tif_l",
+      "tier": "L",
+      "format": "TIFF",
+      "rel_path": "tif\\3565.tif",
+      "size_bytes": 39354552,
+      "sha256": "61234622506b205f2239049eb801d0d01d6ac049274a790ceec20f0a4369b632"
+    },
+    {
+      "id": "heic_l",
+      "tier": "L",
+      "format": "HEIC",
+      "rel_path": "tile\\space.heic",
+      "size_bytes": 110155368,
+      "sha256": "c61a428c65429d50147e7bc49b6c0265ea541da30ae297fc46819cc4c53e7f45"
+    },
+    {
+      "id": "hdr_l",
+      "tier": "L",
+      "format": "HDR",
+      "rel_path": "格式测试\\sample_5184×3456 (2).hdr",
+      "size_bytes": 60293643,
+      "sha256": "2e7fb1bc3ca1ee069d60cde24fc4114f8f02fb9a64765ef5a42faa740491f410"
+    },
+    {
+      "id": "raw_l",
+      "tier": "L",
+      "format": "CR2",
+      "rel_path": "raw\\RAW_CANON_EOS_5DS.CR2",
+      "size_bytes": 67127952,
+      "sha256": "8d24674dc6845efd89fc0df8cc0f6a79a6fde891e26026dd52e35768ef6fa6b3"
+    },
+    {
+      "id": "psd_l",
+      "tier": "L",
+      "format": "PSD",
+      "rel_path": "psd\\酒店场景2.psd",
+      "size_bytes": 242731390,
+      "sha256": "1541d7db2e838bcb2a9a9bb3c970c62ee0fab5d36b10b2e28183b85f11f5a561"
+    },
+    {
+      "id": "noirlab_jpg",
+      "tier": "Titan",
+      "format": "JPEG",
+      "rel_path": "tile\\noirlab2424a.jpg",
+      "size_bytes": 125826161,
+      "sha256": "f2c685a43736d5479f3dafc367de9e7c47007b0f232aa369fc30110082484f4b"
+    },
+    {
+      "id": "noirlab_jxl",
+      "tier": "Titan",
+      "format": "JXL",
+      "rel_path": "tile\\noirlab2424a.jxl",
+      "size_bytes": 13377671,
+      "sha256": "7e64274c79acce89511b05bdef19f3fec5f6f559df7105034ff4a5fcaec8e19f"
+    },
+    {
+      "id": "noirlab_tif",
+      "tier": "Titan",
+      "format": "TIFF",
+      "rel_path": "tile\\noirlab2424a.tif",
+      "size_bytes": 2263446000,
+      "sha256": "985f6b1ff931be8556af90355a3d8b5f602c1be5b73d98468fdcd6b7d2267d64"
+    },
+    {
+      "id": "noirlab_png",
+      "tier": "Titan",
+      "format": "PNG",
+      "rel_path": "tile\\noirlab2424a 拷贝.png",
+      "size_bytes": 1991578652,
+      "sha256": "e004f0db4ccd9a56841cd16ab5d6b448e2a2264cbed97729dda5b3d3cc10b0a9"
+    },
+    {
+      "id": "noirlab_jxl_ll",
+      "tier": "Titan",
+      "format": "JXL",
+      "rel_path": "tile\\noirlab2424a-无损.jxl",
+      "size_bytes": 1750088071,
+      "sha256": "719e1d81f61871f3d4ba4fc6e7ff544ce3a9b2b111f950d35cafeceef16773b9"
+    },
+    {
+      "id": "noirlab2610_tif",
+      "tier": "Titan",
+      "format": "TIFF",
+      "rel_path": "tile\\noirlab2610a.tif",
+      "size_bytes": 199096956,
+      "sha256": "0721f198dc9b177a9c70ba8c1c1b64ac5de425853fc481a5d819a287be30c8bc"
+    }
+  ]
+}

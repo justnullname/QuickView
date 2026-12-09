@@ -89,9 +89,9 @@ void ViewerSession::ConsumeBootFrame0IfReady() {
     qv::core::PixelFrame decoded;
     std::string loader;
     std::string path;
-    bool ok = false, was_downsampled = false, wv_deferred = false;
+    bool ok = false, was_downsampled = false, ram_guard_skipped = false, wv_deferred = false;
     uint32_t def_w = 0, def_h = 0;
-    uint64_t t_ds = 0, t_de = 0;
+    uint64_t t_io0 = 0, t_io1 = 0, t_pr0 = 0, t_pr1 = 0, t_ds = 0, t_de = 0;
     {
         std::lock_guard<std::mutex> lk(boot_slot_->mtx);
         decoded = std::move(boot_slot_->frame);
@@ -99,9 +99,14 @@ void ViewerSession::ConsumeBootFrame0IfReady() {
         path = std::move(boot_slot_->path_utf8);
         ok = boot_slot_->succeeded;
         was_downsampled = boot_slot_->was_downsampled;
+        ram_guard_skipped = boot_slot_->ram_guard_skipped;
         wv_deferred = boot_slot_->is_webview_deferred;
         def_w = boot_slot_->deferred_w;
         def_h = boot_slot_->deferred_h;
+        t_io0 = boot_slot_->t_io_open_start_qpc;
+        t_io1 = boot_slot_->t_io_open_end_qpc;
+        t_pr0 = boot_slot_->t_probe_start_qpc;
+        t_pr1 = boot_slot_->t_probe_end_qpc;
         t_ds = boot_slot_->t_dec_start_qpc;
         t_de = boot_slot_->t_dec_end_qpc;
     }
@@ -128,6 +133,10 @@ void ViewerSession::ConsumeBootFrame0IfReady() {
 
     auto& bench = services_.bench;
     if (bench.mode == BenchMode::FirstFrame) {
+        bench.t_io_open_start_qpc = t_io0;
+        bench.t_io_open_end_qpc = t_io1;
+        bench.t_probe_start_qpc = t_pr0;
+        bench.t_probe_end_qpc = t_pr1;
         bench.t_decode_start_qpc = t_ds;
         bench.t_decode_end_qpc = t_de;
         bench.loader_name_utf8 = loader;
@@ -152,6 +161,9 @@ void ViewerSession::ConsumeBootFrame0IfReady() {
         img_yuv_mat_ = decoded.color.yuv_matrix;
         img_yuv_full_ = decoded.color.yuv_full_range;
         color_bridge_->BindFrameColor(decoded, decoded.gain_map != nullptr);
+        if (bench.mode == BenchMode::FirstFrame) {
+            bench.color_scan_ms = color_bridge_->LastColorScanMs();
+        }
         view_.transform.exif_orientation = decoded.exif_orientation;
 
         const auto vis_dim = qv::core::ComputeVisualDimensions(
@@ -205,7 +217,8 @@ void ViewerSession::ConsumeBootFrame0IfReady() {
         bench.frame0_private_ws_bytes = SampleProcessMemory().private_ws_bytes;
         bench.frame0_recorded = true;
         if (!ok) {
-            WriteFirstFrameBenchJson(bench, "error");
+            WriteFirstFrameBenchJson(bench, ram_guard_skipped ? "ram_guard_skipped" : "error",
+                                     services_.scheduler.get());
             window_->Close();
             return;
         }
@@ -214,7 +227,9 @@ void ViewerSession::ConsumeBootFrame0IfReady() {
     if (ok && img_logical_w_ > 0) {
         RefreshWindowTitle();
     } else if (!path.empty()) {
-        window_->SetTitle(ExtractFileNameView(path));
+        std::string title(ExtractFileNameView(path));
+        if (ram_guard_skipped) title += " [Skipped: RAM Guard]";
+        window_->SetTitle(title);
     }
 
     window_->PostWindowAppMsg(kMsgDeferredHydrate, 0, 0);
@@ -253,10 +268,19 @@ void ViewerSession::OnGpuReadyForTakeover() {
 
     if (boot_full_frame_.IsValid()) {
         if (primary_tex_ != qv::rhi::kInvalidTexture) services_.rhi->ReleaseTexture(primary_tex_);
+        const uint64_t t_up0 = QueryQpcNow();
         primary_tex_ = services_.rhi->UploadPixelFrame(boot_full_frame_, false);
+        const uint64_t t_up1 = QueryQpcNow();
+        if (bench.mode == BenchMode::FirstFrame) {
+            bench.t_gpu_upload_start_qpc = t_up0;
+            bench.t_gpu_upload_end_qpc = t_up1;
+        }
         if (const auto* cur = navigator_->CurrentItem()) {
             titan_bridge_->BindImage(cur->full_path_utf8, qv::codecs::FormatKind::Unknown,
                                      img_logical_w_, img_logical_h_, img_raw_w_, img_raw_h_, services_.rhi.get());
+            if (bench.mode == BenchMode::FirstFrame) {
+                bench.is_titan = titan_bridge_->IsActive();
+            }
             if (boot_full_frame_.total_cpu_bytes <= 8u * 1024u * 1024u) {
                 frame_cache_->SetCurrentIndex(navigator_->CurrentIndex());
                 (void)frame_cache_->Insert(navigator_->CurrentIndex(), HashPath64(cur->full_path_utf8), std::move(boot_full_frame_));
@@ -284,8 +308,11 @@ void ViewerSession::OnGpuReadyForTakeover() {
     if (bench.mode == BenchMode::FirstFrame && !bench.first_frame_done) {
         qv::pal::DwmFlushSync();
         bench.t_gpu_takeover_qpc = QueryQpcNow();
+        if (color_bridge_) {
+            bench.lut_bake_ms = color_bridge_->LastLutBakeMs();
+        }
         bench.first_frame_done = true;
-        WriteFirstFrameBenchJson(bench, (img_raw_w_ > 0) ? "ok" : "error");
+        WriteFirstFrameBenchJson(bench, (img_raw_w_ > 0) ? "ok" : "error", services_.scheduler.get());
         window_->Close();
         return;
     }
@@ -503,6 +530,29 @@ void ViewerSession::RefreshWindowTitle() noexcept {
     const auto* item = navigator_ ? navigator_->CurrentItem() : nullptr;
     const std::string_view fname = item ? ExtractFileNameView(item->full_path_utf8) : std::string_view("QuickView");
     window_->SetTitle(titan_bridge_->FormatWindowTitle(fname, img_logical_w_, img_logical_h_, view_.scale));
+}
+
+void ViewerSession::HandleDecodeFailure(const AsyncDecodeResult& res) {
+    InvalidateSvgRoi();
+    if (titan_bridge_) titan_bridge_->Clear(services_.rhi.get());
+    if (media_bridge_) media_bridge_->StopAnimation();
+    if (services_.rhi && window_) {
+        if (primary_tex_ != qv::rhi::kInvalidTexture) {
+            services_.rhi->ReleaseTexture(primary_tex_);
+            primary_tex_ = qv::rhi::kInvalidTexture;
+        }
+        services_.rhi->SetWebViewVisualTransform(window_->NativeHandle(), false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
+    }
+    img_logical_w_ = 0; img_logical_h_ = 0; img_raw_w_ = 0; img_raw_h_ = 0;
+    if (window_) {
+        std::string title(ExtractFileNameView(res.path_utf8));
+        if (res.ram_guard_skipped) title += " [Skipped: RAM Guard]";
+        window_->SetTitle(title);
+    }
+    RenderCanvasGpu(false);
+    if (services_.bench.mode == BenchMode::Flip && services_.bench.flip_step_in_flight) {
+        CompleteBenchFlipStep(true);
+    }
 }
 
 void ViewerSession::SyncWebViewVisualAtomic() noexcept {

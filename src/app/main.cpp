@@ -128,7 +128,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
         app.services, app.services.bench.input_path_utf8);
     if (!first_session) {
         if (app.services.bench.mode == qv::app::BenchMode::FirstFrame) {
-            qv::app::WriteFirstFrameBenchJson(app.services.bench, "error");
+            qv::app::WriteFirstFrameBenchJson(app.services.bench, "error", app.services.scheduler.get());
         }
         if (app.router) app.router->Shutdown();
         return 1;
