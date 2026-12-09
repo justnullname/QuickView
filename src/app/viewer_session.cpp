@@ -343,6 +343,14 @@ void ViewerSession::OpenPathInSession(std::string_view path_utf8, bool bring_to_
     if (path_utf8.empty() || !window_) return;
     window_->KillTimerId(kTimerAnimFrame);
     window_->KillTimerId(kTimerSvgRoi);
+    window_->KillTimerId(kTimerTitanDebounce);
+    if (services_.scheduler) {
+        services_.scheduler->CancelLane(qv::core::JobLane::ComputeAndPlugin);
+        services_.scheduler->CancelLane(qv::core::JobLane::PrefetchAndMip);
+    }
+    if (titan_bridge_ && titan_bridge_->IsActive()) {
+        titan_bridge_->Clear(services_.rhi.get());
+    }
     if (media_bridge_) media_bridge_->StopAnimation();
     if (services_.rhi) services_.rhi->SetWebViewVisualTransform(window_->NativeHandle(), false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
     InvalidateSvgRoi();
@@ -363,6 +371,14 @@ bool ViewerSession::NavigateStep(int32_t delta) {
     if (delta == 0 || !window_) return false;
     window_->KillTimerId(kTimerAnimFrame);
     window_->KillTimerId(kTimerSvgRoi);
+    window_->KillTimerId(kTimerTitanDebounce);
+    if (services_.scheduler) {
+        services_.scheduler->CancelLane(qv::core::JobLane::ComputeAndPlugin);
+        services_.scheduler->CancelLane(qv::core::JobLane::PrefetchAndMip);
+    }
+    if (titan_bridge_ && titan_bridge_->IsActive()) {
+        titan_bridge_->Clear(services_.rhi.get());
+    }
     if (media_bridge_) media_bridge_->StopAnimation();
     if (services_.rhi) services_.rhi->SetWebViewVisualTransform(window_->NativeHandle(), false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
     InvalidateSvgRoi();

@@ -2,6 +2,7 @@
 #include "qv_core/memory_governor.h"
 #include "qv_core/mip_pyramid.h"
 #include "qv_core/tile_scheduler.h"
+#include "qv_core/titan_policy.h"
 #include "qv_pal/platform.h"
 #include "qv_rhi/rhi_device.h"
 #include <gtest/gtest.h>
@@ -476,6 +477,68 @@ TEST(MipPyramidTests, Tier3JxlMasterAtomicCancelRespondsUnder200Ms) {
     EXPECT_TRUE(finished.load(std::memory_order_acquire));
     EXPECT_EQ(err, qv::codecs::DecodeError::Cancelled);
     EXPECT_LT(elapsed_ms, 200) << "JXL Master atomic cancel took " << elapsed_ms << " ms";
+}
+
+TEST(MipPyramidTests, TitanPolicyEarlyTriggerThresholdsAndSchedulerAlignment) {
+    const float base_ratio = 4096.0f / 21057.0f; // ~0.1945
+    // Tier 1 (TIFF/WebP) & Tier 2 (JPEG): trigger at 0.80x base resolution.
+    EXPECT_FLOAT_EQ(TitanTriggerScaleMultiplier(1u), 0.80f);
+    EXPECT_FLOAT_EQ(TitanTriggerScaleMultiplier(2u), 0.80f);
+    EXPECT_FALSE(ShouldTriggerTitanTiles(base_ratio * 0.79f, base_ratio, 1u));
+    EXPECT_TRUE(ShouldTriggerTitanTiles(base_ratio * 0.81f, base_ratio, 1u));
+    EXPECT_FALSE(ShouldTriggerTitanTiles(base_ratio * 0.79f, base_ratio, 2u));
+    EXPECT_TRUE(ShouldTriggerTitanTiles(base_ratio * 0.81f, base_ratio, 2u));
+
+    // Tier 3 (JXL/PNG): trigger at 0.90x base resolution; cold-boot fit (~0.30x) never triggers.
+    EXPECT_FLOAT_EQ(TitanTriggerScaleMultiplier(3u), 0.90f);
+    EXPECT_FALSE(ShouldTriggerTitanTiles(base_ratio * 0.30f, base_ratio, 3u));
+    EXPECT_FALSE(ShouldTriggerTitanTiles(base_ratio * 0.89f, base_ratio, 3u));
+    EXPECT_TRUE(ShouldTriggerTitanTiles(base_ratio * 0.91f, base_ratio, 3u));
+
+    // Verify TileScheduler actually produces requests at 0.85x base_ratio when reset with 0.80x multiplier.
+    auto sched = CreateTileScheduler(CreateMipPyramid(nullptr, 128u));
+    sched->Reset(21057u, 17915u, 1u, base_ratio * TitanTriggerScaleMultiplier(1u));
+    ViewportRectNorm vp{0.25f, 0.25f, 0.75f, 0.75f, base_ratio * 0.85f, base_ratio * 0.85f, 0.0f, 0.0f};
+    TileRequest reqs[32]{};
+    const auto step = sched->UpdateViewport(vp, reqs);
+    EXPECT_GT(step.planned_count, 0u);
+}
+
+TEST(MipPyramidTests, TitanPolicyMemoryReserveSurvivalCircuitBreakerAndJpegMaster) {
+    constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
+    const uint64_t master_377mp = 21057ull * 17915ull * 4ull; // ~1.41 GiB
+
+    // Survival floor = 1.5 GiB.
+    EXPECT_FALSE(IsSystemMemorySurvivalOk(kTitanSurvivalFloorBytes - 1ull));
+    EXPECT_TRUE(IsSystemMemorySurvivalOk(kTitanSurvivalFloorBytes));
+
+    // 2.5 GiB OS reserve: 5.0 GiB avail passes (leaves ~3.59 GiB); 3.5 GiB avail rejects (leaves < 2.5 GiB).
+    EXPECT_TRUE(CheckTitanMasterMemoryBudget(master_377mp, 5ull * kGiB, 10ull * kGiB));
+    EXPECT_FALSE(CheckTitanMasterMemoryBudget(master_377mp, 3584ull * kTitanMiB, 10ull * kGiB));
+    EXPECT_FALSE(CheckTitanMasterMemoryBudget(master_377mp, 1400ull * kTitanMiB, 10ull * kGiB));
+    EXPECT_FALSE(CheckTitanMasterMemoryBudget(master_377mp, 8ull * kGiB, 1ull * kGiB));
+
+    // Giant (>100MP) JPEG routes 1:1 (LOD 0) to Master, keeps coarse LODs (>=1) on Tier 2 with bounded concurrency.
+    const uint64_t px_377mp = 21057ull * 17915ull;
+    EXPECT_TRUE(ShouldUseJpegMasterForLod(px_377mp, 0u, false));
+    EXPECT_FALSE(ShouldUseJpegMasterForLod(px_377mp, 1u, false));
+    EXPECT_TRUE(ShouldUseJpegMasterForLod(12'000'000ull, 2u, true));
+    EXPECT_LE(ComputeTier2JpegConcurrency(10528u, 8958u, 6ull * kGiB, 16u), 4u);
+    EXPECT_EQ(ComputeTier2JpegConcurrency(10528u, 8958u, 2ull * kGiB, 16u), 1u);
+
+    // Verify memory_guard_fn circuit-breaker immediately aborts PNG decode with BudgetExceeded.
+    auto plat = qv::pal::CreateWin32Platform();
+    ASSERT_NE(plat, nullptr);
+    const std::string png_path = std::string(QV_TEST_IMG_DIR) + "/tile/ss-20260901-164733.png";
+    if (auto src = plat->OpenByteSource(png_path, true)) {
+        auto dec = qv::codecs::CreateWuffsDecoder();
+        qv::codecs::DecodeRequest req{};
+        req.allow_giant_master = true;
+        req.memory_guard_fn = [](void*) noexcept -> bool { return false; };
+        auto res = dec->Decode(*src, req);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error(), qv::codecs::DecodeError::BudgetExceeded);
+    }
 }
 
 } // namespace

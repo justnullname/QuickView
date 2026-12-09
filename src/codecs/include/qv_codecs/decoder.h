@@ -78,8 +78,11 @@ struct DecodeRequest {
     bool        allow_yuv_output = true;
     bool        force_full_raw = false;
     bool        prefer_hdr_fp16 = false;
+    bool        allow_giant_master = false;
     float       hdr_headroom_stops = 0.0f;
     const bool* cancel_flag = nullptr;
+    bool (*memory_guard_fn)(void* ctx) = nullptr;
+    void*       memory_guard_ctx = nullptr;
 };
 
 struct RegionRequest {

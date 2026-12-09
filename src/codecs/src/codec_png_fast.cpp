@@ -16,9 +16,18 @@ namespace {
 
 constexpr uint32_t kMaxFastPngEdge = 65536u;
 constexpr uint64_t kMaxFastPngPixels = 256ull * 1024ull * 1024ull;
+constexpr uint64_t kMaxGiantPngPixels = 1024ull * 1024ull * 1024ull;
 constexpr uint32_t kPipelineMinHeight = 256u;
 constexpr uint64_t kPipelineMinRawBytes = 16ull * 1024ull * 1024ull;
 constexpr uint32_t kPipelineBatchRows = 256u;
+
+inline bool IsPngCancelled(const bool* flag) noexcept {
+    return flag && std::atomic_ref<const bool>(*flag).load(std::memory_order_acquire);
+}
+
+inline bool IsPngMemoryOk(const DecodeRequest& req) noexcept {
+    return !req.memory_guard_fn || req.memory_guard_fn(req.memory_guard_ctx);
+}
 
 uint32_t ReadU32BE(const uint8_t* p) noexcept {
     return (static_cast<uint32_t>(p[0]) << 24) |
@@ -298,7 +307,7 @@ void ParsePngColorChunks(std::span<const uint8_t> data, qv::core::PixelFrame& fr
 std::expected<qv::core::PixelFrame, DecodeError> TryDecodePngFastSimd(
     std::span<const uint8_t> data,
     const DecodeRequest& req) {
-    if (req.cancel_flag && *req.cancel_flag) return std::unexpected(DecodeError::Cancelled);
+    if (IsPngCancelled(req.cancel_flag)) return std::unexpected(DecodeError::Cancelled);
 
     PngHeaderInfo hdr{};
     std::vector<IdatSlice> idats;
@@ -322,7 +331,9 @@ std::expected<qv::core::PixelFrame, DecodeError> TryDecodePngFastSimd(
         return std::unexpected(DecodeError::Declined);
     }
     const uint64_t pixels = static_cast<uint64_t>(hdr.width) * static_cast<uint64_t>(hdr.height);
-    if (pixels > kMaxFastPngPixels) return std::unexpected(DecodeError::Declined);
+    const uint64_t max_px = req.allow_giant_master ? kMaxGiantPngPixels : kMaxFastPngPixels;
+    if (pixels > max_px) return std::unexpected(DecodeError::Declined);
+    if (!IsPngMemoryOk(req)) return std::unexpected(DecodeError::BudgetExceeded);
 
     // Preserve 16-bit precision for HDR (PQ/HLG cICP) when prefer_hdr_fp16 is requested.
     const bool keep_16bit = (hdr.bit_depth == 16u) && hdr.is_hdr_cicp && req.prefer_hdr_fp16;
@@ -366,15 +377,23 @@ std::expected<qv::core::PixelFrame, DecodeError> TryDecodePngFastSimd(
 
     bool ok = true;
     bool cancelled = false;
+    bool budget_tripped = false;
 
     if (!use_pipeline) {
         std::vector<uint8_t> prev_row(row_bytes, 0u);
         std::vector<uint8_t> curr_scan(scanline_bytes, 0u);
         for (uint32_t y = 0; y < hdr.height; ++y) {
-            if ((y & 63u) == 0u && req.cancel_flag && *req.cancel_flag) {
-                cancelled = true;
-                ok = false;
-                break;
+            if ((y & 63u) == 0u) {
+                if (IsPngCancelled(req.cancel_flag)) {
+                    cancelled = true;
+                    ok = false;
+                    break;
+                }
+                if ((y & 255u) == 0u && !IsPngMemoryOk(req)) {
+                    budget_tripped = true;
+                    ok = false;
+                    break;
+                }
             }
             size_t filled = 0;
             while (filled < scanline_bytes) {
@@ -470,12 +489,19 @@ std::expected<qv::core::PixelFrame, DecodeError> TryDecodePngFastSimd(
 
         uint32_t slot_idx = 0;
         uint32_t y = 0;
+        uint32_t batch_seq = 0;
         while (y < hdr.height && ok && !abort_flag.load(std::memory_order_relaxed)) {
-            if (req.cancel_flag && *req.cancel_flag) {
+            if (IsPngCancelled(req.cancel_flag)) {
                 cancelled = true;
                 ok = false;
                 break;
             }
+            if ((batch_seq & 3u) == 0u && !IsPngMemoryOk(req)) {
+                budget_tripped = true;
+                ok = false;
+                break;
+            }
+            ++batch_seq;
             {
                 std::unique_lock<std::mutex> lk(mtx);
                 cv_prod.wait(lk, [&]() {
@@ -536,7 +562,9 @@ std::expected<qv::core::PixelFrame, DecodeError> TryDecodePngFastSimd(
 
     if (!ok) {
         qv::core::FreeFrameBytes(nullptr, out_mem);
-        return std::unexpected(cancelled ? DecodeError::Cancelled : DecodeError::Declined);
+        if (cancelled) return std::unexpected(DecodeError::Cancelled);
+        if (budget_tripped) return std::unexpected(DecodeError::BudgetExceeded);
+        return std::unexpected(DecodeError::Declined);
     }
 
     qv::core::PixelFrame frame{};

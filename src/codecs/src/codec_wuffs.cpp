@@ -72,8 +72,12 @@ template <typename DecoderT>
 std::expected<qv::core::PixelFrame, DecodeError> DecodeSingleWithWuffs(
     DecoderT& dec,
     std::span<const uint8_t> data,
-    const bool* cancel_flag) {
+    const DecodeRequest& req) {
+    const bool* cancel_flag = req.cancel_flag;
     if (IsCancelled(cancel_flag)) return std::unexpected(DecodeError::Cancelled);
+    if (req.memory_guard_fn && !req.memory_guard_fn(req.memory_guard_ctx)) {
+        return std::unexpected(DecodeError::BudgetExceeded);
+    }
 
     wuffs_base__io_buffer src_buf = wuffs_base__ptr_u8__reader(
         const_cast<uint8_t*>(data.data()), data.size(), true);
@@ -100,7 +104,10 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeSingleWithWuffs(
         w, h);
 
     const uint64_t workbuf_len = dec.workbuf_len().max_incl;
-    if (workbuf_len > 256ull * 1024ull * 1024ull) {
+    if (!req.allow_giant_master && workbuf_len > 256ull * 1024ull * 1024ull) {
+        return std::unexpected(DecodeError::BudgetExceeded);
+    }
+    if (req.memory_guard_fn && !req.memory_guard_fn(req.memory_guard_ctx)) {
         return std::unexpected(DecodeError::BudgetExceeded);
     }
     const size_t wb_size = static_cast<size_t>(workbuf_len);
@@ -136,10 +143,15 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeSingleWithWuffs(
         size_t feed_end = std::min(total_len, src_buf.meta.ri + kChunk);
         src_buf.meta.wi = feed_end;
         src_buf.meta.closed = (feed_end >= total_len);
+        uint32_t chunk_iter = 0;
         for (;;) {
             if (IsCancelled(cancel_flag)) {
                 qv::core::FreeFrameBytes(nullptr, mem);
                 return std::unexpected(DecodeError::Cancelled);
+            }
+            if ((chunk_iter++ & 15u) == 0u && req.memory_guard_fn && !req.memory_guard_fn(req.memory_guard_ctx)) {
+                qv::core::FreeFrameBytes(nullptr, mem);
+                return std::unexpected(DecodeError::BudgetExceeded);
             }
             st = dec.decode_frame(
                 &pb, &src_buf, WUFFS_BASE__PIXEL_BLEND__SRC,
@@ -284,7 +296,7 @@ public:
             auto dec = wuffs_png__decoder::alloc();
             if (!dec) return std::unexpected(DecodeError::OutOfMemory);
             dec->set_quirk(WUFFS_BASE__QUIRK_IGNORE_CHECKSUM, 1);
-            auto res = DecodeSingleWithWuffs(*dec, data, req.cancel_flag);
+            auto res = DecodeSingleWithWuffs(*dec, data, req);
             if (res.has_value()) {
                 internal::ParsePngColorChunks(data, *res);
             }
@@ -293,11 +305,11 @@ public:
         if (kind == FormatKind::Gif) {
             auto dec = wuffs_gif__decoder::alloc();
             if (!dec) return std::unexpected(DecodeError::OutOfMemory);
-            return DecodeSingleWithWuffs(*dec, data, req.cancel_flag);
+            return DecodeSingleWithWuffs(*dec, data, req);
         }
         auto dec = wuffs_bmp__decoder::alloc();
         if (!dec) return std::unexpected(DecodeError::OutOfMemory);
-        return DecodeSingleWithWuffs(*dec, data, req.cancel_flag);
+        return DecodeSingleWithWuffs(*dec, data, req);
     }
 };
 

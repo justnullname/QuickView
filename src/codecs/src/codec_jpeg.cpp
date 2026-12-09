@@ -4,6 +4,7 @@
 #include <jpeglib.h>
 #include <turbojpeg.h>
 #include <algorithm>
+#include <atomic>
 #include <csetjmp>
 #include <cstdlib>
 #include <cstring>
@@ -153,6 +154,82 @@ struct JpegLongjmpErr {
 void OnJpegErrorLongjmp(j_common_ptr cinfo) noexcept {
     auto* err = reinterpret_cast<JpegLongjmpErr*>(cinfo->err);
     std::longjmp(err->jb, 1);
+}
+
+inline bool IsJpegCancelled(const bool* flag) noexcept {
+    return flag && std::atomic_ref<const bool>(*flag).load(std::memory_order_acquire);
+}
+
+// Interruptible scanline decode for giant JPEG Masters: supports < 20 ms atomic cancel & RAM guard.
+std::expected<qv::core::PixelFrame, DecodeError> DecodeGiantJpegInterruptible(
+    std::span<const uint8_t> data, const tjscalingfactor& sf,
+    uint8_t exif_orientation, const std::vector<uint8_t>& icc, const DecodeRequest& req) {
+    if (IsJpegCancelled(req.cancel_flag)) return std::unexpected(DecodeError::Cancelled);
+    if (req.memory_guard_fn && !req.memory_guard_fn(req.memory_guard_ctx)) return std::unexpected(DecodeError::BudgetExceeded);
+
+    jpeg_decompress_struct cinfo{};
+    JpegLongjmpErr jerr{};
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = &OnJpegErrorLongjmp;
+    jerr.pub.output_message = [](j_common_ptr) {};
+
+    uint8_t* volatile alloc_mem = nullptr;
+    if (setjmp(jerr.jb) != 0) {
+        jpeg_destroy_decompress(&cinfo);
+        if (alloc_mem) qv::core::FreeFrameBytes(nullptr, alloc_mem);
+        return std::unexpected(DecodeError::CorruptData);
+    }
+
+    jpeg_create_decompress(&cinfo);
+    jpeg_mem_src(&cinfo, data.data(), static_cast<unsigned long>(data.size()));
+    if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK) {
+        jpeg_destroy_decompress(&cinfo);
+        return std::unexpected(DecodeError::CorruptData);
+    }
+    cinfo.dct_method = JDCT_IFAST;
+    cinfo.out_color_space = JCS_EXT_BGRA;
+    cinfo.scale_num = static_cast<unsigned int>(sf.num);
+    cinfo.scale_denom = static_cast<unsigned int>(sf.denom);
+    (void)jpeg_start_decompress(&cinfo);
+
+    const uint32_t out_w = cinfo.output_width, out_h = cinfo.output_height, stride = out_w * 4u;
+    const size_t total_bytes = static_cast<size_t>(stride) * out_h;
+    alloc_mem = qv::core::AllocFrameBytes(total_bytes);
+    if (!alloc_mem) { jpeg_destroy_decompress(&cinfo); return std::unexpected(DecodeError::OutOfMemory); }
+
+    JSAMPROW rows[64]{};
+    uint32_t lines_since_check = 0;
+    while (cinfo.output_scanline < cinfo.output_height) {
+        if (IsJpegCancelled(req.cancel_flag)) {
+            jpeg_destroy_decompress(&cinfo); qv::core::FreeFrameBytes(nullptr, alloc_mem);
+            return std::unexpected(DecodeError::Cancelled);
+        }
+        if (lines_since_check >= 256u) {
+            lines_since_check = 0;
+            if (req.memory_guard_fn && !req.memory_guard_fn(req.memory_guard_ctx)) {
+                jpeg_destroy_decompress(&cinfo); qv::core::FreeFrameBytes(nullptr, alloc_mem);
+                return std::unexpected(DecodeError::BudgetExceeded);
+            }
+        }
+        const uint32_t batch = std::min<uint32_t>(cinfo.output_height - cinfo.output_scanline, 64u);
+        for (uint32_t i = 0; i < batch; ++i) {
+            rows[i] = alloc_mem + static_cast<size_t>(cinfo.output_scanline + i) * stride;
+        }
+        const JDIMENSION got = jpeg_read_scanlines(&cinfo, rows, batch);
+        if (got == 0u) break;
+        lines_since_check += got;
+    }
+    (void)jpeg_finish_decompress(&cinfo);
+    qv::core::PixelFrame frame{};
+    frame.width = out_w; frame.height = out_h;
+    frame.source_width = cinfo.image_width; frame.source_height = cinfo.image_height;
+    frame.exif_orientation = exif_orientation; frame.format = qv::core::PixelFormat::BGRA8;
+    frame.planes[0] = {alloc_mem, out_w, out_h, stride};
+    frame.free_fn = &qv::core::FreeFrameBytes; frame.total_cpu_bytes = total_bytes; frame.color.nominal_bits = 8;
+    alloc_mem = nullptr;
+    jpeg_destroy_decompress(&cinfo);
+    AttachIccToFrame(frame, icc);
+    return frame;
 }
 
 // Fast progressive JPEG Frame 0 preview: decodes only DC + initial low-frequency AC scan(s)
@@ -382,6 +459,10 @@ public:
         }
 
         // BGRA8 straight-alpha output (used for Frame 0 GDI, thumbnails, grayscale, or scaled decode).
+        if (req.allow_giant_master ||
+            (static_cast<uint64_t>(scaled_w) * static_cast<uint64_t>(scaled_h) > 64'000'000ull)) {
+            return DecodeGiantJpegInterruptible(data, sf, orient, icc, req);
+        }
         frame.format = qv::core::PixelFormat::BGRA8;
         const uint32_t stride = static_cast<uint32_t>(scaled_w) * 4u;
         const size_t total_bytes = static_cast<size_t>(stride) * static_cast<size_t>(scaled_h);

@@ -4,10 +4,12 @@
 #include "qv_core/mip_pyramid.h"
 #include "qv_core/pixel_frame.h"
 #include "qv_core/tile_scheduler.h"
+#include "qv_core/titan_policy.h"
 #include "qv_core/view_state.h"
 #include "qv_pal/platform.h"
 #include "qv_rhi/rhi_device.h"
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -23,6 +25,29 @@ enum class TitanTier : uint8_t {
     Tier1_Random = 1,     // TIFF/BigTIFF, WebP (use_cropping), SVG
     Tier2_FreqCrop = 2,   // Baseline JPEG (DCT scale + tj3SetCroppingRegion)
     Tier3_FullStream = 3  // Giant PNG, JXL, AVIF, PSD/PSB, Progressive JPEG (decoupled Master cache)
+};
+
+// Real-time physical RAM survival guard callback compatible with DecodeRequest::memory_guard_fn.
+bool IsTitanSystemMemorySafe(void* unused_ctx = nullptr) noexcept;
+
+// Scoped background watchdog: polls avail physical RAM every 25ms during giant decode and atomically
+// trips cancel_flag if avail RAM falls below 1.5 GiB (or if an optional upstream cancel_flag trips).
+class ScopedSystemMemoryWatchdog {
+public:
+    ScopedSystemMemoryWatchdog(bool* target_cancel_flag, const bool* upstream_cancel_flag = nullptr);
+    ~ScopedSystemMemoryWatchdog();
+    ScopedSystemMemoryWatchdog(const ScopedSystemMemoryWatchdog&) = delete;
+    ScopedSystemMemoryWatchdog& operator=(const ScopedSystemMemoryWatchdog&) = delete;
+    bool TrippedByMemory() const noexcept { return mem_tripped_.load(std::memory_order_acquire); }
+
+private:
+    bool*                    target_cancel_ = nullptr;
+    const bool*              upstream_cancel_ = nullptr;
+    std::mutex               mtx_;
+    std::condition_variable  cv_;
+    bool                     stop_ = false;
+    std::atomic<bool>        mem_tripped_{false};
+    std::thread              worker_;
 };
 
 // Bridges MipPyramid + TileScheduler + TileAtlas for giant images (e.g. 377MP JXL/PNG/TIFF/JPEG).
@@ -60,6 +85,7 @@ public:
 
     static TitanTier ClassifyTier(qv::codecs::FormatKind fmt) noexcept;
     static bool IsRandomRegionFormat(qv::codecs::FormatKind fmt) noexcept;
+    static float TriggerScaleMultiplier(TitanTier tier) noexcept;
 
     // Called on zoom/pan stop (debounced timer), auto-repump, or when Master build finishes.
     void OnViewportSettled(const qv::core::ViewState& view,

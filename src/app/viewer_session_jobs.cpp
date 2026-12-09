@@ -121,9 +121,11 @@ void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_
         res->key_hash = c->key_hash;
         res->path_utf8 = c->path;
 
-        auto src = c->session->services_.platform->OpenByteSource(c->path, true);
+        const std::string_view ext = ExtractExtViewJobs(c->path);
+        // Stream JXL via ReadFile instead of MMF so 1.75 GB lossless JXLs never pin huge MMF views.
+        const bool use_mmap = !qv::core::EqualsIgnoreCaseAscii(ext, ".jxl");
+        auto src = c->session->services_.platform->OpenByteSource(c->path, use_mmap);
         if (src) {
-            const std::string_view ext = ExtractExtViewJobs(c->path);
             qv::codecs::DecodeRequest req{};
             req.allow_yuv_output = c->allow_yuv;
             req.cancel_flag = cancel_flag;
@@ -135,17 +137,42 @@ void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_
                 res->deferred_h = probe.height;
                 res->ok = true;
             } else {
-                if (probe.width > 16384u || probe.height > 16384u ||
-                    static_cast<uint64_t>(probe.width) * probe.height > 100'000'000ull) {
+                const uint64_t px = static_cast<uint64_t>(probe.width) * probe.height;
+                const bool is_giant = (probe.width > 16384u || probe.height > 16384u ||
+                                       px > 100'000'000ull || src->Size() > 256ull * 1024ull * 1024ull);
+                bool allow_decode = true;
+                bool local_cancel = false;
+                if (is_giant) {
                     req.fast_first_frame_preview = true;
                     req.target_max_edge = 4096u;
                     req.allow_yuv_output = false;
+                    req.memory_guard_fn = &IsTitanSystemMemorySafe;
+                    const auto mem = qv::pal::QueryHardwareMemory();
+                    uint64_t est_peak = 64ull * qv::core::kTitanMiB;
+                    if (qv::core::EqualsIgnoreCaseAscii(ext, ".jxl")) {
+                        // Lossless Modular giant JXLs (>256 MiB & >100MP) expand ~4x file size / ~16 B/px in libjxl.
+                        est_peak = (src->Size() > 256ull * qv::core::kTitanMiB && px > 100'000'000ull)
+                                       ? std::max<uint64_t>(px * 16ull, src->Size() * 4ull)
+                                       : std::min<uint64_t>(src->Size(), 512ull * qv::core::kTitanMiB);
+                    }
+                    allow_decode = qv::core::CheckTitanMasterMemoryBudget(
+                        est_peak, mem.avail_ram_bytes, mem.avail_pagefile_bytes);
                 }
-                auto dec = ViewerMediaBridge::DecodeWithPalFallback(
-                    *c->session->services_.codecs, *c->session->services_.platform, *src, ext, req);
-                if (dec.has_value()) {
-                    res->frame = std::move(*dec);
-                    res->ok = true;
+                if (allow_decode) {
+                    std::unique_ptr<ScopedSystemMemoryWatchdog> watchdog;
+                    if (is_giant) {
+                        req.cancel_flag = &local_cancel;
+                        watchdog = std::make_unique<ScopedSystemMemoryWatchdog>(&local_cancel, cancel_flag);
+                    }
+                    auto dec = ViewerMediaBridge::DecodeWithPalFallback(
+                        *c->session->services_.codecs, *c->session->services_.platform, *src, ext, req);
+                    watchdog.reset();
+                    if (dec.has_value()) {
+                        res->frame = std::move(*dec);
+                        res->ok = true;
+                    } else if (is_giant) {
+                        qv::pal::TrimWin32HotVmemSlots(nullptr);
+                    }
                 }
             }
         }
@@ -202,8 +229,10 @@ void ViewerSession::ScheduleNeighborsPrefetch(int32_t last_step_dir) {
                 if (!src) return;
                 const std::string_view ext = ExtractExtViewJobs(c->path);
                 const auto fast = qv::codecs::ProbeImageHeaderFast(*src, ext);
-                if (fast.valid && (fast.width > 8192u || fast.height > 8192u ||
-                                   static_cast<uint64_t>(fast.width) * fast.height > 36'000'000ull)) return;
+                if (!fast.valid || fast.width > 8192u || fast.height > 8192u ||
+                    static_cast<uint64_t>(fast.width) * fast.height > 36'000'000ull) {
+                    return;
+                }
                 qv::codecs::DecodeRequest req{}; req.allow_yuv_output = true; req.cancel_flag = cancel_flag;
                 auto dec = ViewerMediaBridge::DecodeWithPalFallback(
                     *c->session->services_.codecs, *c->session->services_.platform, *src, ext, req);

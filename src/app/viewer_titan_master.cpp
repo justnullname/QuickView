@@ -2,16 +2,50 @@
 #include "qv_core/str_util.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 
 namespace qv::app {
 
-namespace {
+bool IsTitanSystemMemorySafe(void* /*unused_ctx*/) noexcept {
+    const auto mem = qv::pal::QueryHardwareMemory();
+    return qv::core::IsSystemMemorySurvivalOk(mem.avail_ram_bytes);
+}
 
-constexpr uint64_t kMiB = 1024ull * 1024ull;
-constexpr uint64_t kMasterPagefileHeadroomBytes = 512ull * kMiB;
+ScopedSystemMemoryWatchdog::ScopedSystemMemoryWatchdog(bool* target_cancel_flag,
+                                                       const bool* upstream_cancel_flag)
+    : target_cancel_(target_cancel_flag), upstream_cancel_(upstream_cancel_flag) {
+    if (!target_cancel_) return;
+    worker_ = std::thread([this]() {
+        std::unique_lock<std::mutex> lk(mtx_);
+        while (!stop_) {
+            if (upstream_cancel_ &&
+                std::atomic_ref<const bool>(*upstream_cancel_).load(std::memory_order_acquire)) {
+                std::atomic_ref<bool>(*target_cancel_).store(true, std::memory_order_release);
+                break;
+            }
+            if (!IsTitanSystemMemorySafe(nullptr)) {
+                mem_tripped_.store(true, std::memory_order_release);
+                std::atomic_ref<bool>(*target_cancel_).store(true, std::memory_order_release);
+                break;
+            }
+            cv_.wait_for(lk, std::chrono::milliseconds(25), [this]() { return stop_; });
+        }
+    });
+}
+
+ScopedSystemMemoryWatchdog::~ScopedSystemMemoryWatchdog() {
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        stop_ = true;
+    }
+    cv_.notify_one();
+    if (worker_.joinable()) worker_.join();
+}
+
+namespace {
 
 std::string_view ExtOfPathLocal(std::string_view p) noexcept {
     const size_t slash = p.find_last_of("\\/");
@@ -22,11 +56,8 @@ std::string_view ExtOfPathLocal(std::string_view p) noexcept {
 
 bool MasterFitsCommitBudget(uint32_t w, uint32_t h) noexcept {
     const uint64_t full_bytes = static_cast<uint64_t>(w) * static_cast<uint64_t>(h) * 4ull;
-    if (full_bytes == 0u) return false;
     const auto mem = qv::pal::QueryHardwareMemory();
-    const bool ok_phys = (full_bytes < mem.avail_ram_bytes / 2ull);
-    const bool ok_pf = (mem.avail_pagefile_bytes > full_bytes + kMasterPagefileHeadroomBytes);
-    return ok_phys && ok_pf;
+    return qv::core::CheckTitanMasterMemoryBudget(full_bytes, mem.avail_ram_bytes, mem.avail_pagefile_bytes);
 }
 
 qv::core::PixelFrame SliceTileFromMasterPixels(const uint8_t* master, uint32_t mw, uint32_t mh,
@@ -181,17 +212,23 @@ void ViewerTitanBridge::StartMasterBuildAsync(qv::pal::IPlatform& platform,
         };
 
         if (is_cancelled()) return;
-        auto src = platform.OpenByteSource(path_copy, true);
+        const std::string_view ext_v = ExtOfPathLocal(path_copy);
+        // Stream giant JXL via ReadFile instead of MMF to avoid pinning 1.75 GB views in working set.
+        const bool use_mmap = !qv::core::EqualsIgnoreCaseAscii(ext_v, ".jxl");
+        auto src = platform.OpenByteSource(path_copy, use_mmap);
         if (!src || is_cancelled()) { finish_fail(); return; }
 
         qv::codecs::DecodeRequest req{};
         req.target_max_edge = 0u;
         req.fast_first_frame_preview = false;
         req.allow_yuv_output = false;
+        req.allow_giant_master = true;
         // Pass pointer directly to atomic-accessed cancel_tok->flag so decoders abort in milliseconds!
         req.cancel_flag = &cancel_tok->flag;
+        req.memory_guard_fn = &IsTitanSystemMemorySafe;
 
-        auto dec = codecs.DecodeAuto(*src, ExtOfPathLocal(path_copy), req);
+        ScopedSystemMemoryWatchdog mem_watchdog(&cancel_tok->flag);
+        auto dec = codecs.DecodeAuto(*src, ext_v, req);
         if (!dec.has_value() || !dec->IsValid() || is_cancelled() ||
             (dec->format != qv::core::PixelFormat::BGRA8 && dec->format != qv::core::PixelFormat::BGRX8)) {
             if (dec.has_value()) dec->Release();

@@ -145,6 +145,10 @@ bool ViewerTitanBridge::IsRandomRegionFormat(qv::codecs::FormatKind fmt) noexcep
     return ClassifyTier(fmt) == TitanTier::Tier1_Random;
 }
 
+float ViewerTitanBridge::TriggerScaleMultiplier(TitanTier tier) noexcept {
+    return qv::core::TitanTriggerScaleMultiplier(static_cast<uint8_t>(tier));
+}
+
 void ViewerTitanBridge::Clear(qv::rhi::IRhiDevice* rhi) noexcept {
     if (in_flight_cancel_) {
         in_flight_cancel_->store(true, std::memory_order_release);
@@ -210,7 +214,7 @@ void ViewerTitanBridge::BindImage(std::string_view path_utf8,
     ++generation_;
     base_min_lod_ = ComputeBaseMinLod(logical_w_, base_w_);
     const float base_ratio = static_cast<float>(base_w_) / static_cast<float>(std::max(1u, logical_w_));
-    tile_scheduler_->Reset(logical_w_, logical_h_, generation_, base_ratio);
+    tile_scheduler_->Reset(logical_w_, logical_h_, generation_, base_ratio * TriggerScaleMultiplier(tier_));
     active_ = true;
 }
 
@@ -231,7 +235,7 @@ void ViewerTitanBridge::OnViewportSettled(const qv::core::ViewState& view,
     has_last_vp_ = true;
 
     const float base_ratio = static_cast<float>(base_w_) / static_cast<float>(std::max(1u, logical_w_));
-    if (view.scale <= base_ratio * 1.05f) {
+    if (!qv::core::ShouldTriggerTitanTiles(view.scale, base_ratio, static_cast<uint8_t>(tier_))) {
         visible_total_.store(0u, std::memory_order_relaxed);
         visible_ready_.store(0u, std::memory_order_relaxed);
         return;
@@ -255,9 +259,15 @@ void ViewerTitanBridge::OnViewportSettled(const qv::core::ViewState& view,
     const uint32_t lod_div = 1u << lod;
     const uint32_t lod_w = std::max(1u, (logical_w_ + lod_div - 1u) / lod_div);
     const uint32_t lod_h = std::max(1u, (logical_h_ + lod_div - 1u) / lod_div);
+    const uint64_t logical_px = static_cast<uint64_t>(logical_w_) * logical_h_;
 
+    uint32_t max_batch = IsMasterReady() ? 64u : 32u;
+    if (!IsMasterReady() && tier_ == TitanTier::Tier2_FreqCrop) {
+        const auto mem = qv::pal::QueryHardwareMemory();
+        max_batch = qv::core::ComputeTier2JpegConcurrency(
+            lod_w, lod_h, mem.avail_ram_bytes, std::thread::hardware_concurrency());
+    }
     std::vector<qv::core::TileRequest> batch_reqs;
-    const uint32_t max_batch = IsMasterReady() ? 64u : 32u;
     batch_reqs.reserve(std::min<uint32_t>(step.planned_count, max_batch));
     for (uint32_t i = 0; i < step.planned_count; ++i) {
         if (i >= max_batch || reqs[i].key.level != lod) {
@@ -268,7 +278,7 @@ void ViewerTitanBridge::OnViewportSettled(const qv::core::ViewState& view,
     }
     if (batch_reqs.empty()) return;
 
-    // Tier 3 fast path: Master cache already resident -> O(1) slice in < 2 ms without re-decoding.
+    // Fast path: Master cache already resident -> O(1) slice in < 2 ms without re-decoding.
     if (IsMasterReady()) {
         std::vector<qv::core::TileKey> keys;
         keys.reserve(batch_reqs.size());
@@ -283,10 +293,16 @@ void ViewerTitanBridge::OnViewportSettled(const qv::core::ViewState& view,
         for (const auto& k : keys) tile_scheduler_->Pyramid().MarkTileCancelSafe(k, generation_);
         return;
     }
+    if (IsMasterBuilding()) {
+        for (const auto& r : batch_reqs) tile_scheduler_->Pyramid().MarkTileCancelSafe(r.key, generation_);
+        return;
+    }
 
-    // Tier 3 Master build: decoupled from zoom/pan cancellation; kick off once on first zoom-in.
-    if (tier_ == TitanTier::Tier3_FullStream &&
-        (!master_state_ || !master_state_->failed.load(std::memory_order_acquire))) {
+    // Master build: Tier 3 full-stream formats, or giant (>100MP) JPEG at 1:1 (LOD 0) to avoid N-way Huffman re-scans.
+    const bool want_master =
+        (tier_ == TitanTier::Tier3_FullStream) ||
+        (tier_ == TitanTier::Tier2_FreqCrop && qv::core::ShouldUseJpegMasterForLod(logical_px, lod, false));
+    if (want_master && (!master_state_ || !master_state_->failed.load(std::memory_order_acquire))) {
         for (const auto& r : batch_reqs) tile_scheduler_->Pyramid().MarkTileCancelSafe(r.key, generation_);
         StartMasterBuildAsync(platform, codecs, notify_window, notify_msg_offset);
         if (IsMasterBuilding()) return;
