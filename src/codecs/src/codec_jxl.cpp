@@ -6,6 +6,7 @@
 #include <jxl/resizable_parallel_runner.h>
 #include <jxl/resizable_parallel_runner_cxx.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <thread>
@@ -28,65 +29,48 @@ constexpr uint64_t kThumbBudgetBytes = 256ull * kMiB;
 
 uint64_t HashFnv1a64(const uint8_t* data, size_t size) noexcept {
     uint64_t h = 14695981039346656037ull;
-    for (size_t i = 0; i < size; ++i) {
-        h ^= data[i];
-        h *= 1099511628211ull;
-    }
+    for (size_t i = 0; i < size; ++i) { h ^= data[i]; h *= 1099511628211ull; }
     return h;
 }
 
 uint32_t SelectJxlThreadCount(uint64_t pixels, bool is_preview) noexcept {
-    uint32_t hw = std::thread::hardware_concurrency();
-    hw = std::clamp<uint32_t>(hw ? hw : 4u, 1u, 16u);
+    uint32_t hw = std::clamp<uint32_t>(std::thread::hardware_concurrency() ? std::thread::hardware_concurrency() : 4u, 1u, 16u);
     if (pixels < 500000ull) return 1u;
-    if (is_preview && pixels < 8000000ull) return std::min<uint32_t>(hw, 4u);
-    return hw;
+    return (is_preview && pixels < 8000000ull) ? std::min<uint32_t>(hw, 4u) : hw;
 }
 
 void ExtractJxlColorMeta(JxlDecoder* dec, const JxlBasicInfo& info, qv::core::PixelFrame& frame) {
     frame.color.nominal_bits = static_cast<uint8_t>(std::clamp<uint32_t>(info.bits_per_sample, 8u, 32u));
     frame.color.has_alpha = (info.alpha_bits > 0u);
     frame.color.is_premultiplied = false;
-
     JxlColorEncoding ce{};
     if (JXL_DEC_SUCCESS == JxlDecoderGetColorAsEncodedProfile(dec, JXL_COLOR_PROFILE_TARGET_ORIGINAL, &ce)) {
-        switch (ce.primaries) {
-            case JXL_PRIMARIES_SRGB: frame.color.primaries = qv::core::ColorPrimaries::SRGB; break;
-            case JXL_PRIMARIES_2100: frame.color.primaries = qv::core::ColorPrimaries::Rec2020; break;
-            case JXL_PRIMARIES_P3:   frame.color.primaries = qv::core::ColorPrimaries::DisplayP3; break;
-            default: break;
-        }
-        switch (ce.transfer_function) {
-            case JXL_TRANSFER_FUNCTION_SRGB:   frame.color.transfer = qv::core::TransferFn::SRGB; break;
-            case JXL_TRANSFER_FUNCTION_LINEAR: frame.color.transfer = qv::core::TransferFn::Linear; break;
-            case JXL_TRANSFER_FUNCTION_PQ:     frame.color.transfer = qv::core::TransferFn::PQ; break;
-            case JXL_TRANSFER_FUNCTION_HLG:    frame.color.transfer = qv::core::TransferFn::HLG; break;
-            case JXL_TRANSFER_FUNCTION_709:    frame.color.transfer = qv::core::TransferFn::Rec709; break;
-            case JXL_TRANSFER_FUNCTION_GAMMA:
-                if (std::fabs(ce.gamma - (1.0 / 2.2)) < 0.05) frame.color.transfer = qv::core::TransferFn::Gamma22;
-                else if (std::fabs(ce.gamma - (1.0 / 2.8)) < 0.05) frame.color.transfer = qv::core::TransferFn::Gamma28;
-                break;
-            default: break;
+        if (ce.primaries == JXL_PRIMARIES_SRGB) frame.color.primaries = qv::core::ColorPrimaries::SRGB;
+        else if (ce.primaries == JXL_PRIMARIES_2100) frame.color.primaries = qv::core::ColorPrimaries::Rec2020;
+        else if (ce.primaries == JXL_PRIMARIES_P3) frame.color.primaries = qv::core::ColorPrimaries::DisplayP3;
+        if (ce.transfer_function == JXL_TRANSFER_FUNCTION_SRGB) frame.color.transfer = qv::core::TransferFn::SRGB;
+        else if (ce.transfer_function == JXL_TRANSFER_FUNCTION_LINEAR) frame.color.transfer = qv::core::TransferFn::Linear;
+        else if (ce.transfer_function == JXL_TRANSFER_FUNCTION_PQ) frame.color.transfer = qv::core::TransferFn::PQ;
+        else if (ce.transfer_function == JXL_TRANSFER_FUNCTION_HLG) frame.color.transfer = qv::core::TransferFn::HLG;
+        else if (ce.transfer_function == JXL_TRANSFER_FUNCTION_709) frame.color.transfer = qv::core::TransferFn::Rec709;
+        else if (ce.transfer_function == JXL_TRANSFER_FUNCTION_GAMMA) {
+            if (std::fabs(ce.gamma - (1.0 / 2.2)) < 0.05) frame.color.transfer = qv::core::TransferFn::Gamma22;
+            else if (std::fabs(ce.gamma - (1.0 / 2.8)) < 0.05) frame.color.transfer = qv::core::TransferFn::Gamma28;
         }
     }
-
     if (frame.color.primaries == qv::core::ColorPrimaries::Unknown ||
         frame.color.transfer == qv::core::TransferFn::Unknown) {
         size_t icc_size = 0;
         if (JXL_DEC_SUCCESS == JxlDecoderGetICCProfileSize(dec, JXL_COLOR_PROFILE_TARGET_ORIGINAL, &icc_size) &&
             icc_size >= 128u && icc_size <= kMaxIccBytes) {
-            uint8_t* icc_buf = qv::core::AllocFrameBytes(icc_size);
-            if (icc_buf) {
+            if (uint8_t* icc_buf = qv::core::AllocFrameBytes(icc_size)) {
                 if (JXL_DEC_SUCCESS == JxlDecoderGetColorAsICCProfile(
                         dec, JXL_COLOR_PROFILE_TARGET_ORIGINAL, icc_buf, icc_size) &&
                     std::memcmp(icc_buf + 36, "acsp", 4) == 0) {
-                    frame.owned_icc_buf = icc_buf;
-                    frame.color.icc_bytes = icc_buf;
+                    frame.owned_icc_buf = icc_buf; frame.color.icc_bytes = icc_buf;
                     frame.color.icc_size = static_cast<uint32_t>(icc_size);
                     frame.color.icc_hash64 = HashFnv1a64(icc_buf, icc_size);
-                } else {
-                    qv::core::FreeFrameBytes(nullptr, icc_buf);
-                }
+                } else { qv::core::FreeFrameBytes(nullptr, icc_buf); }
             }
         }
     }
@@ -103,11 +87,12 @@ struct StreamCallbackCtx {
     uint32_t    roi_w = 0;
     uint32_t    roi_h = 0;
     const bool* cancel_flag = nullptr;
+    uint64_t    rows_written = 0;
 };
 
 void StreamSampleRgbaToBgraCallback(void* opaque, size_t x, size_t y,
                                     size_t num_pixels, const void* pixels) noexcept {
-    const auto* ctx = static_cast<const StreamCallbackCtx*>(opaque);
+    auto* ctx = static_cast<StreamCallbackCtx*>(opaque);
     if (!ctx || !ctx->dst_pixels || !pixels || num_pixels == 0) return;
     if (ctx->cancel_flag && *ctx->cancel_flag) return;
     if (y < ctx->roi_y || y >= static_cast<size_t>(ctx->roi_y) + ctx->roi_h) return;
@@ -115,7 +100,9 @@ void StreamSampleRgbaToBgraCallback(void* opaque, size_t x, size_t y,
     const uint64_t rel_y = static_cast<uint64_t>(y - ctx->roi_y);
     const uint32_t dst_y = static_cast<uint32_t>((rel_y * ctx->dst_h) / ctx->roi_h);
     if (dst_y >= ctx->dst_h) return;
-    if (rel_y != (static_cast<uint64_t>(dst_y) * ctx->roi_h) / ctx->dst_h) return;
+    // Exact ceiling inverse: first rel_y whose floor(rel_y * dst_h / roi_h) == dst_y.
+    const uint64_t first_rel_y = (static_cast<uint64_t>(dst_y) * ctx->roi_h + ctx->dst_h - 1u) / ctx->dst_h;
+    if (rel_y != first_rel_y) return;
 
     const size_t roi_x0 = ctx->roi_x;
     const size_t roi_x1 = static_cast<size_t>(ctx->roi_x) + ctx->roi_w;
@@ -140,6 +127,7 @@ void StreamSampleRgbaToBgraCallback(void* opaque, size_t x, size_t y,
         dp[2] = src_rgba[so + 0];
         dp[3] = src_rgba[so + 3];
     }
+    std::atomic_ref<uint64_t>(ctx->rows_written).store(1u, std::memory_order_relaxed);
 }
 
 struct StreamFeeder {
@@ -334,7 +322,9 @@ public:
         if (file_size < 2u) return std::unexpected(DecodeError::CorruptData);
 
         const bool preview_mode = req.is_thumbnail || req.fast_first_frame_preview || (req.target_max_edge > 0u);
-        const uint64_t feed_cap = (preview_mode && file_size > kLargeJxlPrefixThreshold) ? kPreviewPrefixCapBytes : file_size;
+        // Only cap prefix bytes for thumbnails; main viewer previews stream the full file into row-callback downsampling
+        // (and still exit early as soon as a VarDCT DC frame arrives) so lossless Modular giant JXLs never fail!
+        const uint64_t feed_cap = (req.is_thumbnail && file_size > kLargeJxlPrefixThreshold) ? kPreviewPrefixCapBytes : file_size;
 
         auto dec = JxlDecoderMake(nullptr);
         auto runner = JxlResizableParallelRunnerMake(nullptr);
@@ -350,7 +340,10 @@ public:
         (void)JxlDecoderSetCoalescing(dec.get(), JXL_TRUE);
         if (preview_mode) (void)JxlDecoderSetProgressiveDetail(dec.get(), JxlProgressiveDetail::kDC);
 
-        StreamFeeder feeder(src, feed_cap, preview_mode ? kPreviewChunkBytes : kStreamChunkBytes);
+        const size_t chunk_sz = (req.is_thumbnail || file_size <= kLargeJxlPrefixThreshold)
+                                    ? (preview_mode ? kPreviewChunkBytes : kStreamChunkBytes)
+                                    : kStreamChunkBytes;
+        StreamFeeder feeder(src, feed_cap, chunk_sz);
         if (!feeder.FeedNext(dec.get())) return std::unexpected(DecodeError::CorruptData);
 
         JxlBasicInfo info{};
@@ -480,7 +473,7 @@ public:
                             if (req.cancel_flag && *req.cancel_flag) return std::unexpected(DecodeError::Cancelled);
                             return frame;
                         }
-                        if (using_callback && JXL_DEC_SUCCESS == JxlDecoderFlushImage(dec.get())) {
+                        if (using_callback && JXL_DEC_SUCCESS == JxlDecoderFlushImage(dec.get()) && cb_ctx.rows_written > 0u) {
                             if (req.cancel_flag && *req.cancel_flag) return std::unexpected(DecodeError::Cancelled);
                             frame.is_partial_preview = true;
                             return frame;
@@ -498,7 +491,7 @@ public:
                 return std::unexpected(DecodeError::CorruptData);
             } else if (st == JXL_DEC_NEED_MORE_INPUT) {
                 if (!feeder.FeedNext(dec.get())) {
-                    if (preview_mode && have_basic && file_size > kHugeNoDcFileThreshold &&
+                    if (req.is_thumbnail && have_basic && file_size > kHugeNoDcFileThreshold &&
                         (static_cast<uint64_t>(info.xsize) * info.ysize) > kHugeNoDcPixelThreshold) {
                         return std::unexpected(DecodeError::BudgetExceeded);
                     }

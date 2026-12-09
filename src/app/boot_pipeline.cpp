@@ -1,4 +1,5 @@
 #include "boot_pipeline.h"
+#include "viewer_media_bridge.h"
 #include "qv_codecs/exif_parser.h"
 #include <algorithm>
 #include <cmath>
@@ -78,6 +79,8 @@ std::unique_ptr<ViewerSession> BootCreateViewerWindow(
             const uint64_t ts = QueryQpcNow();
             bool ok = false;
             bool downsampled = false;
+            bool wv_deferred = false;
+            uint32_t def_w = 0, def_h = 0;
             qv::core::PixelFrame frame;
             std::string loader;
 
@@ -89,24 +92,40 @@ std::unique_ptr<ViewerSession> BootCreateViewerWindow(
                 const auto probe = c->services->codecs->DetectAndProbe(*c->src, ext);
                 loader.assign(probe.format_name);
 
-                qv::codecs::DecodeRequest req{};
-                // Frame 0 uses Straight BGRA8 + progressive early-scan / IDCT downsampling for <35ms unveiling!
-                req.allow_yuv_output = false;
-                req.fast_first_frame_preview = true;
-                if (c->peek_max_edge > c->vp_max_edge * 2u) {
-                    req.target_max_edge = c->vp_max_edge;
-                    downsampled = true;
-                }
-                req.cancel_flag = cancel_flag;
+                // In interactive mode, complex SVGs (filters/text/anim/foreignObject) skip LunaSVG
+                // Frame 0 rasterization so users never see a flash of broken gradients or missing text;
+                // WebViewSvgHost takes over seamlessly right after GPU takeover.
+                const bool defer_complex_svg =
+                    (c->services->bench.mode == BenchMode::None) &&
+                    probe.is_vector &&
+                    ViewerMediaBridge::SvgSourceNeedsWebView(*c->src, ext);
 
-                auto dec = c->services->codecs->DecodeAuto(*c->src, ext, req);
-                if (dec.has_value()) {
-                    frame = std::move(*dec);
-                    ok = true;
-                    if (frame.is_partial_preview ||
-                        frame.source_width > frame.width ||
-                        frame.source_height > frame.height) {
+                if (defer_complex_svg) {
+                    wv_deferred = true;
+                    def_w = probe.width;
+                    def_h = probe.height;
+                } else {
+                    qv::codecs::DecodeRequest req{};
+                    req.allow_yuv_output = false;
+                    req.fast_first_frame_preview = true;
+                    if (probe.is_vector) {
+                        req.target_max_edge = std::min(c->vp_max_edge, 1024u);
+                    } else if (c->peek_max_edge > c->vp_max_edge * 2u) {
+                        req.target_max_edge = c->vp_max_edge;
                         downsampled = true;
+                    }
+                    req.cancel_flag = cancel_flag;
+
+                    auto dec = ViewerMediaBridge::DecodeWithPalFallback(
+                        *c->services->codecs, *c->services->platform, *c->src, ext, req);
+                    if (dec.has_value()) {
+                        frame = std::move(*dec);
+                        ok = true;
+                        if (frame.is_partial_preview ||
+                            frame.source_width > frame.width ||
+                            frame.source_height > frame.height) {
+                            downsampled = true;
+                        }
                     }
                 }
             }
@@ -120,6 +139,9 @@ std::unique_ptr<ViewerSession> BootCreateViewerWindow(
                 c->slot->t_dec_end_qpc = te;
                 c->slot->was_downsampled = downsampled;
                 c->slot->succeeded = ok;
+                c->slot->is_webview_deferred = wv_deferred;
+                c->slot->deferred_w = def_w;
+                c->slot->deferred_h = def_h;
                 c->slot->completed.store(true, std::memory_order_release);
             }
 

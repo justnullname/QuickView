@@ -109,6 +109,29 @@ uint8_t* DownconvertRgba16ToBgra8(const uint8_t* src, uint32_t w, uint32_t h,
     return out;
 }
 
+uint8_t* DownconvertRgba32fToBgra8(const uint8_t* src, uint32_t w, uint32_t h,
+                                   uint32_t src_stride) noexcept {
+    const size_t dst_stride = static_cast<size_t>(w) * 4u;
+    uint8_t* out = qv::core::AllocFrameBytes(dst_stride * h);
+    if (!out) return nullptr;
+    auto to_u8 = [](float v) noexcept -> uint8_t {
+        if (!(v > 0.0f)) return 0u;
+        if (v >= 1.0f) return 255u;
+        return static_cast<uint8_t>(v * 255.0f + 0.5f);
+    };
+    for (uint32_t y = 0; y < h; ++y) {
+        const auto* s = reinterpret_cast<const float*>(src + static_cast<size_t>(y) * src_stride);
+        uint8_t* d = out + static_cast<size_t>(y) * dst_stride;
+        for (uint32_t x = 0; x < w; ++x) {
+            d[x * 4u + 0u] = to_u8(s[x * 4u + 2u]);
+            d[x * 4u + 1u] = to_u8(s[x * 4u + 1u]);
+            d[x * 4u + 2u] = to_u8(s[x * 4u + 0u]);
+            d[x * 4u + 3u] = to_u8(s[x * 4u + 3u]);
+        }
+    }
+    return out;
+}
+
 bool SupportsTex2DFormat(ID3D11Device* dev, DXGI_FORMAT fmt) noexcept {
     UINT support = 0;
     if (!dev || FAILED(dev->CheckFormatSupport(fmt, &support))) return false;
@@ -286,6 +309,7 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
                frame.format == qv::core::PixelFormat::RGBA8 ||
                frame.format == qv::core::PixelFormat::RGBA16U ||
                frame.format == qv::core::PixelFormat::RGBA16F ||
+               frame.format == qv::core::PixelFormat::RGBA32F ||
                frame.format == qv::core::PixelFormat::GRAY8) {
         const auto& p0 = frame.planes[0];
         uint32_t up_w = p0.width ? p0.width : frame.width;
@@ -298,7 +322,18 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
         size_t bpp = 4u;
         ScopedFrameBuf conv16_buf{};
 
-        if (frame.format == qv::core::PixelFormat::RGBA16F) {
+        if (frame.format == qv::core::PixelFormat::RGBA32F) {
+            if (SupportsTex2DFormat(device, DXGI_FORMAT_R32G32B32A32_FLOAT)) {
+                dxgi_fmt = DXGI_FORMAT_R32G32B32A32_FLOAT;
+                bpp = 16u;
+            } else {
+                conv16_buf.ptr = DownconvertRgba32fToBgra8(up_ptr, up_w, up_h, up_stride);
+                if (!conv16_buf.ptr) return kInvalidTexture;
+                up_ptr = conv16_buf.ptr;
+                up_stride = up_w * 4u;
+                eff_fmt = qv::core::PixelFormat::BGRA8;
+            }
+        } else if (frame.format == qv::core::PixelFormat::RGBA16F) {
             if (SupportsTex2DFormat(device, DXGI_FORMAT_R16G16B16A16_FLOAT)) {
                 dxgi_fmt = DXGI_FORMAT_R16G16B16A16_FLOAT;
                 bpp = 8u;

@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "qv_codecs/color_math.h"
 #include "qv_codecs/decoder.h"
 #include "qv_codecs/simd_pixel_ops.h"
 #include "qv_core/byte_source.h"
@@ -297,6 +298,142 @@ TEST(SimdAndPngFastTests, Png16HdrPreserves16BitWhenPreferred) {
     ASSERT_TRUE(sdr_res.has_value());
     EXPECT_EQ(sdr_res->format, qv::core::PixelFormat::BGRA8);
     EXPECT_EQ(sdr_res->color.nominal_bits, 8u);
+}
+
+TEST(SimdAndPngFastTests, ConvertRgba32FToRgba16FAndPng16BeOddWidths) {
+    constexpr std::array<uint32_t, 6> kWidths = {1u, 3u, 7u, 15u, 17u, 65u};
+    constexpr std::array<float, 8> kSamples = {
+        0.0f, -0.5f, 1.0f, 12.5f, 125.0f, 65504.0f, 1e-4f, 0.3333333f
+    };
+
+    for (uint32_t w : kWidths) {
+        std::vector<float> src(w * 4u);
+        for (size_t i = 0; i < src.size(); ++i) {
+            src[i] = kSamples[i % kSamples.size()];
+        }
+        std::vector<uint16_t> dst(w * 4u, 0u);
+        qv::codecs::simd::ConvertRgba32FToRgba16F(src.data(), dst.data(), w);
+        for (size_t i = 0; i < src.size(); ++i) {
+            const uint16_t ref = qv::codecs::FloatToHalf(src[i]);
+            const float got_f = qv::codecs::HalfToFloat(dst[i]);
+            const float ref_f = qv::codecs::HalfToFloat(ref);
+            EXPECT_NEAR(got_f, ref_f, std::max(1e-4f, std::fabs(ref_f) * 1e-3f))
+                << "width=" << w << " idx=" << i;
+        }
+
+        // Big-endian RGB16 -> RGBA16U
+        std::vector<uint8_t> rgb16_be(w * 6u);
+        for (size_t i = 0; i < rgb16_be.size(); ++i) {
+            rgb16_be[i] = static_cast<uint8_t>((i * 53u + 7u) & 0xFFu);
+        }
+        std::vector<uint16_t> out_rgb(w * 4u, 0u);
+        qv::codecs::simd::ConvertRgb16BeToRgba16URow(rgb16_be.data(), out_rgb.data(), w);
+        for (uint32_t x = 0; x < w; ++x) {
+            const uint8_t* p = rgb16_be.data() + static_cast<size_t>(x) * 6u;
+            EXPECT_EQ(out_rgb[x * 4u + 0u], static_cast<uint16_t>((p[0] << 8) | p[1]));
+            EXPECT_EQ(out_rgb[x * 4u + 1u], static_cast<uint16_t>((p[2] << 8) | p[3]));
+            EXPECT_EQ(out_rgb[x * 4u + 2u], static_cast<uint16_t>((p[4] << 8) | p[5]));
+            EXPECT_EQ(out_rgb[x * 4u + 3u], 65535u);
+        }
+
+        // Big-endian RGBA16 -> RGBA16U
+        std::vector<uint8_t> rgba16_be(w * 8u);
+        for (size_t i = 0; i < rgba16_be.size(); ++i) {
+            rgba16_be[i] = static_cast<uint8_t>((i * 97u + 13u) & 0xFFu);
+        }
+        std::vector<uint16_t> out_rgba(w * 4u, 0u);
+        qv::codecs::simd::ConvertRgba16BeToRgba16URow(rgba16_be.data(), out_rgba.data(), w);
+        for (uint32_t x = 0; x < w; ++x) {
+            const uint8_t* p = rgba16_be.data() + static_cast<size_t>(x) * 8u;
+            EXPECT_EQ(out_rgba[x * 4u + 0u], static_cast<uint16_t>((p[0] << 8) | p[1]));
+            EXPECT_EQ(out_rgba[x * 4u + 1u], static_cast<uint16_t>((p[2] << 8) | p[3]));
+            EXPECT_EQ(out_rgba[x * 4u + 2u], static_cast<uint16_t>((p[4] << 8) | p[5]));
+            EXPECT_EQ(out_rgba[x * 4u + 3u], static_cast<uint16_t>((p[6] << 8) | p[7]));
+        }
+    }
+}
+
+TEST(SimdAndPngFastTests, EstimateFramePeakScRgbSupportsP010AndYuv444P10Pq) {
+    // Gray PQ 1000 nits (12.5 scRGB) -> Y = LinearScRgbToPq(12.5), U = V = 0.5 (full range).
+    const float pq_1000 = qv::codecs::LinearScRgbToPq(1000.0f / 80.0f);
+    const uint16_t y16_val = static_cast<uint16_t>(pq_1000 * 65535.0f + 0.5f);
+    const uint16_t uv16_mid = 32768u;
+
+    // 1. P010 (16x16)
+    qv::core::PixelFrame p010{};
+    p010.width = 16;
+    p010.height = 16;
+    p010.format = qv::core::PixelFormat::P010;
+    p010.color.primaries = qv::core::ColorPrimaries::Rec2020;
+    p010.color.transfer = qv::core::TransferFn::PQ;
+    p010.color.yuv_matrix = qv::core::YuvMatrix::BT2020;
+    p010.color.yuv_full_range = true;
+    uint8_t* y_buf = qv::core::AllocFrameBytes(16u * 16u * 2u);
+    uint8_t* uv_buf = qv::core::AllocFrameBytes(8u * 8u * 4u);
+    for (size_t i = 0; i < 256u; ++i) reinterpret_cast<uint16_t*>(y_buf)[i] = y16_val;
+    for (size_t i = 0; i < 128u; ++i) reinterpret_cast<uint16_t*>(uv_buf)[i] = uv16_mid;
+    p010.planes[0] = {y_buf, 16, 16, 32};
+    p010.planes[1] = {uv_buf, 8, 8, 32};
+    p010.free_fn = &qv::core::FreeFrameBytes;
+    p010.total_cpu_bytes = 512u + 256u;
+
+    const float p010_peak = qv::codecs::EstimateFramePeakScRgb(p010, qv::core::TransferFn::PQ, 99.9f);
+    EXPECT_NEAR(p010_peak, 12.5f, 0.4f);
+
+    // 2. YUV444P10 (16x16)
+    qv::core::PixelFrame y444{};
+    y444.width = 16;
+    y444.height = 16;
+    y444.format = qv::core::PixelFormat::YUV444P10;
+    y444.color.primaries = qv::core::ColorPrimaries::Rec2020;
+    y444.color.transfer = qv::core::TransferFn::PQ;
+    y444.color.yuv_matrix = qv::core::YuvMatrix::BT2020;
+    y444.color.yuv_full_range = true;
+    uint8_t* py = qv::core::AllocFrameBytes(16u * 16u * 2u);
+    uint8_t* pu = qv::core::AllocFrameBytes(16u * 16u * 2u);
+    uint8_t* pv = qv::core::AllocFrameBytes(16u * 16u * 2u);
+    for (size_t i = 0; i < 256u; ++i) {
+        reinterpret_cast<uint16_t*>(py)[i] = y16_val;
+        reinterpret_cast<uint16_t*>(pu)[i] = uv16_mid;
+        reinterpret_cast<uint16_t*>(pv)[i] = uv16_mid;
+    }
+    y444.planes[0] = {py, 16, 16, 32};
+    y444.planes[1] = {pu, 16, 16, 32};
+    y444.planes[2] = {pv, 16, 16, 32};
+    y444.free_fn = &qv::core::FreeFrameBytes;
+    y444.total_cpu_bytes = 512u * 3u;
+
+    const float y444_peak = qv::codecs::EstimateFramePeakScRgb(y444, qv::core::TransferFn::PQ, 99.9f);
+    EXPECT_NEAR(y444_peak, 12.5f, 0.4f);
+}
+
+TEST(SimdAndPngFastTests, TryParseIccCicpRecognizesPqAndRejectsNonIdentityMatrix) {
+    auto make_icc_with_cicp = [](uint8_t prim, uint8_t tf, uint8_t mat, uint8_t full) {
+        // 132 header + 12 tag entry + 12 cicp payload = 156 bytes
+        std::vector<uint8_t> icc(156u, 0u);
+        icc[3] = 156u;
+        icc[36] = 'a'; icc[37] = 'c'; icc[38] = 's'; icc[39] = 'p';
+        icc[131] = 1u; // tag_count = 1
+        icc[132] = 'c'; icc[133] = 'i'; icc[134] = 'c'; icc[135] = 'p';
+        icc[139] = 144u; // offset = 144
+        icc[143] = 12u;  // length = 12
+        icc[144] = 'c'; icc[145] = 'i'; icc[146] = 'c'; icc[147] = 'p';
+        icc[152] = prim;
+        icc[153] = tf;
+        icc[154] = mat;
+        icc[155] = full;
+        return icc;
+    };
+
+    const auto ok_icc = make_icc_with_cicp(9u, 16u, 0u, 1u);
+    qv::core::ColorPrimaries prim = qv::core::ColorPrimaries::Unknown;
+    qv::core::TransferFn tf = qv::core::TransferFn::Unknown;
+    EXPECT_TRUE(qv::codecs::TryParseIccCicp(ok_icc.data(), ok_icc.size(), &prim, &tf));
+    EXPECT_EQ(prim, qv::core::ColorPrimaries::Rec2020);
+    EXPECT_EQ(tf, qv::core::TransferFn::PQ);
+
+    const auto bad_mat = make_icc_with_cicp(9u, 16u, 9u, 1u);
+    EXPECT_FALSE(qv::codecs::TryParseIccCicp(bad_mat.data(), bad_mat.size(), &prim, &tf));
 }
 
 } // namespace

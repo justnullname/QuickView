@@ -370,10 +370,63 @@ public:
     }
 };
 
+class AniAnimationDecoder final : public IAnimationDecoder {
+public:
+    DecodeError Init(qv::core::IByteSource& src) {
+        const uint64_t sz = src.Size();
+        if (sz < 12u || sz > 64ull * 1024ull * 1024ull) return DecodeError::BudgetExceeded;
+        bytes_.resize(static_cast<size_t>(sz));
+        const size_t got = src.ReadAt(0, bytes_);
+        bytes_.resize(got);
+        if (!ParseAniContainer(bytes_, ani_) || ani_.step_frame_idx.size() <= 1u) {
+            return DecodeError::UnsupportedFormat;
+        }
+        return DecodeError::Ok;
+    }
+
+    uint32_t TotalFrames() const noexcept override { return static_cast<uint32_t>(ani_.step_frame_idx.size()); }
+    uint32_t LoopCount() const noexcept override { return 0u; } // Infinite loop
+    uint32_t FrameDelayMs(uint32_t frame_index) const noexcept override {
+        if (ani_.step_delay_ms.empty()) return 100u;
+        return ani_.step_delay_ms[std::min<uint32_t>(frame_index, static_cast<uint32_t>(ani_.step_delay_ms.size() - 1u))];
+    }
+
+    std::expected<qv::core::PixelFrame, DecodeError> DecodeNextFrame(const bool* cancel_flag) override {
+        if (cancel_flag && *cancel_flag) return std::unexpected(DecodeError::Cancelled);
+        if (next_step_ >= ani_.step_frame_idx.size()) return std::unexpected(DecodeError::CorruptData);
+        return SeekToFrame(next_step_, cancel_flag);
+    }
+
+    std::expected<qv::core::PixelFrame, DecodeError> SeekToFrame(
+        uint32_t frame_index, const bool* cancel_flag) override {
+        if (cancel_flag && *cancel_flag) return std::unexpected(DecodeError::Cancelled);
+        if (frame_index >= ani_.step_frame_idx.size()) return std::unexpected(DecodeError::CorruptData);
+        const uint32_t fi = ani_.step_frame_idx[frame_index];
+        DecodeRequest req{};
+        req.cancel_flag = cancel_flag;
+        auto res = DecodeSingleIcoBuffer(ani_.frames[fi], req);
+        if (res.has_value()) next_step_ = frame_index + 1u;
+        return res;
+    }
+
+private:
+    std::vector<uint8_t> bytes_;
+    ParsedAni            ani_{};
+    uint32_t             next_step_ = 0u;
+};
+
 } // namespace
 
 std::unique_ptr<IDecoder> CreateIcoAniDecoder() {
     return std::make_unique<IcoAniDecoder>();
+}
+
+std::expected<std::unique_ptr<IAnimationDecoder>, DecodeError> CreateAniAnimationDecoder(
+    qv::core::IByteSource& src) {
+    auto dec = std::make_unique<AniAnimationDecoder>();
+    const DecodeError err = dec->Init(src);
+    if (err != DecodeError::Ok) return std::unexpected(err);
+    return dec;
 }
 
 } // namespace qv::codecs

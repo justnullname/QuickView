@@ -32,9 +32,10 @@ namespace qv::codecs {
 namespace {
 
 constexpr uint64_t kPngStreamMaxFileBytes = 256ull * 1024ull * 1024ull;
+constexpr uint64_t kPngStreamMainMaxFileBytes = 8192ull * 1024ull * 1024ull;
 constexpr uint32_t kPngStreamMaxEdge = 250000u;
 constexpr uint64_t kPngStreamMaxRawBytes = 512ull * 1024ull * 1024ull;
-constexpr size_t   kStreamChunkBytes = 128u * 1024u;
+constexpr size_t   kStreamChunkBytes = 256u * 1024u;
 
 uint32_t ReadU32BE(const uint8_t* p) noexcept {
     return (static_cast<uint32_t>(p[0]) << 24) |
@@ -178,6 +179,12 @@ void ExtractPngPixelBgra(const uint8_t* row, uint32_t x, uint8_t bit_depth, uint
     }
 }
 
+std::expected<qv::core::PixelFrame, DecodeError> DecodePngStreamingImpl(
+    qv::core::IByteSource& src,
+    uint32_t target_max_edge,
+    const bool* cancel_flag,
+    bool enforce_thumb_budget);
+
 class WuffsDecoder final : public IDecoder {
 public:
     std::string_view Name() const noexcept override { return "Wuffs"; }
@@ -205,6 +212,28 @@ public:
         const FormatKind kind = DetectFormat(src, "");
         if (kind != FormatKind::Png && kind != FormatKind::Gif && kind != FormatKind::Bmp) {
             return std::unexpected(DecodeError::UnsupportedFormat);
+        }
+
+        // Giant or downsampled PNG: stream directly with O(row_width) memory for preview/downsampled requests.
+        // Full-resolution Master builds (target_max_edge == 0 && !fast_first_frame_preview) bypass streaming downsample.
+        if (kind == FormatKind::Png && !req.is_thumbnail) {
+            uint8_t ihdr[33]{};
+            if (src.ReadAt(0, ihdr) >= 33u && std::memcmp(ihdr + 12, "IHDR", 4) == 0) {
+                const uint32_t pw = ReadU32BE(ihdr + 16);
+                const uint32_t ph = ReadU32BE(ihdr + 20);
+                const uint64_t px = static_cast<uint64_t>(pw) * ph;
+                const bool giant = (pw > 16384u || ph > 16384u || px > 100'000'000ull);
+                const bool want_ds = (req.target_max_edge > 0u && (pw > req.target_max_edge || ph > req.target_max_edge)) ||
+                                     (giant && req.fast_first_frame_preview);
+                if (want_ds) {
+                    const uint32_t cap = req.target_max_edge > 0u ? req.target_max_edge : 4096u;
+                    auto streamed = DecodePngStreamingImpl(src, cap, req.cancel_flag, false);
+                    if (streamed.has_value() || streamed.error() == DecodeError::Cancelled) {
+                        return streamed;
+                    }
+                    if (giant) return streamed;
+                }
+            }
         }
 
         std::span<const uint8_t> data;
@@ -240,16 +269,16 @@ public:
     }
 };
 
-} // namespace
-
-std::expected<qv::core::PixelFrame, DecodeError> DecodePngStreamingThumbnail(
+std::expected<qv::core::PixelFrame, DecodeError> DecodePngStreamingImpl(
     qv::core::IByteSource& src,
     uint32_t target_max_edge,
-    const bool* cancel_flag) {
+    const bool* cancel_flag,
+    bool enforce_thumb_budget) {
     if (cancel_flag && *cancel_flag) return std::unexpected(DecodeError::Cancelled);
     const uint64_t file_size = src.Size();
     if (file_size < 33u) return std::unexpected(DecodeError::CorruptData);
-    if (file_size > kPngStreamMaxFileBytes) return std::unexpected(DecodeError::BudgetExceeded);
+    const uint64_t max_file = enforce_thumb_budget ? kPngStreamMaxFileBytes : kPngStreamMainMaxFileBytes;
+    if (file_size > max_file) return std::unexpected(DecodeError::BudgetExceeded);
 
     // Read PNG signature + IHDR (first 33 bytes).
     uint8_t sig_ihdr[33]{};
@@ -284,7 +313,7 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodePngStreamingThumbnail(
     const size_t bpp = static_cast<size_t>(channels) * (bit_depth == 16u ? 2u : 1u);
     const uint64_t row_bytes = static_cast<uint64_t>(src_w) * bpp;
     const uint64_t total_raw_bytes = (row_bytes + 1ull) * static_cast<uint64_t>(src_h);
-    if (total_raw_bytes > kPngStreamMaxRawBytes) {
+    if (enforce_thumb_budget && total_raw_bytes > kPngStreamMaxRawBytes) {
         return std::unexpected(DecodeError::BudgetExceeded);
     }
 
@@ -301,13 +330,47 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodePngStreamingThumbnail(
         }
     }
 
-    // Two rolling scanlines + box-filter accumulator for target thumbnail.
+    const uint32_t stride = dst_w * 4u;
+    const size_t out_bytes = static_cast<size_t>(stride) * static_cast<size_t>(dst_h);
+    auto* mem = qv::core::AllocFrameBytes(out_bytes);
+    if (!mem) return std::unexpected(DecodeError::OutOfMemory);
+    std::memset(mem, 0, out_bytes);
+    struct OutGuard {
+        uint8_t* p = nullptr;
+        ~OutGuard() { if (p) qv::core::FreeFrameBytes(nullptr, p); }
+    } out_guard{mem};
+
+    // Two rolling scanlines + single-row accumulator (O(dst_w) memory, ~80 KB even for 4K preview of 377MP PNG!).
     std::vector<uint8_t> prev_row(static_cast<size_t>(row_bytes), 0);
     std::vector<uint8_t> cur_row_with_filter(static_cast<size_t>(row_bytes) + 1u, 0);
     size_t cur_row_fill = 0;
     uint32_t src_y = 0;
 
-    std::vector<uint64_t> accum(static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h) * 5u, 0);
+    std::vector<uint32_t> row_accum(static_cast<size_t>(dst_w) * 5u, 0u);
+    uint32_t cur_dy = 0u;
+    uint32_t rows_in_dy = 0u;
+    auto flush_dy_row = [&]() {
+        if (cur_dy >= dst_h || rows_in_dy == 0u) return;
+        uint8_t* dst_row = mem + static_cast<size_t>(cur_dy) * stride;
+        for (uint32_t x = 0; x < dst_w; ++x) {
+            const uint32_t* slot = &row_accum[static_cast<size_t>(x) * 5u];
+            const uint32_t cnt = slot[4];
+            if (cnt > 0u) {
+                dst_row[x * 4u + 0u] = static_cast<uint8_t>(slot[0] / cnt);
+                dst_row[x * 4u + 1u] = static_cast<uint8_t>(slot[1] / cnt);
+                dst_row[x * 4u + 2u] = static_cast<uint8_t>(slot[2] / cnt);
+                dst_row[x * 4u + 3u] = static_cast<uint8_t>(slot[3] / cnt);
+            } else {
+                dst_row[x * 4u + 0u] = 0u;
+                dst_row[x * 4u + 1u] = 0u;
+                dst_row[x * 4u + 2u] = 0u;
+                dst_row[x * 4u + 3u] = 255u;
+            }
+        }
+        std::memset(row_accum.data(), 0, row_accum.size() * sizeof(uint32_t));
+        rows_in_dy = 0u;
+    };
+
     std::vector<uint8_t> plte;
     std::vector<uint8_t> trns;
 
@@ -321,6 +384,7 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodePngStreamingThumbnail(
     std::vector<uint8_t> io_chunk(kStreamChunkBytes);
     uint64_t file_off = 8u;
     bool finished = false;
+    const uint32_t step_x = std::max<uint32_t>(1u, src_w / (dst_w * 2u));
 
     while (file_off + 12u <= file_size && !finished) {
         if (cancel_flag && *cancel_flag) return std::unexpected(DecodeError::Cancelled);
@@ -364,17 +428,23 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodePngStreamingThumbnail(
                                              static_cast<size_t>(row_bytes), static_cast<uint32_t>(bpp));
 
                         const uint32_t dy = static_cast<uint32_t>((static_cast<uint64_t>(src_y) * dst_h) / src_h);
-                        const uint32_t step_x = std::max<uint32_t>(1u, src_w / (dst_w * 2u));
-                        for (uint32_t sx = 0; sx < src_w; sx += step_x) {
-                            const uint32_t dx = static_cast<uint32_t>((static_cast<uint64_t>(sx) * dst_w) / src_w);
-                            uint8_t bgra[4]{};
-                            ExtractPngPixelBgra(pixels, sx, bit_depth, color_type, plte, trns, bgra);
-                            uint64_t* slot = &accum[(static_cast<size_t>(dy) * dst_w + dx) * 5u];
-                            slot[0] += bgra[0];
-                            slot[1] += bgra[1];
-                            slot[2] += bgra[2];
-                            slot[3] += bgra[3];
-                            slot[4] += 1u;
+                        if (dy != cur_dy) {
+                            flush_dy_row();
+                            cur_dy = dy;
+                        }
+                        if (rows_in_dy < 2u) {
+                            for (uint32_t sx = 0; sx < src_w; sx += step_x) {
+                                const uint32_t dx = static_cast<uint32_t>((static_cast<uint64_t>(sx) * dst_w) / src_w);
+                                uint8_t bgra[4]{};
+                                ExtractPngPixelBgra(pixels, sx, bit_depth, color_type, plte, trns, bgra);
+                                uint32_t* slot = &row_accum[static_cast<size_t>(dx) * 5u];
+                                slot[0] += bgra[0];
+                                slot[1] += bgra[1];
+                                slot[2] += bgra[2];
+                                slot[3] += bgra[3];
+                                slot[4] += 1u;
+                            }
+                            ++rows_in_dy;
                         }
 
                         std::memcpy(prev_row.data(), pixels, static_cast<size_t>(row_bytes));
@@ -398,37 +468,16 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodePngStreamingThumbnail(
         file_off = payload_off + clen + 4u;
     }
 
+    flush_dy_row();
     if (src_y == 0u) return std::unexpected(DecodeError::CorruptData);
 
-    const uint32_t stride = dst_w * 4u;
-    const size_t out_bytes = static_cast<size_t>(stride) * static_cast<size_t>(dst_h);
-    auto* mem = qv::core::AllocFrameBytes(out_bytes);
-    if (!mem) return std::unexpected(DecodeError::OutOfMemory);
-
-    for (uint32_t y = 0; y < dst_h; ++y) {
-        uint8_t* dst_row = mem + static_cast<size_t>(y) * stride;
-        for (uint32_t x = 0; x < dst_w; ++x) {
-            const uint64_t* slot = &accum[(static_cast<size_t>(y) * dst_w + x) * 5u];
-            const uint64_t cnt = slot[4];
-            if (cnt > 0u) {
-                dst_row[x * 4u + 0u] = static_cast<uint8_t>(slot[0] / cnt);
-                dst_row[x * 4u + 1u] = static_cast<uint8_t>(slot[1] / cnt);
-                dst_row[x * 4u + 2u] = static_cast<uint8_t>(slot[2] / cnt);
-                dst_row[x * 4u + 3u] = static_cast<uint8_t>(slot[3] / cnt);
-            } else {
-                dst_row[x * 4u + 0u] = 0u;
-                dst_row[x * 4u + 1u] = 0u;
-                dst_row[x * 4u + 2u] = 0u;
-                dst_row[x * 4u + 3u] = 255u;
-            }
-        }
-    }
-
+    out_guard.p = nullptr;
     qv::core::PixelFrame frame{};
     frame.width = dst_w;
     frame.height = dst_h;
     frame.source_width = src_w;
     frame.source_height = src_h;
+    frame.is_partial_preview = (dst_w < src_w || dst_h < src_h);
     frame.format = qv::core::PixelFormat::BGRA8;
     frame.planes[0].ptr = mem;
     frame.planes[0].width = dst_w;
@@ -440,6 +489,15 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodePngStreamingThumbnail(
     frame.color.has_alpha = (color_type == 4u || color_type == 6u || !trns.empty());
     frame.color.is_premultiplied = false;
     return frame;
+}
+
+} // namespace
+
+std::expected<qv::core::PixelFrame, DecodeError> DecodePngStreamingThumbnail(
+    qv::core::IByteSource& src,
+    uint32_t target_max_edge,
+    const bool* cancel_flag) {
+    return DecodePngStreamingImpl(src, target_max_edge, cancel_flag, true);
 }
 
 std::unique_ptr<IDecoder> CreateWuffsDecoder() {

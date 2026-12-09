@@ -228,6 +228,78 @@ public:
         ExtractWebPIccAndExif(data, frame);
         return frame;
     }
+
+    std::expected<qv::core::PixelFrame, DecodeError> DecodeRegion(
+        qv::core::IByteSource& src, const RegionRequest& req) override {
+        if (req.cancel_flag && *req.cancel_flag) return std::unexpected(DecodeError::Cancelled);
+        if (req.dst_width == 0u || req.dst_height == 0u) return std::unexpected(DecodeError::CorruptData);
+
+        std::span<const uint8_t> data;
+        std::vector<uint8_t> owned_bytes;
+        if (!LoadAllBytes(src, data, owned_bytes) || data.size() < 16u) {
+            return std::unexpected(DecodeError::CorruptData);
+        }
+
+        WebPDecoderConfig config{};
+        if (!WebPInitDecoderConfig(&config)) return std::unexpected(DecodeError::OutOfMemory);
+        if (WebPGetFeatures(data.data(), data.size(), &config.input) != VP8_STATUS_OK ||
+            config.input.width <= 0 || config.input.height <= 0 || config.input.has_animation != 0) {
+            return std::unexpected(DecodeError::Declined);
+        }
+
+        const uint32_t src_w = static_cast<uint32_t>(config.input.width);
+        const uint32_t src_h = static_cast<uint32_t>(config.input.height);
+        const float l = std::clamp(req.norm_rect[0], 0.0f, 1.0f);
+        const float t = std::clamp(req.norm_rect[1], 0.0f, 1.0f);
+        const float r = std::clamp(req.norm_rect[2], l, 1.0f);
+        const float b = std::clamp(req.norm_rect[3], t, 1.0f);
+        const uint32_t cx = std::min(src_w - 1u, static_cast<uint32_t>(l * src_w));
+        const uint32_t cy = std::min(src_h - 1u, static_cast<uint32_t>(t * src_h));
+        const uint32_t cx1 = std::max(cx + 1u, std::min(src_w, static_cast<uint32_t>(r * src_w + 0.999f)));
+        const uint32_t cy1 = std::max(cy + 1u, std::min(src_h, static_cast<uint32_t>(b * src_h + 0.999f)));
+
+        config.options.use_cropping = 1;
+        config.options.crop_left = static_cast<int>(cx);
+        config.options.crop_top = static_cast<int>(cy);
+        config.options.crop_width = static_cast<int>(cx1 - cx);
+        config.options.crop_height = static_cast<int>(cy1 - cy);
+        config.options.use_scaling = 1;
+        config.options.scaled_width = static_cast<int>(req.dst_width);
+        config.options.scaled_height = static_cast<int>(req.dst_height);
+        config.options.no_fancy_upsampling = 1;
+
+        const uint32_t stride = req.dst_width * 4u;
+        const size_t total_bytes = static_cast<size_t>(stride) * req.dst_height;
+        auto* mem = qv::core::AllocFrameBytes(total_bytes);
+        if (!mem) return std::unexpected(DecodeError::OutOfMemory);
+
+        config.output.colorspace = MODE_BGRA;
+        config.output.u.RGBA.rgba = mem;
+        config.output.u.RGBA.stride = static_cast<int>(stride);
+        config.output.u.RGBA.size = total_bytes;
+        config.output.is_external_memory = 1;
+
+        const VP8StatusCode rc = WebPDecode(data.data(), data.size(), &config);
+        WebPFreeDecBuffer(&config.output);
+        if (rc != VP8_STATUS_OK) {
+            qv::core::FreeFrameBytes(nullptr, mem);
+            return std::unexpected(DecodeError::CorruptData);
+        }
+
+        qv::core::PixelFrame frame{};
+        frame.width = req.dst_width;
+        frame.height = req.dst_height;
+        frame.source_width = src_w;
+        frame.source_height = src_h;
+        frame.format = qv::core::PixelFormat::BGRA8;
+        frame.planes[0] = {mem, req.dst_width, req.dst_height, stride};
+        frame.free_fn = &qv::core::FreeFrameBytes;
+        frame.total_cpu_bytes = total_bytes;
+        frame.color.nominal_bits = 8;
+        frame.color.has_alpha = (config.input.has_alpha != 0);
+        frame.color.is_premultiplied = false;
+        return frame;
+    }
 };
 
 } // namespace

@@ -41,7 +41,8 @@ constexpr UINT kWmAppGpuReady = WM_APP + 1u;
 class D3D11RhiDevice final : public IRhiDevice {
 public:
     explicit D3D11RhiDevice(qv::core::MemoryBudgetGovernor* governor) noexcept
-        : tex_pool_(governor),
+        : governor_(governor),
+          tex_pool_(governor),
           tile_atlas_(governor) {}
 
     ~D3D11RhiDevice() override {
@@ -118,6 +119,7 @@ public:
         (void)presenter_.EnsureSwapChain(
             factory_.Get(), device_.Get(), static_cast<HWND>(native_hwnd), width, height, hdr_scrgb);
         if (context_) context_->Flush();
+        if (dcomp_device_) (void)dcomp_device_->Commit();
     }
 
     bool IsSwapChainHdrScRgb(void* native_hwnd) const noexcept override {
@@ -414,6 +416,18 @@ private:
             return false;
         }
 
+        if (governor_) {
+            detail::ComRef<IDXGIAdapter> real_adapter;
+            if (SUCCEEDED(dxgi_dev->GetAdapter(real_adapter.Put())) && real_adapter) {
+                DXGI_ADAPTER_DESC adesc{};
+                if (SUCCEEDED(real_adapter->GetDesc(&adesc))) {
+                    governor_->UpdateGpuVramBudget(
+                        static_cast<uint64_t>(adesc.DedicatedVideoMemory),
+                        static_cast<uint64_t>(adesc.SharedSystemMemory));
+                }
+            }
+        }
+
         if (!api.CreateDCompDevice ||
             FAILED(api.CreateDCompDevice(dxgi_dev.Get(), __uuidof(IDCompositionDevice),
                                          reinterpret_cast<void**>(dcomp_device_.Put())))) {
@@ -431,6 +445,7 @@ private:
         return true;
     }
 
+    qv::core::MemoryBudgetGovernor* governor_ = nullptr;
     mutable std::mutex             mtx_;
     std::atomic<bool>              init_started_{false};
     std::atomic<bool>              gpu_ready_{false};

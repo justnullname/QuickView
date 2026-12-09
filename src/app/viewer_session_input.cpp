@@ -53,15 +53,19 @@ void ViewerSession::RegisterBuiltInCommands() {
     });
     reg(CMD_TOGGLE_FIT_100, "view.smart_zoom", [](void* c, const qv::core::CommandContext&) {
         auto* s = static_cast<ViewerSession*>(c);
-        if (!s->window_ || s->img_raw_w_ == 0) return false;
-        const auto vd = qv::core::ComputeVisualDimensions(s->img_raw_w_, s->img_raw_h_, s->view_.transform);
+        if (!s->window_ || s->img_logical_w_ == 0) return false;
+        const auto vd = qv::core::ComputeVisualDimensions(s->img_logical_w_, s->img_logical_h_, s->view_.transform);
         const float fit = qv::core::ComputeFitScale(
             static_cast<float>(vd.width), static_cast<float>(vd.height),
             static_cast<float>(s->client_w_), static_cast<float>(s->client_h_));
         s->view_.scale = (std::fabs(s->view_.scale - 1.0f) < 0.01f) ? fit : 1.0f;
         s->view_.pan_x = 0.0f;
         s->view_.pan_y = 0.0f;
+        s->svg_roi_valid_ = false;
         s->RenderCanvasGpu(false);
+        if (s->titan_bridge_ && s->titan_bridge_->IsActive()) {
+            s->window_->SetTimerMs(kTimerTitanDebounce, ViewerTitanBridge::kTitanDebounceMs);
+        }
         return true;
     });
     reg(CMD_EXIT, "sys.exit", [](void* c, const qv::core::CommandContext&) {
@@ -80,31 +84,83 @@ void ViewerSession::RegisterBuiltInCommands() {
 void ViewerSession::BindWindowCallbacks(qv::pal::WindowCallbacks& out_cb) noexcept {
     out_cb = qv::pal::WindowCallbacks{};
     out_cb.user_ctx = this;
-    out_cb.on_paint = [](void* ctx, void* h) {
-        static_cast<ViewerSession*>(ctx)->OnPaint(h);
-    };
+    out_cb.on_paint = [](void* ctx, void* h) { static_cast<ViewerSession*>(ctx)->OnPaint(h); };
     out_cb.on_resize = [](void* ctx, void*, uint32_t w, uint32_t h, bool is_min, bool is_max) {
         static_cast<ViewerSession*>(ctx)->OnResize(w, h, is_min, is_max);
     };
-    out_cb.on_input = [](void* ctx, const qv::core::InputEvent& ev) {
-        static_cast<ViewerSession*>(ctx)->OnInput(ev);
-    };
-    out_cb.on_timer = [](void* ctx, uint32_t tid) {
-        static_cast<ViewerSession*>(ctx)->OnTimer(tid);
-    };
-    out_cb.on_drop_file = [](void* ctx, std::string_view p) {
-        static_cast<ViewerSession*>(ctx)->OpenPathInSession(p, true);
-    };
+    out_cb.on_input = [](void* ctx, const qv::core::InputEvent& ev) { static_cast<ViewerSession*>(ctx)->OnInput(ev); };
+    out_cb.on_timer = [](void* ctx, uint32_t tid) { static_cast<ViewerSession*>(ctx)->OnTimer(tid); };
+    out_cb.on_drop_file = [](void* ctx, std::string_view p) { static_cast<ViewerSession*>(ctx)->OpenPathInSession(p, true); };
     out_cb.on_app_message = [](void* ctx, uint32_t off, uint64_t wp, int64_t lp) {
         static_cast<ViewerSession*>(ctx)->OnAppMessage(off, wp, lp);
     };
     out_cb.on_destroyed = [](void* ctx, void*) {
         auto* self = static_cast<ViewerSession*>(ctx);
         self->alive_ = false;
-        if (self->services_.on_last_window_closed) {
-            self->services_.on_last_window_closed(self->services_.app_ctx);
-        }
+        if (self->services_.on_last_window_closed) self->services_.on_last_window_closed(self->services_.app_ctx);
     };
+}
+
+void ViewerSession::InvalidateSvgRoi() noexcept {
+    svg_roi_valid_ = false;
+    if (svg_roi_tex_ != qv::rhi::kInvalidTexture && services_.rhi) {
+        services_.rhi->ReleaseTexture(svg_roi_tex_);
+        svg_roi_tex_ = qv::rhi::kInvalidTexture;
+    }
+}
+
+void ViewerSession::ActivateMediaForPath(std::string_view path_utf8, const qv::core::PixelFrame& frame) {
+    if (!media_bridge_ || !window_ || services_.bench.mode != BenchMode::None) return;
+    media_bridge_->OnImageActivated(
+        window_->NativeHandle(), path_utf8, frame, view_.scale,
+        client_w_, client_h_, services_.rhi->MaxTextureExtent(),
+        navigator_->Count() > 1u, *services_.platform, *services_.codecs,
+        [](void* ctx, uint64_t, qv::core::PixelFrame&& wv_frame, const qv::pal::WebViewFrameMeta& meta) {
+            auto* self = static_cast<ViewerSession*>(ctx);
+            if (!self->window_ || !self->services_.rhi->IsGpuReady() || !wv_frame.IsValid()) return;
+            if (meta.is_roi) {
+                self->InvalidateSvgRoi();
+                self->svg_roi_tex_ = self->services_.rhi->UploadPixelFrame(wv_frame, false);
+                if (self->svg_roi_tex_ != qv::rhi::kInvalidTexture) {
+                    self->svg_roi_pan_x_ = meta.roi_pan_x;
+                    self->svg_roi_pan_y_ = meta.roi_pan_y;
+                    self->svg_roi_w_ = meta.roi_dst_w;
+                    self->svg_roi_h_ = meta.roi_dst_h;
+                    self->svg_roi_valid_ = true;
+                    self->RenderCanvasGpu(false);
+                }
+                return;
+            }
+            self->InvalidateSvgRoi();
+            const bool had_primary = (self->primary_tex_ != qv::rhi::kInvalidTexture);
+            if (had_primary) {
+                self->services_.rhi->ReleaseTexture(self->primary_tex_);
+                self->primary_tex_ = qv::rhi::kInvalidTexture;
+            }
+            self->primary_tex_ = self->services_.rhi->UploadPixelFrame(wv_frame, false);
+            if (self->primary_tex_ != qv::rhi::kInvalidTexture) {
+                self->img_raw_w_ = wv_frame.width;
+                self->img_raw_h_ = wv_frame.height;
+                if (self->img_logical_w_ == 0 || self->img_logical_h_ == 0) {
+                    self->img_logical_w_ = wv_frame.width;
+                    self->img_logical_h_ = wv_frame.height;
+                }
+                self->img_pix_fmt_ = wv_frame.format;
+                if (!had_primary) {
+                    const auto vis = qv::core::ComputeVisualDimensions(self->img_logical_w_, self->img_logical_h_, self->view_.transform);
+                    const float fit = qv::core::ComputeFitScale(
+                        static_cast<float>(vis.width), static_cast<float>(vis.height),
+                        static_cast<float>(self->client_w_), static_cast<float>(self->client_h_));
+                    self->view_.scale = std::min(1.0f, fit);
+                    self->view_.pan_x = 0.0f;
+                    self->view_.pan_y = 0.0f;
+                }
+                self->RenderCanvasGpu(false);
+            }
+        },
+        this);
+    if (media_bridge_->IsAnimationActive()) window_->SetTimerMs(kTimerAnimFrame, 33u);
+    window_->SetTimerMs(kTimerWebViewRetain, 5000u);
 }
 
 void ViewerSession::RenderCanvasGpu(bool vsync) {
@@ -114,23 +170,27 @@ void ViewerSession::RenderCanvasGpu(bool vsync) {
     const auto& cfg = services_.config_store.Config();
     const auto vt = qv::core::ComputeVisualTransform(view_.transform);
 
+    const bool use_svg_roi = svg_roi_valid_ && svg_roi_tex_ != qv::rhi::kInvalidTexture &&
+                             vt.total_rot_steps == 0u && !vt.phys_flip_h;
+    const qv::rhi::RhiTextureHandle active_tex = use_svg_roi ? svg_roi_tex_ : primary_tex_;
+
     qv::rhi::UberCanvasUniforms u{};
     u.viewport_size[0] = static_cast<float>(client_w_);
     u.viewport_size[1] = static_cast<float>(client_h_);
-    u.image_size[0] = static_cast<float>(img_raw_w_);
-    u.image_size[1] = static_cast<float>(img_raw_h_);
-    u.pan_offset[0] = view_.pan_x;
-    u.pan_offset[1] = view_.pan_y;
-    u.zoom_scale = view_.scale;
-    u.ortho_rot_flip = qv::rhi::PackOrthoRotFlipD4(vt.total_rot_steps, vt.phys_flip_h);
+    u.image_size[0] = static_cast<float>(use_svg_roi ? svg_roi_w_ : img_logical_w_);
+    u.image_size[1] = static_cast<float>(use_svg_roi ? svg_roi_h_ : img_logical_h_);
+    u.pan_offset[0] = use_svg_roi ? svg_roi_pan_x_ : view_.pan_x;
+    u.pan_offset[1] = use_svg_roi ? svg_roi_pan_y_ : view_.pan_y;
+    u.zoom_scale = use_svg_roi ? 1.0f : view_.scale;
+    u.ortho_rot_flip = use_svg_roi ? 0u : qv::rhi::PackOrthoRotFlipD4(vt.total_rot_steps, vt.phys_flip_h);
 
-    const bool auto_nearest = (view_.scale >= 1.0f) &&
-                              ((img_raw_w_ <= 256u && img_raw_h_ <= 256u) ||
+    const bool auto_nearest = !use_svg_roi && (view_.scale >= 1.0f) &&
+                              ((img_logical_w_ <= 256u && img_logical_h_ <= 256u) ||
                                view_.scale >= 3.0f ||
                                (shannon_entropy_ <= 5.8f && view_.scale >= 1.25f));
     u.filter_mode = static_cast<uint32_t>(
         auto_nearest ? qv::rhi::SampleFilterMode::Point : qv::rhi::SampleFilterMode::Bilinear);
-    u.input_pix_fmt = static_cast<uint32_t>(img_pix_fmt_);
+    u.input_pix_fmt = static_cast<uint32_t>(use_svg_roi ? qv::core::PixelFormat::BGRA8 : img_pix_fmt_);
     u.yuv_matrix = qv::rhi::PackYuvMatrixUniform(img_yuv_mat_, img_yuv_full_);
     u.bg_mode = overlay_transparent_
                     ? static_cast<uint32_t>(qv::rhi::CanvasBgMode::TransparentMica)
@@ -138,9 +198,19 @@ void ViewerSession::RenderCanvasGpu(bool vsync) {
     u.bg_color_rgba8 = cfg.bg_color_rgba8;
 
     const uint32_t clear_c = overlay_transparent_ ? 0x00000000u : cfg.bg_color_rgba8;
+    const qv::rhi::RhiTextureHandle lut_tex =
+        (color_bridge_ && services_.bench.mode == BenchMode::None)
+            ? color_bridge_->PrepareCanvasColor(hwnd, client_w_, client_h_, cfg, *services_.rhi, u)
+            : qv::rhi::kInvalidTexture;
+    const qv::rhi::TileIndirectionView* tile_view =
+        (!use_svg_roi && titan_bridge_) ? titan_bridge_->ActiveTileView() : nullptr;
+    if (tile_view) {
+        u.flags |= qv::rhi::UBER_FLAG_USE_TILE_ATLAS;
+        if (debug_tile_borders_) u.flags |= qv::rhi::UBER_FLAG_DEBUG_TILE_BORDERS;
+    }
+
     services_.rhi->BeginFrame(hwnd, clear_c);
-    services_.rhi->DrawCanvas(
-        primary_tex_, qv::rhi::kInvalidTexture, qv::rhi::kInvalidTexture, nullptr, u);
+    services_.rhi->DrawCanvas(active_tex, qv::rhi::kInvalidTexture, lut_tex, tile_view, u);
     services_.rhi->EndFrameAndPresent(hwnd, vsync);
 }
 
@@ -155,7 +225,8 @@ void ViewerSession::OnResize(uint32_t client_w, uint32_t client_h, bool is_min, 
     if (in_programmatic_resize_) return;
 
     if (window_ && services_.rhi->IsTakeoverCommitted(window_->NativeHandle())) {
-        services_.rhi->ResizeWindow(window_->NativeHandle(), client_w, client_h, false);
+        const bool hdr_scrgb = color_bridge_ ? color_bridge_->IsHdrOutputActive() : false;
+        services_.rhi->ResizeWindow(window_->NativeHandle(), client_w, client_h, hdr_scrgb);
         RenderCanvasGpu(false);
     }
 }
@@ -178,16 +249,10 @@ void ViewerSession::OnInput(const qv::core::InputEvent& raw_ev) noexcept {
                 if (!ctrl) { (void)NavigateStep(-1); return; }
                 break;
             case VK_HOME:
-                if (navigator_->First() && navigator_->CurrentItem()) {
-                    SubmitActiveDecode(navigator_->CurrentIndex(),
-                                       navigator_->CurrentItem()->full_path_utf8, true);
-                }
+                if (navigator_->First() && navigator_->CurrentItem()) SubmitActiveDecode(navigator_->CurrentIndex(), navigator_->CurrentItem()->full_path_utf8, true);
                 return;
             case VK_END:
-                if (navigator_->Last() && navigator_->CurrentItem()) {
-                    SubmitActiveDecode(navigator_->CurrentIndex(),
-                                       navigator_->CurrentItem()->full_path_utf8, true);
-                }
+                if (navigator_->Last() && navigator_->CurrentItem()) SubmitActiveDecode(navigator_->CurrentIndex(), navigator_->CurrentItem()->full_path_utf8, true);
                 return;
             case 'R':
                 qv::core::ApplyVisualRotateCW(view_.transform, shift ? -1 : 1);
@@ -209,6 +274,7 @@ void ViewerSession::OnInput(const qv::core::InputEvent& raw_ev) noexcept {
                 window_->SetFullscreen(!window_->IsFullscreen());
                 return;
             case 'T':
+                if (ctrl && shift) { debug_tile_borders_ = !debug_tile_borders_; RefreshWindowTitle(); RenderCanvasGpu(false); return; }
                 if (ctrl) { window_->SetAlwaysOnTop(!window_->IsAlwaysOnTop()); return; }
                 break;
             case 'O':
@@ -227,14 +293,19 @@ void ViewerSession::OnInput(const qv::core::InputEvent& raw_ev) noexcept {
         }
     }
 
-    if (raw_ev.type == qv::core::InputEventType::MouseWheel && img_raw_w_ > 0) {
-        const auto vis = qv::core::ComputeVisualDimensions(img_raw_w_, img_raw_h_, view_.transform);
+    if (raw_ev.type == qv::core::InputEventType::MouseWheel && img_logical_w_ > 0) {
+        const auto vis = qv::core::ComputeVisualDimensions(img_logical_w_, img_logical_h_, view_.transform);
         const float fit = qv::core::ComputeFitScale(
             static_cast<float>(vis.width), static_cast<float>(vis.height),
             static_cast<float>(client_w_), static_cast<float>(client_h_));
         qv::core::ViewportConstraints vc{};
         vc.viewport_w = static_cast<float>(client_w_);
         vc.viewport_h = static_cast<float>(client_h_);
+        if (media_bridge_ &&
+            ((media_bridge_->IsStaticSvgActive() && !media_bridge_->IsStaticSvgMasked()) ||
+             media_bridge_->IsWebViewRoiAllowed())) {
+            vc.is_complex_vector = true;
+        }
         float min_s = 0.05f, max_s = 50.0f;
         qv::core::ComputeZoomLimits(fit, vc, min_s, max_s);
 
@@ -252,7 +323,14 @@ void ViewerSession::OnInput(const qv::core::InputEvent& raw_ev) noexcept {
         view_.scale = zres.scale;
         view_.pan_x = zres.pan_x;
         view_.pan_y = zres.pan_y;
+        svg_roi_valid_ = false;
         RenderCanvasGpu(false);
+        if (titan_bridge_ && titan_bridge_->IsActive()) {
+            window_->SetTimerMs(kTimerTitanDebounce, ViewerTitanBridge::kTitanDebounceMs);
+        }
+        if (media_bridge_) {
+            window_->SetTimerMs(kTimerSvgRoi, ViewerMediaBridge::kSvgRoiDebounceMs);
+        }
         return;
     }
 
@@ -261,7 +339,7 @@ void ViewerSession::OnInput(const qv::core::InputEvent& raw_ev) noexcept {
     ev.viewport_w_dip = static_cast<float>(client_w_) / dpi_s;
     ev.viewport_h_dip = static_cast<float>(client_h_) / dpi_s;
 
-    const uint32_t mask = (img_raw_w_ > 0) ? qv::core::WHEN_HAS_IMAGE : qv::core::WHEN_NONE;
+    const uint32_t mask = (img_logical_w_ > 0) ? qv::core::WHEN_HAS_IMAGE : qv::core::WHEN_NONE;
     const auto res = input_arbiter_->Process(ev, mask);
     if (res.arm_timer_ms > 0) {
         window_->SetTimerMs(kTimerInputArbiter, res.arm_timer_ms);
@@ -290,14 +368,21 @@ void ViewerSession::OnInput(const qv::core::InputEvent& raw_ev) noexcept {
             const float dy = (ev.y_dip - drag_last_y_dip_) * dpi_s;
             drag_last_x_dip_ = ev.x_dip;
             drag_last_y_dip_ = ev.y_dip;
-            const auto vis = qv::core::ComputeVisualDimensions(img_raw_w_, img_raw_h_, view_.transform);
+            const auto vis = qv::core::ComputeVisualDimensions(img_logical_w_, img_logical_h_, view_.transform);
             const auto clamped = qv::core::ClampPan(
                 static_cast<float>(vis.width), static_cast<float>(vis.height),
                 view_.scale, static_cast<float>(client_w_), static_cast<float>(client_h_),
                 view_.pan_x + dx, view_.pan_y + dy, false);
             view_.pan_x = clamped.x;
             view_.pan_y = clamped.y;
+            svg_roi_valid_ = false;
             RenderCanvasGpu(false);
+            if (titan_bridge_ && titan_bridge_->IsActive()) {
+                window_->SetTimerMs(kTimerTitanDebounce, ViewerTitanBridge::kTitanDebounceMs);
+            }
+            if (media_bridge_) {
+                window_->SetTimerMs(kTimerSvgRoi, ViewerMediaBridge::kSvgRoiDebounceMs);
+            }
             break;
         }
         default:
@@ -333,7 +418,7 @@ void ViewerSession::OnTimer(uint32_t timer_id) noexcept {
         tev.type = qv::core::InputEventType::TimerTick;
         tev.timestamp_ms = qv::pal::SteadyClockMs();
         const auto res = input_arbiter_->Process(
-            tev, (img_raw_w_ > 0) ? qv::core::WHEN_HAS_IMAGE : qv::core::WHEN_NONE);
+            tev, (img_logical_w_ > 0) ? qv::core::WHEN_HAS_IMAGE : qv::core::WHEN_NONE);
         if (res.outcome == qv::core::InputOutcome::ExecuteCommand) {
             (void)cmd_bus_->Dispatch(res.command_id, {});
         }
@@ -347,10 +432,54 @@ void ViewerSession::OnTimer(uint32_t timer_id) noexcept {
         window_->KillTimerId(kTimerBenchSettle);
         services_.bench.flip_running = true;
         TriggerNextBenchFlipStep();
+    } else if (timer_id == kTimerTitanDebounce) {
+        window_->KillTimerId(kTimerTitanDebounce);
+        if (titan_bridge_ && titan_bridge_->IsActive()) {
+            titan_bridge_->OnViewportSettled(view_, client_w_, client_h_, *services_.platform, *services_.codecs, *services_.scheduler, window_.get(), kMsgTitanReady);
+        }
+        RefreshWindowTitle();
+    } else if (timer_id == kTimerSvgRoi) {
+        window_->KillTimerId(kTimerSvgRoi);
+        if (media_bridge_) {
+            SvgRoiResult roi{};
+            if (media_bridge_->RefreshSvgRoiIfNeeded(
+                    view_, client_w_, client_h_, services_.rhi->MaxTextureExtent(),
+                    *services_.platform, roi) && roi.frame.IsValid() && services_.rhi->IsGpuReady()) {
+                InvalidateSvgRoi();
+                svg_roi_tex_ = services_.rhi->UploadPixelFrame(roi.frame, false);
+                if (svg_roi_tex_ != qv::rhi::kInvalidTexture) {
+                    svg_roi_pan_x_ = roi.pan_x;
+                    svg_roi_pan_y_ = roi.pan_y;
+                    svg_roi_w_ = roi.dst_w;
+                    svg_roi_h_ = roi.dst_h;
+                    svg_roi_valid_ = true;
+                    RenderCanvasGpu(false);
+                }
+            }
+        }
+    } else if (timer_id == kTimerAnimFrame) {
+        window_->KillTimerId(kTimerAnimFrame);
+        if (media_bridge_ && media_bridge_->IsAnimationActive()) {
+            qv::core::PixelFrame nf{};
+            const uint32_t delay = media_bridge_->StepAnimation(nf);
+            if (delay > 0u && nf.IsValid() && services_.rhi->IsGpuReady()) {
+                const auto tex = services_.rhi->UploadPixelFrame(nf, false);
+                if (tex != qv::rhi::kInvalidTexture) {
+                    if (primary_tex_ != qv::rhi::kInvalidTexture) services_.rhi->ReleaseTexture(primary_tex_);
+                    primary_tex_ = tex;
+                    img_pix_fmt_ = nf.format; img_raw_w_ = nf.width; img_raw_h_ = nf.height;
+                    img_yuv_mat_ = nf.color.yuv_matrix; img_yuv_full_ = nf.color.yuv_full_range;
+                    RenderCanvasGpu(false);
+                }
+                window_->SetTimerMs(kTimerAnimFrame, delay);
+            }
+        }
+    } else if (timer_id == kTimerWebViewRetain) {
+        if (media_bridge_) media_bridge_->TickRetention(qv::pal::SteadyClockMs());
     }
 }
 
-void ViewerSession::OnAppMessage(uint32_t msg_offset, uint64_t, int64_t) noexcept {
+void ViewerSession::OnAppMessage(uint32_t msg_offset, uint64_t wparam, int64_t) noexcept {
     if (msg_offset == kMsgGpuReady) {
         OnGpuReadyForTakeover();
     } else if (msg_offset == kMsgFrame0Ready) {
@@ -359,6 +488,18 @@ void ViewerSession::OnAppMessage(uint32_t msg_offset, uint64_t, int64_t) noexcep
         RunDeferredHydration();
     } else if (msg_offset == kMsgDirChanged) {
         (void)navigator_->HydrateDirectory();
+    } else if (msg_offset == kMsgTitanReady) {
+        if (wparam == 1u && titan_bridge_) {
+            titan_bridge_->OnViewportSettled(view_, client_w_, client_h_, *services_.platform,
+                                             *services_.codecs, *services_.scheduler, window_.get(), kMsgTitanReady);
+        }
+        bool has_more = false;
+        if (titan_bridge_ && services_.rhi->IsGpuReady() &&
+            titan_bridge_->PumpUploadsAndRefreshIndirection(*services_.rhi, &has_more)) {
+            RenderCanvasGpu(false);
+        }
+        RefreshWindowTitle();
+        if (has_more && window_) window_->PostWindowAppMsg(kMsgTitanReady, 0, 0);
     } else if (msg_offset == kMsgDecodeReady) {
         std::unique_ptr<AsyncDecodeResult> res;
         {
@@ -367,10 +508,28 @@ void ViewerSession::OnAppMessage(uint32_t msg_offset, uint64_t, int64_t) noexcep
         }
         if (!res || res->generation != active_decode_gen_) return;
 
-        if (res->ok && res->frame.IsValid()) {
+        if (res->is_webview_deferred) {
+            InvalidateSvgRoi();
+            if (titan_bridge_) titan_bridge_->Clear(services_.rhi.get());
+            if (primary_tex_ != qv::rhi::kInvalidTexture && services_.rhi) {
+                services_.rhi->ReleaseTexture(primary_tex_);
+                primary_tex_ = qv::rhi::kInvalidTexture;
+            }
+            img_logical_w_ = res->deferred_w; img_logical_h_ = res->deferred_h;
+            img_raw_w_ = 0; img_raw_h_ = 0;
+            view_.transform = qv::core::TransformState{};
+            qv::core::CancelSmoothZoom(view_);
+            const size_t slash = res->path_utf8.find_last_of("\\/");
+            window_->SetTitle((slash == std::string::npos) ? std::string_view(res->path_utf8) : std::string_view(res->path_utf8).substr(slash + 1));
+            RenderCanvasGpu(false);
+            qv::core::PixelFrame dummy{};
+            dummy.source_width = img_logical_w_; dummy.source_height = img_logical_h_;
+            ActivateMediaForPath(res->path_utf8, dummy);
+        } else if (res->ok && res->frame.IsValid()) {
             ApplyFrameToViewAndPresent(
                 res->frame, res->path_utf8,
                 !window_locked_ && !window_->IsFullscreen() && !window_->IsMaximized());
+            ActivateMediaForPath(res->path_utf8, res->frame);
             if (!services_.rhi->IsGpuReady() || res->frame.total_cpu_bytes <= 8u * 1024u * 1024u) {
                 (void)frame_cache_->Insert(res->nav_index, res->key_hash, std::move(res->frame));
             } else {

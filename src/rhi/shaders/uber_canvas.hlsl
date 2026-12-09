@@ -29,6 +29,7 @@ cbuffer UberCanvasUniforms : register(b0) {
     uint   flags;
     float  gain_map_weight;
     float4 tone_map_params[4];
+    float4 color_matrix[3];
 };
 
 cbuffer GainMapUniforms : register(b1) {
@@ -70,6 +71,7 @@ static const uint PIX_FMT_BGRX8     = 2u;
 static const uint PIX_FMT_RGBA8     = 3u;
 static const uint PIX_FMT_RGBA16U   = 4u;
 static const uint PIX_FMT_RGBA16F   = 5u;
+static const uint PIX_FMT_RGBA32F   = 6u;
 static const uint PIX_FMT_GRAY8     = 7u;
 static const uint PIX_FMT_NV12      = 8u;
 static const uint PIX_FMT_P010      = 9u;
@@ -93,6 +95,7 @@ static const uint UBER_FLAG_HDR_CONTENT          = 1u << 6;
 static const uint UBER_FLAG_APPLY_TONEMAP        = 1u << 7;
 static const uint UBER_FLAG_SOFT_PROOF           = 1u << 8;
 static const uint UBER_FLAG_HAS_SECONDARY        = 1u << 9;
+static const uint UBER_FLAG_DEBUG_TILE_BORDERS   = 1u << 10;
 
 struct VSOut {
     float4 pos : SV_Position;
@@ -333,8 +336,11 @@ float4 SampleImagePlanes(Texture2D<float4> p0, Texture2D<float4> p1, Texture2D<f
 }
 
 // 9-level TileIndirectionLUT lookup with parent LOD fallback -> base texture fallback.
-bool TrySampleTileAtlas(float2 src_uv, float scale, uint mode, out float4 out_color) {
+bool TrySampleTileAtlas(float2 src_uv, float scale, uint mode, out float4 out_color,
+                        out uint out_lod, out float2 out_tile_px) {
     out_color = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    out_lod = 0u;
+    out_tile_px = float2(256.0f, 256.0f);
     if (atlas_tiles_xy.x == 0u || atlas_tiles_xy.y == 0u ||
         indirection_dims.x == 0u || indirection_dims.y == 0u) {
         return false;
@@ -353,14 +359,14 @@ bool TrySampleTileAtlas(float2 src_uv, float scale, uint mode, out float4 out_co
         }
         uint4 entry = t_tile_indir.Load(int4(tile_coord.x, tile_coord.y, lod, 0));
         if (entry.w != 0u) {
-            float2 in_tile = clamp((lod_px - float2(tile_coord) * 512.0f) / 512.0f,
-                                   0.5f / 512.0f, 1.0f - 0.5f / 512.0f);
+            float2 local_px = lod_px - float2(tile_coord) * 512.0f;
+            float2 in_tile = clamp(local_px / 512.0f, 0.5f / 512.0f, 1.0f - 0.5f / 512.0f);
             float2 atlas_uv = (float2(entry.y, entry.z) + in_tile) / float2(atlas_tiles_xy);
-            if (mode == 0u) {
-                out_color = t_tile_atlas.SampleLevel(s_point, float3(atlas_uv, (float)entry.x), 0.0f);
-            } else {
-                out_color = t_tile_atlas.SampleLevel(s_linear, float3(atlas_uv, (float)entry.x), 0.0f);
-            }
+            out_color = (mode == 0u)
+                ? t_tile_atlas.SampleLevel(s_point, float3(atlas_uv, (float)entry.x), 0.0f)
+                : t_tile_atlas.SampleLevel(s_linear, float3(atlas_uv, (float)entry.x), 0.0f);
+            out_lod = lod;
+            out_tile_px = local_px;
             return true;
         }
     }
@@ -401,13 +407,17 @@ float4 PSMain(VSOut input) : SV_Target {
                                    : ((flags & UBER_FLAG_INPUT_PREMULTIPLIED) != 0u);
     float4 src_color = float4(0.0f, 0.0f, 0.0f, 1.0f);
 
+    bool hit_tile = false;
+    uint hit_tile_lod = 0u;
+    float2 hit_tile_px = float2(256.0f, 256.0f);
     if (use_secondary) {
         src_color = SampleImagePlanes(t_sec_plane0, t_sec_plane1, t_sec_plane2,
                                       src_uv, secondary_pix_fmt, secondary_yuv_matrix, filter_mode, is_premul);
     } else if ((flags & UBER_FLAG_USE_TILE_ATLAS) != 0u) {
         float4 tile_c;
-        if (TrySampleTileAtlas(src_uv, zoom_scale, filter_mode, tile_c)) {
+        if (TrySampleTileAtlas(src_uv, zoom_scale, filter_mode, tile_c, hit_tile_lod, hit_tile_px)) {
             src_color = tile_c;
+            hit_tile = true;
         } else {
             src_color = SampleImagePlanes(t_plane0, t_plane1, t_plane2,
                                           src_uv, input_pix_fmt, yuv_matrix, filter_mode, is_premul);
@@ -427,7 +437,8 @@ float4 PSMain(VSOut input) : SV_Target {
     const bool has_gain_map = (!use_secondary && (flags & UBER_FLAG_HAS_GAIN_MAP) != 0u && abs(gain_map_weight) > 1e-4f);
     const bool is_hdr_content = ((flags & UBER_FLAG_HDR_CONTENT) != 0u) || has_gain_map ||
                                 (transfer_fn == 3u) || (transfer_fn == 4u) ||
-                                (input_pix_fmt == PIX_FMT_RGBA16F);
+                                (input_pix_fmt == PIX_FMT_RGBA16F) ||
+                                (input_pix_fmt == PIX_FMT_RGBA32F);
     const bool use_lut3d = ((flags & UBER_FLAG_USE_LUT3D) != 0u);
     const bool gamut_warn = ((flags & UBER_FLAG_ENABLE_GAMUT_WARNING) != 0u);
     const bool hdr_out = ((flags & UBER_FLAG_HDR_OUTPUT) != 0u);
@@ -459,6 +470,13 @@ float4 PSMain(VSOut input) : SV_Target {
         if ((flags & UBER_FLAG_APPLY_TONEMAP) != 0u) {
             rgb = ApplyToneMapping(rgb, tone_map_params);
         }
+
+        // Convert linear source primaries (Rec.2020/P3/ACES) to Linear Rec.709/scRGB
+        // BEFORE OKLab negative-gamut roll-off and final OETF.
+        rgb = SanitizeFinite3(float3(
+            dot(color_matrix[0].xyz, rgb),
+            dot(color_matrix[1].xyz, rgb),
+            dot(color_matrix[2].xyz, rgb)));
 
         if (!hdr_out) {
             float disp_peak = max(display_peak_scrgb, 1e-4f);
@@ -499,6 +517,20 @@ float4 PSMain(VSOut input) : SV_Target {
         uint stripe = ((uint(frag_xy.x) + uint(frag_xy.y)) >> 2u) & 1u;
         float3 warn_col = (stripe != 0u) ? float3(1.0f, 0.15f, 0.75f) : float3(0.15f, 0.02f, 0.12f);
         rgb = lerp(rgb, warn_col, 0.65f);
+    }
+
+    // Zero-UI 2px LOD-colored tile border overlay (Ctrl+Shift+T).
+    if (hit_tile && (flags & UBER_FLAG_DEBUG_TILE_BORDERS) != 0u) {
+        float edge_px = max(1.5f, 2.0f / max(zoom_scale * exp2((float)hit_tile_lod), 0.01f));
+        if (hit_tile_px.x < edge_px || hit_tile_px.y < edge_px ||
+            hit_tile_px.x > (512.0f - edge_px) || hit_tile_px.y > (512.0f - edge_px)) {
+            float3 lc = (hit_tile_lod == 0u) ? float3(0.15f, 0.95f, 0.30f)
+                      : (hit_tile_lod == 1u) ? float3(0.15f, 0.85f, 0.95f)
+                      : (hit_tile_lod == 2u) ? float3(0.98f, 0.90f, 0.15f)
+                      : (hit_tile_lod == 3u) ? float3(1.00f, 0.55f, 0.15f)
+                                             : float3(1.00f, 0.20f, 0.25f);
+            rgb = lerp(rgb, lc, 0.85f);
+        }
     }
 
     // Premultiplied source-over composite onto premultiplied background

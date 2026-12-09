@@ -61,9 +61,10 @@ enum UberCanvasFlags : uint32_t {
     UBER_FLAG_APPLY_TONEMAP        = 1u << 7,
     UBER_FLAG_SOFT_PROOF           = 1u << 8,
     UBER_FLAG_HAS_SECONDARY        = 1u << 9,
+    UBER_FLAG_DEBUG_TILE_BORDERS   = 1u << 10,
 };
 
-// Explicitly 16-byte aligned and free of C++ bool to match HLSL cbuffer packing 1:1 (144 bytes).
+// Explicitly 16-byte aligned and free of C++ bool to match HLSL cbuffer packing 1:1 (192 bytes).
 struct alignas(16) UberCanvasUniforms {
     float    viewport_size[2] = {};
     float    image_size[2] = {};
@@ -83,9 +84,14 @@ struct alignas(16) UberCanvasUniforms {
     uint32_t flags = UBER_FLAG_NONE;
     float    gain_map_weight = 0.0f;
     float    tone_map_params[16] = {};
+    float    color_matrix[12] = {
+        1.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f, 0.0f,
+    };
 };
-static_assert(sizeof(UberCanvasUniforms) == 144,
-              "UberCanvasUniforms must match 9 x float4 HLSL cbuffer layout");
+static_assert(sizeof(UberCanvasUniforms) == 192,
+              "UberCanvasUniforms must match 12 x float4 HLSL cbuffer layout");
 
 constexpr uint32_t PackOrthoRotFlipD4(uint8_t total_rot_cw_steps, bool phys_flip_h) noexcept {
     return (static_cast<uint32_t>(total_rot_cw_steps) & 3u) | (phys_flip_h ? 4u : 0u);

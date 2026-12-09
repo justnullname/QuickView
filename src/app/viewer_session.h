@@ -1,5 +1,8 @@
 #pragma once
 #include "bench_hooks.h"
+#include "viewer_color_bridge.h"
+#include "viewer_media_bridge.h"
+#include "viewer_titan_bridge.h"
 #include "qv_codecs/decoder.h"
 #include "qv_core/command_bus.h"
 #include "qv_core/config_store.h"
@@ -43,6 +46,9 @@ struct BootFrameSlot {
     uint64_t                          t_dec_end_qpc = 0;
     bool                              was_downsampled = false;
     bool                              succeeded = false;
+    bool                              is_webview_deferred = false;
+    uint32_t                          deferred_w = 0;
+    uint32_t                          deferred_h = 0;
     std::atomic<bool>                 completed{false};
     std::atomic<qv::pal::IWindow*>    bound_window{nullptr};
 };
@@ -55,11 +61,16 @@ public:
     static constexpr uint32_t kMsgPrefetchReady = 4u;   // WM_APP + 4
     static constexpr uint32_t kMsgDeferredHydrate = 5u; // WM_APP + 5
     static constexpr uint32_t kMsgDirChanged = 6u;      // WM_APP + 6
+    static constexpr uint32_t kMsgTitanReady = 7u;      // WM_APP + 7
 
     static constexpr uint32_t kTimerFrame0Fallback = 101u;
     static constexpr uint32_t kTimerInputArbiter   = 102u;
     static constexpr uint32_t kTimerRapidFlip      = 103u;
     static constexpr uint32_t kTimerBenchSettle    = 105u;
+    static constexpr uint32_t kTimerTitanDebounce  = 106u;
+    static constexpr uint32_t kTimerSvgRoi         = 107u;
+    static constexpr uint32_t kTimerAnimFrame      = 108u;
+    static constexpr uint32_t kTimerWebViewRetain  = 109u;
 
     explicit ViewerSession(AppServices& services);
     ~ViewerSession();
@@ -85,6 +96,9 @@ private:
         std::string          loader_name;
         qv::core::PixelFrame frame;
         bool                 ok = false;
+        bool                 is_webview_deferred = false;
+        uint32_t             deferred_w = 0;
+        uint32_t             deferred_h = 0;
     };
 
     void RegisterBuiltInCommands();
@@ -107,6 +121,9 @@ private:
                                     std::string_view path_utf8,
                                     bool adapt_window);
     void RenderCanvasGpu(bool vsync);
+    void ActivateMediaForPath(std::string_view path_utf8, const qv::core::PixelFrame& frame);
+    void RefreshWindowTitle() noexcept;
+    void InvalidateSvgRoi() noexcept;
     void CompleteBenchFlipStep(bool error);
     void TriggerNextBenchFlipStep();
 
@@ -117,13 +134,24 @@ private:
     std::unique_ptr<qv::core::FileNavigator>    navigator_;
     std::unique_ptr<qv::core::CpuFrameCache>    frame_cache_;
     std::unique_ptr<qv::pal::IFileWatcher>      dir_watcher_;
+    std::unique_ptr<ViewerColorBridge>          color_bridge_;
+    std::unique_ptr<ViewerTitanBridge>          titan_bridge_;
+    std::unique_ptr<ViewerMediaBridge>          media_bridge_;
     std::shared_ptr<BootFrameSlot>              boot_slot_;
 
     qv::core::ViewState                         view_{};
     qv::rhi::RhiTextureHandle                   primary_tex_ = qv::rhi::kInvalidTexture;
+    qv::rhi::RhiTextureHandle                   svg_roi_tex_ = qv::rhi::kInvalidTexture;
+    float                                       svg_roi_pan_x_ = 0.0f;
+    float                                       svg_roi_pan_y_ = 0.0f;
+    uint32_t                                    svg_roi_w_ = 0;
+    uint32_t                                    svg_roi_h_ = 0;
+    bool                                        svg_roi_valid_ = false;
     qv::core::PixelFrame                        boot_full_frame_{};
     uint32_t                                    img_raw_w_ = 0;
     uint32_t                                    img_raw_h_ = 0;
+    uint32_t                                    img_logical_w_ = 0;
+    uint32_t                                    img_logical_h_ = 0;
     qv::core::PixelFormat                       img_pix_fmt_ = qv::core::PixelFormat::Unknown;
     qv::core::YuvMatrix                         img_yuv_mat_ = qv::core::YuvMatrix::BT601;
     bool                                        img_yuv_full_ = true;
@@ -141,6 +169,7 @@ private:
 
     bool                                        alive_ = false;
     bool                                        frame0_presented_ = false;
+    bool                                        debug_tile_borders_ = false;
     bool                                        hydrated_ = false;
     bool                                        window_locked_ = false;
     bool                                        overlay_transparent_ = false;

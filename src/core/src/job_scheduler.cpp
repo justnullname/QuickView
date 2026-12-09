@@ -67,6 +67,9 @@ public:
         std::vector<JobDesc> dropped;
         {
             std::lock_guard<std::mutex> lock(mu_);
+            for (auto& tok : active_cancels_[idx]) {
+                if (tok) std::atomic_ref<bool>(*tok).store(true, std::memory_order_release);
+            }
             auto& q = queues_[idx];
             while (!q.empty()) {
                 dropped.push_back(q.front().job);
@@ -227,9 +230,21 @@ private:
             const uint64_t cur_gen = lane_gen_[idx].load(std::memory_order_acquire);
             const bool stale = (job.generation_id != 0 && job.generation_id < cur_gen);
             if (!stale && job.run_fn) {
-                // Cooperative cancel flag reflects whether this lane's generation has moved on.
-                const bool cancelled = false;
-                job.run_fn(job.ctx, &cancelled);
+                auto cancel_tok = std::make_shared<bool>(false);
+                {
+                    std::lock_guard<std::mutex> lock(mu_);
+                    if (stopping_ || (job.generation_id != 0 &&
+                                      job.generation_id < lane_gen_[idx].load(std::memory_order_acquire))) {
+                        std::atomic_ref<bool>(*cancel_tok).store(true, std::memory_order_release);
+                    }
+                    active_cancels_[idx].push_back(cancel_tok);
+                }
+                job.run_fn(job.ctx, cancel_tok.get());
+                {
+                    std::lock_guard<std::mutex> lock(mu_);
+                    auto& vec = active_cancels_[idx];
+                    vec.erase(std::remove(vec.begin(), vec.end(), cancel_tok), vec.end());
+                }
             }
             CleanupJob(job);
 
@@ -247,6 +262,7 @@ private:
     std::condition_variable                 cv_;
     std::condition_variable                 idle_cv_;
     std::array<std::deque<QueuedJob>, kLaneCount> queues_{};
+    std::array<std::vector<std::shared_ptr<bool>>, kLaneCount> active_cancels_{};
     std::array<std::atomic<uint64_t>, kLaneCount> lane_gen_{};
     std::array<std::atomic<uint32_t>, kLaneCount> lane_inflight_{};
     std::array<bool, 26>                    drive_is_ssd_{};

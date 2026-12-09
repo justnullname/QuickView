@@ -131,7 +131,7 @@ add_library(qv_core STATIC
 target_include_directories(qv_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/core/include"
 )
-qv7_apply_common_flags(qv_core SPEED)
+qv7_apply_common_flags(qv_core SIZE)
 
 # ============================================================================
 # Layer 2A: qv_codecs (Pure C++23, depends ONLY on qv_core)
@@ -152,15 +152,20 @@ add_library(qv_codecs STATIC
     codecs/src/anim_webp.cpp
     codecs/src/anim_avif.cpp
     codecs/src/anim_jxl.cpp
+    codecs/src/anim_wuffs.cpp
     codecs/src/codec_tiff_lzw.cpp
+    codecs/src/codec_tiff_decode.cpp
     codecs/src/codec_tiff.cpp
     codecs/src/codec_psd.cpp
     codecs/src/codec_exr_hdr.cpp
     codecs/src/codec_ico_ani.cpp
     codecs/src/codec_stb_eps_tga.cpp
     codecs/src/codec_raw.cpp
+    codecs/src/svg_classifier.cpp
+    codecs/src/codec_svg.cpp
     codecs/src/archive_vfs.cpp
     codecs/src/color_math.cpp
+    codecs/src/hdr_peak_scan.cpp
     codecs/src/color_pipeline.cpp
 )
 target_include_directories(qv_codecs PUBLIC
@@ -194,8 +199,21 @@ target_link_libraries(qv_codecs
         tinyexr
         unrar-mini
         ZLIB::ZLIB
+        lunasvg::lunasvg
 )
 qv7_apply_common_flags(qv_codecs SPEED)
+if(ENABLE_LTO AND (MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
+    set_source_files_properties(
+        codecs/src/archive_vfs.cpp
+        codecs/src/color_pipeline.cpp
+        codecs/src/svg_classifier.cpp
+        codecs/src/codec_svg.cpp
+        codecs/src/codec_ico_ani.cpp
+        codecs/src/codec_psd.cpp
+        codecs/src/codec_raw.cpp
+        PROPERTIES COMPILE_OPTIONS "/clang:-Oz"
+    )
+endif()
 
 # ============================================================================
 # Layer 2B: qv_rhi (D3D11/DComp Thin RHI, depends ONLY on qv_core, ZERO d2d1)
@@ -253,7 +271,7 @@ target_include_directories(qv_rhi PRIVATE
     "${_qv7_gen_shader_dir}"
 )
 target_link_libraries(qv_rhi PUBLIC qv_core)
-qv7_apply_common_flags(qv_rhi SPEED)
+qv7_apply_common_flags(qv_rhi SIZE)
 
 # ============================================================================
 # Layer 3: qv_ui (Pure C++23 Declarative UI, depends ONLY on qv_core & qv_rhi)
@@ -279,11 +297,25 @@ add_library(qv_pal_win32 STATIC
     pal_win32/src/win_dwm_backdrop.cpp
     pal_win32/src/win_window.cpp
     pal_win32/src/display_color_monitor.cpp
+    pal_win32/src/explorer_cursor.cpp
+    pal_win32/src/webview_svg_host.cpp
+    pal_win32/src/webview_svg_policy.cpp
+    pal_win32/src/fallback/winrt_pdf_fallback.cpp
+    pal_win32/src/fallback/metafile_gdiplus.cpp
+    pal_win32/src/fallback/wic_fallback.cpp
 )
 target_include_directories(qv_pal_win32 PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/pal_win32/include"
 )
-target_link_libraries(qv_pal_win32 PUBLIC qv_core qv_rhi)
+target_include_directories(qv_pal_win32 SYSTEM PRIVATE
+    "${CMAKE_SOURCE_DIR}/third_party/webview2"
+)
+set(_qv7_wv2_arch "win-x64")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|ARM64")
+    set(_qv7_wv2_arch "win-arm64")
+endif()
+set(_qv7_wv2_lib "${CMAKE_SOURCE_DIR}/third_party/webview2/${_qv7_wv2_arch}/WebView2LoaderStatic.lib")
+target_link_libraries(qv_pal_win32 PUBLIC qv_core qv_rhi PRIVATE ZLIB::ZLIB "${_qv7_wv2_lib}")
 target_compile_definitions(qv_pal_win32 PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 qv7_apply_common_flags(qv_pal_win32 SIZE)
 
@@ -295,21 +327,30 @@ add_executable(QuickView7 WIN32
     app/boot_pipeline.cpp
     app/viewer_session.cpp
     app/viewer_session_input.cpp
+    app/viewer_color_bridge.cpp
+    app/viewer_titan_bridge.cpp
+    app/viewer_titan_master.cpp
+    app/viewer_media_bridge.cpp
     app/bench_hooks.cpp
     app/res/QuickView7.rc
 )
-target_link_libraries(QuickView7 PRIVATE
-    qv_pal_win32
-    qv_ui
-    qv_rhi
-    qv_codecs
-    qv_core
-    kernel32.lib
-    user32.lib
-    gdi32.lib
-    ntdll.lib
-    delayimp.lib
-)
+    target_link_libraries(QuickView7 PRIVATE
+        qv_pal_win32
+        qv_ui
+        qv_rhi
+        qv_codecs
+        qv_core
+        kernel32.lib
+        user32.lib
+        gdi32.lib
+        ntdll.lib
+        advapi32.lib
+        ole32.lib
+        version.lib
+        shell32.lib
+        shlwapi.lib
+        delayimp.lib
+    )
 target_compile_definitions(QuickView7 PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 qv7_apply_common_flags(QuickView7 SIZE)
 qv7_link_asan_runtime(QuickView7)
@@ -325,6 +366,11 @@ if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         /STACK:4194304
         /DYNAMICBASE /NXCOMPAT
         /DELAYLOAD:ws2_32.dll
+        /DELAYLOAD:advapi32.dll
+        /DELAYLOAD:ole32.dll
+        /DELAYLOAD:version.dll
+        /DELAYLOAD:shell32.dll
+        /DELAYLOAD:shlwapi.dll
     )
     if(ENABLE_LTO)
         target_link_options(QuickView7 PRIVATE
@@ -356,6 +402,7 @@ if(TARGET GTest::gtest_main)
         tests_v7/PalAndRouterTests.cpp
         tests_v7/RhiTakeoverTests.cpp
         tests_v7/ColorPipelineTests.cpp
+        tests_v7/SvgAndFallbackTests.cpp
     )
     target_link_libraries(QuickView7Tests PRIVATE
         qv_core
@@ -369,6 +416,11 @@ if(TARGET GTest::gtest_main)
         kernel32.lib
         user32.lib
         gdi32.lib
+        advapi32.lib
+        ole32.lib
+        version.lib
+        shell32.lib
+        shlwapi.lib
     )
     target_compile_definitions(QuickView7Tests PRIVATE
         GTEST_HAS_EXCEPTIONS=0
@@ -377,7 +429,7 @@ if(TARGET GTest::gtest_main)
     qv7_apply_common_flags(QuickView7Tests GTEST)
     qv7_link_asan_runtime(QuickView7Tests)
     if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_link_options(QuickView7Tests PRIVATE /STACK:4194304,2097152)
+        target_link_options(QuickView7Tests PRIVATE /STACK:4194304,3670016)
     endif()
     add_test(NAME QuickView7Tests COMMAND QuickView7Tests)
 endif()

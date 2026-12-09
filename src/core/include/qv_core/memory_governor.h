@@ -27,6 +27,7 @@ class MemoryBudgetGovernor {
 public:
     virtual ~MemoryBudgetGovernor() = default;
     virtual void ConfigureForHardware(uint64_t total_ram_bytes, uint64_t dedicated_vram_bytes) noexcept = 0;
+    virtual void UpdateGpuVramBudget(uint64_t dedicated_vram_bytes, uint64_t shared_sys_bytes) noexcept = 0;
     virtual void RegisterEvictor(BudgetDomain domain, EvictCallbackFn fn, void* owner_ctx) noexcept = 0;
     // Optional OS-level pressure trimmer (e.g. Win32 hot virtual-memory slots) invoked on eviction & standby.
     virtual void RegisterPressureTrimmer(PressureTrimFn fn, void* owner_ctx) noexcept = 0;

@@ -1,9 +1,12 @@
+#include "qv_codecs/decoder.h"
 #include "qv_core/memory_governor.h"
 #include "qv_core/mip_pyramid.h"
 #include "qv_core/tile_scheduler.h"
+#include "qv_pal/platform.h"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <vector>
 
@@ -222,6 +225,78 @@ TEST(MipPyramidTests, ConcurrentCancelAndStateTransitionsAreThreadSafe) {
     // Every even tile that reached GpuResident must remain GpuResident (monotonic guarantee).
     EXPECT_EQ(pyr->GetTileState(TileKey{0, 0, 0}), TileState::GpuResident);
     EXPECT_EQ(pyr->GetTileState(TileKey{2, 0, 0}), TileState::GpuResident);
+}
+
+TEST(MipPyramidTests, JobSchedulerLaneCancelFiresOnBumpGeneration) {
+    auto sched = CreateJobScheduler(2);
+    ASSERT_NE(sched, nullptr);
+    struct Ctx {
+        std::atomic<bool> started{false};
+        std::atomic<bool> saw_cancel{false};
+    } ctx;
+
+    const uint64_t g1 = sched->BumpGeneration(JobLane::PrefetchAndMip);
+    JobDesc j{};
+    j.lane = JobLane::PrefetchAndMip;
+    j.generation_id = g1;
+    j.ctx = &ctx;
+    j.run_fn = [](void* p, const bool* cancel) {
+        auto* c = static_cast<Ctx*>(p);
+        c->started.store(true, std::memory_order_release);
+        for (int i = 0; i < 400; ++i) {
+            if (cancel && *cancel) {
+                c->saw_cancel.store(true, std::memory_order_release);
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+    ASSERT_TRUE(sched->Submit(j));
+    for (int i = 0; i < 200 && !ctx.started.load(std::memory_order_acquire); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_TRUE(ctx.started.load(std::memory_order_acquire));
+    (void)sched->BumpGeneration(JobLane::PrefetchAndMip);
+    sched->WaitAllIdle();
+    EXPECT_TRUE(ctx.saw_cancel.load(std::memory_order_acquire));
+}
+
+TEST(MipPyramidTests, Tier1WebpAndTier2JpegDecodeRegionAndDedicatedVmem) {
+    auto plat = qv::pal::CreateWin32Platform();
+    ASSERT_NE(plat, nullptr);
+    const auto mem = qv::pal::QueryHardwareMemory();
+    EXPECT_GT(mem.avail_ram_bytes, 0ull);
+    EXPECT_GT(mem.avail_pagefile_bytes, 0ull);
+
+    void* vbuf = qv::pal::AllocDedicatedVirtualBytes(64u * 1024u);
+    ASSERT_NE(vbuf, nullptr);
+    qv::pal::FreeDedicatedVirtualBytes(vbuf);
+
+    const std::string jpg_path = std::string(QV_TEST_IMG_DIR) + "/tile/noirlab2424a.jpg";
+    if (auto src = plat->OpenByteSource(jpg_path, true)) {
+        auto jdec = qv::codecs::CreateJpegDecoder();
+        qv::codecs::RegionRequest rr{};
+        rr.norm_rect[0] = 0.25f; rr.norm_rect[1] = 0.25f;
+        rr.norm_rect[2] = 0.50f; rr.norm_rect[3] = 0.50f;
+        rr.dst_width = 512; rr.dst_height = 512;
+        auto res = jdec->DecodeRegion(*src, rr);
+        ASSERT_TRUE(res.has_value());
+        EXPECT_EQ(res->width, 512u);
+        EXPECT_EQ(res->height, 512u);
+    }
+
+    const std::string webp_path = std::string(QV_TEST_IMG_DIR) + "/zoltan-tasi-CLJeQCr2F_A-unsplash.webp";
+    if (auto src = plat->OpenByteSource(webp_path, true)) {
+        auto wdec = qv::codecs::CreateWebPDecoder();
+        qv::codecs::RegionRequest rr{};
+        rr.norm_rect[0] = 0.1f; rr.norm_rect[1] = 0.1f;
+        rr.norm_rect[2] = 0.6f; rr.norm_rect[3] = 0.6f;
+        rr.dst_width = 256; rr.dst_height = 256;
+        auto res = wdec->DecodeRegion(*src, rr);
+        ASSERT_TRUE(res.has_value());
+        EXPECT_EQ(res->width, 256u);
+        EXPECT_EQ(res->height, 256u);
+    }
 }
 
 } // namespace

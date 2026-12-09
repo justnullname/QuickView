@@ -195,4 +195,58 @@ void TiffConvertCmyk8ToBgra(const uint8_t* src, uint8_t* dst, uint32_t width, ui
     }
 }
 
+void TiffConvertRowToBgra(uint16_t photometric, uint16_t spp, uint16_t bps, bool le,
+                          const uint16_t* color_map, size_t color_map_size,
+                          const uint8_t* src, uint8_t* dst, uint32_t width) noexcept {
+    const bool is16 = (bps == 16u);
+    auto rd8 = [is16, le](const uint8_t* p, size_t ch) noexcept -> uint8_t {
+        if (!is16) return p[ch];
+        return le ? p[ch * 2u + 1u] : p[ch * 2u];
+    };
+    if (photometric == 5u && spp >= 4u) {
+        if (!is16) {
+            TiffConvertCmyk8ToBgra(src, dst, width, spp);
+        } else {
+            for (uint32_t x = 0; x < width; ++x) {
+                const uint8_t* p = src + static_cast<size_t>(x) * spp * 2u;
+                const uint32_t c = rd8(p, 0), m = rd8(p, 1), y = rd8(p, 2), k = rd8(p, 3), ik = 255u - k;
+                dst[x * 4u + 0u] = static_cast<uint8_t>(((255u - y) * ik + 127u) / 255u);
+                dst[x * 4u + 1u] = static_cast<uint8_t>(((255u - m) * ik + 127u) / 255u);
+                dst[x * 4u + 2u] = static_cast<uint8_t>(((255u - c) * ik + 127u) / 255u);
+                dst[x * 4u + 3u] = (spp >= 5u) ? rd8(p, 4) : 255u;
+            }
+        }
+        return;
+    }
+    if (photometric == 3u && !is16 && color_map && color_map_size >= 768u) {
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint8_t idx = src[x];
+            dst[x * 4u + 2u] = static_cast<uint8_t>(color_map[idx] >> 8);
+            dst[x * 4u + 1u] = static_cast<uint8_t>(color_map[256u + idx] >> 8);
+            dst[x * 4u + 0u] = static_cast<uint8_t>(color_map[512u + idx] >> 8);
+            dst[x * 4u + 3u] = 255u;
+        }
+        return;
+    }
+    const size_t stride_px = static_cast<size_t>(spp) * (is16 ? 2u : 1u);
+    if (photometric == 0u || photometric == 1u) {
+        const bool inv = (photometric == 0u);
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint8_t* p = src + static_cast<size_t>(x) * stride_px;
+            uint8_t g = rd8(p, 0);
+            if (inv) g = static_cast<uint8_t>(255u - g);
+            dst[x * 4u + 0u] = g; dst[x * 4u + 1u] = g; dst[x * 4u + 2u] = g;
+            dst[x * 4u + 3u] = (spp >= 2u) ? rd8(p, 1) : 255u;
+        }
+        return;
+    }
+    for (uint32_t x = 0; x < width; ++x) {
+        const uint8_t* p = src + static_cast<size_t>(x) * stride_px;
+        dst[x * 4u + 2u] = rd8(p, 0);
+        dst[x * 4u + 1u] = (spp >= 2u) ? rd8(p, 1) : rd8(p, 0);
+        dst[x * 4u + 0u] = (spp >= 3u) ? rd8(p, 2) : rd8(p, 0);
+        dst[x * 4u + 3u] = (spp >= 4u) ? rd8(p, 3) : 255u;
+    }
+}
+
 } // namespace qv::codecs::internal

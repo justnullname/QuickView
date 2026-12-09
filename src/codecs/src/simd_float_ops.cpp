@@ -60,13 +60,18 @@ inline uint8_t LinearToSrgb8Scalar(float v) noexcept {
 }
 
 inline float SanitizeRgbScalar(float v) noexcept {
-    if (std::isnan(v)) return 0.0f;
-    if (std::isinf(v)) return (v > 0.0f) ? 65504.0f : -65504.0f;
+    uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    const uint32_t abs_bits = bits & 0x7FFFFFFFu;
+    if (abs_bits > 0x7F800000u) return 0.0f; // NaN (immune to /fp:fast)
+    if (abs_bits == 0x7F800000u) return (bits & 0x80000000u) ? -65504.0f : 65504.0f;
     return std::clamp(v, -65504.0f, 65504.0f);
 }
 
 inline float SanitizeAlphaScalar(float a) noexcept {
-    if (std::isnan(a)) return 1.0f;
+    uint32_t bits = 0;
+    std::memcpy(&bits, &a, sizeof(bits));
+    if ((bits & 0x7FFFFFFFu) > 0x7F800000u) return 1.0f; // NaN (immune to /fp:fast)
     return std::clamp(a, 0.0f, 1.0f);
 }
 
@@ -82,15 +87,22 @@ namespace hn = hwy::HWY_NAMESPACE;
 void SanitizeRgba32FImpl(float* rgba, size_t pixel_count) {
     if (!rgba || pixel_count == 0u) return;
     const hn::ScalableTag<float> df;
+    const hn::RebindToUnsigned<decltype(df)> du;
     const size_t N = hn::Lanes(df);
     const auto vzero = hn::Zero(df);
     const auto vone = hn::Set(df, 1.0f);
     const auto vmax = hn::Set(df, 65504.0f);
     const auto vmin = hn::Set(df, -65504.0f);
+    const auto abs_mask = hn::Set(du, 0x7FFFFFFFu);
+    const auto inf_bits = hn::Set(du, 0x7F800000u);
 
+    // Integer-bit NaN detection so /fp:fast (-ffinite-math-only) can never elide sanitization.
+    auto is_nan_bits = [&](auto v) {
+        const auto abs_u = hn::And(hn::BitCast(du, v), abs_mask);
+        return hn::RebindMask(df, hn::Gt(abs_u, inf_bits));
+    };
     auto sanitize_rgb = [&](auto v) {
-        const auto is_nan = hn::IsNaN(v);
-        const auto cleaned = hn::IfThenElse(is_nan, vzero, v);
+        const auto cleaned = hn::IfThenElse(is_nan_bits(v), vzero, v);
         return hn::Clamp(cleaned, vmin, vmax);
     };
 
@@ -101,7 +113,7 @@ void SanitizeRgba32FImpl(float* rgba, size_t pixel_count) {
         vr = sanitize_rgb(vr);
         vg = sanitize_rgb(vg);
         vb = sanitize_rgb(vb);
-        va = hn::Clamp(hn::IfThenElse(hn::IsNaN(va), vone, va), vzero, vone);
+        va = hn::Clamp(hn::IfThenElse(is_nan_bits(va), vone, va), vzero, vone);
         hn::StoreInterleaved4(vr, vg, vb, va, df, rgba + i * 4u);
     }
     for (; i < pixel_count; ++i) {
@@ -164,9 +176,75 @@ void ConvertLinearRgba32FToBgra8Impl(const float* src_rgba, uint32_t src_stride_
 void ConvertRgba32FToRgba16FImpl(const float* src_rgba, uint16_t* dst_rgba16f,
                                  size_t pixel_count) {
     if (!src_rgba || !dst_rgba16f || pixel_count == 0u) return;
+    // Inputs are pre-sanitized (finite, |v| <= 65504); hardware/emulated RNE demotion.
+    const hn::ScalableTag<float> df;
+    const hn::Rebind<hwy::float16_t, decltype(df)> dh;
+    const size_t N = hn::Lanes(df);
     const size_t total = pixel_count * 4u;
-    for (size_t i = 0; i < total; ++i) {
+    auto* out = reinterpret_cast<hwy::float16_t*>(dst_rgba16f);
+    size_t i = 0;
+    for (; i + 2u * N <= total; i += 2u * N) {
+        const auto v0 = hn::LoadU(df, src_rgba + i);
+        const auto v1 = hn::LoadU(df, src_rgba + i + N);
+        hn::StoreU(hn::DemoteTo(dh, v0), dh, out + i);
+        hn::StoreU(hn::DemoteTo(dh, v1), dh, out + i + N);
+    }
+    for (; i + N <= total; i += N) {
+        hn::StoreU(hn::DemoteTo(dh, hn::LoadU(df, src_rgba + i)), dh, out + i);
+    }
+    for (; i < total; ++i) {
         dst_rgba16f[i] = detail::FloatToHalfScalar(src_rgba[i]);
+    }
+}
+
+// Byte-swaps big-endian RGBA16 samples into native little-endian RGBA16 (alignment-agnostic).
+void ConvertRgba16BeToRgba16URowImpl(const uint8_t* src, uint16_t* dst, uint32_t width) {
+    if (!src || !dst || width == 0u) return;
+    const hn::ScalableTag<uint8_t> d8;
+    const hn::Repartition<uint16_t, decltype(d8)> d16;
+    const size_t NB = hn::Lanes(d8);
+    const size_t total_bytes = static_cast<size_t>(width) * 8u;
+    auto* out8 = reinterpret_cast<uint8_t*>(dst);
+    size_t i = 0;
+    for (; i + NB <= total_bytes; i += NB) {
+        const auto w = hn::BitCast(d16, hn::LoadU(d8, src + i));
+        const auto sw = hn::Or(hn::ShiftLeft<8>(w), hn::ShiftRight<8>(w));
+        hn::StoreU(hn::BitCast(d8, sw), d8, out8 + i);
+    }
+    for (; i < total_bytes; i += 2u) {
+        out8[i] = src[i + 1u];
+        out8[i + 1u] = src[i];
+    }
+}
+
+// Expands big-endian RGB16 samples into native RGBA16 with opaque alpha.
+// Source rows may be odd-aligned (PNG scanline + filter byte), so each block is staged
+// into an aligned scratch buffer before the 16-bit interleaved load.
+void ConvertRgb16BeToRgba16URowImpl(const uint8_t* src, uint16_t* dst, uint32_t width) {
+    if (!src || !dst || width == 0u) return;
+    const hn::ScalableTag<uint16_t> d16;
+    const size_t N = hn::Lanes(d16);
+    const auto alpha = hn::Set(d16, uint16_t{0xFFFF});
+    alignas(64) uint16_t stage[3u * 64u];
+    uint32_t x = 0;
+    if (N <= 64u) {
+        for (; x + N <= width; x += static_cast<uint32_t>(N)) {
+            std::memcpy(stage, src + static_cast<size_t>(x) * 6u, N * 6u);
+            hn::Vec<decltype(d16)> r, g, b;
+            hn::LoadInterleaved3(d16, stage, r, g, b);
+            r = hn::Or(hn::ShiftLeft<8>(r), hn::ShiftRight<8>(r));
+            g = hn::Or(hn::ShiftLeft<8>(g), hn::ShiftRight<8>(g));
+            b = hn::Or(hn::ShiftLeft<8>(b), hn::ShiftRight<8>(b));
+            hn::StoreInterleaved4(r, g, b, alpha, d16, dst + static_cast<size_t>(x) * 4u);
+        }
+    }
+    for (; x < width; ++x) {
+        const uint8_t* p = src + static_cast<size_t>(x) * 6u;
+        uint16_t* o = dst + static_cast<size_t>(x) * 4u;
+        o[0] = static_cast<uint16_t>((p[0] << 8) | p[1]);
+        o[1] = static_cast<uint16_t>((p[2] << 8) | p[3]);
+        o[2] = static_cast<uint16_t>((p[4] << 8) | p[5]);
+        o[3] = 0xFFFFu;
     }
 }
 
@@ -181,6 +259,16 @@ HWY_EXPORT(SanitizeRgba32FImpl);
 HWY_EXPORT(FindPeakLuminanceFloatImpl);
 HWY_EXPORT(ConvertLinearRgba32FToBgra8Impl);
 HWY_EXPORT(ConvertRgba32FToRgba16FImpl);
+HWY_EXPORT(ConvertRgba16BeToRgba16URowImpl);
+HWY_EXPORT(ConvertRgb16BeToRgba16URowImpl);
+
+void ConvertRgba16BeToRgba16URow(const uint8_t* src, uint16_t* dst, uint32_t width) noexcept {
+    HWY_DYNAMIC_DISPATCH(ConvertRgba16BeToRgba16URowImpl)(src, dst, width);
+}
+
+void ConvertRgb16BeToRgba16URow(const uint8_t* src, uint16_t* dst, uint32_t width) noexcept {
+    HWY_DYNAMIC_DISPATCH(ConvertRgb16BeToRgba16URowImpl)(src, dst, width);
+}
 
 void SanitizeRgba32F(float* rgba, size_t pixel_count) noexcept {
     HWY_DYNAMIC_DISPATCH(SanitizeRgba32FImpl)(rgba, pixel_count);

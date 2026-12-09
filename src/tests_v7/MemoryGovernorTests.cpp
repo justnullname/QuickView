@@ -189,4 +189,23 @@ TEST(MemoryGovernorTests, FourLaneJobSchedulerExecutesAndCancelsCleanly) {
     EXPECT_TRUE(sched->IsLaneIdle(qv::core::JobLane::ThumbnailAndIo));
 }
 
+TEST(MemoryGovernorTests, UpdateGpuVramBudgetHandlesIntegratedAndDiscreteGpus) {
+    auto gov = qv::core::CreateMemoryBudgetGovernor();
+    // Integrated GPU: 128 MiB dedicated + 8 GiB shared -> max(32 MiB, 1024 MiB) clamped to 1024 MiB.
+    gov->UpdateGpuVramBudget(128ull * kMiB, 8ull * kGiB);
+    EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).hard_cap_bytes, 1024ull * kMiB);
+
+    // Low-RAM iGPU: 128 MiB dedicated + 2 GiB shared -> max(32 MiB, 256 MiB) clamped to floor 384 MiB.
+    gov->UpdateGpuVramBudget(128ull * kMiB, 2ull * kGiB);
+    EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).hard_cap_bytes, 384ull * kMiB);
+
+    // Mid-range dGPU: 2 GiB dedicated + 4 GiB shared -> max(512 MiB, 512 MiB) = 512 MiB.
+    gov->UpdateGpuVramBudget(2ull * kGiB, 4ull * kGiB);
+    EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).hard_cap_bytes, 512ull * kMiB);
+
+    // High-end dGPU: 12 GiB dedicated + 16 GiB shared -> clamped to ceiling 1024 MiB.
+    gov->UpdateGpuVramBudget(12ull * kGiB, 16ull * kGiB);
+    EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).hard_cap_bytes, 1024ull * kMiB);
+}
+
 } // namespace

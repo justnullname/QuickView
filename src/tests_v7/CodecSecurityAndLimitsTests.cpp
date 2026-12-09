@@ -143,14 +143,49 @@ TEST(CodecSecurityAndLimitsTests, TiffCycleIfdBigTiffAndCmykIccDiscard) {
         EXPECT_EQ(info.page_count, 1u);
     }
 
-    // 2. Audit 02 #6: BigTIFF (magic 43) explicitly returns Declined for fallback.
+    // 2. BigTIFF (magic 43): truncated header returns CorruptData; valid 64-bit BigTIFF decodes natively.
     {
-        std::vector<uint8_t> bigtiff = {'I', 'I', 43u, 0u, 8u, 0u, 0u, 0u, 16u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
-        MemByteSource src(bigtiff);
+        std::vector<uint8_t> trunc_bigtiff = {'I', 'I', 43u, 0u, 8u, 0u, 0u, 0u, 16u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+        MemByteSource src(trunc_bigtiff);
         qv::codecs::DecodeRequest req{};
         auto res = dec->Decode(src, req);
         ASSERT_FALSE(res.has_value());
-        EXPECT_EQ(res.error(), qv::codecs::DecodeError::Declined);
+        EXPECT_EQ(res.error(), qv::codecs::DecodeError::CorruptData);
+    }
+    {
+        // Build minimal 2x2 RGB 8-bit uncompressed BigTIFF (magic 43, 8-byte IFD count, 20-byte entries).
+        std::vector<uint8_t> bt;
+        auto push16 = [&](uint16_t v) { bt.push_back(static_cast<uint8_t>(v)); bt.push_back(static_cast<uint8_t>(v >> 8)); };
+        auto push64 = [&](uint64_t v) { for (int i = 0; i < 8; ++i) bt.push_back(static_cast<uint8_t>(v >> (i * 8))); };
+        auto push_ent = [&](uint16_t tag, uint16_t type, uint64_t cnt, uint64_t val) {
+            push16(tag); push16(type); push64(cnt); push64(val);
+        };
+        bt.push_back('I'); bt.push_back('I'); push16(43u); push16(8u); push16(0u); push64(16u);
+        const uint64_t num_entries = 8u;
+        const uint64_t pixel_off = 16u + 8u + num_entries * 20u + 8u;
+        push64(num_entries);
+        push_ent(256u, 4u, 1u, 2u);            // ImageWidth = 2
+        push_ent(257u, 4u, 1u, 2u);            // ImageLength = 2
+        push_ent(258u, 3u, 1u, 8u);            // BitsPerSample = 8
+        push_ent(259u, 3u, 1u, 1u);            // Compression = None
+        push_ent(262u, 3u, 1u, 2u);            // Photometric = RGB
+        push_ent(273u, 16u, 1u, pixel_off);    // StripOffsets (LONG8)
+        push_ent(277u, 3u, 1u, 3u);            // SamplesPerPixel = 3
+        push_ent(279u, 16u, 1u, 12u);          // StripByteCounts (LONG8)
+        push64(0u);                            // Next IFD = 0
+        for (int i = 0; i < 4; ++i) { bt.push_back(200u); bt.push_back(100u); bt.push_back(50u); }
+        MemByteSource src(bt);
+        qv::codecs::ProbeInfo pi{};
+        ASSERT_TRUE(dec->Probe(src, ".tif", pi));
+        EXPECT_EQ(pi.width, 2u);
+        EXPECT_EQ(pi.height, 2u);
+        auto res = dec->Decode(src, {});
+        ASSERT_TRUE(res.has_value());
+        EXPECT_EQ(res->width, 2u);
+        EXPECT_EQ(res->height, 2u);
+        EXPECT_EQ(res->planes[0].ptr[2], 200u); // R in BGRA8
+        EXPECT_EQ(res->planes[0].ptr[1], 100u); // G
+        EXPECT_EQ(res->planes[0].ptr[0], 50u);  // B
     }
 
     // 3. Audit 02 #1: Thumbnail 256 MiB pixel budget fuse trips immediately without OOM.

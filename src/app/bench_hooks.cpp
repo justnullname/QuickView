@@ -1,5 +1,6 @@
 #define PSAPI_VERSION 2
 #include "bench_hooks.h"
+#include "viewer_media_bridge.h"
 #include "qv_codecs/preview_extractor.h"
 #include "qv_core/str_util.h"
 #include <windows.h>
@@ -217,9 +218,35 @@ int RunHeadlessDecodeBenchmark(const BenchContext& ctx, qv::pal::IPlatform& plat
     uint32_t hr_code = 0x80004005u;
     std::vector<double> iters_ms;
 
-    auto src = platform.OpenByteSource(ctx.input_path_utf8, true);
+    std::vector<uint8_t> archive_img_bytes;
+    std::string archive_img_ext;
+    std::string_view effective_ext = ext;
+    struct MemSrc final : public qv::core::IByteSource {
+        std::span<const uint8_t> s;
+        explicit MemSrc(std::span<const uint8_t> v) : s(v) {}
+        uint64_t Size() const noexcept override { return s.size(); }
+        bool IsMapped() const noexcept override { return true; }
+        std::span<const uint8_t> MappedView() const noexcept override { return s; }
+        size_t ReadAt(uint64_t off, std::span<uint8_t> dst) noexcept override {
+            if (off >= s.size() || dst.empty()) return 0;
+            const size_t n = std::min<size_t>(static_cast<size_t>(s.size() - off), dst.size());
+            std::memcpy(dst.data(), s.data() + off, n);
+            return n;
+        }
+    };
+    std::unique_ptr<qv::core::IByteSource> src;
+    if (qv::core::EqualsIgnoreCaseAscii(ext, ".cbz") || qv::core::EqualsIgnoreCaseAscii(ext, ".zip") ||
+        qv::core::EqualsIgnoreCaseAscii(ext, ".cbr") || qv::core::EqualsIgnoreCaseAscii(ext, ".rar")) {
+        if (ViewerMediaBridge::TryOpenArchiveFirstImage(ctx.input_path_utf8, platform, archive_img_bytes, archive_img_ext)) {
+            src = std::make_unique<MemSrc>(archive_img_bytes);
+            effective_ext = archive_img_ext;
+        }
+    }
+    if (!src) {
+        src = platform.OpenByteSource(ctx.input_path_utf8, true);
+    }
     if (src) {
-        const auto probe = registry->DetectAndProbe(*src, ext);
+        const auto probe = registry->DetectAndProbe(*src, effective_ext);
         loader_name.assign(probe.format_name);
         src_w = probe.width;
         src_h = probe.height;
@@ -235,7 +262,7 @@ int RunHeadlessDecodeBenchmark(const BenchContext& ctx, qv::pal::IPlatform& plat
             if (is_preview) {
                 qv::codecs::PreviewRequest preq{};
                 preq.target_max_edge = 320u;
-                auto pres = qv::codecs::ExtractFastPreview(*src, ext, preq);
+                auto pres = qv::codecs::ExtractFastPreview(*src, effective_ext, preq);
                 if (pres.has_value()) {
                     ok = true;
                     dec_w = pres->frame.width;
@@ -249,7 +276,7 @@ int RunHeadlessDecodeBenchmark(const BenchContext& ctx, qv::pal::IPlatform& plat
                     dreq.target_max_edge = 512u;
                     dreq.is_thumbnail = true;
                     dreq.allow_yuv_output = false;
-                    auto dres = registry->DecodeAuto(*src, ext, dreq);
+                    auto dres = ViewerMediaBridge::DecodeWithPalFallback(*registry, platform, *src, effective_ext, dreq);
                     if (dres.has_value()) {
                         ok = true;
                         dec_w = dres->width;
@@ -264,7 +291,7 @@ int RunHeadlessDecodeBenchmark(const BenchContext& ctx, qv::pal::IPlatform& plat
                 qv::codecs::DecodeRequest dreq{};
                 dreq.target_max_edge = 0u;
                 dreq.allow_yuv_output = true;
-                auto dres = registry->DecodeAuto(*src, ext, dreq);
+                auto dres = ViewerMediaBridge::DecodeWithPalFallback(*registry, platform, *src, effective_ext, dreq);
                 if (dres.has_value()) {
                     ok = true;
                     dec_w = dres->width;

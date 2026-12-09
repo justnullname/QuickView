@@ -110,7 +110,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     // 5. Initialize MemoryBudgetGovernor, 2-thread fast-boot JobScheduler, CodecRegistry & Thin RHI.
     app.services.governor = qv::core::CreateMemoryBudgetGovernor();
     const auto hw_mem = qv::pal::QueryHardwareMemory();
-    app.services.governor->ConfigureForHardware(hw_mem.total_ram_bytes, 512ull * 1024ull * 1024ull);
+    // Pass 0 dedicated VRAM before Frame 0 (zero sync DXGI stall -> 384 MiB default);
+    // D3D11RhiDevice refreshes GpuVramPool asynchronously once the adapter is created.
+    app.services.governor->ConfigureForHardware(hw_mem.total_ram_bytes, 0ull);
     app.services.governor->RegisterPressureTrimmer(&qv::pal::TrimWin32HotVmemSlots, nullptr);
 
     app.services.scheduler = qv::core::CreateJobScheduler(2u);

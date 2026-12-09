@@ -55,7 +55,14 @@ void ConvertLinearRgba32FToBgra8(const float* src_rgba, uint32_t src_stride_floa
                                  uint32_t width, uint32_t height, float exposure) noexcept;
 
 // Converts RGBA32F to IEEE-754 half-float RGBA16F (4x uint16_t per pixel).
+// Input must be pre-sanitized (finite, |v| <= 65504); uses round-to-nearest-even demotion.
 void ConvertRgba32FToRgba16F(const float* src_rgba, uint16_t* dst_rgba16f,
                              size_t pixel_count) noexcept;
+
+// Converts a big-endian PNG RGBA16 row to native-endian RGBA16U (src may be unaligned).
+void ConvertRgba16BeToRgba16URow(const uint8_t* src, uint16_t* dst, uint32_t width) noexcept;
+
+// Converts a big-endian PNG RGB16 row to native-endian RGBA16U with alpha = 65535.
+void ConvertRgb16BeToRgba16URow(const uint8_t* src, uint16_t* dst, uint32_t width) noexcept;
 
 } // namespace qv::codecs::simd

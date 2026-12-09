@@ -146,6 +146,7 @@ std::unique_ptr<IDecoder> CreateExrHdrDecoder();
 std::unique_ptr<IDecoder> CreateIcoAniDecoder();
 std::unique_ptr<IDecoder> CreateStbEpsTgaDecoder();
 std::unique_ptr<IDecoder> CreateRawDecoder();
+std::unique_ptr<IDecoder> CreateSvgDecoder();
 
 // Built-in animation decoder factories.
 std::expected<std::unique_ptr<IAnimationDecoder>, DecodeError> CreateWebPAnimationDecoder(
@@ -153,6 +154,12 @@ std::expected<std::unique_ptr<IAnimationDecoder>, DecodeError> CreateWebPAnimati
 std::expected<std::unique_ptr<IAnimationDecoder>, DecodeError> CreateAvifAnimationDecoder(
     qv::core::IByteSource& src);
 std::expected<std::unique_ptr<IAnimationDecoder>, DecodeError> CreateJxlAnimationDecoder(
+    qv::core::IByteSource& src);
+std::expected<std::unique_ptr<IAnimationDecoder>, DecodeError> CreateGifAnimationDecoder(
+    qv::core::IByteSource& src);
+std::expected<std::unique_ptr<IAnimationDecoder>, DecodeError> CreateApngAnimationDecoder(
+    qv::core::IByteSource& src);
+std::expected<std::unique_ptr<IAnimationDecoder>, DecodeError> CreateAniAnimationDecoder(
     qv::core::IByteSource& src);
 
 std::unique_ptr<CodecRegistry> CreateDefaultCodecRegistry();

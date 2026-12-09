@@ -1,4 +1,5 @@
 #include "qv_pal/platform.h"
+#include "fallback/fallback_internal.h"
 #include "pal_internal.h"
 #include <windows.h>
 #include <algorithm>
@@ -162,20 +163,6 @@ public:
         (void)utf8_text; (void)max_w_dip; (void)max_h_dip;
         (void)font_size_dip; (void)locale_bcp47; (void)bold;
         (void)on_glyph; (void)ctx;
-        return false;
-    }
-};
-
-class StubFallbackRasterizer final : public IFallbackRasterizer {
-public:
-    bool RasterizePdfPageFallback(qv::core::IByteSource& src, uint32_t page_index,
-                                  uint32_t target_max_edge, qv::core::PixelFrame& out_frame) override {
-        (void)src; (void)page_index; (void)target_max_edge; (void)out_frame;
-        return false;
-    }
-    bool RasterizeMetafileFallback(qv::core::IByteSource& src, uint32_t max_edge,
-                                   qv::core::PixelFrame& out_frame) override {
-        (void)src; (void)max_edge; (void)out_frame;
         return false;
     }
 };
@@ -440,20 +427,29 @@ public:
     }
 
     qv::rhi::IGlyphRasterizer& GlyphRasterizer() noexcept override { return glyph_stub_; }
-    IFallbackRasterizer& FallbackRasterizer() noexcept override { return fallback_stub_; }
+    IFallbackRasterizer& FallbackRasterizer() noexcept override {
+        if (!fallback_rasterizer_) {
+            fallback_rasterizer_ = fallback::CreateWin32FallbackRasterizer();
+        }
+        return *fallback_rasterizer_;
+    }
 
     void UpdateImeAnchor(void* native_hwnd, const ImeAnchor& anchor) noexcept override {
         (void)native_hwnd;
         (void)anchor;
     }
 
+    ~Win32Platform() override {
+        fallback::ShutdownWicWorker();
+    }
+
 private:
-    bool                   is_msix_ = false;
-    bool                   is_portable_ = false;
-    std::string            exe_dir_utf8_;
-    std::string            config_path_utf8_;
-    StubGlyphRasterizer    glyph_stub_;
-    StubFallbackRasterizer fallback_stub_;
+    bool                                 is_msix_ = false;
+    bool                                 is_portable_ = false;
+    std::string                          exe_dir_utf8_;
+    std::string                          config_path_utf8_;
+    StubGlyphRasterizer                  glyph_stub_;
+    std::unique_ptr<IFallbackRasterizer> fallback_rasterizer_;
 };
 
 } // namespace
@@ -506,9 +502,23 @@ HardwareMemoryInfo QueryHardwareMemory() noexcept {
     MEMORYSTATUSEX ms{};
     ms.dwLength = sizeof(ms);
     if (::GlobalMemoryStatusEx(&ms)) {
-        return HardwareMemoryInfo{ms.ullTotalPhys, ms.ullAvailPhys};
+        return HardwareMemoryInfo{ms.ullTotalPhys, ms.ullAvailPhys, ms.ullAvailPageFile};
     }
-    return HardwareMemoryInfo{16ull * 1024ull * 1024ull * 1024ull, 8ull * 1024ull * 1024ull * 1024ull};
+    return HardwareMemoryInfo{
+        16ull * 1024ull * 1024ull * 1024ull,
+        8ull * 1024ull * 1024ull * 1024ull,
+        16ull * 1024ull * 1024ull * 1024ull};
+}
+
+void* AllocDedicatedVirtualBytes(size_t bytes) noexcept {
+    if (bytes == 0u) return nullptr;
+    return ::VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+}
+
+void FreeDedicatedVirtualBytes(void* ptr) noexcept {
+    if (ptr) {
+        ::VirtualFree(ptr, 0, MEM_RELEASE);
+    }
 }
 
 uint32_t QueryPrimaryMonitorWorkAreaPx(int32_t out_rect[4], float* out_dpi_scale) noexcept {

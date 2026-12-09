@@ -145,28 +145,21 @@ std::expected<qv::core::PixelFrame, DecodeError> FinalizeFloatFrame(
         return frame;
     }
 
-    if (req.prefer_hdr_fp16) {
-        const uint32_t stride = w * 8u;
-        const size_t bytes = static_cast<size_t>(stride) * h;
-        uint8_t* out16 = qv::core::AllocFrameBytes(bytes);
-        if (!out16) {
-            qv::core::FreeFrameBytes(nullptr, rgba32f);
-            return std::unexpected(DecodeError::OutOfMemory);
-        }
-        simd::ConvertRgba32FToRgba16F(rgba32f, reinterpret_cast<uint16_t*>(out16), pixels);
+    // Always output RGBA16F for non-thumbnail EXR/HDR: cuts VRAM in half (e.g. 5184x3456: 273->137 MiB)
+    // while preserving full FP16 linear HDR dynamic range (up to 65504.0).
+    const uint32_t stride = w * 8u;
+    const size_t bytes = static_cast<size_t>(stride) * h;
+    uint8_t* out16 = qv::core::AllocFrameBytes(bytes);
+    if (!out16) {
         qv::core::FreeFrameBytes(nullptr, rgba32f);
-        frame.format = qv::core::PixelFormat::RGBA16F;
-        frame.planes[0] = {out16, w, h, stride};
-        frame.total_cpu_bytes = bytes;
-        frame.color.nominal_bits = 16u;
-        return frame;
+        return std::unexpected(DecodeError::OutOfMemory);
     }
-
-    const uint32_t stride = w * 16u;
-    frame.format = qv::core::PixelFormat::RGBA32F;
-    frame.planes[0] = {reinterpret_cast<uint8_t*>(rgba32f), w, h, stride};
-    frame.total_cpu_bytes = static_cast<size_t>(stride) * h;
-    frame.color.nominal_bits = 32u;
+    simd::ConvertRgba32FToRgba16F(rgba32f, reinterpret_cast<uint16_t*>(out16), pixels);
+    qv::core::FreeFrameBytes(nullptr, rgba32f);
+    frame.format = qv::core::PixelFormat::RGBA16F;
+    frame.planes[0] = {out16, w, h, stride};
+    frame.total_cpu_bytes = bytes;
+    frame.color.nominal_bits = 16u;
     return frame;
 }
 
@@ -225,16 +218,52 @@ public:
 
         if (kind == FormatKind::Hdr) {
             int w = 0, h = 0, c = 0;
-            if (!stbi_info_from_memory(data.data(), static_cast<int>(data.size()), &w, &h, &c) ||
-                w <= 0 || h <= 0 || static_cast<uint32_t>(w) > kMaxHdrEdge || static_cast<uint32_t>(h) > kMaxHdrEdge) {
-                return std::unexpected(DecodeError::CorruptData);
-            }
-            if (req.is_thumbnail && internal::ExceedsThumbnailBudget(static_cast<uint32_t>(w), static_cast<uint32_t>(h), 8u)) {
-                return std::unexpected(DecodeError::BudgetExceeded);
+            if (req.is_thumbnail) {
+                if (!stbi_info_from_memory(data.data(), static_cast<int>(data.size()), &w, &h, &c) ||
+                    w <= 0 || h <= 0 || static_cast<uint32_t>(w) > kMaxHdrEdge || static_cast<uint32_t>(h) > kMaxHdrEdge) {
+                    return std::unexpected(DecodeError::CorruptData);
+                }
+                if (internal::ExceedsThumbnailBudget(static_cast<uint32_t>(w), static_cast<uint32_t>(h), 8u)) {
+                    return std::unexpected(DecodeError::BudgetExceeded);
+                }
             }
             float* stbi_px = stbi_loadf_from_memory(data.data(), static_cast<int>(data.size()), &w, &h, &c, 4);
-            if (!stbi_px) return std::unexpected(DecodeError::CorruptData);
-            const size_t bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 16u;
+            if (!stbi_px || w <= 0 || h <= 0 || static_cast<uint32_t>(w) > kMaxHdrEdge || static_cast<uint32_t>(h) > kMaxHdrEdge) {
+                if (stbi_px) stbi_image_free(stbi_px);
+                return std::unexpected(DecodeError::CorruptData);
+            }
+            const uint32_t uw = static_cast<uint32_t>(w);
+            const uint32_t uh = static_cast<uint32_t>(h);
+            const size_t pixels = static_cast<size_t>(uw) * uh;
+            if (!req.is_thumbnail) {
+                simd::SanitizeRgba32F(stbi_px, pixels);
+                const uint32_t stride = uw * 8u;
+                const size_t bytes16 = static_cast<size_t>(stride) * uh;
+                uint8_t* out16 = qv::core::AllocFrameBytes(bytes16);
+                if (!out16) {
+                    stbi_image_free(stbi_px);
+                    return std::unexpected(DecodeError::OutOfMemory);
+                }
+                simd::ConvertRgba32FToRgba16F(stbi_px, reinterpret_cast<uint16_t*>(out16), pixels);
+                stbi_image_free(stbi_px);
+
+                qv::core::PixelFrame frame{};
+                frame.width = uw;
+                frame.height = uh;
+                frame.source_width = uw;
+                frame.source_height = uh;
+                frame.format = qv::core::PixelFormat::RGBA16F;
+                frame.planes[0] = {out16, uw, uh, stride};
+                frame.total_cpu_bytes = bytes16;
+                frame.color.nominal_bits = 16u;
+                frame.color.primaries = qv::core::ColorPrimaries::SRGB;
+                frame.color.transfer = qv::core::TransferFn::Linear;
+                frame.color.has_alpha = false;
+                frame.color.is_premultiplied = false;
+                frame.free_fn = &qv::core::FreeFrameBytes;
+                return frame;
+            }
+            const size_t bytes = pixels * 16u;
             uint8_t* mem = qv::core::AllocFrameBytes(bytes);
             if (!mem) {
                 stbi_image_free(stbi_px);
@@ -242,8 +271,8 @@ public:
             }
             std::memcpy(mem, stbi_px, bytes);
             stbi_image_free(stbi_px);
-            return FinalizeFloatFrame(reinterpret_cast<float*>(mem), static_cast<uint32_t>(w),
-                                      static_cast<uint32_t>(h), qv::core::ColorPrimaries::SRGB, false, req);
+            return FinalizeFloatFrame(reinterpret_cast<float*>(mem), uw, uh,
+                                      qv::core::ColorPrimaries::SRGB, false, req);
         }
 
         // OpenEXR decode

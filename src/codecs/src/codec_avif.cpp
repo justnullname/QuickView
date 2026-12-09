@@ -1,4 +1,5 @@
 #include "qv_codecs/decoder.h"
+#include "qv_codecs/color_math.h"
 #include "qv_core/pixel_frame.h"
 #include <avif/avif.h>
 #include <algorithm>
@@ -90,6 +91,21 @@ void PopulateAvifColorMeta(const avifImage* img, qv::core::PixelFrame& frame) {
             frame.color.icc_bytes = icc_buf;
             frame.color.icc_size = static_cast<uint32_t>(img->icc.size);
             frame.color.icc_hash64 = HashFnv1a64(icc_buf, img->icc.size);
+            if (frame.color.primaries == qv::core::ColorPrimaries::Unknown ||
+                frame.color.transfer == qv::core::TransferFn::Unknown) {
+                qv::core::ColorPrimaries icc_prim = qv::core::ColorPrimaries::Unknown;
+                qv::core::TransferFn icc_tf = qv::core::TransferFn::Unknown;
+                if (TryParseIccCicp(icc_buf, img->icc.size, &icc_prim, &icc_tf)) {
+                    if (frame.color.primaries == qv::core::ColorPrimaries::Unknown &&
+                        icc_prim != qv::core::ColorPrimaries::Unknown) {
+                        frame.color.primaries = icc_prim;
+                    }
+                    if (frame.color.transfer == qv::core::TransferFn::Unknown &&
+                        icc_tf != qv::core::TransferFn::Unknown) {
+                        frame.color.transfer = icc_tf;
+                    }
+                }
+            }
         }
     }
 }

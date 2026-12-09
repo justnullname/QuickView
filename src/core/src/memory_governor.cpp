@@ -49,6 +49,17 @@ public:
         domains_[static_cast<size_t>(BudgetDomain::GpuVramPool)].hard_cap_bytes = vram_cap;
     }
 
+    void UpdateGpuVramBudget(uint64_t dedicated_vram_bytes, uint64_t shared_sys_bytes) noexcept override {
+        std::lock_guard<std::mutex> lock(mu_);
+        // Hybrid/iGPU-safe VRAM pool budget: clamp(max(Dedicated/4, Shared/8), 384 MiB, 1024 MiB).
+        const uint64_t ded_q = dedicated_vram_bytes / 4ull;
+        const uint64_t shr_e = shared_sys_bytes / 8ull;
+        const uint64_t raw = std::max(ded_q, shr_e);
+        const size_t clamped = static_cast<size_t>(
+            std::clamp<uint64_t>(raw, 384ull * kMiB, 1024ull * kMiB));
+        domains_[static_cast<size_t>(BudgetDomain::GpuVramPool)].hard_cap_bytes = clamped;
+    }
+
     void RegisterEvictor(BudgetDomain domain, EvictCallbackFn fn, void* owner_ctx) noexcept override {
         const size_t idx = static_cast<size_t>(domain);
         if (idx >= static_cast<size_t>(BudgetDomain::Count)) return;

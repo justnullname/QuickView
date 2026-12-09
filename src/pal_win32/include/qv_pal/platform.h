@@ -23,6 +23,7 @@ struct ImeAnchor {
 struct HardwareMemoryInfo {
     uint64_t total_ram_bytes = 0;
     uint64_t avail_ram_bytes = 0;
+    uint64_t avail_pagefile_bytes = 0;
 };
 
 struct DisplayColorState {
@@ -93,8 +94,14 @@ public:
     virtual ~IFallbackRasterizer() = default;
     virtual bool RasterizePdfPageFallback(qv::core::IByteSource& src, uint32_t page_index,
                                           uint32_t target_max_edge, qv::core::PixelFrame& out_frame) = 0;
+    virtual bool RasterizePdfPageRoiFallback(qv::core::IByteSource& src, uint32_t page_index,
+                                             const float norm_rect[4],
+                                             uint32_t dst_w, uint32_t dst_h,
+                                             qv::core::PixelFrame& out_frame) = 0;
     virtual bool RasterizeMetafileFallback(qv::core::IByteSource& src, uint32_t max_edge,
                                            qv::core::PixelFrame& out_frame) = 0;
+    virtual bool RasterizeWicFallback(qv::core::IByteSource& src, uint32_t target_max_edge,
+                                      qv::core::PixelFrame& out_frame) = 0;
 };
 
 class IFileWatcher {
@@ -200,6 +207,10 @@ void TrimWin32HotVmemSlots(void* unused_ctx = nullptr) noexcept;
 // Direct hot-page pool entrypoints & stats (also testable under Debug-ASan without weakening frame ASan).
 void* AllocHotVmemBytes(size_t bytes) noexcept;
 void FreeHotVmemBytes(void* ptr) noexcept;
+// Isolated VirtualAlloc(MEM_RESERVE|MEM_COMMIT) / VirtualFree(MEM_RELEASE) for Titan Tier 3 Master cache
+// (strictly bypasses HotVmemPool so closing/switching giant images leaves zero residual commit).
+void* AllocDedicatedVirtualBytes(size_t bytes) noexcept;
+void FreeDedicatedVirtualBytes(void* ptr) noexcept;
 void TrimExpiredHotVmemSlots(uint64_t now_ms, uint64_t idle_ttl_ms = 2000u) noexcept;
 HotVmemStats GetHotVmemStats() noexcept;
 void ResetHotVmemForTesting() noexcept;

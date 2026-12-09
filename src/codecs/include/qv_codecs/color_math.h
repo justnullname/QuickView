@@ -52,12 +52,20 @@ float PqToLinearScRgb(float v) noexcept;
 float LinearScRgbToPq(float l_scrgb) noexcept;
 float HlgInverseOetf(float v) noexcept;
 
-// Computes normalized luminance peak using a 32768-bucket histogram (skips NaN/Inf/negative).
+// Computes linear scRGB luminance peak (percentile) via zero-pow 16-bit PQ/HLG LUTs and a
+// 32768-bin IEEE-754 bit histogram (skips NaN/Inf/negative). Supports packed RGB and
+// NV12 / P010 / YUV420P8 / YUV444P8 / YUV444P10 frames (YUV->RGB mirrors uber_canvas.hlsl).
 float EstimateFramePeakScRgb(const qv::core::PixelFrame& frame,
                              qv::core::TransferFn transfer,
                              float peak_percentile = 99.995f) noexcept;
 
-// Solves C1-continuous PQ-space Spline tone mapping coefficients & packs into 16 shader floats.
+// Parses an ICC profile 'cicp' tag (identity matrix + full range only). Writes only known
+// primaries / transfer values. Returns true when a valid 'cicp' tag was recognized.
+bool TryParseIccCicp(const uint8_t* data, size_t size,
+                     qv::core::ColorPrimaries* out_primaries,
+                     qv::core::TransferFn* out_transfer) noexcept;
+
+// Solves libplacebo pl_tone_map_spline (PQ space, dynamic knee adaptation) tone mapping coefficients & packs into 16 shader floats.
 void SolveToneMapSpline(float content_peak_nits,
                         float display_peak_nits,
                         float sdr_white_nits,

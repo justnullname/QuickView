@@ -1,7 +1,6 @@
 #include "qv_codecs/color_math.h"
 #include "qv_codecs/color_pipeline.h"
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -22,18 +21,9 @@ inline bool IsFiniteFast(float v) noexcept {
     return (bits & 0x7F800000u) != 0x7F800000u;
 }
 
-inline bool IsHalfFinite(uint16_t h) noexcept {
-    return (h & 0x7C00u) != 0x7C00u;
-}
-
-inline float ComputeBt2020Luma(float r, float g, float b) noexcept {
-    return 0.2627f * r + 0.6780f * g + 0.0593f * b;
-}
-
-inline float HlgOotfScRgb(float r, float g, float b) noexcept {
-    const float ys = std::max(0.0f, ComputeBt2020Luma(r, g, b));
-    if (!(ys > 0.0f)) return 0.0f;
-    return ys * std::pow(ys, 0.2f) * 12.5f;
+inline float SmoothStep(float edge0, float edge1, float x) noexcept {
+    const float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
 }
 
 } // namespace
@@ -261,109 +251,6 @@ float HalfToFloat(uint16_t h) noexcept {
     return out;
 }
 
-float EstimateFramePeakScRgb(const qv::core::PixelFrame& frame,
-                             qv::core::TransferFn transfer,
-                             float peak_percentile) noexcept {
-    if (!frame.IsValid()) return 1.0f;
-    const uint32_t w = frame.width;
-    const uint32_t h = frame.height;
-    const uint8_t* base = frame.planes[0].ptr;
-    const uint32_t stride = frame.planes[0].stride;
-    if (!base || stride == 0) return 1.0f;
-
-    // 32768-bucket PQ-domain histogram (audit 02#12: skips NaN, +-Inf, and negative luminance).
-    constexpr uint32_t kBuckets = 32768u;
-    std::array<uint32_t, kBuckets> hist{};
-    uint64_t valid_count = 0;
-    float max_luma = 0.0f;
-
-    const uint32_t step = (static_cast<uint64_t>(w) * h > 4000000ull) ? 2u : 1u;
-    const bool is_pq = (transfer == qv::core::TransferFn::PQ);
-    const bool is_hlg = (transfer == qv::core::TransferFn::HLG);
-
-    auto record_rgb = [&](float r, float g, float b) noexcept {
-        if (!IsFiniteFast(r) || !IsFiniteFast(g) || !IsFiniteFast(b)) return;
-        float luma = 0.0f;
-        if (is_pq) {
-            luma = ComputeBt2020Luma(PqToLinearScRgb(r), PqToLinearScRgb(g), PqToLinearScRgb(b));
-        } else if (is_hlg) {
-            luma = HlgOotfScRgb(HlgInverseOetf(r), HlgInverseOetf(g), HlgInverseOetf(b));
-        } else {
-            luma = ComputeBt2020Luma(r, g, b);
-        }
-        if (!IsFiniteFast(luma) || luma < 0.0f) return;
-        if (luma > max_luma) max_luma = luma;
-        const float pq = LinearScRgbToPq(luma);
-        const uint32_t bin = std::min<uint32_t>(kBuckets - 1u, static_cast<uint32_t>(pq * (kBuckets - 1u) + 0.5f));
-        hist[bin]++;
-        valid_count++;
-    };
-
-    for (uint32_t y = 0; y < h; y += step) {
-        const uint8_t* row = base + static_cast<size_t>(y) * stride;
-        if (frame.format == qv::core::PixelFormat::RGBA16F) {
-            const auto* p = reinterpret_cast<const uint16_t*>(row);
-            for (uint32_t x = 0; x < w; x += step) {
-                const size_t i = static_cast<size_t>(x) * 4u;
-                // Check raw IEEE-754 half-float exponent bits BEFORE converting to float
-                // so /fp:fast (-ffinite-math-only) can never elide NaN/Inf filtering.
-                if (!IsHalfFinite(p[i]) || !IsHalfFinite(p[i + 1u]) || !IsHalfFinite(p[i + 2u])) {
-                    continue;
-                }
-                record_rgb(HalfToFloat(p[i]), HalfToFloat(p[i + 1u]), HalfToFloat(p[i + 2u]));
-            }
-        } else if (frame.format == qv::core::PixelFormat::RGBA32F) {
-            const auto* p = reinterpret_cast<const uint32_t*>(row);
-            for (uint32_t x = 0; x < w; x += step) {
-                const size_t i = static_cast<size_t>(x) * 4u;
-                if (((p[i] & 0x7F800000u) == 0x7F800000u) ||
-                    ((p[i + 1u] & 0x7F800000u) == 0x7F800000u) ||
-                    ((p[i + 2u] & 0x7F800000u) == 0x7F800000u)) {
-                    continue;
-                }
-                float r = 0.0f, g = 0.0f, b = 0.0f;
-                std::memcpy(&r, &p[i], sizeof(float));
-                std::memcpy(&g, &p[i + 1u], sizeof(float));
-                std::memcpy(&b, &p[i + 2u], sizeof(float));
-                record_rgb(r, g, b);
-            }
-        } else if (frame.format == qv::core::PixelFormat::RGBA16U) {
-            const auto* p = reinterpret_cast<const uint16_t*>(row);
-            constexpr float kInv = 1.0f / 65535.0f;
-            for (uint32_t x = 0; x < w; x += step) {
-                const size_t i = static_cast<size_t>(x) * 4u;
-                record_rgb(p[i] * kInv, p[i + 1u] * kInv, p[i + 2u] * kInv);
-            }
-        } else if (frame.format == qv::core::PixelFormat::BGRA8 ||
-                   frame.format == qv::core::PixelFormat::BGRX8 ||
-                   frame.format == qv::core::PixelFormat::RGBA8) {
-            const bool bgra = (frame.format != qv::core::PixelFormat::RGBA8);
-            constexpr float kInv = 1.0f / 255.0f;
-            for (uint32_t x = 0; x < w; x += step) {
-                const uint8_t* p = row + static_cast<size_t>(x) * 4u;
-                record_rgb(p[bgra ? 2 : 0] * kInv, p[1] * kInv, p[bgra ? 0 : 2] * kInv);
-            }
-        } else {
-            return 1.0f;
-        }
-    }
-
-    if (valid_count == 0) return 1.0f;
-    if (peak_percentile >= 100.0f) return std::max(max_luma, 1e-4f);
-
-    const float pct = std::clamp(peak_percentile, 50.0f, 100.0f) * 0.01f;
-    const uint64_t target = static_cast<uint64_t>(std::ceil(static_cast<double>(valid_count) * pct));
-    uint64_t acc = 0;
-    for (uint32_t b = 0; b < kBuckets; ++b) {
-        acc += hist[b];
-        if (acc >= target) {
-            const float pq = static_cast<float>(b) / static_cast<float>(kBuckets - 1u);
-            return std::max(PqToLinearScRgb(pq), 1e-4f);
-        }
-    }
-    return std::max(max_luma, 1e-4f);
-}
-
 void SolveToneMapSpline(float content_peak_nits,
                         float display_peak_nits,
                         float sdr_white_nits,
@@ -389,30 +276,77 @@ void SolveToneMapSpline(float content_peak_nits,
     const float content_peak_scrgb = std::max(1e-4f, safe_cont_nits / 80.0f);
     const float display_peak_scrgb = std::max(1e-4f, safe_disp_nits / 80.0f);
 
-    const float src_peak_pq = LinearScRgbToPq(content_peak_scrgb);
-    const float dst_peak_pq = LinearScRgbToPq(display_peak_scrgb);
+    // libplacebo pl_tone_map_spline port (PQ space), exact parity with v6 RenderEngine.
+    const float input_max = LinearScRgbToPq(content_peak_scrgb);
+    const float output_max = LinearScRgbToPq(display_peak_scrgb);
 
-    // C1-continuous PQ-space Spline: linear up to knee pivot, cubic roll-off to display peak.
-    const float auto_knee = std::clamp(dst_peak_pq * 0.72f, 0.10f, std::max(0.11f, dst_peak_pq * 0.90f));
-    const float pivot = (spline_knee > 0.0f && IsFiniteFast(spline_knee))
-                            ? std::clamp(spline_knee, 0.05f, std::max(0.06f, dst_peak_pq * 0.95f))
-                            : auto_knee;
-    const float dx = std::max(1e-4f, src_peak_pq - pivot);
-    const float dy = std::max(0.0f, dst_peak_pq - pivot);
+    // st2094_pick_knee constants (static image: input_avg = 0 -> knee_default).
+    constexpr float kKneeAdaptation = 0.4f;
+    constexpr float kKneeMinimum = 0.1f;
+    constexpr float kKneeMaximum = 0.8f;
+    constexpr float kKneeDefault = 0.4f;
+    constexpr float kSplineContrast = 0.5f;
+    constexpr float kSlopeTuning = 1.5f;
+    constexpr float kSlopeOffset = 0.2f;
 
-    // Lower segment (x <= 0): y = x + pivot -> pa = 0, pb = 1.
-    const float pa = 0.0f;
-    const float pb = 1.0f;
-    // Upper cubic (x in [0, dx]): q(0)=0, q'(0)=1, q(dx)=dy, q'(dx)=0.
-    // q(x) = qa*x^3 + qb*x^2 + qc*x, with qc = 1.
-    const float qc = 1.0f;
-    const float qb = (3.0f * dy - 2.0f * dx) / (dx * dx);
-    const float qa = (dx - 2.0f * dy) / (dx * dx * dx);
+    float src_knee = 0.0f;
+    float dst_knee = 0.0f;
+    const bool manual_knee = (spline_knee > 0.0f && IsFiniteFast(spline_knee));
+    if (manual_knee) {
+        // Manual static mode: 1:1 PQ mapping up to a knee expressed as fraction of display peak.
+        dst_knee = std::clamp(spline_knee, 0.0f, 1.0f) * output_max;
+        src_knee = std::min(dst_knee, input_max);
+        dst_knee = src_knee;
+    } else {
+        src_knee = std::clamp(kKneeDefault * input_max, kKneeMinimum * input_max, kKneeMaximum * input_max);
+        const float target = src_knee / (input_max + 1e-9f);
+        const float adapted = target * output_max;
+        const float tuning = 1.0f - SmoothStep(kKneeMaximum, kKneeDefault, target) *
+                                    SmoothStep(kKneeMinimum, kKneeDefault, target);
+        const float adaptation = kKneeAdaptation + (1.0f - kKneeAdaptation) * tuning;
+        dst_knee = src_knee + (adapted - src_knee) * adaptation;
+        dst_knee = std::clamp(dst_knee, kKneeMinimum * output_max, kKneeMaximum * output_max);
+    }
+
+    float slope = dst_knee / (src_knee + 1e-9f);
+    const float ratio = std::clamp(kSlopeTuning * (input_max / (output_max + 1e-9f) - 1.0f),
+                                   kSlopeOffset, 1.0f + kSlopeOffset);
+    slope = std::pow(std::max(slope, 1e-9f), (1.0f - kSplineContrast) * ratio);
+
+    const float in_min = -src_knee;
+    const float in_max = input_max - src_knee;
+    const float out_min = -dst_knee;
+    const float out_max = output_max - dst_knee;
+
+    // P (order 2, shadows): P(in_min) = out_min, P(0) = 0, P'(0) = slope.
+    const float pa = (std::fabs(in_min) > 1e-7f) ? (out_min - slope * in_min) / (in_min * in_min) : 0.0f;
+    const float pb = slope;
+    // Q (order 3, highlights): Q(in_max) = out_max, Q''(in_max) = 0, Q(0) = 0, Q'(0) = slope.
+    float qa = 0.0f, qb = 0.0f;
+    const float qc = slope;
+    if (std::fabs(in_max) > 1e-7f) {
+        const float t = 2.0f * in_max * in_max;
+        qa = (slope * in_max - out_max) / (in_max * t);
+        qb = -3.0f * (slope * in_max - out_max) / t;
+    }
+
+    // Mapped scene average (contrast recovery bookkeeping, recovery itself disabled as in libplacebo).
+    const float scene_avg_pq = manual_knee ? src_knee : kKneeDefault * input_max;
+    float sx = scene_avg_pq - src_knee;
+    float mapped_avg = 0.0f;
+    if (sx > 0.0f) {
+        sx = std::min(sx, in_max);
+        mapped_avg = ((qa * sx + qb) * sx + qc) * sx + dst_knee;
+    } else {
+        sx = std::max(sx, -src_knee);
+        mapped_avg = (pa * sx + pb) * sx + dst_knee;
+    }
+    mapped_avg = std::clamp(mapped_avg, 0.0f, output_max);
 
     out_params[0] = content_peak_scrgb;
     out_params[1] = display_peak_scrgb;
-    out_params[2] = pivot;
-    out_params[3] = pivot;
+    out_params[2] = src_knee;
+    out_params[3] = dst_knee;
 
     out_params[4] = pa;
     out_params[5] = pb;
@@ -424,9 +358,9 @@ void SolveToneMapSpline(float content_peak_nits,
     out_params[10] = std::clamp(desat_strength, 0.0f, 1.0f);
     out_params[11] = static_cast<float>(algo_id);
 
-    out_params[12] = 0.25f; // scene_avg_pq
-    out_params[13] = 0.25f; // mapped_avg_pq
-    out_params[14] = 0.0f;  // contrast_recovery
+    out_params[12] = scene_avg_pq;
+    out_params[13] = mapped_avg;
+    out_params[14] = 0.0f; // contrast_recovery (libplacebo default 0)
     out_params[15] = safe_exp;
 }
 

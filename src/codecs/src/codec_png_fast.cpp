@@ -1,4 +1,5 @@
 #include "codec_internal.h"
+#include "qv_codecs/color_math.h"
 #include "qv_codecs/simd_pixel_ops.h"
 #include <zlib.h>
 #include <algorithm>
@@ -148,21 +149,9 @@ void ConvertRow16ToRgba16U(const uint8_t* src, uint8_t* dst, uint32_t w, uint8_t
         return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
     };
     if (color_type == 2u) {
-        for (uint32_t x = 0; x < w; ++x) {
-            const uint8_t* p = src + static_cast<size_t>(x) * 6u;
-            out16[x * 4u + 0u] = read_be16(p + 0u);
-            out16[x * 4u + 1u] = read_be16(p + 2u);
-            out16[x * 4u + 2u] = read_be16(p + 4u);
-            out16[x * 4u + 3u] = 65535u;
-        }
+        simd::ConvertRgb16BeToRgba16URow(src, out16, w);
     } else if (color_type == 6u) {
-        for (uint32_t x = 0; x < w; ++x) {
-            const uint8_t* p = src + static_cast<size_t>(x) * 8u;
-            out16[x * 4u + 0u] = read_be16(p + 0u);
-            out16[x * 4u + 1u] = read_be16(p + 2u);
-            out16[x * 4u + 2u] = read_be16(p + 4u);
-            out16[x * 4u + 3u] = read_be16(p + 6u);
-        }
+        simd::ConvertRgba16BeToRgba16URow(src, out16, w);
     } else if (color_type == 0u) {
         for (uint32_t x = 0; x < w; ++x) {
             const uint16_t g = read_be16(src + static_cast<size_t>(x) * 2u);
@@ -280,8 +269,23 @@ void ParsePngColorChunks(std::span<const uint8_t> data, qv::core::PixelFrame& fr
                     inflateEnd(&zs);
                     if (zrc == Z_STREAM_END && AttachValidatedIcc(out, frame)) {
                         has_iccp = true;
+                        if (!has_cicp) {
+                            // ICC-embedded 'cicp' tag (e.g. PQ/HLG Rec.2020 PNG exports).
+                            (void)TryParseIccCicp(out.data(), out.size(),
+                                                  &frame.color.primaries, &frame.color.transfer);
+                        }
                     }
                 }
+            }
+        } else if (std::memcmp(type, "cLLi", 4) == 0 && len == 8u) {
+            // Content light level in 0.0001 cd/m2 units.
+            frame.color.max_cll_nits = static_cast<float>(ReadU32BE(data.data() + payload_off)) / 10000.0f;
+            frame.color.max_fall_nits = static_cast<float>(ReadU32BE(data.data() + payload_off + 4u)) / 10000.0f;
+        } else if (std::memcmp(type, "mDCv", 4) == 0 && len == 24u) {
+            // Mastering display max luminance (0.0001 cd/m2) as peak hint when cLLi is absent.
+            if (frame.color.max_cll_nits <= 0.0f) {
+                const float mdl = static_cast<float>(ReadU32BE(data.data() + payload_off + 16u)) / 10000.0f;
+                if (mdl > 0.0f) frame.color.max_cll_nits = mdl;
             }
         } else if (std::memcmp(type, "sRGB", 4) == 0 && len == 1u && !has_cicp && !has_iccp) {
             frame.color.primaries = qv::core::ColorPrimaries::SRGB;

@@ -35,6 +35,7 @@ struct ColorMeta {
     bool           is_premultiplied = false;
     float          max_cll_nits = 0.0f;
     float          max_fall_nits = 0.0f;
+    float          scanned_peak_scrgb = 0.0f; // Cached on worker thread by EstimateFramePeakScRgb
     uint64_t       icc_hash64 = 0;
     const uint8_t* icc_bytes = nullptr;
     uint32_t       icc_size = 0;
@@ -112,5 +113,8 @@ struct PixelFrame {
                format == PixelFormat::YUV444P10;
     }
 };
+
+// Allocates a 64-byte-aligned Straight BGRA8 PixelFrame owned via AllocFrameBytes / FreeFrameBytes.
+PixelFrame AllocateBgra8Frame(uint32_t width, uint32_t height) noexcept;
 
 } // namespace qv::core

@@ -134,7 +134,7 @@ public:
             }
             return;
         }
-        const UINT flags = SWP_NOZORDER | (activate ? 0u : SWP_NOACTIVATE);
+        const UINT flags = SWP_NOZORDER | SWP_NOCOPYBITS | (activate ? 0u : SWP_NOACTIVATE);
         ::SetWindowPos(hwnd_, nullptr, x, y, std::max<int32_t>(64, w), std::max<int32_t>(64, h), flags);
     }
 

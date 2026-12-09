@@ -269,6 +269,9 @@ public:
             case FormatKind::WebP: return CreateWebPAnimationDecoder(src);
             case FormatKind::Avif: return CreateAvifAnimationDecoder(src);
             case FormatKind::Jxl:  return CreateJxlAnimationDecoder(src);
+            case FormatKind::Gif:  return CreateGifAnimationDecoder(src);
+            case FormatKind::Png:  return CreateApngAnimationDecoder(src);
+            case FormatKind::Ani:  return CreateAniAnimationDecoder(src);
             default:               return std::unexpected(DecodeError::UnsupportedFormat);
         }
     }
@@ -384,6 +387,7 @@ std::unique_ptr<CodecRegistry> CreateDefaultCodecRegistry() {
     reg->RegisterDecoder(CreateExrHdrDecoder(), 70);
     reg->RegisterDecoder(CreateIcoAniDecoder(), 65);
     reg->RegisterDecoder(CreateStbEpsTgaDecoder(), 60);
+    reg->RegisterDecoder(CreateSvgDecoder(), 58);
     reg->RegisterDecoder(CreateRawDecoder(), 55);
     return reg;
 }

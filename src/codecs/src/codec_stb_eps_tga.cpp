@@ -404,6 +404,68 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeEpsPreview(
     return std::unexpected(DecodeError::UnsupportedFormat);
 }
 
+std::expected<qv::core::PixelFrame, DecodeError> DecodePnm16Fallback(
+    std::span<const uint8_t> data, const DecodeRequest& req) {
+    if (data.size() < 11u || data[0] != 'P' || (data[1] != '5' && data[1] != '6')) {
+        return std::unexpected(DecodeError::CorruptData);
+    }
+    const bool is_rgb = (data[1] == '6');
+    size_t pos = 2u;
+    auto next_uint = [&](uint32_t& out) -> bool {
+        while (pos < data.size()) {
+            const uint8_t c = data[pos];
+            if (c == '#') { while (pos < data.size() && data[pos] != '\n') ++pos; }
+            else if (c == ' ' || c == '\t' || c == '\r' || c == '\n') ++pos;
+            else break;
+        }
+        if (pos >= data.size() || data[pos] < '0' || data[pos] > '9') return false;
+        uint64_t v = 0;
+        while (pos < data.size() && data[pos] >= '0' && data[pos] <= '9') {
+            v = v * 10u + static_cast<uint64_t>(data[pos++] - '0');
+            if (v > 65536u) return false;
+        }
+        out = static_cast<uint32_t>(v);
+        return true;
+    };
+    uint32_t w = 0, h = 0, maxval = 0;
+    if (!next_uint(w) || !next_uint(h) || !next_uint(maxval) ||
+        w == 0u || h == 0u || w > 65536u || h > 65536u || maxval <= 255u || maxval > 65535u) {
+        return std::unexpected(DecodeError::CorruptData);
+    }
+    if (pos >= data.size()) return std::unexpected(DecodeError::CorruptData);
+    ++pos; // single whitespace delimiter after maxval
+    if (req.is_thumbnail && internal::ExceedsThumbnailBudget(w, h, 4u)) {
+        return std::unexpected(DecodeError::BudgetExceeded);
+    }
+    const size_t ch = is_rgb ? 3u : 1u;
+    const uint64_t need = static_cast<uint64_t>(w) * h * ch * 2ull;
+    if (pos > data.size() || data.size() - pos < need) return std::unexpected(DecodeError::CorruptData);
+
+    auto frame = qv::core::AllocateBgra8Frame(w, h);
+    if (!frame.IsValid()) return std::unexpected(DecodeError::OutOfMemory);
+    const uint8_t* src = data.data() + pos;
+    for (uint32_t y = 0; y < h; ++y) {
+        if (req.cancel_flag && *req.cancel_flag) return std::unexpected(DecodeError::Cancelled);
+        uint8_t* dst = frame.planes[0].ptr + static_cast<size_t>(y) * frame.planes[0].stride;
+        for (uint32_t x = 0; x < w; ++x) {
+            if (is_rgb) {
+                const uint8_t* p = src + (static_cast<size_t>(y) * w + x) * 6u;
+                dst[x * 4u + 2u] = p[0]; // High byte of BE 16-bit R
+                dst[x * 4u + 1u] = p[2]; // G
+                dst[x * 4u + 0u] = p[4]; // B
+                dst[x * 4u + 3u] = 255u;
+            } else {
+                const uint8_t g = src[(static_cast<size_t>(y) * w + x) * 2u];
+                dst[x * 4u + 0u] = g; dst[x * 4u + 1u] = g; dst[x * 4u + 2u] = g; dst[x * 4u + 3u] = 255u;
+            }
+        }
+    }
+    frame.color.nominal_bits = 8;
+    frame.color.has_alpha = false;
+    frame.color.is_premultiplied = false;
+    return frame;
+}
+
 class StbEpsTgaDecoder final : public IDecoder {
 public:
     std::string_view Name() const noexcept override { return "WuffsStbEpsLegacy"; }
@@ -444,7 +506,11 @@ public:
         if (kind == FormatKind::Pnm) {
             auto dec = wuffs_netpbm__decoder::alloc();
             if (!dec) return std::unexpected(DecodeError::OutOfMemory);
-            return DecodeWuffsLeaf(*dec, data, req);
+            auto res = DecodeWuffsLeaf(*dec, data, req);
+            if (res.has_value() || res.error() == DecodeError::Cancelled || res.error() == DecodeError::BudgetExceeded) {
+                return res;
+            }
+            return DecodePnm16Fallback(data, req);
         }
         if (kind == FormatKind::Wbmp) {
             auto dec = wuffs_wbmp__decoder::alloc();

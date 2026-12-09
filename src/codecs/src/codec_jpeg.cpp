@@ -405,6 +405,102 @@ public:
         AttachIccToFrame(frame, icc);
         return frame;
     }
+
+    std::expected<qv::core::PixelFrame, DecodeError> DecodeRegion(
+        qv::core::IByteSource& src, const RegionRequest& req) override {
+        if (req.cancel_flag && *req.cancel_flag) return std::unexpected(DecodeError::Cancelled);
+        if (req.dst_width == 0u || req.dst_height == 0u) return std::unexpected(DecodeError::CorruptData);
+
+        std::span<const uint8_t> data;
+        std::vector<uint8_t> owned_bytes;
+        if (!LoadAllBytes(src, data, owned_bytes)) return std::unexpected(DecodeError::CorruptData);
+
+        tjhandle tj = tj3Init(TJINIT_DECOMPRESS);
+        if (!tj) return std::unexpected(DecodeError::OutOfMemory);
+        struct Tj3Guard { tjhandle h; ~Tj3Guard() { if (h) tj3Destroy(h); } } guard{tj};
+
+        if (tj3DecompressHeader(tj, data.data(), data.size()) != 0) {
+            return std::unexpected(DecodeError::CorruptData);
+        }
+        const int width = tj3Get(tj, TJPARAM_JPEGWIDTH);
+        const int height = tj3Get(tj, TJPARAM_JPEGHEIGHT);
+        const int subsamp = tj3Get(tj, TJPARAM_SUBSAMP);
+        const int colorspace = tj3Get(tj, TJPARAM_COLORSPACE);
+        const int progressive = tj3Get(tj, TJPARAM_PROGRESSIVE);
+        if (width <= 0 || height <= 0) return std::unexpected(DecodeError::CorruptData);
+        if (colorspace == TJCS_CMYK || colorspace == TJCS_YCCK || progressive != 0) {
+            // Progressive JPEGs require full DCT coefficient buffers; decline so Tier 3 Master cache handles them once.
+            return std::unexpected(DecodeError::Declined);
+        }
+
+        const float l = std::clamp(req.norm_rect[0], 0.0f, 1.0f);
+        const float t = std::clamp(req.norm_rect[1], 0.0f, 1.0f);
+        const float r = std::clamp(req.norm_rect[2], l, 1.0f);
+        const float b = std::clamp(req.norm_rect[3], t, 1.0f);
+        const float roi_frac_w = std::max(1e-6f, r - l);
+        const float roi_frac_h = std::max(1e-6f, b - t);
+        const uint32_t eff_full_w = static_cast<uint32_t>(static_cast<double>(req.dst_width) / roi_frac_w + 0.5);
+        const uint32_t eff_full_h = static_cast<uint32_t>(static_cast<double>(req.dst_height) / roi_frac_h + 0.5);
+        const tjscalingfactor sf = ChooseScalingFactor(width, height, std::max(eff_full_w, eff_full_h));
+
+        if (tj3SetScalingFactor(tj, sf) != 0) return std::unexpected(DecodeError::CorruptData);
+        const int sw = TJSCALED(width, sf);
+        const int sh = TJSCALED(height, sf);
+        if (sw <= 0 || sh <= 0) return std::unexpected(DecodeError::CorruptData);
+
+        const int rx0 = std::clamp(static_cast<int>(l * sw), 0, sw - 1);
+        const int ry0 = std::clamp(static_cast<int>(t * sh), 0, sh - 1);
+        const int rx1 = std::clamp(static_cast<int>(r * sw + 0.999f), rx0 + 1, sw);
+        const int ry1 = std::clamp(static_cast<int>(b * sh + 0.999f), ry0 + 1, sh);
+
+        // TurboJPEG 3 cropping requires x aligned to scaled MCU width.
+        int mcu_w = (subsamp >= 0 && subsamp < TJ_NUMSAMP) ? tjMCUWidth[subsamp] : 16;
+        mcu_w = std::max(1, TJSCALED(mcu_w, sf));
+        const int aligned_x = (rx0 / mcu_w) * mcu_w;
+        const int crop_w = std::clamp(rx1 - aligned_x, 1, sw - aligned_x);
+        const int crop_h = std::clamp(ry1 - ry0, 1, sh - ry0);
+        tjregion region{aligned_x, ry0, crop_w, crop_h};
+        if (tj3SetCroppingRegion(tj, region) != 0) {
+            return std::unexpected(DecodeError::Declined);
+        }
+
+        const uint64_t crop_bytes = static_cast<uint64_t>(crop_w) * static_cast<uint64_t>(crop_h) * 4ull;
+        if (crop_bytes > 256ull * 1024ull * 1024ull) return std::unexpected(DecodeError::BudgetExceeded);
+
+        std::vector<uint8_t> crop_buf(static_cast<size_t>(crop_bytes));
+        (void)tj3Set(tj, TJPARAM_FASTDCT, 1);
+        if (tj3Decompress8(tj, data.data(), data.size(), crop_buf.data(), crop_w * 4, TJPF_BGRA) != 0) {
+            return std::unexpected(DecodeError::CorruptData);
+        }
+        if (req.cancel_flag && *req.cancel_flag) return std::unexpected(DecodeError::Cancelled);
+
+        auto frame = qv::core::AllocateBgra8Frame(req.dst_width, req.dst_height);
+        if (!frame.IsValid()) return std::unexpected(DecodeError::OutOfMemory);
+        frame.source_width = static_cast<uint32_t>(width);
+        frame.source_height = static_cast<uint32_t>(height);
+
+        const int sub_x = rx0 - aligned_x;
+        const int sub_w = std::max(1, rx1 - rx0);
+        const int sub_h = std::max(1, ry1 - ry0);
+        const uint32_t dst_stride = frame.planes[0].stride;
+        for (uint32_t dy = 0; dy < req.dst_height; ++dy) {
+            const int sy = std::min(crop_h - 1, static_cast<int>((static_cast<uint64_t>(dy) * sub_h) / req.dst_height));
+            const uint8_t* srow = crop_buf.data() + static_cast<size_t>(sy) * crop_w * 4u;
+            uint8_t* drow = frame.planes[0].ptr + static_cast<size_t>(dy) * dst_stride;
+            if (static_cast<uint32_t>(sub_w) == req.dst_width) {
+                std::memcpy(drow, srow + static_cast<size_t>(sub_x) * 4u, static_cast<size_t>(req.dst_width) * 4u);
+            } else {
+                for (uint32_t dx = 0; dx < req.dst_width; ++dx) {
+                    const int sx = std::min(crop_w - 1, sub_x + static_cast<int>((static_cast<uint64_t>(dx) * sub_w) / req.dst_width));
+                    std::memcpy(drow + static_cast<size_t>(dx) * 4u, srow + static_cast<size_t>(sx) * 4u, 4u);
+                }
+            }
+        }
+        frame.color.nominal_bits = 8;
+        frame.color.has_alpha = false;
+        frame.color.is_premultiplied = false;
+        return frame;
+    }
 };
 
 } // namespace

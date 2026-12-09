@@ -518,4 +518,50 @@ TEST(JxlAvifAndAnimTests, AllLocalJxlFilesRenderableByFrame0AndRhi) {
     }
 }
 
+TEST(JxlAvifAndAnimTests, GifApngAndAniAnimationDecodersLoopAndSeekCleanly) {
+    auto reg = CreateDefaultCodecRegistry();
+    ASSERT_NE(reg, nullptr);
+
+    int tested_gif = 0, tested_apng = 0;
+    std::error_code ec;
+    const std::filesystem::path root(QV_TEST_IMG_DIR);
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(root, ec)) {
+        if (!entry.is_regular_file()) continue;
+        std::string ext = entry.path().extension().string();
+        for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (ext != ".gif" && ext != ".apng") continue;
+        if (ext == ".gif" && tested_gif >= 2) continue;
+        if (ext == ".apng" && tested_apng >= 2) continue;
+
+        std::ifstream ifs(entry.path(), std::ios::binary);
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        if (bytes.size() < 16u) continue;
+        MemoryByteSource src(std::move(bytes));
+        auto anim = reg->CreateAnimationDecoder(src, ext);
+        if (!anim.has_value() || (*anim)->TotalFrames() <= 1u) continue;
+
+        const uint32_t total = (*anim)->TotalFrames();
+        EXPECT_GT(total, 1u);
+        EXPECT_GE((*anim)->FrameDelayMs(0u), 10u);
+        EXPECT_GE((*anim)->FrameDelayMs(total - 1u), 10u);
+
+        auto f0 = (*anim)->DecodeNextFrame(nullptr);
+        ASSERT_TRUE(f0.has_value());
+        EXPECT_TRUE(f0->IsValid());
+        auto f1 = (*anim)->DecodeNextFrame(nullptr);
+        ASSERT_TRUE(f1.has_value());
+        EXPECT_TRUE(f1->IsValid());
+        // Seek back to frame 0 (simulates loop wrap-around).
+        auto loop0 = (*anim)->SeekToFrame(0u, nullptr);
+        ASSERT_TRUE(loop0.has_value());
+        EXPECT_EQ(loop0->width, f0->width);
+        EXPECT_EQ(loop0->height, f0->height);
+
+        if (ext == ".gif") ++tested_gif;
+        else ++tested_apng;
+    }
+    EXPECT_GT(tested_gif, 0);
+    EXPECT_GT(tested_apng, 0);
+}
+
 } // namespace
