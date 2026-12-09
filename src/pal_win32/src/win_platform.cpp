@@ -156,21 +156,6 @@ private:
     std::string    path_utf8_;
 };
 
-class StubGlyphRasterizer final : public qv::rhi::IGlyphRasterizer {
-public:
-    bool RasterizeTextLayout(
-        std::string_view utf8_text, float max_w_dip, float max_h_dip,
-        float font_size_dip, std::string_view locale_bcp47, bool bold,
-        void (*on_glyph)(void* ctx, uint64_t font_hash, uint32_t glyph_id,
-                         float x_px, float y_px, const qv::rhi::GlyphBitmapOut& bmp),
-        void* ctx) override {
-        (void)utf8_text; (void)max_w_dip; (void)max_h_dip;
-        (void)font_size_dip; (void)locale_bcp47; (void)bold;
-        (void)on_glyph; (void)ctx;
-        return false;
-    }
-};
-
 uint16_t ReadTiffU16(const uint8_t* p, bool le) noexcept {
     return le ? static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8u))
               : static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8u) | p[1]);
@@ -430,7 +415,12 @@ public:
         return (attr != INVALID_FILE_ATTRIBUTES) && ((attr & kCloudAttrMask) != 0);
     }
 
-    qv::rhi::IGlyphRasterizer& GlyphRasterizer() noexcept override { return glyph_stub_; }
+    qv::rhi::IGlyphRasterizer& GlyphRasterizer() noexcept override {
+        std::call_once(glyph_once_, [this]() {
+            glyph_rasterizer_ = detail::CreateWin32DWriteRasterizer();
+        });
+        return *glyph_rasterizer_;
+    }
     IFallbackRasterizer& FallbackRasterizer() noexcept override {
         std::call_once(fallback_once_, [this]() {
             fallback_rasterizer_ = fallback::CreateWin32FallbackRasterizer();
@@ -450,11 +440,12 @@ public:
 private:
     bool                                 is_msix_ = false;
     bool                                 is_portable_ = false;
-    std::string                          exe_dir_utf8_;
-    std::string                          config_path_utf8_;
-    StubGlyphRasterizer                  glyph_stub_;
-    std::once_flag                       fallback_once_;
-    std::unique_ptr<IFallbackRasterizer> fallback_rasterizer_;
+    std::string                                exe_dir_utf8_;
+    std::string                                config_path_utf8_;
+    std::once_flag                             glyph_once_;
+    std::unique_ptr<qv::rhi::IGlyphRasterizer> glyph_rasterizer_;
+    std::once_flag                             fallback_once_;
+    std::unique_ptr<IFallbackRasterizer>       fallback_rasterizer_;
 };
 
 } // namespace

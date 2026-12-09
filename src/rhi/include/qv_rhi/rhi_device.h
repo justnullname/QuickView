@@ -2,6 +2,7 @@
 #include "qv_core/memory_governor.h"
 #include "qv_core/mip_pyramid.h"
 #include "qv_core/pixel_frame.h"
+#include "qv_rhi/sdf_ui.h"
 #include <cstdint>
 #include <memory>
 
@@ -209,6 +210,16 @@ public:
 
     // Simulates device loss & exercises clean D3D11 + SwapChain + DComp recovery in tests.
     virtual bool SimulateDeviceLostForTesting(void* native_hwnd) = 0;
+
+    // M3-A: 3-Pass GPU SDF Liquid Glass, Glyph Rasterizer Injection, Tile Grid Debug, & GPU Timings.
+    using UiOverlayCallbackFn = void (*)(void* ctx, void* native_hwnd, ISdfUiBatcher& batcher);
+    virtual void SetGlyphRasterizer(IGlyphRasterizer* rasterizer) noexcept = 0;
+    virtual void SetUiOverlayCallback(UiOverlayCallbackFn fn, void* ctx) noexcept = 0;
+    virtual void SetDebugTileBordersOverride(bool enabled) noexcept = 0;
+    virtual bool GetDebugTileBordersOverride() const noexcept = 0;
+    virtual void InvalidateBlurSnapshot() noexcept = 0;
+    virtual GpuFrameTimings GetLastGpuFrameTimings() const noexcept = 0;
+    virtual ISdfUiBatcher* UiBatcher() noexcept = 0;
 };
 
 std::unique_ptr<IRhiDevice> CreateD3D11RhiDevice(qv::core::MemoryBudgetGovernor* governor = nullptr);

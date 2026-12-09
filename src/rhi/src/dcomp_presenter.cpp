@@ -97,6 +97,7 @@ bool DCompPresenter::EnsureSwapChain(IDXGIFactory2* factory, ID3D11Device* devic
             return true;
         }
         slot->rtv.Reset();
+        slot->back_buf.Reset();
         if (FAILED(slot->swap_chain->ResizeBuffers(2, w, h, fmt, 0))) {
             slot->swap_chain.Reset();
             slot->has_presented_frame = false;
@@ -135,12 +136,11 @@ bool DCompPresenter::EnsureSwapChain(IDXGIFactory2* factory, ID3D11Device* devic
         }
     }
 
-    ComRef<ID3D11Texture2D> back_buf;
     if (FAILED(slot->swap_chain->GetBuffer(0, __uuidof(ID3D11Texture2D),
-                                           reinterpret_cast<void**>(back_buf.Put())))) {
+                                           reinterpret_cast<void**>(slot->back_buf.Put())))) {
         return false;
     }
-    if (FAILED(device->CreateRenderTargetView(back_buf.Get(), nullptr, slot->rtv.Put()))) {
+    if (FAILED(device->CreateRenderTargetView(slot->back_buf.Get(), nullptr, slot->rtv.Put()))) {
         return false;
     }
 
@@ -418,9 +418,29 @@ bool DCompPresenter::IsSwapChainHdrScRgb(HWND hwnd) const noexcept {
     return (slot && slot->swap_chain) ? slot->hdr_scrgb : false;
 }
 
+ID3D11Texture2D* DCompPresenter::GetBackBufferTex(HWND hwnd) const noexcept {
+    const WindowSlot* slot = FindSlot(hwnd);
+    return slot ? slot->back_buf.Get() : nullptr;
+}
+
+ID3D11RenderTargetView* DCompPresenter::GetRtv(HWND hwnd) const noexcept {
+    const WindowSlot* slot = FindSlot(hwnd);
+    return slot ? slot->rtv.Get() : nullptr;
+}
+
+bool DCompPresenter::GetSwapChainInfo(HWND hwnd, uint32_t& out_w, uint32_t& out_h, bool& out_hdr) const noexcept {
+    const WindowSlot* slot = FindSlot(hwnd);
+    if (!slot || !slot->swap_chain) return false;
+    out_w = slot->sc_w;
+    out_h = slot->sc_h;
+    out_hdr = slot->hdr_scrgb;
+    return true;
+}
+
 void DCompPresenter::ResetGpuResources() noexcept {
     for (auto& s : slots_) {
         s.rtv.Reset();
+        s.back_buf.Reset();
         s.swap_chain.Reset();
         s.webview_transform.Reset();
         s.webview_visual.Reset();

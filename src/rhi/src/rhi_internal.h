@@ -1,5 +1,6 @@
 #pragma once
 #include "qv_rhi/rhi_device.h"
+#include "qv_rhi/sdf_ui.h"
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_6.h>
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -242,6 +244,9 @@ public:
                                    float clip_w, float clip_h, uint32_t backdrop_rgba8) noexcept;
     bool IsTakeoverCommitted(HWND hwnd) const noexcept;
     bool IsSwapChainHdrScRgb(HWND hwnd) const noexcept;
+    ID3D11Texture2D* GetBackBufferTex(HWND hwnd) const noexcept;
+    ID3D11RenderTargetView* GetRtv(HWND hwnd) const noexcept;
+    bool GetSwapChainInfo(HWND hwnd, uint32_t& out_w, uint32_t& out_h, bool& out_hdr) const noexcept;
     void ResetGpuResources() noexcept;
 
 private:
@@ -255,6 +260,7 @@ private:
         bool                           f0_valid = false;
 
         ComRef<IDXGISwapChain1>        swap_chain;
+        ComRef<ID3D11Texture2D>        back_buf;
         ComRef<ID3D11RenderTargetView> rtv;
         ComRef<IDCompositionTarget>    dcomp_target;
         ComRef<IDCompositionVisual>    root_visual;
@@ -287,6 +293,210 @@ private:
     static void UpdateBackdropBounds(WindowSlot& slot) noexcept;
 
     std::vector<WindowSlot> slots_;
+};
+
+class GlyphIconAtlas final : public IGlyphAtlas {
+public:
+    GlyphIconAtlas(uint32_t width = 1024u, uint32_t height = 1024u) noexcept;
+    ~GlyphIconAtlas() override;
+
+    bool InitializeGpu(ID3D11Device* device) noexcept;
+    void ReleaseGpuResources() noexcept;
+    void SyncToGpu(ID3D11DeviceContext* ctx) noexcept;
+    ID3D11ShaderResourceView* Srv() const noexcept { return gpu_srv_.Get(); }
+
+    void BeginFrame() noexcept override;
+    bool RegisterVectorIcon(const IconPathDesc& desc) override;
+    bool AcquireIconQuad(std::string_view icon_id, float x, float y, float size_px,
+                         uint32_t color_rgba8, GlyphQuad& out_quad) override;
+    bool AcquireGlyphQuad(const GlyphKey& key, const uint8_t* alpha_pixels,
+                          uint32_t w, uint32_t h, uint32_t stride,
+                          float bearing_x, float bearing_y,
+                          uint32_t color_rgba8, GlyphQuad& out_quad) override;
+    GlyphAtlasStats GetStats() const noexcept override;
+
+private:
+    static constexpr uint32_t kGutterPx = 1u;
+
+    struct Shelf {
+        uint32_t y = 0;
+        uint32_t height = 0;
+        uint32_t cursor_x = 0;
+    };
+
+    struct Entry {
+        GlyphKey key{};
+        uint32_t x = 0;
+        uint32_t y = 0;
+        uint32_t w = 0;
+        uint32_t h = 0;
+        uint64_t last_used_frame = 0;
+    };
+
+    struct DirtyRect {
+        uint32_t x = 0, y = 0, w = 0, h = 0;
+    };
+
+    struct RegisteredIcon {
+        std::string icon_id;
+        std::string svg_path_d;
+        float       viewbox_size = 24.0f;
+    };
+
+    const Entry* FindAndTouch(const GlyphKey& key) noexcept;
+    bool AllocateShelfRect(uint32_t req_w, uint32_t req_h, uint32_t& out_x, uint32_t& out_y) noexcept;
+    void EvictLruAndCompact(uint32_t needed_w, uint32_t needed_h);
+    void FillQuad(const Entry& e, float dst_x, float dst_y,
+                  uint32_t color_rgba8, GlyphQuad& out) const noexcept;
+
+    uint32_t                         width_ = 1024u;
+    uint32_t                         height_ = 1024u;
+    uint32_t                         next_shelf_y_ = 0u;
+    uint64_t                         frame_tick_ = 1u;
+    uint64_t                         eviction_count_ = 0u;
+    uint64_t                         hit_count_ = 0u;
+    uint64_t                         miss_count_ = 0u;
+    bool                             dirty_full_upload_ = true;
+    std::vector<uint8_t>             cpu_pixels_;
+    std::vector<Shelf>               shelves_;
+    std::vector<Entry>               entries_;
+    std::vector<DirtyRect>           dirty_rects_;
+    std::vector<RegisteredIcon>      icons_;
+    ComRef<ID3D11Texture2D>          gpu_tex_;
+    ComRef<ID3D11ShaderResourceView> gpu_srv_;
+};
+
+class GpuFrameTimer {
+public:
+    bool Initialize(ID3D11Device* device) noexcept;
+    void Shutdown() noexcept;
+
+    void BeginFrame(ID3D11DeviceContext* ctx) noexcept;
+    void MarkCanvasEnd(ID3D11DeviceContext* ctx) noexcept;
+    void MarkBlurEnd(ID3D11DeviceContext* ctx, bool blur_ran, bool blur_reused) noexcept;
+    void MarkUiEnd(ID3D11DeviceContext* ctx, bool ui_ran) noexcept;
+    void EndFrameAndPoll(ID3D11DeviceContext* ctx, GpuFrameTimings& io_timings) noexcept;
+
+private:
+    static constexpr uint32_t kRingSize = 3u;
+    struct Slot {
+        ComRef<ID3D11Query> disjoint;
+        ComRef<ID3D11Query> ts_start;
+        ComRef<ID3D11Query> ts_canvas_end;
+        ComRef<ID3D11Query> ts_blur_end;
+        ComRef<ID3D11Query> ts_ui_end;
+        bool                in_flight = false;
+        bool                blur_ran = false;
+        bool                blur_reused = false;
+        bool                ui_ran = false;
+    };
+
+    Slot     slots_[kRingSize]{};
+    uint32_t write_idx_ = 0u;
+    bool     frame_open_ = false;
+};
+
+class SdfUiBatcher final : public ISdfUiBatcher {
+public:
+    bool Initialize(ID3D11Device* device) noexcept;
+    void Shutdown() noexcept;
+
+    void SetGlyphRasterizer(IGlyphRasterizer* rasterizer) noexcept { rasterizer_ = rasterizer; }
+    void ResetFrame() noexcept;
+    void InvalidateBlurSnapshot() noexcept { blur_snapshot_valid_ = false; }
+
+    void SetGlassBlurEnabled(bool enabled, float blur_radius_px) noexcept override;
+    void SetDpiScale(float dpi_scale) noexcept override { dpi_scale_ = (dpi_scale > 0.25f) ? dpi_scale : 1.0f; }
+    void PushPrimitive(const SdfPrimitive& prim) override;
+    void PushGlyphQuad(const GlyphQuad& quad) override;
+    void PushTextRun(std::string_view utf8_text, float x, float y, float max_w,
+                     float font_size_dip, uint32_t color_rgba8,
+                     std::string_view locale_bcp47, bool bold = false) override;
+    bool RegisterVectorIcon(const IconPathDesc& desc) override;
+    bool PushVectorIcon(std::string_view icon_id, float x, float y, float size_px,
+                        uint32_t color_rgba8) override;
+    uint32_t ActiveGlassCount() const noexcept override { return active_glass_count_; }
+    uint32_t ActivePrimitiveCount() const noexcept override { return static_cast<uint32_t>(prims_.size()); }
+    uint32_t ActiveGlyphCount() const noexcept override { return static_cast<uint32_t>(quads_.size()); }
+    void FlushUiPasses(void* native_hwnd) override;
+
+    void ExecutePasses(ID3D11Device* device,
+                       ID3D11DeviceContext* ctx,
+                       ID3D11Texture2D* back_buf,
+                       ID3D11RenderTargetView* back_rtv,
+                       uint32_t vp_w,
+                       uint32_t vp_h,
+                       bool is_hdr_scrgb,
+                       uint64_t canvas_epoch,
+                       GpuFrameTimer* timer) noexcept;
+
+private:
+    struct PyramidLevel {
+        ComRef<ID3D11Texture2D>          tex;
+        ComRef<ID3D11RenderTargetView>   rtv;
+        ComRef<ID3D11ShaderResourceView> srv;
+        uint32_t                         w = 0;
+        uint32_t                         h = 0;
+    };
+
+    bool InitializeKawaseShaders(ID3D11Device* device) noexcept;
+    bool EnsureBlurPyramid(ID3D11Device* device, uint32_t w, uint32_t h, DXGI_FORMAT scene_fmt) noexcept;
+    void ReleaseBlurPyramid() noexcept;
+    void RunKawasePass(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps,
+                       ID3D11ShaderResourceView* src_srv, uint32_t src_w, uint32_t src_h,
+                       ID3D11RenderTargetView* dst_rtv, uint32_t dst_w, uint32_t dst_h,
+                       float offset_px, bool is_first_pass) noexcept;
+    void ExecuteKawasePassIfNeeded(ID3D11Device* device, ID3D11DeviceContext* ctx,
+                                   ID3D11Texture2D* back_buf, uint32_t vp_w, uint32_t vp_h,
+                                   uint64_t canvas_epoch, bool& out_blur_ran, bool& out_blur_reused) noexcept;
+    bool EnsurePrimBuffer(ID3D11Device* device, uint32_t count) noexcept;
+    bool EnsureQuadBuffer(ID3D11Device* device, uint32_t count) noexcept;
+
+    IGlyphRasterizer*             rasterizer_ = nullptr;
+    GlyphIconAtlas                atlas_{1024u, 1024u};
+    bool                          glass_blur_enabled_ = true;
+    float                         blur_radius_px_ = 18.0f;
+    float                         dpi_scale_ = 1.0f;
+    uint32_t                      active_glass_count_ = 0u;
+    uint64_t                      last_blurred_epoch_ = 0u;
+    bool                          blur_snapshot_valid_ = false;
+    uint32_t                      blur_vp_w_ = 0u;
+    uint32_t                      blur_vp_h_ = 0u;
+    DXGI_FORMAT                   blur_scene_fmt_ = DXGI_FORMAT_UNKNOWN;
+
+    std::vector<SdfPrimitive>     prims_;
+    std::vector<GlyphQuad>        quads_;
+
+    ComRef<ID3D11VertexShader>    vs_kawase_;
+    ComRef<ID3D11PixelShader>     ps_kawase_down_;
+    ComRef<ID3D11PixelShader>     ps_kawase_up_;
+    ComRef<ID3D11PixelShader>     ps_kawase_luma_;
+    ComRef<ID3D11VertexShader>    vs_sdf_;
+    ComRef<ID3D11PixelShader>     ps_sdf_;
+    ComRef<ID3D11VertexShader>    vs_glyph_;
+    ComRef<ID3D11PixelShader>     ps_glyph_;
+
+    ComRef<ID3D11Buffer>          cb_kawase_;
+    ComRef<ID3D11Buffer>          cb_sdf_;
+    ComRef<ID3D11Buffer>          cb_glyph_;
+    ComRef<ID3D11SamplerState>    samp_linear_;
+    ComRef<ID3D11BlendState>      blend_opaque_;
+    ComRef<ID3D11BlendState>      blend_premul_;
+    ComRef<ID3D11RasterizerState> rast_no_cull_;
+
+    ComRef<ID3D11Texture2D>          scene_tex_;
+    ComRef<ID3D11ShaderResourceView> scene_srv_;
+    PyramidLevel                     down_levels_[4]{}; // 1/2, 1/4, 1/8, 1/16
+    PyramidLevel                     up_levels_[3]{};   // 1/8, 1/4, 1/2 (BgBlurTex)
+    PyramidLevel                     luma_grid_{};      // 1/32
+
+    ComRef<ID3D11Buffer>             prim_buf_;
+    ComRef<ID3D11ShaderResourceView> prim_srv_;
+    uint32_t                         prim_cap_ = 0u;
+
+    ComRef<ID3D11Buffer>             quad_buf_;
+    ComRef<ID3D11ShaderResourceView> quad_srv_;
+    uint32_t                         quad_cap_ = 0u;
 };
 
 } // namespace qv::rhi::detail

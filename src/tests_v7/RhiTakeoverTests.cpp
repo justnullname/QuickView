@@ -234,6 +234,15 @@ TEST(RhiTakeoverTests, OddAnd1x1YuvPlusPremultipliedUploadAndDeviceLostRecovery)
 }
 
 TEST(RhiTakeoverTests, NonNoRedirectionTransparentAndMicaGreenScreenPassthrough) {
+    // Ensure physical pixel coordinates match GetPixel(GetDC(nullptr), ...) on high-DPI (>100%) displays.
+    if (HMODULE u32 = ::GetModuleHandleW(L"user32.dll")) {
+        using PFN_SetDpiCtx = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
+        if (auto fn = reinterpret_cast<PFN_SetDpiCtx>(
+                reinterpret_cast<void*>(::GetProcAddress(u32, "SetProcessDpiAwarenessContext")))) {
+            (void)fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+    }
+
     // Register & create a pure #00FF00 Green backdrop reference window at (140, 140, 220, 220).
     WNDCLASSEXW gwc{};
     gwc.cbSize = sizeof(gwc);

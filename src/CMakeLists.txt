@@ -127,6 +127,7 @@ add_library(qv_core STATIC
     core/src/raw_pairing.cpp
     core/src/mip_pyramid.cpp
     core/src/tile_scheduler.cpp
+    core/src/theme_system.cpp
 )
 target_include_directories(qv_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/core/include"
@@ -222,6 +223,9 @@ find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(_qv7_gen_shader_dir "${CMAKE_CURRENT_BINARY_DIR}/generated_shaders")
 set(_qv7_uber_canvas_hdr "${_qv7_gen_shader_dir}/uber_canvas_bytecode.h")
 set(_qv7_analysis_cs_hdr "${_qv7_gen_shader_dir}/image_analysis_bytecode.h")
+set(_qv7_kawase_hdr "${_qv7_gen_shader_dir}/kawase_blur_bytecode.h")
+set(_qv7_sdf_glass_hdr "${_qv7_gen_shader_dir}/sdf_liquid_glass_bytecode.h")
+set(_qv7_glyph_quad_hdr "${_qv7_gen_shader_dir}/glyph_icon_quad_bytecode.h")
 set(_qv7_tonemap_hlsli "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/tone_map_common.hlsli")
 add_custom_command(
     OUTPUT "${_qv7_uber_canvas_hdr}"
@@ -252,7 +256,54 @@ add_custom_command(
     COMMENT "Offline FXC compiling image_analysis_cs.hlsl -> image_analysis_bytecode.h"
     VERBATIM
 )
-add_custom_target(qv_rhi_shaders DEPENDS "${_qv7_uber_canvas_hdr}" "${_qv7_analysis_cs_hdr}")
+add_custom_command(
+    OUTPUT "${_qv7_kawase_hdr}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/v7_gates/compile_hlsl_to_header.py"
+        --hlsl "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/kawase_blur.hlsl"
+        --out "${_qv7_kawase_hdr}"
+        --spec "VSMain:vs_5_0:kKawaseVsBytecode"
+        --spec "PSDownsample:ps_5_0:kKawaseDownPsBytecode"
+        --spec "PSUpsample:ps_5_0:kKawaseUpPsBytecode"
+        --spec "PSLumaDownsample:ps_5_0:kKawaseLumaPsBytecode"
+    DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/kawase_blur.hlsl"
+        "${CMAKE_SOURCE_DIR}/tools/v7_gates/compile_hlsl_to_header.py"
+    COMMENT "Offline FXC compiling kawase_blur.hlsl -> kawase_blur_bytecode.h"
+    VERBATIM
+)
+add_custom_command(
+    OUTPUT "${_qv7_sdf_glass_hdr}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/v7_gates/compile_hlsl_to_header.py"
+        --hlsl "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/sdf_liquid_glass.hlsl"
+        --out "${_qv7_sdf_glass_hdr}"
+        --spec "VSMain:vs_5_0:kSdfGlassVsBytecode"
+        --spec "PSMain:ps_5_0:kSdfGlassPsBytecode"
+    DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/sdf_liquid_glass.hlsl"
+        "${CMAKE_SOURCE_DIR}/tools/v7_gates/compile_hlsl_to_header.py"
+    COMMENT "Offline FXC compiling sdf_liquid_glass.hlsl -> sdf_liquid_glass_bytecode.h"
+    VERBATIM
+)
+add_custom_command(
+    OUTPUT "${_qv7_glyph_quad_hdr}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/v7_gates/compile_hlsl_to_header.py"
+        --hlsl "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/glyph_icon_quad.hlsl"
+        --out "${_qv7_glyph_quad_hdr}"
+        --spec "VSMain:vs_5_0:kGlyphQuadVsBytecode"
+        --spec "PSMain:ps_5_0:kGlyphQuadPsBytecode"
+    DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/glyph_icon_quad.hlsl"
+        "${CMAKE_SOURCE_DIR}/tools/v7_gates/compile_hlsl_to_header.py"
+    COMMENT "Offline FXC compiling glyph_icon_quad.hlsl -> glyph_icon_quad_bytecode.h"
+    VERBATIM
+)
+add_custom_target(qv_rhi_shaders DEPENDS
+    "${_qv7_uber_canvas_hdr}"
+    "${_qv7_analysis_cs_hdr}"
+    "${_qv7_kawase_hdr}"
+    "${_qv7_sdf_glass_hdr}"
+    "${_qv7_glyph_quad_hdr}"
+)
 
 add_library(qv_rhi STATIC
     rhi/src/d3d11_device.cpp
@@ -262,6 +313,10 @@ add_library(qv_rhi STATIC
     rhi/src/tile_atlas.cpp
     rhi/src/uber_canvas_pass.cpp
     rhi/src/analysis_pass.cpp
+    rhi/src/svg_path_rasterizer.cpp
+    rhi/src/glyph_icon_atlas.cpp
+    rhi/src/kawase_blur_pass.cpp
+    rhi/src/sdf_ui_batcher.cpp
 )
 add_dependencies(qv_rhi qv_rhi_shaders)
 target_compile_definitions(qv_rhi PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -279,6 +334,7 @@ qv7_apply_common_flags(qv_rhi SIZE)
 # ============================================================================
 add_library(qv_ui STATIC
     ui/src/ui_stub.cpp
+    ui/src/debug_hud.cpp
 )
 target_include_directories(qv_ui PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/include"
@@ -296,6 +352,7 @@ add_library(qv_pal_win32 STATIC
     pal_win32/src/win_dir_watcher.cpp
     pal_win32/src/process_router.cpp
     pal_win32/src/win_dwm_backdrop.cpp
+    pal_win32/src/win_dwrite_rasterizer.cpp
     pal_win32/src/win_window.cpp
     pal_win32/src/display_color_monitor.cpp
     pal_win32/src/explorer_cursor.cpp
@@ -333,6 +390,7 @@ add_executable(QuickView7 WIN32
     app/viewer_titan_bridge.cpp
     app/viewer_titan_master.cpp
     app/viewer_media_bridge.cpp
+    app/viewer_ui_bridge.cpp
     app/bench_hooks.cpp
     app/res/QuickView7.rc
 )
@@ -407,11 +465,14 @@ if(TARGET GTest::gtest_main)
         tests_v7/SvgAndFallbackTests.cpp
         tests_v7/WebViewSvgPolicyTests.cpp
         tests_v7/SharpnessMtfTests.cpp
+        tests_v7/SdfAtlasTests.cpp
+        tests_v7/ThemeSystemTests.cpp
     )
     target_link_libraries(QuickView7Tests PRIVATE
         qv_core
         qv_codecs
         qv_rhi
+        qv_ui
         qv_pal_win32
         libjpeg-turbo::turbojpeg-static
         ZLIB::ZLIB

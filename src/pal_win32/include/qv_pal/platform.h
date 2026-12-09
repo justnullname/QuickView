@@ -4,6 +4,7 @@
 #include "qv_core/input_arbiter.h"
 #include "qv_core/memory_governor.h"
 #include "qv_core/pixel_frame.h"
+#include "qv_core/theme_system.h"
 #include "qv_rhi/sdf_ui.h"
 #include <cstdint>
 #include <memory>
@@ -146,6 +147,7 @@ struct WindowCallbacks {
     void (*on_timer)(void* ctx, uint32_t timer_id) = nullptr;
     void (*on_drop_file)(void* ctx, std::string_view path_utf8) = nullptr;
     void (*on_app_message)(void* ctx, uint32_t msg_offset, uint64_t wparam, int64_t lparam) = nullptr;
+    void (*on_theme_changed)(void* ctx, void* native_hwnd) = nullptr;
     bool (*on_close_requested)(void* ctx, void* native_hwnd) = nullptr;
     void (*on_destroyed)(void* ctx, void* native_hwnd) = nullptr;
 };
@@ -175,6 +177,7 @@ public:
     virtual void ApplyPostFrame0Hydration(bool enable_drag_drop) noexcept = 0;
     virtual bool SetBackdropStyle(BackdropStyle style) noexcept = 0;
     virtual BackdropStyle GetBackdropStyle() const noexcept = 0;
+    virtual void ApplyThemeChrome(bool is_dark, uint32_t border_argb8) noexcept = 0;
     virtual void PostWindowAppMsg(uint32_t msg_offset, uint64_t wparam = 0, int64_t lparam = 0) noexcept = 0;
     virtual void SetTimerMs(uint32_t timer_id, uint32_t elapse_ms) noexcept = 0;
     virtual void KillTimerId(uint32_t timer_id) noexcept = 0;
@@ -225,6 +228,7 @@ bool ReadWholeFileBytes(std::string_view path_utf8, std::vector<uint8_t>& out_by
 uint64_t SteadyClockMs() noexcept;
 HardwareMemoryInfo QueryHardwareMemory() noexcept;
 uint32_t QueryPrimaryMonitorWorkAreaPx(int32_t out_rect[4], float* out_dpi_scale = nullptr) noexcept;
+qv::core::SystemThemeSnapshot QueryWin32SystemTheme() noexcept;
 void DwmFlushSync() noexcept;
 
 // Platform service factories.

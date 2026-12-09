@@ -3,6 +3,7 @@
 #include "viewer_color_bridge.h"
 #include "viewer_media_bridge.h"
 #include "viewer_titan_bridge.h"
+#include "viewer_ui_bridge.h"
 #include "qv_codecs/decoder.h"
 #include "qv_core/command_bus.h"
 #include "qv_core/config_store.h"
@@ -146,6 +147,7 @@ private:
     std::unique_ptr<ViewerColorBridge>          color_bridge_;
     std::unique_ptr<ViewerTitanBridge>          titan_bridge_;
     std::unique_ptr<ViewerMediaBridge>          media_bridge_;
+    std::unique_ptr<ViewerUiBridge>             ui_bridge_;
     std::shared_ptr<BootFrameSlot>              boot_slot_;
 
     qv::core::ViewState                         view_{};

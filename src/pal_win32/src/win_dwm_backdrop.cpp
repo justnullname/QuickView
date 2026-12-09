@@ -22,7 +22,10 @@ struct DwmBlurBehind {
 };
 
 constexpr DWORD kDwmwaUseImmersiveDarkMode = 20u;
+constexpr DWORD kDwmwaBorderColor = 34u;
 constexpr DWORD kDwmwaSystemBackdropType = 38u;
+constexpr DWORD kDwmwaColorNone = 0xFFFFFFFEu;
+constexpr DWORD kDwmwaColorDefault = 0xFFFFFFFFu;
 constexpr int   kDwmsbtNone = 1;
 constexpr int   kDwmsbtMainWindow = 2;      // Mica
 constexpr int   kDwmsbtTransientWindow = 3; // Acrylic
@@ -131,10 +134,27 @@ std::string ExtractFirstDroppedFileUtf8(HANDLE hdrop) noexcept {
 }
 
 void ApplyImmersiveDarkFrame(HWND hwnd) noexcept {
+    ApplyWindowThemeChrome(hwnd, true, 0u, false);
+}
+
+void ApplyWindowThemeChrome(HWND hwnd, bool is_dark, uint32_t border_argb8, bool is_fullscreen) noexcept {
     const auto& dwm = GetDwmApi();
-    if (dwm.SetAttr && hwnd) {
-        const BOOL dark = TRUE;
-        (void)dwm.SetAttr(hwnd, kDwmwaUseImmersiveDarkMode, &dark, sizeof(dark));
+    if (!dwm.SetAttr || !hwnd) return;
+    const BOOL dark = is_dark ? TRUE : FALSE;
+    (void)dwm.SetAttr(hwnd, kDwmwaUseImmersiveDarkMode, &dark, sizeof(dark));
+
+    const auto os = QueryRealOsVersion();
+    if (os.build >= 22000u) {
+        DWORD border_color = kDwmwaColorDefault;
+        if (is_fullscreen) {
+            border_color = kDwmwaColorNone;
+        } else if (border_argb8 != 0u) {
+            const DWORD r = (border_argb8 >> 16u) & 0xFFu;
+            const DWORD g = (border_argb8 >> 8u) & 0xFFu;
+            const DWORD b = border_argb8 & 0xFFu;
+            border_color = (b << 16u) | (g << 8u) | r; // COLORREF 0x00BBGGRR
+        }
+        (void)dwm.SetAttr(hwnd, kDwmwaBorderColor, &border_color, sizeof(border_color));
     }
 }
 
@@ -203,3 +223,52 @@ bool ApplyWindowBackdropStyle(HWND hwnd, BackdropStyle requested, bool is_fullsc
 }
 
 } // namespace qv::pal::detail
+
+namespace qv::pal {
+
+qv::core::SystemThemeSnapshot QueryWin32SystemTheme() noexcept {
+    qv::core::SystemThemeSnapshot snap{};
+    snap.system_is_dark = true;
+    snap.accent_argb8 = 0xFF0078D4u;
+
+    HIGHCONTRASTW hc{};
+    hc.cbSize = sizeof(hc);
+    if (::SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0)) {
+        snap.high_contrast = (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+    }
+
+    using PFN_RegGetValueW = LSTATUS(WINAPI*)(HKEY, LPCWSTR, LPCWSTR, DWORD, LPDWORD, PVOID, LPDWORD);
+    static PFN_RegGetValueW s_reg_get = nullptr;
+    static std::once_flag s_once;
+    std::call_once(s_once, []() {
+        HMODULE adv = detail::LoadSysDll(L"advapi32.dll");
+        if (adv) {
+            s_reg_get = reinterpret_cast<PFN_RegGetValueW>(
+                reinterpret_cast<void*>(::GetProcAddress(adv, "RegGetValueW")));
+        }
+    });
+
+    if (s_reg_get) {
+        DWORD apps_light = 0;
+        DWORD sz = sizeof(apps_light);
+        if (s_reg_get(HKEY_CURRENT_USER,
+                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                      L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &apps_light, &sz) == ERROR_SUCCESS) {
+            snap.system_is_dark = (apps_light == 0u);
+        }
+
+        DWORD abgr = 0;
+        sz = sizeof(abgr);
+        if (s_reg_get(HKEY_CURRENT_USER,
+                      L"Software\\Microsoft\\Windows\\DWM",
+                      L"AccentColor", RRF_RT_REG_DWORD, nullptr, &abgr, &sz) == ERROR_SUCCESS) {
+            const uint32_t r = abgr & 0xFFu;
+            const uint32_t g = (abgr >> 8u) & 0xFFu;
+            const uint32_t b = (abgr >> 16u) & 0xFFu;
+            snap.accent_argb8 = 0xFF000000u | (r << 16u) | (g << 8u) | b;
+        }
+    }
+    return snap;
+}
+
+} // namespace qv::pal

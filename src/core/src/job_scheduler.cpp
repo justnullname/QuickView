@@ -210,6 +210,15 @@ public:
         JobSchedulerStats s{};
         s.fast_thread_count = 1u;
         s.heavy_thread_count = heavy_thread_count_;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            s.fast_queue_depth = static_cast<uint32_t>(fast_queue_.size());
+        }
+        uint32_t busy = 0u;
+        for (size_t i = 0; i < kLaneCount; ++i) {
+            busy += lane_inflight_[i].load(std::memory_order_relaxed);
+        }
+        s.heavy_busy_count = busy;
         s.dropped_stale_jobs = dropped_stale_jobs_.load(std::memory_order_relaxed);
         s.atomic_cancels = atomic_cancels_.load(std::memory_order_relaxed);
         return s;

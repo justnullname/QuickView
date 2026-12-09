@@ -41,6 +41,8 @@ public:
 
     float DisplayHeadroomStops() const noexcept;
     bool IsHdrOutputActive() const noexcept { return last_hdr_active_; }
+    bool HasLut3D() const noexcept { return lut3d_tex_ != qv::rhi::kInvalidTexture; }
+    float EffectivePeakNits() const noexcept { return display_state_.EffectivePeakNits(); }
     double LastColorScanMs() const noexcept { return last_color_scan_ms_; }
     double LastLutBakeMs() const noexcept { return last_lut_bake_ms_; }
 

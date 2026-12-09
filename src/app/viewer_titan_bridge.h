@@ -80,6 +80,9 @@ public:
     uint32_t LogicalHeight() const noexcept { return logical_h_; }
     uint32_t BaseTexWidth() const noexcept { return base_w_; }
     uint32_t BaseTexHeight() const noexcept { return base_h_; }
+    uint8_t ActiveLod() const noexcept { return active_lod_.load(std::memory_order_relaxed); }
+    uint32_t VisibleReadyTiles() const noexcept { return visible_ready_.load(std::memory_order_relaxed); }
+    uint32_t VisibleTotalTiles() const noexcept { return visible_total_.load(std::memory_order_relaxed); }
     bool IsMasterBuilding() const noexcept;
     bool IsMasterReady() const noexcept;
 

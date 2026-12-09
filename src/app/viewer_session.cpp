@@ -38,7 +38,8 @@ ViewerSession::ViewerSession(AppServices& services)
       frame_cache_(qv::core::CreateCpuFrameCache(services.governor.get())),
       color_bridge_(std::make_unique<ViewerColorBridge>()),
       titan_bridge_(std::make_unique<ViewerTitanBridge>(services.governor.get())),
-      media_bridge_(std::make_unique<ViewerMediaBridge>()) {
+      media_bridge_(std::make_unique<ViewerMediaBridge>()),
+      ui_bridge_(std::make_unique<ViewerUiBridge>()) {
     window_locked_ = !services_.config_store.Config().auto_fit_window;
     RegisterBuiltInCommands();
 }
@@ -48,9 +49,15 @@ bool ViewerSession::CreateAndBoot(const qv::pal::WindowCreateDesc& wdesc,
                                   std::shared_ptr<BootFrameSlot> boot_slot) {
     qv::pal::WindowCallbacks cb{};
     BindWindowCallbacks(cb);
+    if (ui_bridge_) ui_bridge_->WrapWindowCallbacks(cb);
     window_ = qv::pal::CreateWin32Window(wdesc, cb);
     if (!window_) return false;
     alive_ = true;
+    if (ui_bridge_) {
+        UiTelemetryProviders tp{&services_, window_.get(), color_bridge_.get(), titan_bridge_.get(), media_bridge_.get(),
+                                [](void* c) { static_cast<ViewerSession*>(c)->RenderCanvasGpu(false); }, this};
+        ui_bridge_->AttachProviders(tp);
+    }
     window_->GetClientSizePx(client_w_, client_h_);
     boot_slot_ = std::move(boot_slot);
 
@@ -150,6 +157,7 @@ void ViewerSession::ConsumeBootFrame0IfReady() {
 
     uint64_t src_pixels = 0;
     if (ok && decoded.IsValid()) {
+        if (ui_bridge_ && !loader.empty()) ui_bridge_->OnActiveCodecChanged(loader);
         const uint32_t logical_src_w = decoded.source_width ? decoded.source_width : decoded.width;
         const uint32_t logical_src_h = decoded.source_height ? decoded.source_height : decoded.height;
         src_pixels = static_cast<uint64_t>(logical_src_w) * logical_src_h;
@@ -289,6 +297,7 @@ void ViewerSession::OnGpuReadyForTakeover() {
         boot_full_frame_.Release();
     }
 
+    if (ui_bridge_) ui_bridge_->OnGpuReady();
     RenderCanvasGpu(false);
     (void)services_.rhi->CommitAtomicTakeover(hwnd);
     if (color_bridge_ && client_w_ > 0 && client_h_ > 0 &&
@@ -343,6 +352,7 @@ void ViewerSession::RunDeferredHydration() {
 
     const bool is_bench = (services_.bench.mode != BenchMode::None);
     window_->ApplyPostFrame0Hydration(/*enable_drag_drop=*/!is_bench);
+    if (ui_bridge_) ui_bridge_->OnPostFrame0Hydrated();
 
     if (services_.bench.mode == BenchMode::FirstFrame) return;
     if (navigator_->IsSeedOnly()) {

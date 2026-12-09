@@ -1,6 +1,10 @@
 #pragma once
 #include <windows.h>
 #include <cstdint>
+#include <memory>
+#include <string>
+
+namespace qv::rhi { class IGlyphRasterizer; }
 
 namespace qv::pal::detail {
 
@@ -33,7 +37,9 @@ void ClampMaximizedBounds(HWND hwnd, RECT& io_rect) noexcept;
 void EnableShellFileDrop(HWND hwnd) noexcept;
 std::string ExtractFirstDroppedFileUtf8(HANDLE hdrop) noexcept;
 void ApplyImmersiveDarkFrame(HWND hwnd) noexcept;
+void ApplyWindowThemeChrome(HWND hwnd, bool is_dark, uint32_t border_argb8, bool is_fullscreen) noexcept;
 bool ApplyWindowBackdropStyle(HWND hwnd, BackdropStyle requested, bool is_fullscreen,
                               bool& io_blur_behind_active, BackdropStyle& out_applied) noexcept;
+std::unique_ptr<qv::rhi::IGlyphRasterizer> CreateWin32DWriteRasterizer();
 
 } // namespace qv::pal::detail

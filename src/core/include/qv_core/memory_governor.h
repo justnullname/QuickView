@@ -103,6 +103,8 @@ struct JobDesc {
 struct JobSchedulerStats {
     uint32_t fast_thread_count = 0;
     uint32_t heavy_thread_count = 0;
+    uint32_t fast_queue_depth = 0;
+    uint32_t heavy_busy_count = 0;
     uint64_t dropped_stale_jobs = 0;
     uint64_t atomic_cancels = 0;
 };

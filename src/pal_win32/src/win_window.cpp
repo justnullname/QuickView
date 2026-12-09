@@ -234,6 +234,9 @@ public:
                 ::ShowWindow(hwnd_, SW_SHOWMAXIMIZED);
             }
         }
+        if (hydrated_) {
+            detail::ApplyWindowThemeChrome(hwnd_, theme_is_dark_, theme_border_argb8_, fullscreen_);
+        }
     }
 
     bool IsFullscreen() const noexcept override { return fullscreen_; }
@@ -253,7 +256,7 @@ public:
             ::SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(s_app_icon));
         }
         detail::DetachDefaultIme(hwnd_);
-        detail::ApplyImmersiveDarkFrame(hwnd_);
+        detail::ApplyWindowThemeChrome(hwnd_, theme_is_dark_, theme_border_argb8_, fullscreen_);
         if (backdrop_ == BackdropStyle::Opaque) {
             (void)SetBackdropStyle(BackdropStyle::Opaque);
         }
@@ -275,6 +278,14 @@ public:
     }
 
     BackdropStyle GetBackdropStyle() const noexcept override { return backdrop_; }
+
+    void ApplyThemeChrome(bool is_dark, uint32_t border_argb8) noexcept override {
+        theme_is_dark_ = is_dark;
+        theme_border_argb8_ = border_argb8;
+        if (hwnd_ && hydrated_) {
+            detail::ApplyWindowThemeChrome(hwnd_, theme_is_dark_, theme_border_argb8_, fullscreen_);
+        }
+    }
 
     void PostWindowAppMsg(uint32_t msg_offset, uint64_t wparam, int64_t lparam) noexcept override {
         if (hwnd_) {
@@ -529,6 +540,14 @@ private:
             case WM_TIMER:
                 if (cb_.on_timer) cb_.on_timer(cb_.user_ctx, static_cast<uint32_t>(wp));
                 return 0;
+            case WM_DWMCOLORIZATIONCOLORCHANGED:
+                if (cb_.on_theme_changed) cb_.on_theme_changed(cb_.user_ctx, hwnd);
+                return 0;
+            case WM_SETTINGCHANGE:
+                if (lp && ::lstrcmpiW(reinterpret_cast<LPCWSTR>(lp), L"ImmersiveColorSet") == 0 && cb_.on_theme_changed) {
+                    cb_.on_theme_changed(cb_.user_ctx, hwnd);
+                }
+                break;
             case WM_DROPFILES: {
                 const std::string p = detail::ExtractFirstDroppedFileUtf8(reinterpret_cast<HANDLE>(wp));
                 if (!p.empty() && cb_.on_drop_file) cb_.on_drop_file(cb_.user_ctx, p);
@@ -561,6 +580,8 @@ private:
     bool            window_active_ = true;
     bool            was_inactive_on_mouse_down_ = false;
     bool            blur_behind_active_ = false;
+    bool            theme_is_dark_ = true;
+    uint32_t        theme_border_argb8_ = 0u;
     BackdropStyle   backdrop_ = BackdropStyle::Opaque;
     uint64_t        last_minimize_ms_ = 0;
     RECT            saved_window_rect_{100, 100, 900, 700};
