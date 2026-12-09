@@ -132,29 +132,38 @@ public:
                                           uint8_t base_min_lod, const qv::core::MipPyramid& pyramid);
     ID3D11ShaderResourceView* AtlasSrv() const noexcept { return atlas_srv_.Get(); }
     ID3D11ShaderResourceView* IndirectionSrv() const noexcept { return indir_srv_.Get(); }
+    uint32_t Capacity() const noexcept;
     void ReleaseAll() noexcept;
 
 private:
+    uint32_t ComputeTargetSlices() const noexcept;
     bool EnsureAtlasCreated(ID3D11Device* device) noexcept;
     bool EnsureIndirectionCreated(ID3D11Device* device, uint32_t grid_w, uint32_t grid_h) noexcept;
 
     static constexpr uint32_t kAtlasTilesX = 4u;
     static constexpr uint32_t kAtlasTilesY = 4u;
-    static constexpr uint32_t kAtlasSlices = 4u; // 64 slots = 64 MiB VRAM
-    static constexpr uint32_t kMaxSlots = kAtlasTilesX * kAtlasTilesY * kAtlasSlices;
+    static constexpr uint32_t kTilesPerSlice = kAtlasTilesX * kAtlasTilesY;
+    static constexpr uint32_t kMinAtlasSlices = 8u;  // 128 slots = 128 MiB VRAM (iGPU <= 384 MiB)
+    static constexpr uint32_t kMaxAtlasSlices = 16u; // 256 slots = 256 MiB VRAM (dGPU > 384 MiB)
+    static constexpr uint32_t kMaxPossibleSlots = kTilesPerSlice * kMaxAtlasSlices;
     static constexpr uint32_t kIndirLevels = 9u;
     static constexpr RhiTextureHandle kAtlasSyntheticHandle = 0x7000000000000001ull;
     static constexpr RhiTextureHandle kIndirSyntheticHandle = 0x7000000000000002ull;
 
-    qv::core::MemoryBudgetGovernor*  governor_ = nullptr;
-    ComRef<ID3D11Texture2D>          atlas_tex_;
-    ComRef<ID3D11ShaderResourceView> atlas_srv_;
-    ComRef<ID3D11Texture2D>          indir_tex_;
-    ComRef<ID3D11ShaderResourceView> indir_srv_;
-    uint32_t                         indir_w_ = 0;
-    uint32_t                         indir_h_ = 0;
-    size_t                           atlas_vram_bytes_ = 0;
-    bool                             slot_used_[kMaxSlots]{};
+    qv::core::MemoryBudgetGovernor*   governor_ = nullptr;
+    ComRef<ID3D11Texture2D>           atlas_tex_;
+    ComRef<ID3D11ShaderResourceView>  atlas_srv_;
+    ComRef<ID3D11Texture2D>           indir_tex_;
+    ComRef<ID3D11ShaderResourceView>  indir_srv_;
+    uint32_t                          indir_w_ = 0;
+    uint32_t                          indir_h_ = 0;
+    uint32_t                          active_slices_ = 0;
+    uint32_t                          active_capacity_ = 0;
+    uint16_t                          prev_nonempty_lod_mask_ = 0;
+    size_t                            atlas_vram_bytes_ = 0;
+    bool                              slot_used_[kMaxPossibleSlots]{};
+    std::vector<TileIndirectionEntry> indir_cpu_buf_;
+    std::vector<qv::core::ResidentTileSnapshot> snapshot_buf_;
 };
 
 class UberCanvasPass {

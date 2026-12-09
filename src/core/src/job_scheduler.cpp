@@ -265,10 +265,16 @@ private:
             lane_inflight_[2].fetch_add(1, std::memory_order_acq_rel);
             return true;
         }
-        // Priority 3: ComputeAndPlugin (Titan tiles / SR / OCR / Gamut CS)
+        // Priority 3: ComputeAndPlugin (Titan tiles / SR / OCR / Gamut CS, highest priority first)
         if (!queues_[3].empty()) {
-            out_job = queues_[3].front().job;
-            queues_[3].pop_front();
+            auto best_it = queues_[3].begin();
+            for (auto it = queues_[3].begin(); it != queues_[3].end(); ++it) {
+                if (it->job.priority > best_it->job.priority) {
+                    best_it = it;
+                }
+            }
+            out_job = best_it->job;
+            queues_[3].erase(best_it);
             lane_inflight_[3].fetch_add(1, std::memory_order_acq_rel);
             return true;
         }

@@ -21,14 +21,14 @@ namespace qv::app {
 enum class TitanTier : uint8_t {
     None = 0,
     Tier1_Random = 1,     // TIFF/BigTIFF, WebP (use_cropping), SVG
-    Tier2_FreqCrop = 2,   // Baseline JPEG (DCT scale + merged-bbox tj3SetCroppingRegion)
+    Tier2_FreqCrop = 2,   // Baseline JPEG (DCT scale + tj3SetCroppingRegion)
     Tier3_FullStream = 3  // Giant PNG, JXL, AVIF, PSD/PSB, Progressive JPEG (decoupled Master cache)
 };
 
 // Bridges MipPyramid + TileScheduler + TileAtlas for giant images (e.g. 377MP JXL/PNG/TIFF/JPEG).
 // Strictly separates logical source dimensions from base GPU texture dimensions, supports 3-tier
-// capability-driven decoding, decoupled Tier-3 Master caching with VirtualFree(MEM_RELEASE) drain,
-// and zero-UI title-bar progress formatting.
+// capability-driven multi-core decoding, decoupled Tier-3 Master caching with non-blocking atomic
+// cancellation and VirtualFree(MEM_RELEASE) drain, and real-time title-bar telemetry.
 class ViewerTitanBridge {
 public:
     static constexpr uint32_t kTitanDebounceMs = 120u;
@@ -55,11 +55,13 @@ public:
     uint32_t LogicalHeight() const noexcept { return logical_h_; }
     uint32_t BaseTexWidth() const noexcept { return base_w_; }
     uint32_t BaseTexHeight() const noexcept { return base_h_; }
+    bool IsMasterBuilding() const noexcept;
+    bool IsMasterReady() const noexcept;
 
     static TitanTier ClassifyTier(qv::codecs::FormatKind fmt) noexcept;
     static bool IsRandomRegionFormat(qv::codecs::FormatKind fmt) noexcept;
 
-    // Called on zoom/pan stop (debounced timer) or when Master build finishes.
+    // Called on zoom/pan stop (debounced timer), auto-repump, or when Master build finishes.
     void OnViewportSettled(const qv::core::ViewState& view,
                            uint32_t client_w,
                            uint32_t client_h,
@@ -67,20 +69,22 @@ public:
                            qv::codecs::CodecRegistry& codecs,
                            qv::core::JobScheduler& scheduler,
                            qv::pal::IWindow* notify_window,
-                           uint32_t notify_msg_offset);
+                           uint32_t notify_msg_offset,
+                           bool is_repump = false);
 
     // Pumps up to kMaxTileUploadsPerFrame ready CPU tiles per frame into RHI TileAtlas and refreshes TileIndirectionView.
-    bool PumpUploadsAndRefreshIndirection(qv::rhi::IRhiDevice& rhi, bool* out_has_more = nullptr);
+    bool PumpUploadsAndRefreshIndirection(qv::rhi::IRhiDevice& rhi,
+                                          bool* out_has_more = nullptr,
+                                          bool* out_need_repump = nullptr);
 
     // Returns pointer to active TileIndirectionView if at least one tile is GPU-resident.
     const qv::rhi::TileIndirectionView* ActiveTileView() const noexcept;
 
-    // Formats zero-UI window title bar: "file — WxH | zoom% | T3 LOD X | progress".
+    // Formats real-time window title: "file — WxH | zoom% | T1/T2/T3 LODx | ready/vis tiles | state elapsed".
     std::string FormatWindowTitle(std::string_view file_name_utf8,
                                   uint32_t logical_w,
                                   uint32_t logical_h,
-                                  float zoom_scale,
-                                  bool debug_borders) const;
+                                  float zoom_scale) const;
 
 private:
     struct PendingSlicedTile {
@@ -94,8 +98,34 @@ private:
         uint64_t          gen_id = 0;
     };
 
+    struct MasterCancelToken {
+        bool              flag = false;
+        std::atomic<bool> done{false};
+    };
+
+    struct MasterSharedState {
+        std::mutex           mtx;
+        qv::core::PixelFrame frame;
+        uint32_t             w = 0;
+        uint32_t             h = 0;
+        uint32_t             stride = 0;
+        uint64_t             generation = 0;
+        std::atomic<bool>    building{false};
+        std::atomic<bool>    ready{false};
+        std::atomic<bool>    failed{false};
+        std::atomic<bool>    bridge_alive{true};
+        std::atomic<uint64_t> start_ms{0};
+        std::atomic<uint64_t> elapsed_ms{0};
+    };
+
+    struct RetiringMaster {
+        std::thread                        thread;
+        std::shared_ptr<MasterCancelToken> token;
+    };
+
     void EvictRetiredGpuTiles(qv::rhi::IRhiDevice& rhi) noexcept;
     void DrainCancelledKeys() noexcept;
+    void ReapFinishedMasters(bool wait_all) noexcept;
     void ReleaseMasterBuffer() noexcept;
     void StartMasterBuildAsync(qv::pal::IPlatform& platform,
                                qv::codecs::CodecRegistry& codecs,
@@ -115,30 +145,30 @@ private:
     uint64_t                                 generation_ = 0;
     bool                                     active_ = false;
     bool                                     has_resident_tiles_ = false;
+    qv::core::ViewportRectNorm               last_vp_{};
+    bool                                     has_last_vp_ = false;
     qv::rhi::TileIndirectionView             tile_view_{};
 
-    // Per-viewport-operation cancel token (Tier 1/2 & low-RAM Tier 3 fallback only).
+    // Per-viewport-operation cancel token (Tier 1/2 & low-RAM Tier 3 fallback).
     std::shared_ptr<std::atomic<bool>>       in_flight_cancel_;
     std::mutex                               pending_mtx_;
     std::vector<PendingSlicedTile>           pending_tiles_;
     std::vector<CancelledKeyRec>             cancelled_keys_;
 
-    // Decoupled Tier-3 Master cache (cancelled ONLY on Clear() / image switch / dtor, NEVER on zoom/pan).
+    // Decoupled Tier-3 Master cache (non-blocking atomic cancel on Clear; reaped in dtor).
+    std::shared_ptr<MasterSharedState>       master_state_;
+    std::shared_ptr<MasterCancelToken>       master_cancel_;
     std::thread                              master_thread_;
-    std::shared_ptr<std::atomic<bool>>       master_cancel_;
-    std::mutex                               master_mtx_;
-    uint8_t*                                 master_pixels_ = nullptr; // Dedicated VirtualAlloc (MEM_RELEASE on Clear)
-    uint32_t                                 master_w_ = 0;
-    uint32_t                                 master_h_ = 0;
-    uint32_t                                 master_stride_ = 0;
-    std::atomic<bool>                        master_building_{false};
-    std::atomic<bool>                        master_ready_{false};
-    std::atomic<bool>                        master_failed_{false};
+    std::vector<RetiringMaster>              retiring_masters_;
 
-    // Lightweight atomic status for zero-UI title bar progress.
+    // Lightweight atomic status for real-time title bar telemetry.
     std::atomic<uint8_t>                     active_lod_{0};
     std::atomic<uint32_t>                    decoding_count_{0};
     std::atomic<uint32_t>                    resident_count_{0};
+    std::atomic<uint32_t>                    visible_total_{0};
+    std::atomic<uint32_t>                    visible_ready_{0};
+    std::atomic<uint64_t>                    decode_start_ms_{0};
+    std::atomic<uint64_t>                    decode_elapsed_ms_{0};
 };
 
 } // namespace qv::app

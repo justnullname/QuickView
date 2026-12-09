@@ -486,7 +486,7 @@ void ViewerSession::RefreshWindowTitle() noexcept {
     if (!window_ || !titan_bridge_) return;
     const auto* item = navigator_ ? navigator_->CurrentItem() : nullptr;
     const std::string_view fname = item ? ExtractFileNameView(item->full_path_utf8) : std::string_view("QuickView");
-    window_->SetTitle(titan_bridge_->FormatWindowTitle(fname, img_logical_w_, img_logical_h_, view_.scale, debug_tile_borders_));
+    window_->SetTitle(titan_bridge_->FormatWindowTitle(fname, img_logical_w_, img_logical_h_, view_.scale));
 }
 
 void ViewerSession::SyncWebViewVisualAtomic() noexcept {

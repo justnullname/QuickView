@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <vector>
 
 namespace qv::core {
 
@@ -75,6 +76,18 @@ struct CpuReadyTile {
     size_t   cpu_bytes = kTileBytesDefault;
 };
 
+struct ResidentTileSnapshot {
+    TileKey       key{};
+    TileAtlasSlot slot{};
+};
+
+struct VisibleTileStats {
+    uint32_t total_visible = 0;
+    uint32_t resident_visible = 0;
+    uint32_t empty_visible = 0;
+    uint8_t  active_lod = 0;
+};
+
 using TileCpuReleaseFn = void (*)(void* ctx, void* cpu_slot);
 
 class MipPyramid {
@@ -100,6 +113,10 @@ public:
     virtual void RequeueCpuReadyTile(const CpuReadyTile& tile) noexcept = 0;
     virtual uint32_t ResidentTileCount() const noexcept = 0;
     virtual uint64_t CurrentGeneration() const noexcept = 0;
+    virtual void SetMaxResidentTiles(uint32_t max_tiles) noexcept = 0;
+    virtual uint32_t MaxResidentTiles() const noexcept = 0;
+    virtual void SnapshotGpuResidentTiles(std::vector<ResidentTileSnapshot>& out_tiles) const = 0;
+    virtual VisibleTileStats QueryVisibleTileStats(const ViewportRectNorm& vp) const noexcept = 0;
 };
 
 std::unique_ptr<MipPyramid> CreateMipPyramid(

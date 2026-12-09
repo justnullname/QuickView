@@ -1,6 +1,7 @@
 #include "viewer_titan_bridge.h"
 #include "qv_core/str_util.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -72,70 +73,114 @@ qv::core::PixelFrame SliceTileFromMasterPixels(const uint8_t* master, uint32_t m
 
 } // namespace
 
-void ViewerTitanBridge::ReleaseMasterBuffer() noexcept {
-    if (master_cancel_) {
-        master_cancel_->store(true, std::memory_order_release);
+void ViewerTitanBridge::ReapFinishedMasters(bool wait_all) noexcept {
+    if (wait_all && master_cancel_) {
+        std::atomic_ref<bool>(master_cancel_->flag).store(true, std::memory_order_release);
     }
-    if (master_thread_.joinable()) {
+    if (wait_all && master_thread_.joinable()) {
         master_thread_.join();
     }
-    master_cancel_.reset();
-
-    std::lock_guard<std::mutex> lk(master_mtx_);
-    if (master_pixels_) {
-        qv::pal::FreeDedicatedVirtualBytes(master_pixels_);
-        master_pixels_ = nullptr;
+    for (auto it = retiring_masters_.begin(); it != retiring_masters_.end(); ) {
+        if (wait_all || !it->token || it->token->done.load(std::memory_order_acquire)) {
+            if (it->token) std::atomic_ref<bool>(it->token->flag).store(true, std::memory_order_release);
+            if (it->thread.joinable()) it->thread.join();
+            it = retiring_masters_.erase(it);
+        } else {
+            ++it;
+        }
     }
-    master_w_ = 0;
-    master_h_ = 0;
-    master_stride_ = 0;
-    master_building_.store(false, std::memory_order_release);
-    master_ready_.store(false, std::memory_order_release);
-    master_failed_.store(false, std::memory_order_release);
+}
+
+void ViewerTitanBridge::ReleaseMasterBuffer() noexcept {
+    // True atomic cancellation: immediately signal active decoder loop without blocking UI thread!
+    if (master_cancel_) {
+        std::atomic_ref<bool>(master_cancel_->flag).store(true, std::memory_order_release);
+    }
+    if (master_thread_.joinable()) {
+        if (master_cancel_ && master_cancel_->done.load(std::memory_order_acquire)) {
+            master_thread_.join();
+        } else {
+            retiring_masters_.push_back(RetiringMaster{std::move(master_thread_), master_cancel_});
+        }
+    }
+    master_cancel_.reset();
+    ReapFinishedMasters(false);
+
+    if (master_state_) {
+        std::lock_guard<std::mutex> lk(master_state_->mtx);
+        master_state_->frame.Release();
+        master_state_->w = 0;
+        master_state_->h = 0;
+        master_state_->stride = 0;
+        master_state_->building.store(false, std::memory_order_release);
+        master_state_->ready.store(false, std::memory_order_release);
+        master_state_->failed.store(false, std::memory_order_release);
+        master_state_->start_ms.store(0u, std::memory_order_relaxed);
+        master_state_->elapsed_ms.store(0u, std::memory_order_relaxed);
+    }
+    // Immediately release virtual memory pages via VirtualFree(MEM_RELEASE).
+    qv::pal::TrimWin32HotVmemSlots(nullptr);
 }
 
 void ViewerTitanBridge::StartMasterBuildAsync(qv::pal::IPlatform& platform,
                                               qv::codecs::CodecRegistry& codecs,
                                               qv::pal::IWindow* notify_window,
                                               uint32_t notify_msg_offset) {
-    if (master_building_.load(std::memory_order_acquire) ||
-        master_ready_.load(std::memory_order_acquire) ||
-        master_failed_.load(std::memory_order_acquire)) {
+    if (!master_state_) return;
+    if (master_state_->building.load(std::memory_order_acquire) ||
+        master_state_->ready.load(std::memory_order_acquire) ||
+        master_state_->failed.load(std::memory_order_acquire)) {
         return;
     }
     if (!MasterFitsCommitBudget(logical_w_, logical_h_)) {
-        master_failed_.store(true, std::memory_order_release);
+        master_state_->failed.store(true, std::memory_order_release);
         return;
     }
+    ReapFinishedMasters(false);
     if (master_thread_.joinable()) {
-        master_thread_.join();
+        if (master_cancel_ && master_cancel_->done.load(std::memory_order_acquire)) {
+            master_thread_.join();
+        } else {
+            retiring_masters_.push_back(RetiringMaster{std::move(master_thread_), master_cancel_});
+        }
     }
 
-    auto cancel_tok = std::make_shared<std::atomic<bool>>(false);
+    auto cancel_tok = std::make_shared<MasterCancelToken>();
     master_cancel_ = cancel_tok;
-    master_building_.store(true, std::memory_order_release);
+    auto state = master_state_;
+    const uint64_t t_start = qv::pal::SteadyClockMs();
+    state->start_ms.store(t_start, std::memory_order_relaxed);
+    state->elapsed_ms.store(0u, std::memory_order_relaxed);
+    state->building.store(true, std::memory_order_release);
 
     std::string path_copy = path_utf8_;
     const uint64_t gen_copy = generation_;
     const uint32_t expect_w = logical_w_;
     const uint32_t expect_h = logical_h_;
+    {
+        std::lock_guard<std::mutex> lk(state->mtx);
+        state->generation = gen_copy;
+    }
 
-    master_thread_ = std::thread([this, &platform, &codecs, notify_window, notify_msg_offset,
-                                  path_copy = std::move(path_copy), cancel_tok, gen_copy, expect_w, expect_h]() {
-        bool cancel_plain = false;
+    master_thread_ = std::thread([state, cancel_tok, &platform, &codecs, notify_window, notify_msg_offset,
+                                  path_copy = std::move(path_copy), gen_copy, expect_w, expect_h, t_start]() {
+        struct DoneGuard {
+            std::shared_ptr<MasterCancelToken> tok;
+            ~DoneGuard() { if (tok) tok->done.store(true, std::memory_order_release); }
+        } done_guard{cancel_tok};
+
         auto is_cancelled = [&]() noexcept {
-            if (cancel_tok->load(std::memory_order_acquire)) {
-                cancel_plain = true;
-                return true;
-            }
-            return false;
+            return std::atomic_ref<bool>(cancel_tok->flag).load(std::memory_order_acquire) ||
+                   !state->bridge_alive.load(std::memory_order_acquire);
         };
         auto finish_fail = [&]() {
-            master_building_.store(false, std::memory_order_release);
-            if (!is_cancelled()) master_failed_.store(true, std::memory_order_release);
+            if (!is_cancelled()) {
+                state->building.store(false, std::memory_order_release);
+                state->failed.store(true, std::memory_order_release);
+            }
         };
 
-        if (is_cancelled()) { finish_fail(); return; }
+        if (is_cancelled()) return;
         auto src = platform.OpenByteSource(path_copy, true);
         if (!src || is_cancelled()) { finish_fail(); return; }
 
@@ -143,73 +188,63 @@ void ViewerTitanBridge::StartMasterBuildAsync(qv::pal::IPlatform& platform,
         req.target_max_edge = 0u;
         req.fast_first_frame_preview = false;
         req.allow_yuv_output = false;
-        req.cancel_flag = &cancel_plain;
+        // Pass pointer directly to atomic-accessed cancel_tok->flag so decoders abort in milliseconds!
+        req.cancel_flag = &cancel_tok->flag;
 
         auto dec = codecs.DecodeAuto(*src, ExtOfPathLocal(path_copy), req);
         if (!dec.has_value() || !dec->IsValid() || is_cancelled() ||
             (dec->format != qv::core::PixelFormat::BGRA8 && dec->format != qv::core::PixelFormat::BGRX8)) {
+            if (dec.has_value()) dec->Release();
+            qv::pal::TrimWin32HotVmemSlots(nullptr);
             finish_fail();
             return;
         }
 
         const uint32_t mw = dec->width;
         const uint32_t mh = dec->height;
-        const uint32_t mstride = mw * 4u;
-        const size_t total_bytes = static_cast<size_t>(mstride) * mh;
+        const uint32_t mstride = dec->planes[0].stride;
         if (mw == 0u || mh == 0u || (expect_w > 0 && mw < expect_w / 2u) || (expect_h > 0 && mh < expect_h / 2u)) {
+            dec->Release();
+            qv::pal::TrimWin32HotVmemSlots(nullptr);
             finish_fail();
             return;
         }
 
-        auto* dedicated = static_cast<uint8_t*>(qv::pal::AllocDedicatedVirtualBytes(total_bytes));
-        if (!dedicated || is_cancelled()) {
-            qv::pal::FreeDedicatedVirtualBytes(dedicated);
-            finish_fail();
-            return;
-        }
-
-        for (uint32_t y = 0; y < mh; ++y) {
-            if ((y & 255u) == 0u && is_cancelled()) {
-                qv::pal::FreeDedicatedVirtualBytes(dedicated);
-                finish_fail();
-                return;
-            }
-            std::memcpy(dedicated + static_cast<size_t>(y) * mstride,
-                        dec->planes[0].ptr + static_cast<size_t>(y) * dec->planes[0].stride,
-                        mstride);
-        }
-        // Release decoder PixelFrame immediately so HotVmemPool / heap returns to baseline.
-        dec->Release();
-
+        // Zero double-copy: take ownership of decoded PixelFrame directly (VirtualFree on ReleaseMasterBuffer).
+        const uint64_t elapsed = std::max<uint64_t>(1u, qv::pal::SteadyClockMs() - t_start);
         {
-            std::lock_guard<std::mutex> lk(master_mtx_);
-            if (is_cancelled() || gen_copy != generation_) {
-                qv::pal::FreeDedicatedVirtualBytes(dedicated);
-                master_building_.store(false, std::memory_order_release);
+            std::lock_guard<std::mutex> lk(state->mtx);
+            if (is_cancelled() || gen_copy != state->generation) {
+                dec->Release();
+                qv::pal::TrimWin32HotVmemSlots(nullptr);
                 return;
             }
-            master_pixels_ = dedicated;
-            master_w_ = mw;
-            master_h_ = mh;
-            master_stride_ = mstride;
+            state->frame = std::move(*dec);
+            state->w = mw;
+            state->h = mh;
+            state->stride = mstride;
         }
-        master_ready_.store(true, std::memory_order_release);
-        master_building_.store(false, std::memory_order_release);
+        state->elapsed_ms.store(elapsed, std::memory_order_relaxed);
+        state->ready.store(true, std::memory_order_release);
+        state->building.store(false, std::memory_order_release);
 
-        if (notify_window) {
+        if (notify_window && state->bridge_alive.load(std::memory_order_acquire)) {
             notify_window->PostWindowAppMsg(notify_msg_offset, 1u, 0);
         }
     });
 }
 
 bool ViewerTitanBridge::SliceBatchFromMaster(const std::vector<qv::core::TileKey>& keys, uint8_t /*lod*/) {
-    std::lock_guard<std::mutex> mlk(master_mtx_);
-    if (!master_pixels_ || master_w_ == 0u || master_h_ == 0u) return false;
+    if (!master_state_) return false;
+    std::lock_guard<std::mutex> mlk(master_state_->mtx);
+    if (!master_state_->frame.IsValid() || master_state_->w == 0u || master_state_->h == 0u) return false;
+    const uint8_t* pixels = master_state_->frame.planes[0].ptr;
+    if (!pixels) return false;
 
     std::vector<PendingSlicedTile> sliced;
     sliced.reserve(keys.size());
     for (const auto& k : keys) {
-        auto tf = SliceTileFromMasterPixels(master_pixels_, master_w_, master_h_, master_stride_, k);
+        auto tf = SliceTileFromMasterPixels(pixels, master_state_->w, master_state_->h, master_state_->stride, k);
         if (tf.IsValid()) sliced.push_back(PendingSlicedTile{k, generation_, std::move(tf)});
     }
     if (sliced.empty()) return false;
@@ -223,8 +258,7 @@ bool ViewerTitanBridge::SliceBatchFromMaster(const std::vector<qv::core::TileKey
 std::string ViewerTitanBridge::FormatWindowTitle(std::string_view file_name_utf8,
                                                  uint32_t logical_w,
                                                  uint32_t logical_h,
-                                                 float zoom_scale,
-                                                 bool debug_borders) const {
+                                                 float zoom_scale) const {
     char buf[256]{};
     const int pct = std::max(1, static_cast<int>(std::lround(zoom_scale * 100.0f)));
     if (logical_w == 0u || logical_h == 0u) {
@@ -237,20 +271,40 @@ std::string ViewerTitanBridge::FormatWindowTitle(std::string_view file_name_utf8
         return std::string(buf);
     }
 
-    const char* state = "Base";
-    if (master_building_.load(std::memory_order_acquire)) state = "Master Decoding...";
-    else if (decoding_count_.load(std::memory_order_relaxed) > 0u) state = "Tiles Decoding...";
-    else if (master_ready_.load(std::memory_order_acquire)) state = "Master Ready";
-    else if (has_resident_tiles_) state = "Tiles Resident";
+    const uint32_t vis_tot = visible_total_.load(std::memory_order_relaxed);
+    const uint32_t vis_rdy = std::min(visible_ready_.load(std::memory_order_relaxed), vis_tot);
+    const uint64_t now_ms = qv::pal::SteadyClockMs();
 
-    std::snprintf(buf, sizeof(buf), "%.*s — %ux%u | %d%% | T%u LOD%u | %u tiles (%s)%s",
+    char state_buf[64]{};
+    if (IsMasterBuilding()) {
+        const uint64_t t0 = master_state_->start_ms.load(std::memory_order_relaxed);
+        const double sec = (t0 > 0u && now_ms >= t0) ? (static_cast<double>(now_ms - t0) / 1000.0) : 0.0;
+        std::snprintf(state_buf, sizeof(state_buf), "Master %.1fs", sec);
+    } else if (decoding_count_.load(std::memory_order_relaxed) > 0u) {
+        const uint64_t t0 = decode_start_ms_.load(std::memory_order_relaxed);
+        const double sec = (t0 > 0u && now_ms >= t0) ? (static_cast<double>(now_ms - t0) / 1000.0) : 0.0;
+        std::snprintf(state_buf, sizeof(state_buf), "Decoding %.1fs", sec);
+    } else if (IsMasterReady()) {
+        const double sec = static_cast<double>(master_state_->elapsed_ms.load(std::memory_order_relaxed)) / 1000.0;
+        if (vis_tot > 0u && vis_rdy >= vis_tot) std::snprintf(state_buf, sizeof(state_buf), "Ready (Master %.1fs)", sec);
+        else std::snprintf(state_buf, sizeof(state_buf), "Master %.1fs", sec);
+    } else if (vis_tot > 0u && vis_rdy >= vis_tot) {
+        const uint64_t el = decode_elapsed_ms_.load(std::memory_order_relaxed);
+        if (el > 0u) std::snprintf(state_buf, sizeof(state_buf), "Ready %.2fs", static_cast<double>(el) / 1000.0);
+        else std::snprintf(state_buf, sizeof(state_buf), "Ready");
+    } else if (has_resident_tiles_) {
+        std::snprintf(state_buf, sizeof(state_buf), "Resident");
+    } else {
+        std::snprintf(state_buf, sizeof(state_buf), "Base");
+    }
+
+    std::snprintf(buf, sizeof(buf), "%.*s — %ux%u | %d%% | T%u LOD%u | %u/%u | %s",
                   static_cast<int>(std::min<size_t>(file_name_utf8.size(), 80u)), file_name_utf8.data(),
                   logical_w, logical_h, pct,
                   static_cast<unsigned>(tier_),
                   static_cast<unsigned>(active_lod_.load(std::memory_order_relaxed)),
-                  resident_count_.load(std::memory_order_relaxed),
-                  state,
-                  debug_borders ? " [TILE-DBG]" : "");
+                  vis_rdy, vis_tot,
+                  state_buf);
     return std::string(buf);
 }
 

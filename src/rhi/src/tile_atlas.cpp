@@ -12,22 +12,41 @@ TileAtlasPool::~TileAtlasPool() {
     ReleaseAll();
 }
 
+uint32_t TileAtlasPool::ComputeTargetSlices() const noexcept {
+    if (!governor_) return kMaxAtlasSlices;
+    const size_t cap_bytes = governor_->GetStats(qv::core::BudgetDomain::GpuVramPool).hard_cap_bytes;
+    constexpr size_t kIgpuThresholdBytes = 384ull * 1024ull * 1024ull;
+    return (cap_bytes <= kIgpuThresholdBytes) ? kMinAtlasSlices : kMaxAtlasSlices;
+}
+
+uint32_t TileAtlasPool::Capacity() const noexcept {
+    if (active_capacity_ > 0u) return active_capacity_;
+    return ComputeTargetSlices() * kTilesPerSlice;
+}
+
 bool TileAtlasPool::EnsureAtlasCreated(ID3D11Device* device) noexcept {
     if (atlas_tex_ && atlas_srv_) return true;
     if (!device) return false;
 
     const uint32_t tex_w = kAtlasTilesX * qv::core::kTileSizePx;
     const uint32_t tex_h = kAtlasTilesY * qv::core::kTileSizePx;
-    const size_t vram = static_cast<size_t>(tex_w) * tex_h * 4u * kAtlasSlices;
+    uint32_t slices = ComputeTargetSlices();
+    size_t vram = static_cast<size_t>(tex_w) * tex_h * 4u * slices;
     if (governor_ && !governor_->TryAcquire(qv::core::BudgetDomain::GpuVramPool, vram)) {
-        return false;
+        if (slices > kMinAtlasSlices) {
+            slices = kMinAtlasSlices;
+            vram = static_cast<size_t>(tex_w) * tex_h * 4u * slices;
+            if (!governor_->TryAcquire(qv::core::BudgetDomain::GpuVramPool, vram)) return false;
+        } else {
+            return false;
+        }
     }
 
     D3D11_TEXTURE2D_DESC td{};
     td.Width = tex_w;
     td.Height = tex_h;
     td.MipLevels = 1;
-    td.ArraySize = kAtlasSlices;
+    td.ArraySize = slices;
     td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
@@ -44,13 +63,15 @@ bool TileAtlasPool::EnsureAtlasCreated(ID3D11Device* device) noexcept {
     sd.Texture2DArray.MostDetailedMip = 0;
     sd.Texture2DArray.MipLevels = 1;
     sd.Texture2DArray.FirstArraySlice = 0;
-    sd.Texture2DArray.ArraySize = kAtlasSlices;
+    sd.Texture2DArray.ArraySize = slices;
     if (FAILED(device->CreateShaderResourceView(atlas_tex_.Get(), &sd, atlas_srv_.Put()))) {
         atlas_tex_.Reset();
         if (governor_) governor_->Release(qv::core::BudgetDomain::GpuVramPool, vram);
         return false;
     }
 
+    active_slices_ = slices;
+    active_capacity_ = slices * kTilesPerSlice;
     atlas_vram_bytes_ = vram;
     return true;
 }
@@ -110,18 +131,18 @@ qv::core::TileAtlasSlot TileAtlasPool::UploadTile(ID3D11Device* device, ID3D11De
     }
     if (!EnsureAtlasCreated(device)) return out;
 
-    uint32_t free_idx = kMaxSlots;
-    for (uint32_t i = 0; i < kMaxSlots; ++i) {
+    const uint32_t cap = active_capacity_;
+    uint32_t free_idx = cap;
+    for (uint32_t i = 0; i < cap; ++i) {
         if (!slot_used_[i]) {
             free_idx = i;
             break;
         }
     }
-    if (free_idx >= kMaxSlots) return out;
+    if (free_idx >= cap) return out;
 
-    const uint32_t tiles_per_slice = kAtlasTilesX * kAtlasTilesY;
-    const uint32_t slice = free_idx / tiles_per_slice;
-    const uint32_t rem = free_idx % tiles_per_slice;
+    const uint32_t slice = free_idx / kTilesPerSlice;
+    const uint32_t rem = free_idx % kTilesPerSlice;
     const uint32_t tx = rem % kAtlasTilesX;
     const uint32_t ty = rem / kAtlasTilesX;
 
@@ -167,14 +188,14 @@ qv::core::TileAtlasSlot TileAtlasPool::UploadTile(ID3D11Device* device, ID3D11De
 }
 
 void TileAtlasPool::EvictSlot(qv::core::TileAtlasSlot slot) noexcept {
-    if (!slot.valid) return;
-    if (slot.atlas_slice >= kAtlasSlices || slot.tile_x >= kAtlasTilesX || slot.tile_y >= kAtlasTilesY) {
+    if (!slot.valid || active_capacity_ == 0u) return;
+    if (slot.atlas_slice >= active_slices_ || slot.tile_x >= kAtlasTilesX || slot.tile_y >= kAtlasTilesY) {
         return;
     }
-    const uint32_t idx = static_cast<uint32_t>(slot.atlas_slice) * (kAtlasTilesX * kAtlasTilesY) +
+    const uint32_t idx = static_cast<uint32_t>(slot.atlas_slice) * kTilesPerSlice +
                          static_cast<uint32_t>(slot.tile_y) * kAtlasTilesX +
                          static_cast<uint32_t>(slot.tile_x);
-    if (idx < kMaxSlots) {
+    if (idx < active_capacity_) {
         slot_used_[idx] = false;
     }
 }
@@ -189,30 +210,42 @@ TileIndirectionView TileAtlasPool::UpdateIndirection(ID3D11Device* device, ID3D1
 
     const uint32_t grid_w = std::max<uint32_t>(1u, (logical_w + qv::core::kTileSizePx - 1u) / qv::core::kTileSizePx);
     const uint32_t grid_h = std::max<uint32_t>(1u, (logical_h + qv::core::kTileSizePx - 1u) / qv::core::kTileSizePx);
+    const bool indir_recreated = (!indir_tex_ || !indir_srv_ ||
+                                  indir_w_ != std::clamp(grid_w, 1u, 1024u) ||
+                                  indir_h_ != std::clamp(grid_h, 1u, 1024u));
     if (!EnsureIndirectionCreated(device, grid_w, grid_h)) return view;
 
-    std::vector<TileIndirectionEntry> slice_buf(static_cast<size_t>(indir_w_) * indir_h_);
-    for (uint8_t lod = 0; lod < kIndirLevels; ++lod) {
-        std::memset(slice_buf.data(), 0, slice_buf.size() * sizeof(TileIndirectionEntry));
-        const uint32_t lod_w = std::max<uint32_t>(1u, (grid_w + ((1u << lod) - 1u)) >> lod);
-        const uint32_t lod_h = std::max<uint32_t>(1u, (grid_h + ((1u << lod) - 1u)) >> lod);
-        const uint32_t clamped_w = std::min(lod_w, indir_w_);
-        const uint32_t clamped_h = std::min(lod_h, indir_h_);
+    // Single-lock compact snapshot of all GPU-resident tiles (<= 256 entries), eliminating O(grid * 9) lock storm!
+    pyramid.SnapshotGpuResidentTiles(snapshot_buf_);
 
-        for (uint32_t ty = 0; ty < clamped_h; ++ty) {
-            for (uint32_t tx = 0; tx < clamped_w; ++tx) {
-                uint8_t resolved_lod = 0;
-                const qv::core::TileKey key{tx, ty, lod};
-                const qv::core::TileAtlasSlot s = pyramid.ResolveWithFallback(key, &resolved_lod);
-                if (s.valid && resolved_lod == lod) {
-                    slice_buf[static_cast<size_t>(ty) * indir_w_ + tx] =
-                        TileIndirectionEntry{s.atlas_slice, s.tile_x, s.tile_y, 1u};
+    uint16_t cur_nonempty_mask = 0u;
+    for (const auto& r : snapshot_buf_) {
+        if (r.key.level < kIndirLevels && r.key.x < indir_w_ && r.key.y < indir_h_) {
+            cur_nonempty_mask |= static_cast<uint16_t>(1u << r.key.level);
+        }
+    }
+
+    const size_t slice_cells = static_cast<size_t>(indir_w_) * indir_h_;
+    if (indir_cpu_buf_.size() != slice_cells) indir_cpu_buf_.resize(slice_cells);
+    const uint16_t upload_mask = indir_recreated
+                                     ? static_cast<uint16_t>((1u << kIndirLevels) - 1u)
+                                     : static_cast<uint16_t>(cur_nonempty_mask | prev_nonempty_lod_mask_);
+
+    for (uint8_t lod = 0; lod < kIndirLevels; ++lod) {
+        if ((upload_mask & (1u << lod)) == 0u) continue;
+        std::memset(indir_cpu_buf_.data(), 0, slice_cells * sizeof(TileIndirectionEntry));
+        if ((cur_nonempty_mask & (1u << lod)) != 0u) {
+            for (const auto& r : snapshot_buf_) {
+                if (r.key.level == lod && r.key.x < indir_w_ && r.key.y < indir_h_) {
+                    indir_cpu_buf_[static_cast<size_t>(r.key.y) * indir_w_ + r.key.x] =
+                        TileIndirectionEntry{r.slot.atlas_slice, r.slot.tile_x, r.slot.tile_y, 1u};
                 }
             }
         }
-        ctx->UpdateSubresource(indir_tex_.Get(), lod, nullptr, slice_buf.data(),
+        ctx->UpdateSubresource(indir_tex_.Get(), lod, nullptr, indir_cpu_buf_.data(),
                                indir_w_ * static_cast<uint32_t>(sizeof(TileIndirectionEntry)), 0);
     }
+    prev_nonempty_lod_mask_ = cur_nonempty_mask;
 
     view.tile_atlas_tex = kAtlasSyntheticHandle;
     view.indirection_lut_tex = kIndirSyntheticHandle;
@@ -236,6 +269,11 @@ void TileAtlasPool::ReleaseAll() noexcept {
     atlas_tex_.Reset();
     indir_w_ = 0;
     indir_h_ = 0;
+    active_slices_ = 0;
+    active_capacity_ = 0;
+    prev_nonempty_lod_mask_ = 0;
+    indir_cpu_buf_.clear();
+    snapshot_buf_.clear();
     std::memset(slot_used_, 0, sizeof(slot_used_));
 }
 

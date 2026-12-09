@@ -182,6 +182,8 @@ public:
     virtual TileIndirectionView UpdateTileIndirection(
         uint32_t logical_w, uint32_t logical_h, uint8_t base_min_lod,
         const qv::core::MipPyramid& pyramid) = 0;
+    virtual uint32_t TileAtlasCapacity() const noexcept = 0;
+    virtual void ReleaseTileAtlas() noexcept = 0;
     virtual void ReleaseTexture(RhiTextureHandle handle) noexcept = 0;
 
     virtual void BeginFrame(void* native_hwnd, uint32_t clear_rgba8) = 0;

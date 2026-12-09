@@ -5,6 +5,7 @@
 #include "qv_codecs/simd_pixel_ops.h"
 #include <zlib.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -63,12 +64,16 @@ bool LoadAllBytes(qv::core::IByteSource& src, std::span<const uint8_t>& out_view
     return !out_view.empty();
 }
 
+inline bool IsCancelled(const bool* flag) noexcept {
+    return flag && std::atomic_ref<const bool>(*flag).load(std::memory_order_acquire);
+}
+
 template <typename DecoderT>
 std::expected<qv::core::PixelFrame, DecodeError> DecodeSingleWithWuffs(
     DecoderT& dec,
     std::span<const uint8_t> data,
     const bool* cancel_flag) {
-    if (cancel_flag && *cancel_flag) return std::unexpected(DecodeError::Cancelled);
+    if (IsCancelled(cancel_flag)) return std::unexpected(DecodeError::Cancelled);
 
     wuffs_base__io_buffer src_buf = wuffs_base__ptr_u8__reader(
         const_cast<uint8_t*>(data.data()), data.size(), true);
@@ -124,12 +129,39 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeSingleWithWuffs(
         return std::unexpected(DecodeError::CorruptData);
     }
 
-    st = dec.decode_frame(
-        &pb, &src_buf, WUFFS_BASE__PIXEL_BLEND__SRC,
-        wuffs_base__make_slice_u8(wb_ptr, wb_size), nullptr);
-    if (!wuffs_base__status__is_ok(&st)) {
-        qv::core::FreeFrameBytes(nullptr, mem);
-        return std::unexpected(DecodeError::CorruptData);
+    // Feed decode_frame in 1 MiB chunks so giant PNGs abort within < 50 ms on atomic cancel.
+    constexpr size_t kChunk = 1024u * 1024u;
+    const size_t total_len = data.size();
+    if (total_len > kChunk && src_buf.meta.ri < total_len) {
+        size_t feed_end = std::min(total_len, src_buf.meta.ri + kChunk);
+        src_buf.meta.wi = feed_end;
+        src_buf.meta.closed = (feed_end >= total_len);
+        for (;;) {
+            if (IsCancelled(cancel_flag)) {
+                qv::core::FreeFrameBytes(nullptr, mem);
+                return std::unexpected(DecodeError::Cancelled);
+            }
+            st = dec.decode_frame(
+                &pb, &src_buf, WUFFS_BASE__PIXEL_BLEND__SRC,
+                wuffs_base__make_slice_u8(wb_ptr, wb_size), nullptr);
+            if (wuffs_base__status__is_ok(&st)) break;
+            if (st.repr == wuffs_base__suspension__short_read && !src_buf.meta.closed) {
+                feed_end = std::min(total_len, src_buf.meta.wi + kChunk);
+                src_buf.meta.wi = feed_end;
+                src_buf.meta.closed = (feed_end >= total_len);
+                continue;
+            }
+            qv::core::FreeFrameBytes(nullptr, mem);
+            return std::unexpected(DecodeError::CorruptData);
+        }
+    } else {
+        st = dec.decode_frame(
+            &pb, &src_buf, WUFFS_BASE__PIXEL_BLEND__SRC,
+            wuffs_base__make_slice_u8(wb_ptr, wb_size), nullptr);
+        if (!wuffs_base__status__is_ok(&st)) {
+            qv::core::FreeFrameBytes(nullptr, mem);
+            return std::unexpected(DecodeError::CorruptData);
+        }
     }
 
     qv::core::PixelFrame frame{};
@@ -205,7 +237,7 @@ public:
 
     std::expected<qv::core::PixelFrame, DecodeError> Decode(
         qv::core::IByteSource& src, const DecodeRequest& req) override {
-        if (req.cancel_flag && *req.cancel_flag) {
+        if (IsCancelled(req.cancel_flag)) {
             return std::unexpected(DecodeError::Cancelled);
         }
 
@@ -274,7 +306,7 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodePngStreamingImpl(
     uint32_t target_max_edge,
     const bool* cancel_flag,
     bool enforce_thumb_budget) {
-    if (cancel_flag && *cancel_flag) return std::unexpected(DecodeError::Cancelled);
+    if (IsCancelled(cancel_flag)) return std::unexpected(DecodeError::Cancelled);
     const uint64_t file_size = src.Size();
     if (file_size < 33u) return std::unexpected(DecodeError::CorruptData);
     const uint64_t max_file = enforce_thumb_budget ? kPngStreamMaxFileBytes : kPngStreamMainMaxFileBytes;
@@ -387,7 +419,7 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodePngStreamingImpl(
     const uint32_t step_x = std::max<uint32_t>(1u, src_w / (dst_w * 2u));
 
     while (file_off + 12u <= file_size && !finished) {
-        if (cancel_flag && *cancel_flag) return std::unexpected(DecodeError::Cancelled);
+        if (IsCancelled(cancel_flag)) return std::unexpected(DecodeError::Cancelled);
 
         uint8_t chdr[8]{};
         if (src.ReadAt(file_off, chdr) < 8u) break;
@@ -405,7 +437,7 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodePngStreamingImpl(
             uint64_t rem = clen;
             uint64_t idat_off = payload_off;
             while (rem > 0u && !finished) {
-                if (cancel_flag && *cancel_flag) return std::unexpected(DecodeError::Cancelled);
+                if (IsCancelled(cancel_flag)) return std::unexpected(DecodeError::Cancelled);
                 const size_t want = static_cast<size_t>(std::min<uint64_t>(rem, io_chunk.size()));
                 const size_t rd = src.ReadAt(idat_off, std::span<uint8_t>(io_chunk.data(), want));
                 if (rd == 0u) break;

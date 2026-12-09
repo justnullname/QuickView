@@ -9,8 +9,6 @@ namespace qv::app {
 
 namespace {
 
-constexpr uint64_t kMiB = 1024ull * 1024ull;
-
 uint8_t ComputeBaseMinLod(uint32_t logical_w, uint32_t base_w) noexcept {
     if (base_w == 0 || logical_w <= base_w) return 0u;
     const float ratio = static_cast<float>(logical_w) / static_cast<float>(base_w);
@@ -45,19 +43,29 @@ qv::core::ViewportRectNorm ComputeNormalizedViewport(
     return vp;
 }
 
-qv::core::PixelFrame SliceSubTile(const qv::core::PixelFrame& src,
-                                  uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh) {
+qv::core::PixelFrame PadTileFrame(const qv::core::PixelFrame& src) {
+    if (src.width == qv::core::kTileSizePx && src.height == qv::core::kTileSizePx &&
+        src.format == qv::core::PixelFormat::BGRA8) {
+        // Already exact 512x512 BGRA8 tile: zero extra copy.
+        auto tile = qv::core::AllocateBgra8Frame(qv::core::kTileSizePx, qv::core::kTileSizePx);
+        if (!tile.IsValid()) return {};
+        for (uint32_t y = 0; y < qv::core::kTileSizePx; ++y) {
+            std::memcpy(tile.planes[0].ptr + static_cast<size_t>(y) * tile.planes[0].stride,
+                        src.planes[0].ptr + static_cast<size_t>(y) * src.planes[0].stride,
+                        static_cast<size_t>(qv::core::kTileSizePx) * 4u);
+        }
+        tile.color = src.color;
+        return tile;
+    }
     auto tile = qv::core::AllocateBgra8Frame(qv::core::kTileSizePx, qv::core::kTileSizePx);
     if (!tile.IsValid()) return {};
     std::memset(tile.planes[0].ptr, 0, static_cast<size_t>(tile.planes[0].stride) * qv::core::kTileSizePx);
-
-    const uint32_t copy_w = std::min({sw, qv::core::kTileSizePx, (sx < src.width) ? (src.width - sx) : 0u});
-    const uint32_t copy_h = std::min({sh, qv::core::kTileSizePx, (sy < src.height) ? (src.height - sy) : 0u});
+    const uint32_t copy_w = std::min(src.width, qv::core::kTileSizePx);
+    const uint32_t copy_h = std::min(src.height, qv::core::kTileSizePx);
     for (uint32_t y = 0; y < copy_h; ++y) {
-        const uint8_t* sp = src.planes[0].ptr + static_cast<size_t>(sy + y) * src.planes[0].stride +
-                            static_cast<size_t>(sx) * 4u;
-        uint8_t* dp = tile.planes[0].ptr + static_cast<size_t>(y) * tile.planes[0].stride;
-        std::memcpy(dp, sp, static_cast<size_t>(copy_w) * 4u);
+        std::memcpy(tile.planes[0].ptr + static_cast<size_t>(y) * tile.planes[0].stride,
+                    src.planes[0].ptr + static_cast<size_t>(y) * src.planes[0].stride,
+                    static_cast<size_t>(copy_w) * 4u);
     }
     tile.color = src.color;
     return tile;
@@ -98,10 +106,21 @@ qv::codecs::FormatKind InferFormatFromExt(std::string_view ext) noexcept {
 } // namespace
 
 ViewerTitanBridge::ViewerTitanBridge(qv::core::MemoryBudgetGovernor* governor)
-    : tile_scheduler_(qv::core::CreateTileScheduler(qv::core::CreateMipPyramid(governor, 256u))) {}
+    : tile_scheduler_(qv::core::CreateTileScheduler(qv::core::CreateMipPyramid(governor, 128u))),
+      master_state_(std::make_shared<MasterSharedState>()) {}
 
 ViewerTitanBridge::~ViewerTitanBridge() {
+    if (master_state_) master_state_->bridge_alive.store(false, std::memory_order_release);
     Clear(nullptr);
+    ReapFinishedMasters(true);
+}
+
+bool ViewerTitanBridge::IsMasterBuilding() const noexcept {
+    return master_state_ && master_state_->building.load(std::memory_order_acquire);
+}
+
+bool ViewerTitanBridge::IsMasterReady() const noexcept {
+    return master_state_ && master_state_->ready.load(std::memory_order_acquire);
 }
 
 TitanTier ViewerTitanBridge::ClassifyTier(qv::codecs::FormatKind fmt) noexcept {
@@ -137,11 +156,14 @@ void ViewerTitanBridge::Clear(qv::rhi::IRhiDevice* rhi) noexcept {
         pending_tiles_.clear();
         cancelled_keys_.clear();
     }
-    if (rhi && tile_scheduler_) {
-        EvictRetiredGpuTiles(*rhi);
+    if (rhi) {
+        if (tile_scheduler_) EvictRetiredGpuTiles(*rhi);
+        rhi->ReleaseTileAtlas();
     }
     active_ = false;
     has_resident_tiles_ = false;
+    has_last_vp_ = false;
+    last_vp_ = {};
     tier_ = TitanTier::None;
     logical_w_ = 0;
     logical_h_ = 0;
@@ -151,6 +173,10 @@ void ViewerTitanBridge::Clear(qv::rhi::IRhiDevice* rhi) noexcept {
     active_lod_.store(0u, std::memory_order_relaxed);
     decoding_count_.store(0u, std::memory_order_relaxed);
     resident_count_.store(0u, std::memory_order_relaxed);
+    visible_total_.store(0u, std::memory_order_relaxed);
+    visible_ready_.store(0u, std::memory_order_relaxed);
+    decode_start_ms_.store(0u, std::memory_order_relaxed);
+    decode_elapsed_ms_.store(0u, std::memory_order_relaxed);
 }
 
 void ViewerTitanBridge::BindImage(std::string_view path_utf8,
@@ -176,6 +202,11 @@ void ViewerTitanBridge::BindImage(std::string_view path_utf8,
         return;
     }
 
+    if (rhi) {
+        const uint32_t cap = rhi->TileAtlasCapacity();
+        if (cap > 0u) tile_scheduler_->Pyramid().SetMaxResidentTiles(cap);
+    }
+
     ++generation_;
     base_min_lod_ = ComputeBaseMinLod(logical_w_, base_w_);
     const float base_ratio = static_cast<float>(base_w_) / static_cast<float>(std::max(1u, logical_w_));
@@ -189,213 +220,232 @@ void ViewerTitanBridge::OnViewportSettled(const qv::core::ViewState& view,
                                           qv::codecs::CodecRegistry& codecs,
                                           qv::core::JobScheduler& scheduler,
                                           qv::pal::IWindow* notify_window,
-                                          uint32_t notify_msg_offset) {
+                                          uint32_t notify_msg_offset,
+                                          bool is_repump) {
     if (!active_ || !tile_scheduler_ || path_utf8_.empty()) return;
     DrainCancelledKeys();
 
     const auto vp = ComputeNormalizedViewport(view, logical_w_, logical_h_, client_w, client_h);
     if (vp.right <= vp.left || vp.bottom <= vp.top) return;
+    last_vp_ = vp;
+    has_last_vp_ = true;
 
     const float base_ratio = static_cast<float>(base_w_) / static_cast<float>(std::max(1u, logical_w_));
-    if (view.scale <= base_ratio * 1.05f) return;
+    if (view.scale <= base_ratio * 1.05f) {
+        visible_total_.store(0u, std::memory_order_relaxed);
+        visible_ready_.store(0u, std::memory_order_relaxed);
+        return;
+    }
 
-    qv::core::TileRequest reqs[32]{};
+    if (is_repump && decoding_count_.load(std::memory_order_acquire) > 0u) {
+        return;
+    }
+
+    const auto vstats = tile_scheduler_->Pyramid().QueryVisibleTileStats(vp);
+    visible_total_.store(vstats.total_visible, std::memory_order_relaxed);
+    visible_ready_.store(vstats.resident_visible, std::memory_order_relaxed);
+    active_lod_.store(vstats.active_lod, std::memory_order_relaxed);
+
+    qv::core::TileRequest reqs[64]{};
     const auto step = tile_scheduler_->UpdateViewport(vp, reqs);
     active_lod_.store(step.active_lod, std::memory_order_relaxed);
-    if (step.planned_count == 0) return;
+    if (step.planned_count == 0u) return;
 
     const uint8_t lod = step.active_lod;
     const uint32_t lod_div = 1u << lod;
     const uint32_t lod_w = std::max(1u, (logical_w_ + lod_div - 1u) / lod_div);
     const uint32_t lod_h = std::max(1u, (logical_h_ + lod_div - 1u) / lod_div);
 
-    uint32_t min_tx = 0xFFFFFFFFu, min_ty = 0xFFFFFFFFu, max_tx = 0u, max_ty = 0u;
-    std::vector<qv::core::TileKey> batch_keys;
-    const uint32_t cap_count = std::min<uint32_t>(step.planned_count, 16u);
-    batch_keys.reserve(cap_count);
-
-    // Fix Leak A: every planned key NOT admitted to batch_keys is immediately returned to Empty!
+    std::vector<qv::core::TileRequest> batch_reqs;
+    const uint32_t max_batch = IsMasterReady() ? 64u : 32u;
+    batch_reqs.reserve(std::min<uint32_t>(step.planned_count, max_batch));
     for (uint32_t i = 0; i < step.planned_count; ++i) {
-        const auto k = reqs[i].key;
-        if (i >= cap_count || k.level != lod) {
-            tile_scheduler_->Pyramid().MarkTileCancelSafe(k, generation_);
+        if (i >= max_batch || reqs[i].key.level != lod) {
+            tile_scheduler_->Pyramid().MarkTileCancelSafe(reqs[i].key, generation_);
             continue;
         }
-        const uint32_t n_min_tx = std::min<uint32_t>(min_tx, k.x);
-        const uint32_t n_min_ty = std::min<uint32_t>(min_ty, k.y);
-        const uint32_t n_max_tx = std::max<uint32_t>(max_tx, k.x);
-        const uint32_t n_max_ty = std::max<uint32_t>(max_ty, k.y);
-        const uint64_t bw = static_cast<uint64_t>(n_max_tx - n_min_tx + 1u) * qv::core::kTileSizePx;
-        const uint64_t bh = static_cast<uint64_t>(n_max_ty - n_min_ty + 1u) * qv::core::kTileSizePx;
-        if (!batch_keys.empty() && bw * bh * 4ull > 64ull * kMiB) {
-            tile_scheduler_->Pyramid().MarkTileCancelSafe(k, generation_);
-            continue;
-        }
-        batch_keys.push_back(k);
-        min_tx = n_min_tx; min_ty = n_min_ty; max_tx = n_max_tx; max_ty = n_max_ty;
+        batch_reqs.push_back(reqs[i]);
     }
-    if (batch_keys.empty()) return;
+    if (batch_reqs.empty()) return;
 
-    // Tier 3 fast path: if Master cache is already resident, slice O(1) in <1ms without re-decoding!
-    if (master_ready_.load(std::memory_order_acquire)) {
-        for (const auto& k : batch_keys) tile_scheduler_->Pyramid().MarkTileDecoding(k, generation_);
-        if (SliceBatchFromMaster(batch_keys, lod)) {
+    // Tier 3 fast path: Master cache already resident -> O(1) slice in < 2 ms without re-decoding.
+    if (IsMasterReady()) {
+        std::vector<qv::core::TileKey> keys;
+        keys.reserve(batch_reqs.size());
+        for (const auto& r : batch_reqs) {
+            tile_scheduler_->Pyramid().MarkTileDecoding(r.key, generation_);
+            keys.push_back(r.key);
+        }
+        if (SliceBatchFromMaster(keys, lod)) {
             if (notify_window) notify_window->PostWindowAppMsg(notify_msg_offset, 0, 0);
             return;
         }
-        for (const auto& k : batch_keys) tile_scheduler_->Pyramid().MarkTileCancelSafe(k, generation_);
+        for (const auto& k : keys) tile_scheduler_->Pyramid().MarkTileCancelSafe(k, generation_);
         return;
     }
 
     // Tier 3 Master build: decoupled from zoom/pan cancellation; kick off once on first zoom-in.
-    if (tier_ == TitanTier::Tier3_FullStream && !master_failed_.load(std::memory_order_acquire)) {
-        for (const auto& k : batch_keys) tile_scheduler_->Pyramid().MarkTileCancelSafe(k, generation_);
+    if (tier_ == TitanTier::Tier3_FullStream &&
+        (!master_state_ || !master_state_->failed.load(std::memory_order_acquire))) {
+        for (const auto& r : batch_reqs) tile_scheduler_->Pyramid().MarkTileCancelSafe(r.key, generation_);
         StartMasterBuildAsync(platform, codecs, notify_window, notify_msg_offset);
-        if (master_building_.load(std::memory_order_acquire)) {
-            return;
-        }
-        // If budget check declined Master (master_failed_ == true), fall through to cancellable streaming ROI below.
-        for (const auto& k : batch_keys) tile_scheduler_->Pyramid().MarkTileDecoding(k, generation_);
-    } else {
-        for (const auto& k : batch_keys) tile_scheduler_->Pyramid().MarkTileDecoding(k, generation_);
+        if (IsMasterBuilding()) return;
     }
 
-    if (in_flight_cancel_) in_flight_cancel_->store(true, std::memory_order_release);
-    auto cancel_tok = std::make_shared<std::atomic<bool>>(false);
+    // Tier 1 / Tier 2 (or low-RAM Tier 3 fallback): submit center-out per-tile jobs to multi-core Heavy pool!
+    uint64_t lane_gen = 0u;
+    if (!is_repump) {
+        if (in_flight_cancel_) in_flight_cancel_->store(true, std::memory_order_release);
+        lane_gen = scheduler.BumpGeneration(qv::core::JobLane::ComputeAndPlugin);
+        decoding_count_.store(0u, std::memory_order_release);
+        decode_start_ms_.store(qv::pal::SteadyClockMs(), std::memory_order_relaxed);
+        decode_elapsed_ms_.store(0u, std::memory_order_relaxed);
+    } else if (decode_start_ms_.load(std::memory_order_relaxed) == 0u) {
+        decode_start_ms_.store(qv::pal::SteadyClockMs(), std::memory_order_relaxed);
+    }
+
+    auto cancel_tok = (!is_repump || !in_flight_cancel_)
+                          ? std::make_shared<std::atomic<bool>>(false)
+                          : in_flight_cancel_;
     in_flight_cancel_ = cancel_tok;
 
-    const uint32_t crop_x = min_tx * qv::core::kTileSizePx;
-    const uint32_t crop_y = min_ty * qv::core::kTileSizePx;
-    const uint32_t crop_r = std::min(lod_w, (max_tx + 1u) * qv::core::kTileSizePx);
-    const uint32_t crop_b = std::min(lod_h, (max_ty + 1u) * qv::core::kTileSizePx);
-
-    struct TitanJobCtx {
+    struct SingleTileJobCtx {
         ViewerTitanBridge*                 self = nullptr;
         qv::pal::IPlatform*                platform = nullptr;
-        qv::codecs::CodecRegistry*         codecs = nullptr;
         qv::pal::IWindow*                  notify_win = nullptr;
         uint32_t                           notify_msg = 0;
         std::string                        path;
         uint64_t                           gen = 0;
         std::shared_ptr<std::atomic<bool>> cancel;
-        std::vector<qv::core::TileKey>     keys;
+        qv::core::TileKey                  key{};
         float                              norm_rect[4] = {};
-        uint32_t                           min_tx = 0, min_ty = 0;
         uint32_t                           dst_w = 0, dst_h = 0;
         bool                               finalized = false;
     };
 
-    auto* ctx = new TitanJobCtx{};
-    ctx->self = this;
-    ctx->platform = &platform;
-    ctx->codecs = &codecs;
-    ctx->notify_win = notify_window;
-    ctx->notify_msg = notify_msg_offset;
-    ctx->path = path_utf8_;
-    ctx->gen = generation_;
-    ctx->cancel = cancel_tok;
-    ctx->keys = std::move(batch_keys);
-    ctx->norm_rect[0] = static_cast<float>(crop_x) / static_cast<float>(lod_w);
-    ctx->norm_rect[1] = static_cast<float>(crop_y) / static_cast<float>(lod_h);
-    ctx->norm_rect[2] = static_cast<float>(crop_r) / static_cast<float>(lod_w);
-    ctx->norm_rect[3] = static_cast<float>(crop_b) / static_cast<float>(lod_h);
-    ctx->min_tx = min_tx;
-    ctx->min_ty = min_ty;
-    ctx->dst_w = std::max(1u, crop_r - crop_x);
-    ctx->dst_h = std::max(1u, crop_b - crop_y);
+    for (const auto& r : batch_reqs) {
+        const auto k = r.key;
+        tile_scheduler_->Pyramid().MarkTileDecoding(k, generation_);
 
-    decoding_count_.store(static_cast<uint32_t>(ctx->keys.size()), std::memory_order_relaxed);
-    const uint64_t job_gen = scheduler.BumpGeneration(qv::core::JobLane::PrefetchAndMip);
-    qv::core::JobDesc job{};
-    job.lane = qv::core::JobLane::PrefetchAndMip;
-    job.generation_id = job_gen;
-    job.priority = 200;
-    job.requires_disk_io = true;
-    job.ctx = ctx;
-    // Fix Leak B: if BumpGeneration drops this queued job before run_fn executes, still release Decoding keys!
-    job.cleanup_fn = [](void* p) {
-        auto* c = static_cast<TitanJobCtx*>(p);
-        if (!c->finalized) {
-            std::lock_guard<std::mutex> lk(c->self->pending_mtx_);
-            for (const auto& k : c->keys) c->self->cancelled_keys_.push_back(CancelledKeyRec{k, c->gen});
+        const uint32_t x0 = k.x * qv::core::kTileSizePx;
+        const uint32_t y0 = k.y * qv::core::kTileSizePx;
+        const uint32_t x1 = std::min(lod_w, x0 + qv::core::kTileSizePx);
+        const uint32_t y1 = std::min(lod_h, y0 + qv::core::kTileSizePx);
+        if (x1 <= x0 || y1 <= y0) {
+            tile_scheduler_->Pyramid().MarkTileCancelSafe(k, generation_);
+            continue;
         }
-        delete c;
-    };
-    job.run_fn = [](void* p, const bool* lane_cancel) {
-        auto* c = static_cast<TitanJobCtx*>(p);
-        auto is_cancelled = [&]() noexcept {
-            return (lane_cancel && *lane_cancel) || c->cancel->load(std::memory_order_acquire);
+
+        auto* ctx = new SingleTileJobCtx{};
+        ctx->self = this;
+        ctx->platform = &platform;
+        ctx->notify_win = notify_window;
+        ctx->notify_msg = notify_msg_offset;
+        ctx->path = path_utf8_;
+        ctx->gen = generation_;
+        ctx->cancel = cancel_tok;
+        ctx->key = k;
+        ctx->norm_rect[0] = static_cast<float>(x0) / static_cast<float>(lod_w);
+        ctx->norm_rect[1] = static_cast<float>(y0) / static_cast<float>(lod_h);
+        ctx->norm_rect[2] = static_cast<float>(x1) / static_cast<float>(lod_w);
+        ctx->norm_rect[3] = static_cast<float>(y1) / static_cast<float>(lod_h);
+        ctx->dst_w = x1 - x0;
+        ctx->dst_h = y1 - y0;
+
+        decoding_count_.fetch_add(1u, std::memory_order_acq_rel);
+        qv::core::JobDesc job{};
+        job.lane = qv::core::JobLane::ComputeAndPlugin;
+        job.generation_id = lane_gen;
+        job.priority = r.priority_score;
+        job.requires_disk_io = true;
+        job.is_titan_format = true;
+        job.ctx = ctx;
+        job.cleanup_fn = [](void* p) {
+            auto* c = static_cast<SingleTileJobCtx*>(p);
+            if (!c->finalized) {
+                if (c->self->decoding_count_.load(std::memory_order_acquire) > 0u) {
+                    c->self->decoding_count_.fetch_sub(1u, std::memory_order_acq_rel);
+                }
+                std::lock_guard<std::mutex> lk(c->self->pending_mtx_);
+                c->self->cancelled_keys_.push_back(CancelledKeyRec{c->key, c->gen});
+            }
+            delete c;
         };
-        auto release_on_abort = [&]() {
-            c->finalized = true;
-            c->self->decoding_count_.store(0u, std::memory_order_relaxed);
-            std::lock_guard<std::mutex> lk(c->self->pending_mtx_);
-            for (const auto& k : c->keys) c->self->cancelled_keys_.push_back(CancelledKeyRec{k, c->gen});
-        };
-        if (is_cancelled()) { release_on_abort(); return; }
+        job.run_fn = [](void* p, const bool* lane_cancel) {
+            auto* c = static_cast<SingleTileJobCtx*>(p);
+            auto is_cancelled = [&]() noexcept {
+                return (lane_cancel && *lane_cancel) || c->cancel->load(std::memory_order_acquire);
+            };
+            auto finish_abort = [&]() {
+                c->finalized = true;
+                if (c->self->decoding_count_.load(std::memory_order_acquire) > 0u) {
+                    c->self->decoding_count_.fetch_sub(1u, std::memory_order_acq_rel);
+                }
+                std::lock_guard<std::mutex> lk(c->self->pending_mtx_);
+                c->self->cancelled_keys_.push_back(CancelledKeyRec{c->key, c->gen});
+            };
+            if (is_cancelled()) { finish_abort(); return; }
 
-        auto src = c->platform->OpenByteSource(c->path, true);
-        if (!src || is_cancelled()) { release_on_abort(); return; }
+            auto src = c->platform->OpenByteSource(c->path, true);
+            if (!src || is_cancelled()) { finish_abort(); return; }
 
-        qv::codecs::RegionRequest rreq{};
-        std::memcpy(rreq.norm_rect, c->norm_rect, sizeof(rreq.norm_rect));
-        rreq.dst_width = c->dst_w;
-        rreq.dst_height = c->dst_h;
-        rreq.cancel_flag = lane_cancel;
+            qv::codecs::RegionRequest rreq{};
+            std::memcpy(rreq.norm_rect, c->norm_rect, sizeof(rreq.norm_rect));
+            rreq.dst_width = c->dst_w;
+            rreq.dst_height = c->dst_h;
+            rreq.cancel_flag = lane_cancel;
 
-        const auto kind = qv::codecs::DetectFormat(*src, ExtOf(c->path));
-        std::unique_ptr<qv::codecs::IDecoder> dec;
-        if (kind == qv::codecs::FormatKind::Tiff) dec = qv::codecs::CreateTiffDecoder();
-        else if (kind == qv::codecs::FormatKind::WebP) dec = qv::codecs::CreateWebPDecoder();
-        else if (kind == qv::codecs::FormatKind::Svg) dec = qv::codecs::CreateSvgDecoder();
-        else if (kind == qv::codecs::FormatKind::Jpeg) dec = qv::codecs::CreateJpegDecoder();
-        else if (kind == qv::codecs::FormatKind::Jxl) dec = qv::codecs::CreateJxlDecoder();
-        if (!dec) { release_on_abort(); return; }
+            const auto kind = qv::codecs::DetectFormat(*src, ExtOf(c->path));
+            std::unique_ptr<qv::codecs::IDecoder> dec;
+            if (kind == qv::codecs::FormatKind::Tiff) dec = qv::codecs::CreateTiffDecoder();
+            else if (kind == qv::codecs::FormatKind::WebP) dec = qv::codecs::CreateWebPDecoder();
+            else if (kind == qv::codecs::FormatKind::Svg) dec = qv::codecs::CreateSvgDecoder();
+            else if (kind == qv::codecs::FormatKind::Jpeg) dec = qv::codecs::CreateJpegDecoder();
+            else if (kind == qv::codecs::FormatKind::Jxl) dec = qv::codecs::CreateJxlDecoder();
+            if (!dec) { finish_abort(); return; }
 
-        auto region = dec->DecodeRegion(*src, rreq);
-        if (!region.has_value()) {
-            // Progressive JPEG declines Tier-2 crop -> promote to Tier-3 Master and notify UI to re-trigger!
-            if (region.error() == qv::codecs::DecodeError::Declined && kind == qv::codecs::FormatKind::Jpeg) {
-                c->self->tier_ = TitanTier::Tier3_FullStream;
-                release_on_abort();
-                if (c->notify_win) c->notify_win->PostWindowAppMsg(c->notify_msg, 1u, 0);
+            auto region = dec->DecodeRegion(*src, rreq);
+            if (!region.has_value()) {
+                if (region.error() == qv::codecs::DecodeError::Declined && kind == qv::codecs::FormatKind::Jpeg) {
+                    c->self->tier_ = TitanTier::Tier3_FullStream;
+                    c->cancel->store(true, std::memory_order_release);
+                    finish_abort();
+                    if (c->notify_win) c->notify_win->PostWindowAppMsg(c->notify_msg, 1u, 0);
+                    return;
+                }
+                finish_abort();
                 return;
             }
-            release_on_abort();
-            return;
-        }
-        if (!region->IsValid() || is_cancelled()) { release_on_abort(); return; }
+            if (!region->IsValid() || is_cancelled()) { finish_abort(); return; }
 
-        std::vector<PendingSlicedTile> sliced;
-        sliced.reserve(c->keys.size());
-        for (const auto& k : c->keys) {
-            if (is_cancelled()) { release_on_abort(); return; }
-            const uint32_t sx = (k.x - c->min_tx) * qv::core::kTileSizePx;
-            const uint32_t sy = (k.y - c->min_ty) * qv::core::kTileSizePx;
-            auto tf = SliceSubTile(*region, sx, sy, qv::core::kTileSizePx, qv::core::kTileSizePx);
-            if (tf.IsValid()) sliced.push_back(PendingSlicedTile{k, c->gen, std::move(tf)});
-        }
-        if (sliced.empty() || is_cancelled()) { release_on_abort(); return; }
+            auto tf = PadTileFrame(*region);
+            if (!tf.IsValid() || is_cancelled()) { finish_abort(); return; }
 
-        c->finalized = true;
-        c->self->decoding_count_.store(0u, std::memory_order_relaxed);
-        {
-            std::lock_guard<std::mutex> lk(c->self->pending_mtx_);
-            for (auto& t : sliced) c->self->pending_tiles_.push_back(std::move(t));
-        }
-        if (c->notify_win) c->notify_win->PostWindowAppMsg(c->notify_msg, 0, 0);
-    };
-    (void)scheduler.Submit(job);
+            c->finalized = true;
+            if (c->self->decoding_count_.load(std::memory_order_acquire) > 0u) {
+                c->self->decoding_count_.fetch_sub(1u, std::memory_order_acq_rel);
+            }
+            {
+                std::lock_guard<std::mutex> lk(c->self->pending_mtx_);
+                c->self->pending_tiles_.push_back(PendingSlicedTile{c->key, c->gen, std::move(tf)});
+            }
+            if (c->notify_win) c->notify_win->PostWindowAppMsg(c->notify_msg, 0, 0);
+        };
+        (void)scheduler.Submit(job);
+    }
 }
 
 void ViewerTitanBridge::EvictRetiredGpuTiles(qv::rhi::IRhiDevice& rhi) noexcept {
-    qv::core::TileEvictionRecord recs[32]{};
-    const uint32_t n = tile_scheduler_->Pyramid().PopEvictedGpuTiles(recs);
-    for (uint32_t i = 0; i < n; ++i) {
-        if (recs[i].was_gpu_resident && recs[i].atlas_slot.valid) {
-            rhi.EvictTileSlot(recs[i].atlas_slot);
-            if (resident_count_.load(std::memory_order_relaxed) > 0u) {
-                resident_count_.fetch_sub(1u, std::memory_order_relaxed);
+    qv::core::TileEvictionRecord recs[64]{};
+    for (;;) {
+        const uint32_t n = tile_scheduler_->Pyramid().PopEvictedGpuTiles(recs);
+        if (n == 0u) break;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (recs[i].was_gpu_resident && recs[i].atlas_slot.valid) {
+                rhi.EvictTileSlot(recs[i].atlas_slot);
+                if (resident_count_.load(std::memory_order_relaxed) > 0u) {
+                    resident_count_.fetch_sub(1u, std::memory_order_relaxed);
+                }
             }
         }
     }
@@ -413,36 +463,71 @@ void ViewerTitanBridge::DrainCancelledKeys() noexcept {
     }
 }
 
-bool ViewerTitanBridge::PumpUploadsAndRefreshIndirection(qv::rhi::IRhiDevice& rhi, bool* out_has_more) {
+bool ViewerTitanBridge::PumpUploadsAndRefreshIndirection(qv::rhi::IRhiDevice& rhi,
+                                                         bool* out_has_more,
+                                                         bool* out_need_repump) {
     if (out_has_more) *out_has_more = false;
+    if (out_need_repump) *out_need_repump = false;
     if (!active_ || !tile_scheduler_) return false;
+
+    const uint32_t cap = rhi.TileAtlasCapacity();
+    if (cap > 0u && tile_scheduler_->Pyramid().MaxResidentTiles() != cap) {
+        tile_scheduler_->Pyramid().SetMaxResidentTiles(cap);
+    }
+
     DrainCancelledKeys();
     EvictRetiredGpuTiles(rhi);
 
     std::vector<PendingSlicedTile> batch;
+    bool pending_empty = true;
     {
         std::lock_guard<std::mutex> lk(pending_mtx_);
         const size_t take = std::min<size_t>(pending_tiles_.size(), qv::core::kMaxTileUploadsPerFrame);
         batch.reserve(take);
         for (size_t i = 0; i < take; ++i) batch.push_back(std::move(pending_tiles_[i]));
         pending_tiles_.erase(pending_tiles_.begin(), pending_tiles_.begin() + static_cast<ptrdiff_t>(take));
-        if (out_has_more) *out_has_more = !pending_tiles_.empty();
+        pending_empty = pending_tiles_.empty();
+        if (out_has_more) *out_has_more = !pending_empty;
     }
 
     uint32_t uploaded = 0;
     for (const auto& t : batch) {
         if (t.gen_id != generation_ || !t.frame.IsValid()) continue;
+        // Always flush retired slots before each upload so dynamic LRU eviction keeps slots available.
+        EvictRetiredGpuTiles(rhi);
         const auto slot = rhi.UploadTileToAtlas(t.frame, t.key);
         if (slot.valid) {
             tile_scheduler_->Pyramid().MarkTileGpuResident(t.key, generation_, slot);
             resident_count_.fetch_add(1u, std::memory_order_relaxed);
+            EvictRetiredGpuTiles(rhi);
             ++uploaded;
         } else {
             tile_scheduler_->Pyramid().MarkTileCancelSafe(t.key, generation_);
         }
     }
 
-    if (uploaded > 0) {
+    if (has_last_vp_) {
+        const auto vstats = tile_scheduler_->Pyramid().QueryVisibleTileStats(last_vp_);
+        visible_total_.store(vstats.total_visible, std::memory_order_relaxed);
+        visible_ready_.store(vstats.resident_visible, std::memory_order_relaxed);
+        active_lod_.store(vstats.active_lod, std::memory_order_relaxed);
+
+        const bool idle = (decoding_count_.load(std::memory_order_acquire) == 0u) && pending_empty;
+        if (idle && !IsMasterBuilding()) {
+            if (vstats.empty_visible > 0u) {
+                if (out_need_repump) *out_need_repump = true;
+            } else if (vstats.total_visible > 0u && vstats.resident_visible >= vstats.total_visible &&
+                       decode_elapsed_ms_.load(std::memory_order_relaxed) == 0u) {
+                const uint64_t t0 = decode_start_ms_.load(std::memory_order_relaxed);
+                if (t0 > 0u) {
+                    decode_elapsed_ms_.store(std::max<uint64_t>(1u, qv::pal::SteadyClockMs() - t0),
+                                             std::memory_order_relaxed);
+                }
+            }
+        }
+    }
+
+    if (uploaded > 0u) {
         tile_view_ = rhi.UpdateTileIndirection(logical_w_, logical_h_, base_min_lod_, tile_scheduler_->Pyramid());
         has_resident_tiles_ = (tile_view_.tile_atlas_tex != qv::rhi::kInvalidTexture &&
                                tile_view_.indirection_lut_tex != qv::rhi::kInvalidTexture);

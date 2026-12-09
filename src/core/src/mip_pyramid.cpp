@@ -52,18 +52,14 @@ struct LayerStorage {
     TileEntry* Find(uint32_t x, uint32_t y) noexcept {
         if (x >= cols || y >= rows) return nullptr;
         if (dense) return &dense_entries[static_cast<size_t>(y) * cols + x];
-        for (auto& e : sparse_entries) {
-            if (e.key.x == x && e.key.y == y) return &e;
-        }
+        for (auto& e : sparse_entries) if (e.key.x == x && e.key.y == y) return &e;
         return nullptr;
     }
 
     const TileEntry* Find(uint32_t x, uint32_t y) const noexcept {
         if (x >= cols || y >= rows) return nullptr;
         if (dense) return &dense_entries[static_cast<size_t>(y) * cols + x];
-        for (const auto& e : sparse_entries) {
-            if (e.key.x == x && e.key.y == y) return &e;
-        }
+        for (const auto& e : sparse_entries) if (e.key.x == x && e.key.y == y) return &e;
         return nullptr;
     }
 
@@ -142,21 +138,9 @@ public:
         ReleaseOutsideLock(to_release_cpu, rel_fn, rel_ctx, rel_cpu_bytes, rel_gpu_bytes);
     }
 
-    void SetBasePreviewRatio(float base_preview_ratio) noexcept override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        base_preview_ratio_ = base_preview_ratio > 0.0f ? base_preview_ratio : 0.0f;
-    }
-
-    void SetCpuTileReleaseCallback(TileCpuReleaseFn fn, void* ctx) noexcept override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        cpu_release_fn_ = fn;
-        cpu_release_ctx_ = ctx;
-    }
-
-    uint8_t SelectBestLod(float current_scale, uint8_t base_min_lod) const noexcept override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return SelectBestLodLocked(current_scale, base_min_lod);
-    }
+    void SetBasePreviewRatio(float r) noexcept override { std::lock_guard<std::mutex> l(mutex_); base_preview_ratio_ = r > 0.0f ? r : 0.0f; }
+    void SetCpuTileReleaseCallback(TileCpuReleaseFn fn, void* ctx) noexcept override { std::lock_guard<std::mutex> l(mutex_); cpu_release_fn_ = fn; cpu_release_ctx_ = ctx; }
+    uint8_t SelectBestLod(float s, uint8_t b) const noexcept override { std::lock_guard<std::mutex> l(mutex_); return SelectBestLodLocked(s, b); }
 
     uint32_t PlanVisibleRequests(const ViewportRectNorm& vp, std::span<TileRequest> out_requests) override {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -217,10 +201,6 @@ public:
             e->last_used_tick = tick_;
             if (e->state != TileState::Empty) return;
 
-            e->state = TileState::Queued;
-            e->generation_id = generation_id_;
-            if (!e->in_lru) { e->in_lru = true; lru_keys_.push_back(e->key); }
-
             const float dx = (static_cast<float>(tx) + 0.5f) - ctx;
             const float dy = (static_cast<float>(ty) + 0.5f) - cty;
             const int32_t dist = static_cast<int32_t>((dx * dx + dy * dy) * 16.0f);
@@ -239,7 +219,14 @@ public:
         std::stable_sort(planned.begin(), planned.end(),
                          [](const TileRequest& a, const TileRequest& b) { return a.priority_score > b.priority_score; });
         const uint32_t emit = static_cast<uint32_t>(std::min(planned.size(), out_requests.size()));
-        for (uint32_t i = 0; i < emit; ++i) out_requests[i] = planned[i];
+        for (uint32_t i = 0; i < emit; ++i) {
+            out_requests[i] = planned[i];
+            if (TileEntry* e = layer.Find(planned[i].key.x, planned[i].key.y)) {
+                e->state = TileState::Queued;
+                e->generation_id = generation_id_;
+                if (!e->in_lru) { e->in_lru = true; lru_keys_.push_back(e->key); }
+            }
+        }
         return emit;
     }
 
@@ -418,23 +405,70 @@ public:
         if (e && e->state == TileState::CpuReady) cpu_ready_queue_.push_front(tile);
     }
 
-    uint32_t ResidentTileCount() const noexcept override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return resident_count_;
+    uint32_t ResidentTileCount() const noexcept override { std::lock_guard<std::mutex> l(mutex_); return resident_count_; }
+    uint64_t CurrentGeneration() const noexcept override { std::lock_guard<std::mutex> l(mutex_); return generation_id_; }
+    uint32_t MaxResidentTiles() const noexcept override { std::lock_guard<std::mutex> l(mutex_); return max_resident_tiles_; }
+
+    void SetMaxResidentTiles(uint32_t max_tiles) noexcept override {
+        std::vector<void*> to_rel_cpu;
+        size_t rel_cpu_b = 0, rel_gpu_b = 0;
+        TileCpuReleaseFn rel_fn = nullptr;
+        void* rel_ctx = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            max_resident_tiles_ = max_tiles > 0u ? max_tiles : kDefaultMaxResidentTiles;
+            rel_fn = cpu_release_fn_;
+            rel_ctx = cpu_release_ctx_;
+            EnforceNinetyPercentWatermarkLocked(to_rel_cpu, rel_cpu_b, rel_gpu_b);
+        }
+        ReleaseOutsideLock(to_rel_cpu, rel_fn, rel_ctx, rel_cpu_b, rel_gpu_b);
     }
 
-    uint64_t CurrentGeneration() const noexcept override {
+    void SnapshotGpuResidentTiles(std::vector<ResidentTileSnapshot>& out_tiles) const override {
+        out_tiles.clear();
         std::lock_guard<std::mutex> lock(mutex_);
-        return generation_id_;
+        out_tiles.reserve(resident_count_);
+        for (const TileKey& k : lru_keys_) {
+            const TileEntry* e = (k.level <= kMaxLodLevel) ? layers_[k.level].Find(k.x, k.y) : nullptr;
+            if (e && e->state == TileState::GpuResident && e->atlas_slot.valid) {
+                out_tiles.push_back(ResidentTileSnapshot{k, e->atlas_slot});
+            }
+        }
+    }
+
+    VisibleTileStats QueryVisibleTileStats(const ViewportRectNorm& vp) const noexcept override {
+        VisibleTileStats st{};
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (full_w_ == 0 || full_h_ == 0) return st;
+        const float scale = std::max(vp.scale_x, vp.scale_y);
+        uint8_t max_lod = kMaxLodLevel;
+        if (base_preview_ratio_ > 0.0f) {
+            const int c = static_cast<int>(std::floor(std::log2(1.0f / base_preview_ratio_)));
+            max_lod = static_cast<uint8_t>(std::clamp(c, 0, static_cast<int>(kMaxLodLevel)));
+        }
+        const uint8_t lod = SelectBestLodLocked(scale, max_lod);
+        st.active_lod = lod;
+        const LayerStorage& layer = layers_[lod];
+        if (layer.cols == 0 || layer.rows == 0) return st;
+        const float span_px = static_cast<float>(kTileSizePx << lod);
+        const int x0 = std::clamp(static_cast<int>(std::floor(std::clamp(vp.left, 0.0f, 1.0f) * full_w_ / span_px)), 0, static_cast<int>(layer.cols));
+        const int x1 = std::clamp(static_cast<int>(std::ceil(std::clamp(vp.right, 0.0f, 1.0f) * full_w_ / span_px)), 0, static_cast<int>(layer.cols));
+        const int y0 = std::clamp(static_cast<int>(std::floor(std::clamp(vp.top, 0.0f, 1.0f) * full_h_ / span_px)), 0, static_cast<int>(layer.rows));
+        const int y1 = std::clamp(static_cast<int>(std::ceil(std::clamp(vp.bottom, 0.0f, 1.0f) * full_h_ / span_px)), 0, static_cast<int>(layer.rows));
+        for (int ty = y0; ty < y1; ++ty) {
+            for (int tx = x0; tx < x1; ++tx) {
+                ++st.total_visible;
+                const TileEntry* e = layer.Find(static_cast<uint32_t>(tx), static_cast<uint32_t>(ty));
+                if (e && e->state == TileState::GpuResident) ++st.resident_visible;
+                else if (!e || e->state == TileState::Empty) ++st.empty_visible;
+            }
+        }
+        return st;
     }
 
 private:
-    static size_t EvictCpuThunk(void* ctx, size_t bytes) noexcept {
-        return static_cast<MipPyramidImpl*>(ctx)->EvictForGovernor(BudgetDomain::CpuTilePool, bytes);
-    }
-    static size_t EvictGpuThunk(void* ctx, size_t bytes) noexcept {
-        return static_cast<MipPyramidImpl*>(ctx)->EvictForGovernor(BudgetDomain::GpuVramPool, bytes);
-    }
+    static size_t EvictCpuThunk(void* ctx, size_t b) noexcept { return static_cast<MipPyramidImpl*>(ctx)->EvictForGovernor(BudgetDomain::CpuTilePool, b); }
+    static size_t EvictGpuThunk(void* ctx, size_t b) noexcept { return static_cast<MipPyramidImpl*>(ctx)->EvictForGovernor(BudgetDomain::GpuVramPool, b); }
 
     void EvictEntryLocked(TileKey k, TileEntry& e, std::vector<void*>& out_cpu, size_t& out_cpu_b, size_t& out_gpu_b) {
         if (e.state == TileState::CpuReady || e.state == TileState::GpuResident) {
@@ -511,7 +545,7 @@ private:
     }
 
     void EnforceNinetyPercentWatermarkLocked(std::vector<void*>& out_cpu, size_t& out_cpu_b, size_t& out_gpu_b) {
-        if (resident_count_ <= max_resident_tiles_) return;
+        if (resident_count_ < max_resident_tiles_) return;
         const uint32_t target = std::max<uint32_t>(1u, static_cast<uint32_t>(max_resident_tiles_ * 9u / 10u));
         SortLruOldestFirstLocked();
         std::vector<TileKey> kept;

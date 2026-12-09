@@ -17,7 +17,7 @@ namespace qv::codecs {
 namespace {
 
 constexpr uint64_t kMiB = 1024ull * 1024ull;
-constexpr size_t   kStreamChunkBytes = 1024u * 1024u;
+constexpr size_t   kStreamChunkBytes = 2u * 1024u * 1024u;
 constexpr size_t   kPreviewChunkBytes = 256u * 1024u;
 constexpr uint64_t kPreviewPrefixCapBytes = 8ull * kMiB;
 constexpr uint64_t kLargeJxlPrefixThreshold = 32ull * kMiB;
@@ -26,6 +26,34 @@ constexpr uint64_t kHugeNoDcPixelThreshold = 100000000ull;
 constexpr uint32_t kMaxJxlAxis = 262144u;
 constexpr size_t   kMaxIccBytes = 4u * 1024u * 1024u;
 constexpr uint64_t kThumbBudgetBytes = 256ull * kMiB;
+
+inline bool IsCancelled(const bool* f) noexcept { return f && std::atomic_ref<const bool>(*f).load(std::memory_order_acquire); }
+
+bool SwizzleRgbaToBgraParallel(uint8_t* ptr, size_t total_px, const bool* cancel_flag) {
+    if (total_px < 4000000ull) {
+        if (IsCancelled(cancel_flag)) return false;
+        simd::SwizzleRgbaToBgraInPlace(ptr, total_px);
+        return !IsCancelled(cancel_flag);
+    }
+    const uint32_t hw = std::thread::hardware_concurrency();
+    const uint32_t nthreads = std::clamp<uint32_t>(hw ? hw : 4u, 2u, 8u);
+    const size_t per_thread = (total_px + nthreads - 1u) / nthreads;
+    std::vector<std::thread> workers;
+    workers.reserve(nthreads - 1u);
+    auto run_range = [ptr, cancel_flag](size_t beg, size_t end) {
+        for (size_t p = beg; p < end; p += 1048576u) {
+            if (IsCancelled(cancel_flag)) return;
+            simd::SwizzleRgbaToBgraInPlace(ptr + p * 4u, std::min<size_t>(1048576u, end - p));
+        }
+    };
+    for (uint32_t t = 1u; t < nthreads; ++t) {
+        const size_t beg = static_cast<size_t>(t) * per_thread;
+        if (beg < total_px) workers.emplace_back(run_range, beg, std::min(total_px, beg + per_thread));
+    }
+    run_range(0u, std::min(total_px, per_thread));
+    for (auto& w : workers) w.join();
+    return !IsCancelled(cancel_flag);
+}
 
 uint64_t HashFnv1a64(const uint8_t* data, size_t size) noexcept {
     uint64_t h = 14695981039346656037ull;
@@ -94,7 +122,7 @@ void StreamSampleRgbaToBgraCallback(void* opaque, size_t x, size_t y,
                                     size_t num_pixels, const void* pixels) noexcept {
     auto* ctx = static_cast<StreamCallbackCtx*>(opaque);
     if (!ctx || !ctx->dst_pixels || !pixels || num_pixels == 0) return;
-    if (ctx->cancel_flag && *ctx->cancel_flag) return;
+    if (IsCancelled(ctx->cancel_flag)) return;
     if (y < ctx->roi_y || y >= static_cast<size_t>(ctx->roi_y) + ctx->roi_h) return;
 
     const uint64_t rel_y = static_cast<uint64_t>(y - ctx->roi_y);
@@ -122,10 +150,7 @@ void StreamSampleRgbaToBgraCallback(void* opaque, size_t x, size_t y,
         if (rel_x >= ov_x1) break;
         const size_t so = static_cast<size_t>(roi_x0 + rel_x - x) * 4u;
         uint8_t* dp = dst_row + static_cast<size_t>(dx) * 4u;
-        dp[0] = src_rgba[so + 2];
-        dp[1] = src_rgba[so + 1];
-        dp[2] = src_rgba[so + 0];
-        dp[3] = src_rgba[so + 3];
+        dp[0] = src_rgba[so + 2]; dp[1] = src_rgba[so + 1]; dp[2] = src_rgba[so + 0]; dp[3] = src_rgba[so + 3];
     }
     std::atomic_ref<uint64_t>(ctx->rows_written).store(1u, std::memory_order_relaxed);
 }
@@ -271,12 +296,9 @@ bool TryFlushNativeDcFrame(JxlDecoder* dec, const DecodeRequest& req, qv::core::
     if (frame.planes[0].ptr && frame.planes[0].ptr != final_buf) {
         qv::core::FreeFrameBytes(frame.alloc_ctx, frame.planes[0].ptr);
     }
-    frame.width = fw;
-    frame.height = fh;
-    frame.format = qv::core::PixelFormat::BGRA8;
+    frame.width = fw; frame.height = fh; frame.format = qv::core::PixelFormat::BGRA8;
     frame.planes[0] = {final_buf, fw, fh, fw * 4u};
-    frame.total_cpu_bytes = final_bytes;
-    frame.is_partial_preview = true;
+    frame.total_cpu_bytes = final_bytes; frame.is_partial_preview = true;
     return true;
 }
 
@@ -297,13 +319,10 @@ public:
                 JxlBasicInfo info{};
                 if (JXL_DEC_SUCCESS != JxlDecoderGetBasicInfo(dec.get(), &info)) return false;
                 if (info.xsize == 0 || info.ysize == 0 || info.xsize > kMaxJxlAxis || info.ysize > kMaxJxlAxis) return false;
-                out_info.format = FormatKind::Jxl;
-                out_info.format_name = "JXL";
-                out_info.width = info.xsize;
-                out_info.height = info.ysize;
+                out_info.format = FormatKind::Jxl; out_info.format_name = "JXL";
+                out_info.width = info.xsize; out_info.height = info.ysize;
                 out_info.exif_orientation = static_cast<uint8_t>(std::clamp<int>(info.orientation, 1, 8));
-                out_info.has_embedded_preview = (info.have_preview == JXL_TRUE &&
-                                                 info.preview.xsize > 1u && info.preview.ysize > 1u);
+                out_info.has_embedded_preview = (info.have_preview == JXL_TRUE && info.preview.xsize > 1u && info.preview.ysize > 1u);
                 out_info.is_animated = (info.have_animation == JXL_TRUE) ? VerifyJxlHasMultipleFrames(src) : false;
                 return true;
             }
@@ -317,7 +336,7 @@ public:
 
     std::expected<qv::core::PixelFrame, DecodeError> Decode(
         qv::core::IByteSource& src, const DecodeRequest& req) override {
-        if (req.cancel_flag && *req.cancel_flag) return std::unexpected(DecodeError::Cancelled);
+        if (IsCancelled(req.cancel_flag)) return std::unexpected(DecodeError::Cancelled);
         const uint64_t file_size = src.Size();
         if (file_size < 2u) return std::unexpected(DecodeError::CorruptData);
 
@@ -364,7 +383,7 @@ public:
         };
 
         for (;;) {
-            if (req.cancel_flag && *req.cancel_flag) return std::unexpected(DecodeError::Cancelled);
+            if (IsCancelled(req.cancel_flag)) return std::unexpected(DecodeError::Cancelled);
             const JxlDecoderStatus st = JxlDecoderProcessInput(dec.get());
 
             if (st == JXL_DEC_BASIC_INFO) {
@@ -373,8 +392,7 @@ public:
                     return std::unexpected(DecodeError::CorruptData);
                 }
                 have_basic = true;
-                frame.source_width = info.xsize;
-                frame.source_height = info.ysize;
+                frame.source_width = info.xsize; frame.source_height = info.ysize;
                 frame.exif_orientation = static_cast<uint8_t>(std::clamp<int>(info.orientation, 1, 8));
                 if (info.alpha_premultiplied == JXL_TRUE) (void)JxlDecoderSetUnpremultiplyAlpha(dec.get(), JXL_TRUE);
                 JxlResizableParallelRunnerSetThreads(
@@ -388,12 +406,9 @@ public:
                     const uint64_t pb = static_cast<uint64_t>(info.preview.xsize) * info.preview.ysize * 4ull;
                     if (pb <= kThumbBudgetBytes) {
                         if (uint8_t* pbuf = qv::core::AllocFrameBytes(static_cast<size_t>(pb))) {
-                            preview_fb.width = info.preview.xsize;
-                            preview_fb.height = info.preview.ysize;
-                            preview_fb.source_width = info.xsize;
-                            preview_fb.source_height = info.ysize;
-                            preview_fb.exif_orientation = frame.exif_orientation;
-                            preview_fb.is_partial_preview = true;
+                            preview_fb.width = info.preview.xsize; preview_fb.height = info.preview.ysize;
+                            preview_fb.source_width = info.xsize; preview_fb.source_height = info.ysize;
+                            preview_fb.exif_orientation = frame.exif_orientation; preview_fb.is_partial_preview = true;
                             preview_fb.format = qv::core::PixelFormat::BGRA8;
                             preview_fb.planes[0] = {pbuf, info.preview.xsize, info.preview.ysize, info.preview.xsize * 4u};
                             preview_fb.total_cpu_bytes = static_cast<size_t>(pb);
@@ -436,12 +451,9 @@ public:
                     if (!dst) return std::unexpected(DecodeError::OutOfMemory);
                     std::memset(dst, 0, static_cast<size_t>(ob));
 
-                    frame.width = dw;
-                    frame.height = dh;
-                    frame.is_partial_preview = true;
+                    frame.width = dw; frame.height = dh; frame.is_partial_preview = true;
                     frame.format = qv::core::PixelFormat::BGRA8;
-                    frame.planes[0] = {dst, dw, dh, dw * 4u};
-                    frame.total_cpu_bytes = static_cast<size_t>(ob);
+                    frame.planes[0] = {dst, dw, dh, dw * 4u}; frame.total_cpu_bytes = static_cast<size_t>(ob);
                     cb_ctx = {dst, dw, dh, dw * 4u, 0u, 0u, info.xsize, info.ysize, req.cancel_flag};
                     using_callback = true;
                     JxlPixelFormat fmt{4u, JXL_TYPE_UINT8, JXL_LITTLE_ENDIAN, 0u};
@@ -455,8 +467,7 @@ public:
                     if (req.is_thumbnail && ob > kThumbBudgetBytes) return std::unexpected(DecodeError::BudgetExceeded);
                     uint8_t* dst = qv::core::AllocFrameBytes(static_cast<size_t>(ob));
                     if (!dst) return std::unexpected(DecodeError::OutOfMemory);
-                    frame.width = info.xsize;
-                    frame.height = info.ysize;
+                    frame.width = info.xsize; frame.height = info.ysize;
                     frame.format = fp16 ? qv::core::PixelFormat::RGBA16F : qv::core::PixelFormat::BGRA8;
                     frame.planes[0] = {dst, info.xsize, info.ysize, info.xsize * bpp};
                     frame.total_cpu_bytes = static_cast<size_t>(ob);
@@ -470,11 +481,11 @@ public:
                     const size_t ratio = JxlDecoderGetIntendedDownsamplingRatio(dec.get());
                     if (ratio >= 4u && ratio <= 16u) {
                         if (TryFlushNativeDcFrame(dec.get(), req, frame)) {
-                            if (req.cancel_flag && *req.cancel_flag) return std::unexpected(DecodeError::Cancelled);
+                            if (IsCancelled(req.cancel_flag)) return std::unexpected(DecodeError::Cancelled);
                             return frame;
                         }
                         if (using_callback && JXL_DEC_SUCCESS == JxlDecoderFlushImage(dec.get()) && cb_ctx.rows_written > 0u) {
-                            if (req.cancel_flag && *req.cancel_flag) return std::unexpected(DecodeError::Cancelled);
+                            if (IsCancelled(req.cancel_flag)) return std::unexpected(DecodeError::Cancelled);
                             frame.is_partial_preview = true;
                             return frame;
                         }
@@ -482,8 +493,9 @@ public:
                 }
             } else if (st == JXL_DEC_FULL_IMAGE || st == JXL_DEC_SUCCESS) {
                 if (frame.IsValid()) {
-                    if (!using_callback && frame.format == qv::core::PixelFormat::BGRA8) {
-                        simd::SwizzleRgbaToBgraInPlace(frame.planes[0].ptr, static_cast<size_t>(frame.width) * frame.height);
+                    if (!using_callback && frame.format == qv::core::PixelFormat::BGRA8 &&
+                        !SwizzleRgbaToBgraParallel(frame.planes[0].ptr, static_cast<size_t>(frame.width) * frame.height, req.cancel_flag)) {
+                        return std::unexpected(DecodeError::Cancelled);
                     }
                     return frame;
                 }
@@ -506,7 +518,7 @@ public:
 
     std::expected<qv::core::PixelFrame, DecodeError> DecodeRegion(
         qv::core::IByteSource& src, const RegionRequest& req) override {
-        if (req.cancel_flag && *req.cancel_flag) return std::unexpected(DecodeError::Cancelled);
+        if (IsCancelled(req.cancel_flag)) return std::unexpected(DecodeError::Cancelled);
         if (req.dst_width == 0 || req.dst_height == 0) return std::unexpected(DecodeError::CorruptData);
 
         auto dec = JxlDecoderMake(nullptr);
@@ -529,15 +541,14 @@ public:
         StreamCallbackCtx cb_ctx{};
 
         for (;;) {
-            if (req.cancel_flag && *req.cancel_flag) return std::unexpected(DecodeError::Cancelled);
+            if (IsCancelled(req.cancel_flag)) return std::unexpected(DecodeError::Cancelled);
             const JxlDecoderStatus st = JxlDecoderProcessInput(dec.get());
             if (st == JXL_DEC_BASIC_INFO) {
                 if (JXL_DEC_SUCCESS != JxlDecoderGetBasicInfo(dec.get(), &info) || info.xsize == 0 || info.ysize == 0) {
                     return std::unexpected(DecodeError::CorruptData);
                 }
                 have_basic = true;
-                frame.source_width = info.xsize;
-                frame.source_height = info.ysize;
+                frame.source_width = info.xsize; frame.source_height = info.ysize;
                 frame.exif_orientation = static_cast<uint8_t>(std::clamp<int>(info.orientation, 1, 8));
                 if (info.alpha_premultiplied == JXL_TRUE) (void)JxlDecoderSetUnpremultiplyAlpha(dec.get(), JXL_TRUE);
                 JxlResizableParallelRunnerSetThreads(
@@ -546,10 +557,8 @@ public:
                 if (have_basic) ExtractJxlColorMeta(dec.get(), info, frame);
             } else if (st == JXL_DEC_NEED_IMAGE_OUT_BUFFER) {
                 if (!have_basic) return std::unexpected(DecodeError::CorruptData);
-                const float l = std::clamp(req.norm_rect[0], 0.0f, 1.0f);
-                const float t = std::clamp(req.norm_rect[1], 0.0f, 1.0f);
-                const float r = std::clamp(req.norm_rect[2], l, 1.0f);
-                const float b = std::clamp(req.norm_rect[3], t, 1.0f);
+                const float l = std::clamp(req.norm_rect[0], 0.0f, 1.0f), t = std::clamp(req.norm_rect[1], 0.0f, 1.0f);
+                const float r = std::clamp(req.norm_rect[2], l, 1.0f), b = std::clamp(req.norm_rect[3], t, 1.0f);
                 const uint32_t rx = std::min<uint32_t>(info.xsize - 1u, static_cast<uint32_t>(l * info.xsize));
                 const uint32_t ry = std::min<uint32_t>(info.ysize - 1u, static_cast<uint32_t>(t * info.ysize));
                 const uint32_t rx1 = std::max<uint32_t>(rx + 1u, std::min<uint32_t>(info.xsize, static_cast<uint32_t>(std::ceil(r * info.xsize))));
@@ -559,8 +568,7 @@ public:
                 if (!dst) return std::unexpected(DecodeError::OutOfMemory);
                 std::memset(dst, 0, static_cast<size_t>(ob));
 
-                frame.width = req.dst_width;
-                frame.height = req.dst_height;
+                frame.width = req.dst_width; frame.height = req.dst_height;
                 frame.format = qv::core::PixelFormat::BGRA8;
                 frame.planes[0] = {dst, req.dst_width, req.dst_height, req.dst_width * 4u};
                 frame.total_cpu_bytes = static_cast<size_t>(ob);

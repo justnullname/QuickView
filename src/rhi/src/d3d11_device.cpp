@@ -198,6 +198,17 @@ public:
             device_.Get(), context_.Get(), logical_w, logical_h, base_min_lod, pyramid);
     }
 
+    uint32_t TileAtlasCapacity() const noexcept override {
+        std::lock_guard<std::mutex> lk(mtx_);
+        return tile_atlas_.Capacity();
+    }
+
+    void ReleaseTileAtlas() noexcept override {
+        std::lock_guard<std::mutex> lk(mtx_);
+        tile_atlas_.ReleaseAll();
+        if (context_) context_->Flush();
+    }
+
     void ReleaseTexture(RhiTextureHandle handle) noexcept override {
         std::lock_guard<std::mutex> lk(mtx_);
         tex_pool_.Release(handle);

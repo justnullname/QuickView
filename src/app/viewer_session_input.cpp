@@ -185,8 +185,7 @@ void ViewerSession::RenderCanvasGpu(bool vsync) {
     const qv::rhi::TileIndirectionView* tile_view =
         (!use_svg_roi && titan_bridge_) ? titan_bridge_->ActiveTileView() : nullptr;
     if (tile_view) {
-        u.flags |= qv::rhi::UBER_FLAG_USE_TILE_ATLAS;
-        if (debug_tile_borders_) u.flags |= qv::rhi::UBER_FLAG_DEBUG_TILE_BORDERS;
+        u.flags |= qv::rhi::UBER_FLAG_USE_TILE_ATLAS | qv::rhi::UBER_FLAG_DEBUG_TILE_BORDERS;
     }
 
     services_.rhi->BeginFrame(hwnd, clear_c);
@@ -255,8 +254,7 @@ void ViewerSession::OnInput(const qv::core::InputEvent& raw_ev) noexcept {
                 window_->SetFullscreen(!window_->IsFullscreen());
                 return;
             case 'T':
-                if (ctrl && shift) { debug_tile_borders_ = !debug_tile_borders_; RefreshWindowTitle(); RenderCanvasGpu(false); return; }
-                if (ctrl) { window_->SetAlwaysOnTop(!window_->IsAlwaysOnTop()); return; }
+                if (ctrl && !shift) { window_->SetAlwaysOnTop(!window_->IsAlwaysOnTop()); return; }
                 break;
             case 'O':
                 if (ctrl && shift) {
@@ -472,15 +470,16 @@ void ViewerSession::OnAppMessage(uint32_t msg_offset, uint64_t wparam, int64_t) 
     } else if (msg_offset == kMsgTitanReady) {
         if (wparam == 1u && titan_bridge_) {
             titan_bridge_->OnViewportSettled(view_, client_w_, client_h_, *services_.platform,
-                                             *services_.codecs, *services_.scheduler, window_.get(), kMsgTitanReady);
+                                             *services_.codecs, *services_.scheduler, window_.get(), kMsgTitanReady, true);
         }
-        bool has_more = false;
+        bool has_more = false, need_repump = false;
         if (titan_bridge_ && services_.rhi->IsGpuReady() &&
-            titan_bridge_->PumpUploadsAndRefreshIndirection(*services_.rhi, &has_more)) {
+            titan_bridge_->PumpUploadsAndRefreshIndirection(*services_.rhi, &has_more, &need_repump)) {
             RenderCanvasGpu(false);
         }
         RefreshWindowTitle();
         if (has_more && window_) window_->PostWindowAppMsg(kMsgTitanReady, 0, 0);
+        else if (need_repump && window_) window_->PostWindowAppMsg(kMsgTitanReady, 1u, 0);
     } else if (msg_offset == kMsgDecodeReady) {
         std::unique_ptr<AsyncDecodeResult> res;
         {

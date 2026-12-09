@@ -171,7 +171,6 @@ private:
 
     bool                                        alive_ = false;
     bool                                        frame0_presented_ = false;
-    bool                                        debug_tile_borders_ = false;
     bool                                        hydrated_ = false;
     bool                                        window_locked_ = false;
     bool                                        overlay_transparent_ = false;

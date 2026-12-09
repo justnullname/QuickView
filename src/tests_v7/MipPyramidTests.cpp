@@ -3,6 +3,7 @@
 #include "qv_core/mip_pyramid.h"
 #include "qv_core/tile_scheduler.h"
 #include "qv_pal/platform.h"
+#include "qv_rhi/rhi_device.h"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <atomic>
@@ -297,6 +298,184 @@ TEST(MipPyramidTests, Tier1WebpAndTier2JpegDecodeRegionAndDedicatedVmem) {
         EXPECT_EQ(res->width, 256u);
         EXPECT_EQ(res->height, 256u);
     }
+}
+
+TEST(MipPyramidTests, DynamicTileAtlasCapacityAnd128SlotLruZeroMissing) {
+    auto gov = CreateMemoryBudgetGovernor();
+    // iGPU budget (<= 384 MiB) -> 128 slots (128 MiB).
+    gov->ConfigureForHardware(16ull * 1024ull * 1024ull * 1024ull, 256ull * 1024ull * 1024ull);
+    auto rhi_igpu = qv::rhi::CreateD3D11RhiDevice(gov.get());
+    ASSERT_NE(rhi_igpu, nullptr);
+    const uint32_t igpu_cap = rhi_igpu->TileAtlasCapacity();
+    EXPECT_EQ(igpu_cap, 128u);
+
+    // dGPU budget (> 384 MiB) -> 256 slots (256 MiB).
+    gov->UpdateGpuVramBudget(8ull * 1024ull * 1024ull * 1024ull, 8ull * 1024ull * 1024ull * 1024ull);
+    EXPECT_EQ(rhi_igpu->TileAtlasCapacity(), 256u);
+
+    // Bind MipPyramid capacity dynamically to 128 slots and cycle 300 tiles with simulated slot pool.
+    auto pyr = CreateMipPyramid(nullptr, 64u);
+    pyr->SetMaxResidentTiles(igpu_cap);
+    EXPECT_EQ(pyr->MaxResidentTiles(), 128u);
+    pyr->Reset(16384u, 16384u, 1u);
+
+    std::vector<bool> slot_used(igpu_cap, false);
+    auto alloc_slot = [&]() -> TileAtlasSlot {
+        for (uint32_t i = 0; i < igpu_cap; ++i) {
+            if (!slot_used[i]) {
+                slot_used[i] = true;
+                return TileAtlasSlot{
+                    static_cast<uint16_t>(i / 16u),
+                    static_cast<uint16_t>((i % 16u) % 4u),
+                    static_cast<uint16_t>((i % 16u) / 4u),
+                    true};
+            }
+        }
+        return TileAtlasSlot{};
+    };
+    auto drain_evictions = [&]() {
+        TileEvictionRecord recs[64]{};
+        for (;;) {
+            const uint32_t n = pyr->PopEvictedGpuTiles(recs);
+            if (n == 0u) break;
+            for (uint32_t i = 0; i < n; ++i) {
+                if (recs[i].was_gpu_resident && recs[i].atlas_slot.valid) {
+                    const uint32_t idx = static_cast<uint32_t>(recs[i].atlas_slot.atlas_slice) * 16u +
+                                         static_cast<uint32_t>(recs[i].atlas_slot.tile_y) * 4u +
+                                         static_cast<uint32_t>(recs[i].atlas_slot.tile_x);
+                    ASSERT_LT(idx, igpu_cap);
+                    slot_used[idx] = false;
+                }
+            }
+        }
+    };
+
+    for (uint32_t i = 0; i < 300u; ++i) {
+        drain_evictions();
+        const TileAtlasSlot slot = alloc_slot();
+        ASSERT_TRUE(slot.valid) << "Slot exhaustion at tile " << i;
+        const TileKey k{i % 32u, i / 32u, 0};
+        pyr->MarkTileGpuResident(k, 1u, slot);
+        drain_evictions();
+    }
+
+    EXPECT_LE(pyr->ResidentTileCount(), igpu_cap);
+    std::vector<ResidentTileSnapshot> snap;
+    pyr->SnapshotGpuResidentTiles(snap);
+    EXPECT_EQ(snap.size(), pyr->ResidentTileCount());
+
+    // The most recently uploaded 64 tiles must be 100% resident (zero missing).
+    for (uint32_t i = 236u; i < 300u; ++i) {
+        const TileKey k{i % 32u, i / 32u, 0};
+        EXPECT_EQ(pyr->GetTileState(k), TileState::GpuResident);
+    }
+}
+
+TEST(MipPyramidTests, Over32VisibleTilesZeroQueuedLeakAndMultiBatchRepump100Percent) {
+    auto pyr = CreateMipPyramid(nullptr, 256u);
+    // 16384x16384 -> 32x32 tiles at LOD 0.
+    pyr->Reset(16384u, 16384u, 1u);
+    pyr->SetBasePreviewRatio(0.0625f);
+
+    // Viewport covers tiles [4..11] x [4..11] = 64 visible tiles (> 32).
+    ViewportRectNorm vp{};
+    vp.left = 0.125f;
+    vp.top = 0.125f;
+    vp.right = 0.375f;
+    vp.bottom = 0.375f;
+    vp.scale_x = 1.0f;
+    vp.scale_y = 1.0f;
+
+    const auto st0 = pyr->QueryVisibleTileStats(vp);
+    EXPECT_EQ(st0.total_visible, 64u);
+    EXPECT_EQ(st0.resident_visible, 0u);
+    EXPECT_EQ(st0.empty_visible, 64u);
+
+    // First batch capped at 32 requests: remaining 32 visible tiles MUST stay Empty (zero Queued leak!).
+    TileRequest reqs[32]{};
+    const uint32_t n1 = pyr->PlanVisibleRequests(vp, reqs);
+    ASSERT_EQ(n1, 32u);
+
+    uint32_t queued_vis = 0u, empty_vis = 0u;
+    for (uint32_t ty = 4u; ty < 12u; ++ty) {
+        for (uint32_t tx = 4u; tx < 12u; ++tx) {
+            const TileState s = pyr->GetTileState(TileKey{tx, ty, 0});
+            if (s == TileState::Queued) ++queued_vis;
+            else if (s == TileState::Empty) ++empty_vis;
+        }
+    }
+    EXPECT_EQ(queued_vis, 32u);
+    EXPECT_EQ(empty_vis, 32u);
+
+    // Multi-batch repump until all 64 visible tiles are GpuResident.
+    uint32_t slot_seq = 0u;
+    for (uint32_t i = 0; i < n1; ++i) {
+        pyr->MarkTileGpuResident(reqs[i].key, 1u, TileAtlasSlot{static_cast<uint16_t>(slot_seq / 16u),
+                                                               static_cast<uint16_t>((slot_seq % 16u) % 4u),
+                                                               static_cast<uint16_t>((slot_seq % 16u) / 4u), true});
+        ++slot_seq;
+    }
+
+    for (int round = 0; round < 8; ++round) {
+        const auto cur = pyr->QueryVisibleTileStats(vp);
+        if (cur.resident_visible >= cur.total_visible) break;
+        const uint32_t n = pyr->PlanVisibleRequests(vp, reqs);
+        ASSERT_GT(n, 0u);
+        for (uint32_t i = 0; i < n; ++i) {
+            pyr->MarkTileGpuResident(reqs[i].key, 1u, TileAtlasSlot{static_cast<uint16_t>(slot_seq / 16u),
+                                                                   static_cast<uint16_t>((slot_seq % 16u) % 4u),
+                                                                   static_cast<uint16_t>((slot_seq % 16u) / 4u), true});
+            ++slot_seq;
+        }
+    }
+
+    const auto st_final = pyr->QueryVisibleTileStats(vp);
+    EXPECT_EQ(st_final.total_visible, 64u);
+    EXPECT_EQ(st_final.resident_visible, 64u);
+    EXPECT_EQ(st_final.empty_visible, 0u);
+}
+
+TEST(MipPyramidTests, Tier3JxlMasterAtomicCancelRespondsUnder200Ms) {
+    auto plat = qv::pal::CreateWin32Platform();
+    ASSERT_NE(plat, nullptr);
+    const std::string jxl_path = std::string(QV_TEST_IMG_DIR) + "/tile/noirlab2424a.jxl";
+    auto src = plat->OpenByteSource(jxl_path, true);
+    if (!src) {
+        GTEST_SKIP() << "377MP JXL test asset not present: " << jxl_path;
+    }
+
+    bool cancel_flag = false;
+    std::atomic<bool> started{false};
+    std::atomic<bool> finished{false};
+    qv::codecs::DecodeError err = qv::codecs::DecodeError::CorruptData;
+
+    std::thread worker([&]() {
+        started.store(true, std::memory_order_release);
+        auto dec = qv::codecs::CreateJxlDecoder();
+        qv::codecs::DecodeRequest req{};
+        req.target_max_edge = 0u;
+        req.fast_first_frame_preview = false;
+        req.allow_yuv_output = false;
+        req.cancel_flag = &cancel_flag;
+        auto res = dec->Decode(*src, req);
+        if (!res.has_value()) err = res.error();
+        finished.store(true, std::memory_order_release);
+    });
+
+    while (!started.load(std::memory_order_acquire)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    // Let the 377MP JXL full decode enter the streaming loop, then trigger atomic cancel.
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    const auto t0 = std::chrono::steady_clock::now();
+    std::atomic_ref<bool>(cancel_flag).store(true, std::memory_order_release);
+
+    worker.join();
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    EXPECT_TRUE(finished.load(std::memory_order_acquire));
+    EXPECT_EQ(err, qv::codecs::DecodeError::Cancelled);
+    EXPECT_LT(elapsed_ms, 200) << "JXL Master atomic cancel took " << elapsed_ms << " ms";
 }
 
 } // namespace
