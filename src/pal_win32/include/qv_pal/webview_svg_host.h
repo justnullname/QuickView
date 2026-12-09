@@ -40,6 +40,8 @@ struct WebViewSvgDocument {
 struct WebViewSvgSurfaceInfo {
     uint32_t bounds_w = 0;
     uint32_t bounds_h = 0;
+    uint32_t rendered_svg_w = 0;
+    uint32_t rendered_svg_h = 0;
     bool     is_roi = false;
     float    roi_norm[4] = {0.0f, 0.0f, 1.0f, 1.0f};
 };
@@ -64,6 +66,12 @@ WebViewSurfacePolicy ComputeWebViewSurfaceCap(uint32_t heavy_filter_count) noexc
 WebViewInitialSurfaceSize ComputeWebViewInitialSurfaceSize(
     float intrinsic_w, float intrinsic_h,
     uint32_t heavy_filter_count,
+    uint32_t viewport_w, uint32_t viewport_h,
+    uint32_t max_texture_dim) noexcept;
+
+// Fixed Track A backing surface bounds (~1.25x viewport, capped to hardware/policy limits)
+// so ROI reprojections only update JS viewBox without calling put_Bounds and clearing surfaces.
+WebViewInitialSurfaceSize ComputeWebViewTrackABounds(
     uint32_t viewport_w, uint32_t viewport_h,
     uint32_t max_texture_dim) noexcept;
 
@@ -112,12 +120,17 @@ public:
                             void* callback_ctx) = 0;
 
     // Updates viewBox ROI from normalized [nL, nT, nR, nB] rect (only when heavy_filter_count == 0).
+    // Never mutates WebView2 put_Bounds during zoom/pan ROI to prevent surface clear flicker.
     virtual bool UpdateViewportRoiNorm(const float norm_rect[4],
                                        uint32_t dst_w, uint32_t dst_h,
                                        uint32_t max_texture_dim) = 0;
 
-    // Restores full-document viewBox and initial surface bounds after zooming back out.
+    // Restores full-document viewBox without mutating put_Bounds after zooming back out.
     virtual bool ResetViewportRoi() = 0;
+
+    // Updates Track A backing surface bounds only when the host window viewport actually resizes.
+    virtual void OnViewportResized(uint32_t viewport_w, uint32_t viewport_h,
+                                   uint32_t max_texture_dim) noexcept = 0;
 
     // Immediately hides WebView2, detaches DComp RootVisualTarget, and drops any in-flight callbacks.
     virtual void Deactivate() noexcept = 0;

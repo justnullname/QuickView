@@ -68,6 +68,29 @@ WebViewInitialSurfaceSize ComputeWebViewInitialSurfaceSize(
     return out;
 }
 
+WebViewInitialSurfaceSize ComputeWebViewTrackABounds(
+    uint32_t viewport_w, uint32_t viewport_h,
+    uint32_t max_texture_dim) noexcept {
+    const auto cap = ComputeWebViewSurfaceCap(0u);
+    const uint32_t limit = std::min(cap.max_axis_px, std::max(256u, max_texture_dim));
+    const double raw_w = std::max(256.0, static_cast<double>(std::max(1u, viewport_w)) * 1.25);
+    const double raw_h = std::max(256.0, static_cast<double>(std::max(1u, viewport_h)) * 1.25);
+    double scale = 1.0;
+    const double peak = std::max(raw_w, raw_h);
+    if (peak > static_cast<double>(limit)) {
+        scale = std::min(scale, static_cast<double>(limit) / peak);
+    }
+    const double area = (raw_w * scale) * (raw_h * scale);
+    if (area > static_cast<double>(cap.max_pixels)) {
+        scale *= std::sqrt(static_cast<double>(cap.max_pixels) / area);
+    }
+    WebViewInitialSurfaceSize out{};
+    out.width = std::clamp(static_cast<uint32_t>(std::lround(raw_w * scale)), 256u, limit);
+    out.height = std::clamp(static_cast<uint32_t>(std::lround(raw_h * scale)), 256u, limit);
+    out.is_track_b = false;
+    return out;
+}
+
 WebViewVisualTransform ComputeWebViewVisualTransform(
     float intrinsic_w, float intrinsic_h,
     float view_scale, float pan_x, float pan_y,

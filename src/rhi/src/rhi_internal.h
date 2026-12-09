@@ -227,7 +227,8 @@ public:
     void SetTransparentBackdrop(HWND hwnd, bool transparent) noexcept;
     void SetRootOpacity(IDCompositionDevice* dcomp_dev, HWND hwnd, float opacity) noexcept;
     IDCompositionVisual* GetOrCreateWebViewVisual(IDCompositionDevice* dcomp_dev, HWND hwnd) noexcept;
-    void SetWebViewVisualTransform(IDCompositionDevice* dcomp_dev, HWND hwnd, bool visible,
+    void SetWebViewVisualTransform(IDCompositionDevice* dcomp_dev, ID3D11DeviceContext* ctx,
+                                   HWND hwnd, bool visible,
                                    float offset_x, float offset_y, float scale_x, float scale_y,
                                    float clip_w, float clip_h, uint32_t backdrop_rgba8) noexcept;
     bool IsTakeoverCommitted(HWND hwnd) const noexcept;
@@ -249,15 +250,20 @@ private:
         ComRef<IDCompositionTarget>    dcomp_target;
         ComRef<IDCompositionVisual>    root_visual;
         ComRef<IDCompositionVisual>    swapchain_visual;
+        ComRef<IDCompositionVisual>    backdrop_visual;
+        ComRef<IDCompositionSurface>   backdrop_surface;
+        ComRef<IDCompositionMatrixTransform> backdrop_transform;
         ComRef<IDCompositionVisual>    webview_visual;
         ComRef<IDCompositionMatrixTransform> webview_transform;
         uint32_t                       sc_w = 0;
         uint32_t                       sc_h = 0;
         uint32_t                       webview_bg_rgba8 = 0xFF141414u;
+        uint32_t                       backdrop_surface_rgba8 = 0u;
         bool                           hdr_scrgb = false;
         bool                           has_presented_frame = false;
         bool                           takeover_committed = false;
         bool                           transparent_backdrop = false;
+        bool                           backdrop_attached = false;
         bool                           webview_attached = false;
         bool                           webview_visible = false;
         float                          root_opacity = 1.0f;
@@ -267,6 +273,9 @@ private:
     const WindowSlot* FindSlot(HWND hwnd) const noexcept;
     static void DestroyFrame0Gdi(WindowSlot& slot) noexcept;
     static void FillRedirectionSolid(HWND hwnd, uint32_t rgba8) noexcept;
+    static void SyncBackdropVisual(IDCompositionDevice* dcomp_dev, ID3D11DeviceContext* ctx,
+                                   WindowSlot& slot, uint32_t rgba8) noexcept;
+    static void UpdateBackdropBounds(WindowSlot& slot) noexcept;
 
     std::vector<WindowSlot> slots_;
 };

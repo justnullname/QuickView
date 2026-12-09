@@ -151,7 +151,7 @@ public:
         if (!IsGpuReady() || !native_hwnd) return;
         std::lock_guard<std::mutex> lk(mtx_);
         presenter_.SetWebViewVisualTransform(
-            dcomp_device_.Get(), static_cast<HWND>(native_hwnd),
+            dcomp_device_.Get(), context_.Get(), static_cast<HWND>(native_hwnd),
             visible, offset_x, offset_y, scale_x, scale_y, clip_w, clip_h, backdrop_rgba8);
     }
 

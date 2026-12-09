@@ -288,6 +288,13 @@ void ViewerMediaBridge::SyncWebViewVisual(void* native_hwnd,
         native_hwnd, true, t.offset_x, t.offset_y, t.scale_x, t.scale_y, t.clip_w, t.clip_h, backdrop_rgba8);
 }
 
+void ViewerMediaBridge::OnViewportResized(uint32_t client_w, uint32_t client_h,
+                                          uint32_t max_texture_dim) noexcept {
+    if (is_webview_svg_ && webview_allow_roi_ && webview_host_) {
+        webview_host_->OnViewportResized(client_w, client_h, max_texture_dim);
+    }
+}
+
 bool ViewerMediaBridge::SvgSourceNeedsWebView(qv::core::IByteSource& src, std::string_view ext_utf8) {
     if (!IsSvgExt(ext_utf8)) return false;
     std::string svg_text;

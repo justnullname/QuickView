@@ -96,33 +96,68 @@ private:
         L"--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter";
 };
 
-std::string BuildSvgHostHtml(std::string_view utf8_svg, float cw, float ch) {
+uint64_t ParseU64Ascii(const wchar_t* s, const wchar_t** end_out = nullptr) noexcept {
+    uint64_t v = 0;
+    while (s && *s >= L'0' && *s <= L'9') {
+        v = v * 10ull + static_cast<uint64_t>(*s - L'0');
+        ++s;
+    }
+    if (end_out) *end_out = s;
+    return v;
+}
+
+void WriteOptionalProbeLine(const wchar_t* msg, uint32_t bw, uint32_t bh, bool is_track_b) noexcept {
+    wchar_t probe_path[MAX_PATH]{};
+    if (::GetEnvironmentVariableW(L"QV7_WEBVIEW_PROBE_FILE", probe_path, MAX_PATH) == 0 || !msg) return;
+    HANDLE hf = ::CreateFileW(probe_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    const std::string m_utf8 = Utf16ToUtf8(std::u16string_view(
+        reinterpret_cast<const char16_t*>(msg), ::wcslen(msg)));
+    char line[320]{};
+    const int n = std::snprintf(line, sizeof(line), "%s bounds=%ux%u track=%c\r\n",
+                                m_utf8.c_str(), bw, bh, is_track_b ? 'B' : 'A');
+    if (n > 0) {
+        DWORD wr = 0;
+        (void)::WriteFile(hf, line, static_cast<DWORD>(n), &wr, nullptr);
+    }
+    ::CloseHandle(hf);
+}
+
+std::string BuildSvgHostHtml(std::string_view utf8_svg, float cw, float ch, bool stretch_fill) {
     static constexpr std::string_view kHead =
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>"
-        "html,body,#qv-roi-stage{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;}"
-        "#qv-roi-stage>svg{width:100%!important;height:100%!important;max-width:none!important;"
+        "html,body,#qv-roi-stage{margin:0;padding:0;width:100vw;height:100vh;overflow:hidden;background:transparent;}"
+        "#qv-roi-stage>svg{width:100vw!important;height:100vh!important;max-width:none!important;"
         "max-height:none!important;margin:0!important;display:block!important;}"
         "</style></head><body><div id=\"qv-roi-stage\">";
-    char init_js[1600]{};
+    char init_js[2048]{};
+    const char* default_par = stretch_fill ? "none" : "xMidYMid meet";
     const int n = std::snprintf(
         init_js, sizeof(init_js),
         "</div><script>(function(){var cw=%.9g,ch=%.9g,st=document.getElementById('qv-roi-stage'),"
-        "svg=st?st.querySelector('svg'):document.querySelector('svg'),orig=[0,0,cw,ch],origPar='';"
-        "if(svg){origPar=svg.getAttribute('preserveAspectRatio')||'';var vb=svg.getAttribute('viewBox');"
+        "svg=st?st.querySelector('svg'):document.querySelector('svg'),orig=[0,0,cw,ch],origPar='%s';"
+        "if(svg){var vb=svg.getAttribute('viewBox');"
         "if(vb){var p=vb.trim().split(/[\\s,]+/).map(Number);if(p.length===4&&p[2]>0&&p[3]>0)orig=p;}"
-        "else{svg.setAttribute('viewBox','0 0 '+cw+' '+ch);}}"
-        "window.__qvSetNormRoi=function(l,t,r,b){if(!svg)return;svg.setAttribute('preserveAspectRatio','none');"
+        "else{svg.setAttribute('viewBox','0 0 '+cw+' '+ch);}"
+        "svg.removeAttribute('width');svg.removeAttribute('height');"
+        "svg.style.setProperty('width','100vw','important');svg.style.setProperty('height','100vh','important');"
+        "svg.style.setProperty('max-width','none','important');svg.style.setProperty('max-height','none','important');"
+        "svg.setAttribute('preserveAspectRatio',origPar);}"
+        "function postPaint(tag){requestAnimationFrame(function(){requestAnimationFrame(function(){"
+        "if(!window.chrome||!window.chrome.webview)return;"
+        "if(tag==='SvgPainted'&&svg){var r=svg.getBoundingClientRect(),d=window.devicePixelRatio||1;"
+        "window.chrome.webview.postMessage('SvgPainted:'+Math.round(r.width*d)+'x'+Math.round(r.height*d)"
+        "+'@'+Math.round(window.innerWidth*d)+'x'+Math.round(window.innerHeight*d));}"
+        "else{window.chrome.webview.postMessage(tag);}});});}"
+        "window.__qvSetNormRoi=function(seq,l,t,r,b){if(!svg)return;svg.setAttribute('preserveAspectRatio','none');"
         "svg.setAttribute('viewBox',(orig[0]+l*orig[2])+' '+(orig[1]+t*orig[3])+' '+((r-l)*orig[2])+' '+((b-t)*orig[3]));"
-        "requestAnimationFrame(function(){requestAnimationFrame(function(){"
-        "if(window.chrome&&window.chrome.webview)window.chrome.webview.postMessage('RoiPainted');});});};"
-        "window.__qvResetRoi=function(){if(!svg)return;"
-        "if(origPar)svg.setAttribute('preserveAspectRatio',origPar);else svg.removeAttribute('preserveAspectRatio');"
+        "postPaint('RoiPainted:'+seq);};"
+        "window.__qvResetRoi=function(seq){if(!svg)return;svg.setAttribute('preserveAspectRatio',origPar);"
         "svg.setAttribute('viewBox',orig[0]+' '+orig[1]+' '+orig[2]+' '+orig[3]);"
-        "requestAnimationFrame(function(){requestAnimationFrame(function(){"
-        "if(window.chrome&&window.chrome.webview)window.chrome.webview.postMessage('SvgPainted');});});};"
-        "requestAnimationFrame(function(){requestAnimationFrame(function(){"
-        "if(window.chrome&&window.chrome.webview)window.chrome.webview.postMessage('SvgPainted');});});})();</script></body></html>",
-        static_cast<double>(std::max(1.0f, cw)), static_cast<double>(std::max(1.0f, ch)));
+        "postPaint('ResetPainted:'+seq);};"
+        "postPaint('SvgPainted');})();</script></body></html>",
+        static_cast<double>(std::max(1.0f, cw)), static_cast<double>(std::max(1.0f, ch)), default_par);
     std::string html;
     html.reserve(kHead.size() + utf8_svg.size() + static_cast<size_t>(std::max(0, n)));
     html.append(kHead);
@@ -156,15 +191,19 @@ public:
         inactive_deadline_ms_ = 0;
         active_ = true;
 
-        const auto init_sz = ComputeWebViewInitialSurfaceSize(
-            doc.intrinsic_w, doc.intrinsic_h, doc.heavy_filter_count,
-            viewport_w, viewport_h, max_texture_dim);
+        is_track_b_ = (doc.heavy_filter_count > 0u);
+        const auto init_sz = is_track_b_
+                                 ? ComputeWebViewInitialSurfaceSize(
+                                       doc.intrinsic_w, doc.intrinsic_h, doc.heavy_filter_count,
+                                       viewport_w, viewport_h, max_texture_dim)
+                                 : ComputeWebViewTrackABounds(viewport_w, viewport_h, max_texture_dim);
         base_bounds_w_ = init_sz.width;
         base_bounds_h_ = init_sz.height;
         bounds_w_ = base_bounds_w_;
         bounds_h_ = base_bounds_h_;
         in_roi_ = false;
-        pending_surface_ = WebViewSvgSurfaceInfo{bounds_w_, bounds_h_, false, {0.0f, 0.0f, 1.0f, 1.0f}};
+        pending_roi_seq_ = 0u;
+        pending_surface_ = WebViewSvgSurfaceInfo{bounds_w_, bounds_h_, 0u, 0u, false, {0.0f, 0.0f, 1.0f, 1.0f}};
 
         if (webview_ && controller_ && comp_controller_) {
             ++hot_reuse_count_;
@@ -178,27 +217,25 @@ public:
     bool UpdateViewportRoiNorm(const float norm_rect[4],
                                uint32_t dst_w, uint32_t dst_h,
                                uint32_t max_texture_dim) override {
-        if (!active_ || !webview_ || !controller_ || !norm_rect || dst_w == 0 || dst_h == 0) return false;
+        (void)dst_w;
+        (void)dst_h;
+        (void)max_texture_dim;
+        if (!active_ || !webview_ || !controller_ || !norm_rect) return false;
         const auto cap = ComputeWebViewSurfaceCap(active_doc_.heavy_filter_count);
         if (!cap.allow_viewbox_roi) return false;
 
-        const uint32_t limit = std::min(cap.max_axis_px, std::max(256u, max_texture_dim));
-        uint32_t bw = dst_w, bh = dst_h;
-        if (bw > limit || bh > limit) {
-            const float s = std::min(static_cast<float>(limit) / static_cast<float>(bw),
-                                     static_cast<float>(limit) / static_cast<float>(bh));
-            bw = std::max(16u, static_cast<uint32_t>(std::lround(static_cast<float>(bw) * s)));
-            bh = std::max(16u, static_cast<uint32_t>(std::lround(static_cast<float>(bh) * s)));
-        }
+        // Keep WebView2 Bounds fixed across zoom/pan ROI updates so Chromium never clears the surface;
+        // only update JS viewBox and wait for matching double-rAF RoiPainted:<seq> before committing DComp transform.
         in_roi_ = true;
-        bounds_w_ = bw;
-        bounds_h_ = bh;
+        const uint64_t seq = ++roi_seq_;
+        pending_roi_seq_ = seq;
         pending_surface_ = WebViewSvgSurfaceInfo{
-            bw, bh, true, {norm_rect[0], norm_rect[1], norm_rect[2], norm_rect[3]}
+            bounds_w_, bounds_h_, 0u, 0u, true, {norm_rect[0], norm_rect[1], norm_rect[2], norm_rect[3]}
         };
-        ApplyLockedBounds();
-        char js[192]{};
-        std::snprintf(js, sizeof(js), "window.__qvSetNormRoi&&window.__qvSetNormRoi(%.9g,%.9g,%.9g,%.9g);",
+        char js[224]{};
+        std::snprintf(js, sizeof(js),
+                      "window.__qvSetNormRoi&&window.__qvSetNormRoi(%llu,%.9g,%.9g,%.9g,%.9g);",
+                      static_cast<unsigned long long>(seq),
                       static_cast<double>(norm_rect[0]), static_cast<double>(norm_rect[1]),
                       static_cast<double>(norm_rect[2]), static_cast<double>(norm_rect[3]));
         const std::u16string wjs = Utf8ToUtf16(js);
@@ -209,20 +246,56 @@ public:
     bool ResetViewportRoi() override {
         if (!active_ || !webview_ || !controller_ || !in_roi_) return false;
         in_roi_ = false;
-        bounds_w_ = base_bounds_w_;
-        bounds_h_ = base_bounds_h_;
-        pending_surface_ = WebViewSvgSurfaceInfo{bounds_w_, bounds_h_, false, {0.0f, 0.0f, 1.0f, 1.0f}};
-        ApplyLockedBounds();
-        webview_->ExecuteScript(L"window.__qvResetRoi&&window.__qvResetRoi();", nullptr);
+        const uint64_t seq = ++roi_seq_;
+        pending_roi_seq_ = seq;
+        pending_surface_ = WebViewSvgSurfaceInfo{bounds_w_, bounds_h_, 0u, 0u, false, {0.0f, 0.0f, 1.0f, 1.0f}};
+        char js[128]{};
+        std::snprintf(js, sizeof(js), "window.__qvResetRoi&&window.__qvResetRoi(%llu);",
+                      static_cast<unsigned long long>(seq));
+        const std::u16string wjs = Utf8ToUtf16(js);
+        webview_->ExecuteScript(reinterpret_cast<const wchar_t*>(wjs.c_str()), nullptr);
         return true;
+    }
+
+    void OnViewportResized(uint32_t viewport_w, uint32_t viewport_h,
+                           uint32_t max_texture_dim) noexcept override {
+        if (!active_ || is_track_b_ || !webview_ || !controller_ || viewport_w == 0 || viewport_h == 0) return;
+        const auto next = ComputeWebViewTrackABounds(viewport_w, viewport_h, max_texture_dim);
+        if (next.width == bounds_w_ && next.height == bounds_h_) return;
+        base_bounds_w_ = next.width;
+        base_bounds_h_ = next.height;
+        bounds_w_ = next.width;
+        bounds_h_ = next.height;
+        ApplyLockedBounds();
+        const uint64_t seq = ++roi_seq_;
+        pending_roi_seq_ = seq;
+        pending_surface_.bounds_w = bounds_w_;
+        pending_surface_.bounds_h = bounds_h_;
+        char js[224]{};
+        if (in_roi_) {
+            std::snprintf(js, sizeof(js),
+                          "window.__qvSetNormRoi&&window.__qvSetNormRoi(%llu,%.9g,%.9g,%.9g,%.9g);",
+                          static_cast<unsigned long long>(seq),
+                          static_cast<double>(pending_surface_.roi_norm[0]),
+                          static_cast<double>(pending_surface_.roi_norm[1]),
+                          static_cast<double>(pending_surface_.roi_norm[2]),
+                          static_cast<double>(pending_surface_.roi_norm[3]));
+        } else {
+            std::snprintf(js, sizeof(js), "window.__qvResetRoi&&window.__qvResetRoi(%llu);",
+                          static_cast<unsigned long long>(seq));
+        }
+        const std::u16string wjs = Utf8ToUtf16(js);
+        webview_->ExecuteScript(reinterpret_cast<const wchar_t*>(wjs.c_str()), nullptr);
     }
 
     void Deactivate() noexcept override {
         active_ = false;
         ++active_gen_;
         in_roi_ = false;
+        pending_roi_seq_ = 0u;
         if (controller_) (void)controller_->put_IsVisible(FALSE);
         if (comp_controller_) (void)comp_controller_->put_RootVisualTarget(nullptr);
+        if (webview_) (void)webview_->Navigate(L"about:blank");
     }
 
     void NotifyInactive(bool directory_has_other_web_files, uint64_t now_ms) noexcept override {
@@ -266,7 +339,7 @@ private:
         }
         if (controller3_) {
             (void)controller3_->put_ShouldDetectMonitorScaleChanges(FALSE);
-            (void)controller3_->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RASTERIZATION_SCALE);
+            (void)controller3_->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS);
             (void)controller3_->put_RasterizationScale(1.0);
         }
         if (controller_) {
@@ -387,22 +460,48 @@ private:
         webview_->add_WebMessageReceived(
             Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                 [this, alive](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
-                    if (!alive->load(std::memory_order_acquire) || !active_) return S_OK;
-                    bool is_roi = false;
-                    if (args) {
-                        LPWSTR raw_msg = nullptr;
-                        if (SUCCEEDED(args->TryGetWebMessageAsString(&raw_msg)) && raw_msg) {
-                            is_roi = (::wcscmp(raw_msg, L"RoiPainted") == 0);
-                            FreeCoMemDynamic(raw_msg);
+                    if (!alive->load(std::memory_order_acquire) || !active_ || !args) return S_OK;
+                    LPWSTR raw_msg = nullptr;
+                    if (FAILED(args->TryGetWebMessageAsString(&raw_msg)) || !raw_msg) return S_OK;
+
+                    WriteOptionalProbeLine(raw_msg, bounds_w_, bounds_h_, is_track_b_);
+                    bool accept = false;
+                    WebViewSvgSurfaceInfo info = pending_surface_;
+
+                    if (::wcsncmp(raw_msg, L"RoiPainted:", 11) == 0) {
+                        const uint64_t seq = ParseU64Ascii(raw_msg + 11);
+                        if (seq != 0u && seq == pending_roi_seq_) {
+                            info.is_roi = pending_surface_.is_roi;
+                            accept = true;
+                        }
+                    } else if (::wcsncmp(raw_msg, L"ResetPainted:", 13) == 0) {
+                        const uint64_t seq = ParseU64Ascii(raw_msg + 13);
+                        if (seq != 0u && seq == pending_roi_seq_) {
+                            info.is_roi = false;
+                            info.roi_norm[0] = 0.0f; info.roi_norm[1] = 0.0f;
+                            info.roi_norm[2] = 1.0f; info.roi_norm[3] = 1.0f;
+                            accept = true;
+                        }
+                    } else if (::wcsncmp(raw_msg, L"SvgPainted", 10) == 0) {
+                        if (raw_msg[10] == L':') {
+                            const wchar_t* p = raw_msg + 11;
+                            const uint64_t rw = ParseU64Ascii(p, &p);
+                            if (p && *p == L'x') {
+                                const uint64_t rh = ParseU64Ascii(p + 1);
+                                info.rendered_svg_w = static_cast<uint32_t>(rw);
+                                info.rendered_svg_h = static_cast<uint32_t>(rh);
+                            }
+                        }
+                        if (pending_roi_seq_ == 0u) {
+                            info.is_roi = false;
+                            info.roi_norm[0] = 0.0f; info.roi_norm[1] = 0.0f;
+                            info.roi_norm[2] = 1.0f; info.roi_norm[3] = 1.0f;
+                            accept = true;
                         }
                     }
-                    WebViewSvgSurfaceInfo info = pending_surface_;
-                    info.is_roi = is_roi && pending_surface_.is_roi;
-                    if (!info.is_roi) {
-                        info.roi_norm[0] = 0.0f; info.roi_norm[1] = 0.0f;
-                        info.roi_norm[2] = 1.0f; info.roi_norm[3] = 1.0f;
-                    }
-                    if (on_ready_) on_ready_(cb_ctx_, active_gen_, info);
+                    FreeCoMemDynamic(raw_msg);
+
+                    if (accept && on_ready_) on_ready_(cb_ctx_, active_gen_, info);
                     return S_OK;
                 }).Get(), &tok);
     }
@@ -416,7 +515,7 @@ private:
                       static_cast<unsigned long long>(doc_serial_));
         active_doc_url_ = url;
         const std::string html = BuildSvgHostHtml(
-            active_doc_.utf8_svg, active_doc_.intrinsic_w, active_doc_.intrinsic_h);
+            active_doc_.utf8_svg, active_doc_.intrinsic_w, active_doc_.intrinsic_h, !is_track_b_);
         const std::u16string whtml = Utf8ToUtf16(html);
         webview_->NavigateToString(reinterpret_cast<const wchar_t*>(whtml.c_str()));
     }
@@ -435,6 +534,8 @@ private:
     std::string active_doc_url_;
     uint64_t active_gen_ = 0;
     uint64_t doc_serial_ = 0;
+    uint64_t roi_seq_ = 0;
+    uint64_t pending_roi_seq_ = 0;
     uint64_t hot_reuse_count_ = 0;
     uint64_t inactive_deadline_ms_ = 0;
     uint32_t base_bounds_w_ = 512;
@@ -443,6 +544,7 @@ private:
     uint32_t bounds_h_ = 512;
     bool active_ = false;
     bool initializing_ = false;
+    bool is_track_b_ = false;
     bool in_roi_ = false;
     WebViewSvgSurfaceInfo pending_surface_{};
 

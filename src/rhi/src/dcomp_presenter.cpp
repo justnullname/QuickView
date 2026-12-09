@@ -148,6 +148,10 @@ bool DCompPresenter::EnsureSwapChain(IDXGIFactory2* factory, ID3D11Device* devic
     slot->sc_h = h;
     slot->hdr_scrgb = hdr_scrgb;
 
+    if (slot->backdrop_attached) {
+        UpdateBackdropBounds(*slot);
+    }
+
     if (slot->takeover_committed) {
         if (slot->transparent_backdrop) ScrubRedirectionBitmap(hwnd);
         else if (slot->webview_visible) FillRedirectionSolid(hwnd, slot->webview_bg_rgba8);
@@ -262,8 +266,92 @@ IDCompositionVisual* DCompPresenter::GetOrCreateWebViewVisual(
     return slot->webview_visual.Get();
 }
 
+void DCompPresenter::UpdateBackdropBounds(WindowSlot& slot) noexcept {
+    if (!slot.backdrop_transform || !slot.backdrop_visual) return;
+    uint32_t w = slot.sc_w;
+    uint32_t h = slot.sc_h;
+    if ((w == 0u || h == 0u) && slot.hwnd) {
+        RECT rc{};
+        ::GetClientRect(slot.hwnd, &rc);
+        w = static_cast<uint32_t>(std::max<LONG>(1, rc.right - rc.left));
+        h = static_cast<uint32_t>(std::max<LONG>(1, rc.bottom - rc.top));
+    }
+    D2D_MATRIX_3X2_F m{};
+    m._11 = static_cast<float>(std::max<uint32_t>(1u, w));
+    m._22 = static_cast<float>(std::max<uint32_t>(1u, h));
+    (void)slot.backdrop_transform->SetMatrix(m);
+    (void)slot.backdrop_visual->SetTransform(slot.backdrop_transform.Get());
+}
+
+void DCompPresenter::SyncBackdropVisual(IDCompositionDevice* dcomp_dev, ID3D11DeviceContext* ctx,
+                                        WindowSlot& slot, uint32_t rgba8) noexcept {
+    if (!dcomp_dev || !slot.root_visual) return;
+    const bool want_solid = !slot.transparent_backdrop && (((rgba8 >> 24u) & 0xFFu) != 0u);
+    if (!want_solid) {
+        if (slot.backdrop_attached && slot.backdrop_visual) {
+            (void)slot.root_visual->RemoveVisual(slot.backdrop_visual.Get());
+            slot.backdrop_attached = false;
+        }
+        return;
+    }
+
+    if (!slot.backdrop_visual && FAILED(dcomp_dev->CreateVisual(slot.backdrop_visual.Put()))) return;
+    if (!slot.backdrop_transform) {
+        (void)dcomp_dev->CreateMatrixTransform(slot.backdrop_transform.Put());
+    }
+    if (!slot.backdrop_surface) {
+        (void)dcomp_dev->CreateSurface(
+            1u, 1u, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED,
+            slot.backdrop_surface.Put());
+        slot.backdrop_surface_rgba8 = 0u;
+    }
+    if (slot.backdrop_surface && ctx && slot.backdrop_surface_rgba8 != rgba8) {
+        ComRef<IDXGISurface> dxgi_surf;
+        POINT offset{};
+        if (SUCCEEDED(slot.backdrop_surface->BeginDraw(
+                nullptr, __uuidof(IDXGISurface),
+                reinterpret_cast<void**>(dxgi_surf.Put()), &offset)) && dxgi_surf) {
+            ComRef<ID3D11Texture2D> tex;
+            if (SUCCEEDED(dxgi_surf->QueryInterface(
+                    __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(tex.Put()))) && tex) {
+                const uint32_t a = (rgba8 >> 24u) & 0xFFu;
+                const uint32_t r = (((rgba8 >> 16u) & 0xFFu) * a + 127u) / 255u;
+                const uint32_t g = (((rgba8 >> 8u) & 0xFFu) * a + 127u) / 255u;
+                const uint32_t b = ((rgba8 & 0xFFu) * a + 127u) / 255u;
+                const uint8_t bgra[4] = {
+                    static_cast<uint8_t>(b), static_cast<uint8_t>(g),
+                    static_cast<uint8_t>(r), static_cast<uint8_t>(a)
+                };
+                D3D11_BOX box{};
+                box.left = static_cast<UINT>(offset.x);
+                box.top = static_cast<UINT>(offset.y);
+                box.front = 0u;
+                box.right = box.left + 1u;
+                box.bottom = box.top + 1u;
+                box.back = 1u;
+                ctx->UpdateSubresource(tex.Get(), 0u, &box, bgra, 4u, 4u);
+                slot.backdrop_surface_rgba8 = rgba8;
+            }
+            (void)slot.backdrop_surface->EndDraw();
+            if (slot.backdrop_surface_rgba8 == rgba8) {
+                (void)slot.backdrop_visual->SetContent(slot.backdrop_surface.Get());
+            }
+        }
+    }
+    (void)slot.backdrop_visual->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    (void)slot.backdrop_visual->SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD);
+    UpdateBackdropBounds(slot);
+    if (!slot.backdrop_attached) {
+        // Place opaque backdrop strictly BELOW webview_visual (Z-order: backdrop < webview < swapchain).
+        IDCompositionVisual* ref = slot.webview_attached ? slot.webview_visual.Get() : slot.swapchain_visual.Get();
+        if (SUCCEEDED(slot.root_visual->AddVisual(slot.backdrop_visual.Get(), FALSE, ref))) {
+            slot.backdrop_attached = true;
+        }
+    }
+}
+
 void DCompPresenter::SetWebViewVisualTransform(
-    IDCompositionDevice* dcomp_dev, HWND hwnd, bool visible,
+    IDCompositionDevice* dcomp_dev, ID3D11DeviceContext* ctx, HWND hwnd, bool visible,
     float offset_x, float offset_y, float scale_x, float scale_y,
     float clip_w, float clip_h, uint32_t backdrop_rgba8) noexcept {
     if (!dcomp_dev || !hwnd) return;
@@ -271,6 +359,10 @@ void DCompPresenter::SetWebViewVisualTransform(
     if (!slot) return;
 
     if (!visible) {
+        if (slot->backdrop_attached && slot->root_visual && slot->backdrop_visual) {
+            (void)slot->root_visual->RemoveVisual(slot->backdrop_visual.Get());
+            slot->backdrop_attached = false;
+        }
         if (slot->webview_attached && slot->root_visual && slot->webview_visual) {
             (void)slot->root_visual->RemoveVisual(slot->webview_visual.Get());
             slot->webview_attached = false;
@@ -303,13 +395,15 @@ void DCompPresenter::SetWebViewVisualTransform(
         (void)slot->webview_visual->SetClip(clip);
     }
     (void)slot->webview_visual->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR);
+    (void)slot->webview_visual->SetBorderMode(DCOMPOSITION_BORDER_MODE_SOFT);
+
+    SyncBackdropVisual(dcomp_dev, ctx, *slot, backdrop_rgba8);
 
     const bool bg_changed = (!slot->webview_visible || slot->webview_bg_rgba8 != backdrop_rgba8);
     slot->webview_visible = true;
     slot->webview_bg_rgba8 = backdrop_rgba8;
-    if (bg_changed && slot->takeover_committed) {
-        if (slot->transparent_backdrop) ScrubRedirectionBitmap(hwnd);
-        else FillRedirectionSolid(hwnd, backdrop_rgba8);
+    if (bg_changed && slot->takeover_committed && slot->transparent_backdrop) {
+        ScrubRedirectionBitmap(hwnd);
     }
     (void)dcomp_dev->Commit();
 }
@@ -330,13 +424,18 @@ void DCompPresenter::ResetGpuResources() noexcept {
         s.swap_chain.Reset();
         s.webview_transform.Reset();
         s.webview_visual.Reset();
+        s.backdrop_transform.Reset();
+        s.backdrop_surface.Reset();
+        s.backdrop_visual.Reset();
         s.swapchain_visual.Reset();
         s.root_visual.Reset();
         s.dcomp_target.Reset();
         s.sc_w = 0;
         s.sc_h = 0;
+        s.backdrop_surface_rgba8 = 0u;
         s.has_presented_frame = false;
         s.takeover_committed = false;
+        s.backdrop_attached = false;
         s.webview_attached = false;
         s.webview_visible = false;
     }

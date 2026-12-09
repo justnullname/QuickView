@@ -113,13 +113,15 @@ void ViewerSession::ActivateMediaForPath(std::string_view path_utf8, const qv::c
     if (!media_bridge_ || !window_ || !services_.rhi || services_.bench.mode != BenchMode::None) return;
     media_bridge_->OnImageActivated(
         window_->NativeHandle(), path_utf8, frame,
-        client_w_, client_h_, navigator_->Count() > 1u,
+        client_w_, client_h_, DirectoryHasOtherWebFiles(path_utf8),
         *services_.platform, *services_.codecs, *services_.rhi,
         [](void* ctx, uint64_t gen, const qv::pal::WebViewSvgSurfaceInfo& info) {
             auto* self = static_cast<ViewerSession*>(ctx);
             if (!self->window_ || !self->media_bridge_ || !self->services_.rhi->IsGpuReady()) return;
+            const bool was_ready = self->media_bridge_->IsWebViewSurfaceReady();
             if (!self->media_bridge_->AcceptWebViewSurfaceReady(gen, info)) return;
-            self->RenderCanvasGpu(false);
+            if (was_ready) self->SyncWebViewVisualAtomic();
+            else self->RenderCanvasGpu(false);
         },
         this);
     if (media_bridge_->IsAnimationActive()) window_->SetTimerMs(kTimerAnimFrame, 33u);
@@ -205,6 +207,7 @@ void ViewerSession::OnResize(uint32_t client_w, uint32_t client_h, bool is_min, 
     if (window_ && services_.rhi->IsTakeoverCommitted(window_->NativeHandle())) {
         const bool hdr_scrgb = color_bridge_ ? color_bridge_->IsHdrOutputActive() : false;
         services_.rhi->ResizeWindow(window_->NativeHandle(), client_w, client_h, hdr_scrgb);
+        if (media_bridge_) media_bridge_->OnViewportResized(client_w, client_h, services_.rhi->MaxTextureExtent());
         RenderCanvasGpu(false);
     }
 }

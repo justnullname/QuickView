@@ -71,6 +71,8 @@ public:
                            uint32_t backdrop_rgba8,
                            qv::rhi::IRhiDevice& rhi) const noexcept;
 
+    void OnViewportResized(uint32_t client_w, uint32_t client_h, uint32_t max_texture_dim) noexcept;
+
     // Quick check for Frame 0: returns true if .svg/.svgz requires WebView2 (avoids flashing broken static preview).
     static bool SvgSourceNeedsWebView(qv::core::IByteSource& src, std::string_view ext_utf8);
 

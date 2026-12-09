@@ -121,6 +121,8 @@ private:
                                     std::string_view path_utf8,
                                     bool adapt_window);
     void RenderCanvasGpu(bool vsync);
+    void SyncWebViewVisualAtomic() noexcept;
+    bool DirectoryHasOtherWebFiles(std::string_view current_path_utf8) const noexcept;
     void ActivateMediaForPath(std::string_view path_utf8, const qv::core::PixelFrame& frame);
     void RefreshWindowTitle() noexcept;
     void InvalidateSvgRoi() noexcept;

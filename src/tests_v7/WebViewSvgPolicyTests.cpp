@@ -26,6 +26,12 @@ TEST(WebViewSvgPolicyTests, TrackBSmallViewBoxUpscalesToCappedFullResolution) {
     EXPECT_FALSE(track_a.is_track_b);
     EXPECT_EQ(track_a.width, 1920u);
     EXPECT_EQ(track_a.height, 1440u);
+
+    // Fixed Track A bounds (~1.25x viewport) remain invariant during ROI reprojection.
+    const auto track_a_fixed = qv::pal::ComputeWebViewTrackABounds(1280u, 720u, 16384u);
+    EXPECT_FALSE(track_a_fixed.is_track_b);
+    EXPECT_EQ(track_a_fixed.width, 1600u);
+    EXPECT_EQ(track_a_fixed.height, 900u);
 }
 
 TEST(WebViewSvgPolicyTests, TrackARoiTransformMatchesFullDocumentZeroJump) {

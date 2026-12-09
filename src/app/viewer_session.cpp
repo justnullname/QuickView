@@ -489,4 +489,30 @@ void ViewerSession::RefreshWindowTitle() noexcept {
     window_->SetTitle(titan_bridge_->FormatWindowTitle(fname, img_logical_w_, img_logical_h_, view_.scale, debug_tile_borders_));
 }
 
+void ViewerSession::SyncWebViewVisualAtomic() noexcept {
+    if (!window_ || !media_bridge_ || !services_.rhi || !services_.rhi->IsGpuReady()) return;
+    const auto& cfg = services_.config_store.Config();
+    uint32_t bg_c = cfg.bg_color_rgba8;
+    if (overlay_transparent_) bg_c = 0x00000000u;
+    else if (cfg.bg_mode == static_cast<uint32_t>(qv::rhi::CanvasBgMode::LightSolid)) bg_c = 0xFFF2F2F2u;
+    else if (cfg.bg_mode == static_cast<uint32_t>(qv::rhi::CanvasBgMode::Checkerboard)) bg_c = 0xFF1E1E1Eu;
+    media_bridge_->SyncWebViewVisual(window_->NativeHandle(), view_, client_w_, client_h_, bg_c, *services_.rhi);
+}
+
+bool ViewerSession::DirectoryHasOtherWebFiles(std::string_view current_path_utf8) const noexcept {
+    if (!navigator_) return false;
+    const size_t n = navigator_->Count();
+    for (size_t i = 0; i < n; ++i) {
+        const auto* it = navigator_->ItemAt(i);
+        if (!it || it->full_path_utf8 == current_path_utf8) continue;
+        const size_t dot = it->full_path_utf8.find_last_of('.');
+        if (dot == std::string::npos) continue;
+        const std::string_view ext(it->full_path_utf8.data() + dot, it->full_path_utf8.size() - dot);
+        if (qv::core::EqualsIgnoreCaseAscii(ext, ".svg") || qv::core::EqualsIgnoreCaseAscii(ext, ".svgz")) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace qv::app
