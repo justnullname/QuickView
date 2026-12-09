@@ -317,6 +317,9 @@ find_package(hwy CONFIG REQUIRED)
 # LibRaw
 find_package(libraw CONFIG REQUIRED)
 
+# LunaSVG (SVG 1.1 static renderer with CSS <style> support, backed by PlutoVG)
+find_package(lunasvg CONFIG REQUIRED)
+
 # Ensure _VCPKG_INSTALLED_DIR fallback
 if(NOT _VCPKG_INSTALLED_DIR)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg_installed")

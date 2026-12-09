@@ -27,6 +27,7 @@
     "libraw",
     "zlib",
     "highway",
+    "lunasvg",
     "libmupdf",
     {
       "name": "libheif",
