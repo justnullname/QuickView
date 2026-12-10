@@ -1,5 +1,6 @@
 #include "viewer_gallery_bridge.h"
 #include "viewer_color_bridge.h"
+#include "viewer_info_meta.h"
 #include "viewer_media_bridge.h"
 #include "viewer_session.h"
 #include "viewer_toolbar_commands.h"
@@ -30,24 +31,6 @@ bool EnvIsOne(const wchar_t* name) noexcept {
     return n == 1 && buf[0] == L'1';
 }
 
-const char* PixelFormatLabel(qv::core::PixelFormat fmt) noexcept {
-    switch (fmt) {
-        case qv::core::PixelFormat::BGRA8:      return "8-bit BGRA";
-        case qv::core::PixelFormat::BGRX8:      return "8-bit BGRX";
-        case qv::core::PixelFormat::RGBA8:      return "8-bit RGBA";
-        case qv::core::PixelFormat::RGBA16U:    return "16-bit RGBA";
-        case qv::core::PixelFormat::RGBA16F:    return "16-bit FP16 HDR";
-        case qv::core::PixelFormat::RGBA32F:    return "32-bit FP32 HDR";
-        case qv::core::PixelFormat::GRAY8:      return "8-bit Gray";
-        case qv::core::PixelFormat::NV12:       return "8-bit YUV NV12";
-        case qv::core::PixelFormat::P010:       return "10-bit YUV P010";
-        case qv::core::PixelFormat::YUV420P8:   return "8-bit YUV 4:2:0";
-        case qv::core::PixelFormat::YUV444P8:   return "8-bit YUV 4:4:4";
-        case qv::core::PixelFormat::YUV444P10:  return "10-bit YUV 4:4:4";
-        default:                                return "Unknown";
-    }
-}
-
 std::string UppercaseExt(std::string_view ext_lower) {
     std::string out;
     out.reserve(ext_lower.size());
@@ -55,36 +38,6 @@ std::string UppercaseExt(std::string_view ext_lower) {
         if (c == '.') continue;
         if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
         out.push_back(c);
-    }
-    return out;
-}
-
-std::string FormatExposureLine(const qv::codecs::ExifData& ex) {
-    std::string out;
-    char buf[64]{};
-    if (ex.focal_length > 0.1) {
-        std::snprintf(buf, sizeof(buf), "%.0fmm", ex.focal_length);
-        out += buf;
-    }
-    if (ex.f_number > 0.1) {
-        if (!out.empty()) out += "  ";
-        std::snprintf(buf, sizeof(buf), "f/%.1f", ex.f_number);
-        out += buf;
-    }
-    if (ex.exposure_time > 0.0) {
-        if (!out.empty()) out += "  ";
-        if (ex.exposure_time < 0.5) {
-            const double denom = std::round(1.0 / ex.exposure_time);
-            std::snprintf(buf, sizeof(buf), "1/%.0fs", std::max(1.0, denom));
-        } else {
-            std::snprintf(buf, sizeof(buf), "%.2fs", ex.exposure_time);
-        }
-        out += buf;
-    }
-    if (ex.iso_speed > 0u) {
-        if (!out.empty()) out += "  ";
-        std::snprintf(buf, sizeof(buf), "ISO %u", static_cast<unsigned>(ex.iso_speed));
-        out += buf;
     }
     return out;
 }
@@ -347,16 +300,18 @@ void ViewerGalleryBridge::ParseExifHeaderCached(ViewerSession& session, std::str
     if (exif_cached_path_ == path_utf8) return;
     exif_cached_path_.assign(path_utf8);
     exif_cached_ = qv::codecs::ExifData{};
+    header_bytes_cached_.clear();
     if (path_utf8.empty() || is_cloud_placeholder || !session.services_.platform) return;
     if (session.services_.platform->IsCloudPlaceholder(path_utf8)) return;
 
     auto src = session.services_.platform->OpenByteSource(path_utf8, false);
     if (!src || src->Size() < 16u) return;
     const size_t read_len = static_cast<size_t>(std::min<uint64_t>(src->Size(), 65536u));
-    std::vector<uint8_t> hdr(read_len);
-    const size_t got = src->ReadAt(0, hdr);
+    header_bytes_cached_.resize(read_len);
+    const size_t got = src->ReadAt(0, header_bytes_cached_);
+    header_bytes_cached_.resize(got);
     if (got >= 16u) {
-        (void)qv::codecs::ParseExifFromJpeg(std::span<const uint8_t>(hdr.data(), got), exif_cached_);
+        (void)qv::codecs::ParseExifFromJpeg(std::span<const uint8_t>(header_bytes_cached_.data(), got), exif_cached_);
     }
 }
 
@@ -382,44 +337,35 @@ void ViewerGalleryBridge::UpdateInfoPanelData(ViewerSession& session, ViewerUiBr
     info_data_.file_size_bytes = cur ? cur->size_bytes : 0u;
 
     ParseExifHeaderCached(session, info_data_.full_path_utf8, cur ? cur->is_cloud_placeholder : false);
-    if (exif_cached_.valid) {
-        if (!exif_cached_.model.empty()) {
-            if (!exif_cached_.make.empty() &&
-                exif_cached_.model.find(exif_cached_.make) == std::string::npos) {
-                info_data_.camera_utf8 = exif_cached_.make + " " + exif_cached_.model;
-            } else {
-                info_data_.camera_utf8 = exif_cached_.model;
-            }
-        } else {
-            info_data_.camera_utf8.clear();
-        }
-        info_data_.exposure_utf8 = FormatExposureLine(exif_cached_);
-        info_data_.date_taken_utf8 = exif_cached_.date_time_original;
-    } else {
-        info_data_.camera_utf8.clear();
-        info_data_.exposure_utf8.clear();
-        info_data_.date_taken_utf8.clear();
-    }
+    ApplyExifToInfoPanelData(exif_cached_, info_data_);
 
     if (session.color_bridge_) {
-        info_data_.color_profile_utf8 = session.color_bridge_->HasLut3D()
-                                            ? "Managed [ICC]"
-                                            : "sRGB (Untagged)";
-        char hbuf[64]{};
-        if (session.color_bridge_->IsHdrOutputActive()) {
-            std::snprintf(hbuf, sizeof(hbuf), "HDR scRGB (%.0f nits)",
+        const auto& cm = session.color_bridge_->FrameColorMeta();
+        info_data_.color_profile_utf8 = BuildColorProfileUtf8(
+            session.color_bridge_->FrameIccBytes(), cm, exif_cached_.color_space,
+            session.color_bridge_->HasLut3D());
+        const bool is_hdr_content =
+            session.color_bridge_->IsHdrOutputActive() ||
+            session.img_pix_fmt_ == qv::core::PixelFormat::RGBA16F ||
+            session.img_pix_fmt_ == qv::core::PixelFormat::RGBA32F ||
+            cm.transfer == qv::core::TransferFn::PQ ||
+            cm.transfer == qv::core::TransferFn::HLG;
+        if (is_hdr_content) {
+            char hbuf[64]{};
+            std::snprintf(hbuf, sizeof(hbuf), "HDR (%.0f nits)",
                           static_cast<double>(session.color_bridge_->EffectivePeakNits()));
+            info_data_.hdr_summary_utf8 = hbuf;
         } else {
-            std::snprintf(hbuf, sizeof(hbuf), "SDR OKLab (%.0f nits)",
-                          static_cast<double>(session.color_bridge_->EffectivePeakNits()));
+            info_data_.hdr_summary_utf8.clear();
         }
-        info_data_.hdr_summary_utf8 = hbuf;
     } else {
-        info_data_.color_profile_utf8 = "sRGB (Untagged)";
-        info_data_.hdr_summary_utf8 = "SDR";
+        info_data_.color_profile_utf8 = BuildColorProfileUtf8(
+            {}, qv::core::ColorMeta{}, exif_cached_.color_space, false);
+        info_data_.hdr_summary_utf8.clear();
     }
 
-    info_data_.format_details_utf8 = active_codec_name_ + "  " + PixelFormatLabel(session.img_pix_fmt_);
+    info_data_.format_details_utf8 = BuildFormatDetailsUtf8(
+        header_bytes_cached_, active_codec_name_, info_data_.full_path_utf8, session.img_pix_fmt_);
 
     // On-demand 256-bin GPU histogram ONLY when Full panel is expanded and canvas texture changed
     if (allow_gpu_analysis && ui_bridge.Root().Info().IsFull() &&

@@ -16,6 +16,9 @@ cbuffer UiTexQuadUniforms : register(b0) {
     float  is_premultiplied;
     float  is_hdr_scrgb;
     float  paper_white_scrgb;
+    float4 highlight_uv_rect; // u0, v0, u1, v1 in screen-aligned dst_rect space
+    float  outside_dim_alpha; // 0 = disabled; >0 dims pixels outside highlight_uv_rect
+    float3 _pad;
 };
 
 Texture2D    t_plane0 : register(t0);
@@ -133,6 +136,17 @@ float4 PSMain(VSOut inp) : SV_Target {
         }
         if (is_premultiplied > 0.5f && c.a > 0.0001f) {
             c.rgb /= c.a;
+        }
+    }
+
+    // Optional single-pass outside-viewport dimming inside the same rounded-rect AA clip.
+    if (outside_dim_alpha > 0.001f &&
+        highlight_uv_rect.z > highlight_uv_rect.x &&
+        highlight_uv_rect.w > highlight_uv_rect.y) {
+        bool inside_hl = (inp.uv.x >= highlight_uv_rect.x && inp.uv.x <= highlight_uv_rect.z &&
+                          inp.uv.y >= highlight_uv_rect.y && inp.uv.y <= highlight_uv_rect.w);
+        if (!inside_hl) {
+            c.rgb *= (1.0f - saturate(outside_dim_alpha));
         }
     }
 

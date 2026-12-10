@@ -347,8 +347,8 @@ float4 PSMain(VSOut inp) : SV_Target {
             float bevel_glow = glow_t * glow_t * axis_fade;
             float sheen = saturate(1.0f - (inp.px_pos.y - p.rect.y) / max(p.rect.w, 1.0f));
 
-            float hi = rim_line * (0.24f + 0.76f * lit + 0.36f * back)
-                     + bevel_glow * (0.10f + 0.22f * lit + 0.08f * back)
+            float hi = rim_line * (0.24f + 0.76f * lit + 0.48f * back)
+                     + bevel_glow * (0.10f + 0.22f * lit + 0.10f * back)
                      + sheen * sheen * 0.045f;
             spec_add = (hi * spec_alpha).xxx;
         }

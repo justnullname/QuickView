@@ -84,7 +84,7 @@ UiTokens ResolveUiTokens(const qv::core::ThemePalette& palette,
         t.border_subtle = palette.border_subtle;
         t.border_strong = 0x52FFFFFFu;
         t.capsule_tint = glass_enabled ? 0x2E1C1F26u : 0xE81C1E24u; // ~18% crystal tint (no heavy dark smoke)
-        t.frosted_tint = glass_enabled ? 0x9E1C1E24u : 0xF01C1E24u; // 62% glass / 94% solid
+        t.frosted_tint = glass_enabled ? 0x6B181B22u : 0xF01C1E24u; // 42% vibrant liquid-glass tint / 94% solid
         t.solid_utility_fill = 0xCC101216u;
         t.subcard_fill = 0x1EFFFFFFu;
     } else {
@@ -96,7 +96,7 @@ UiTokens ResolveUiTokens(const qv::core::ThemePalette& palette,
         t.border_subtle = palette.border_subtle;
         t.border_strong = 0x3D000000u;
         t.capsule_tint = glass_enabled ? 0x36F4F7FCu : 0xEBEEF1F6u; // ~21% crystal tint
-        t.frosted_tint = glass_enabled ? 0xA8F4F6FAu : 0xF2F4F6FAu; // 66% glass / 95% solid
+        t.frosted_tint = glass_enabled ? 0x7DF4F6FAu : 0xF2F4F6FAu; // 49% vibrant liquid-glass tint / 95% solid
         t.solid_utility_fill = 0xCC101216u; // Utility diagnostic card stays dark high-contrast
         t.subcard_fill = 0x14000000u;
     }
@@ -155,22 +155,34 @@ qv::rhi::SdfPrimitive UiTokens::BuildSurfacePrimitive(SurfaceVariant variant,
             p.border_rgba8 = glass_enabled ? 0u : ScaleColorAlpha(border_subtle, op);
             p.border_width = glass_enabled ? 0.0f : std::max(1.0f, 1.0f * dpi_scale);
             // Edge-flush panels (corner_radius == 0, e.g. Filmstrip/FullGrid) drop outer shadow cleanly;
-            // floating frosted panels use a restrained, light soft shadow instead of heavy capsule base shadow.
-            if (p.corner_radius <= 0.5f) {
+            // floating liquid-glass panels use a restrained downward soft shadow.
+            const bool is_edge_flush = (p.corner_radius <= 0.5f);
+            if (is_edge_flush) {
                 p.shadow_sigma = 0.0f;
                 p.shadow_alpha = 0.0f;
             } else {
-                p.shadow_sigma = 3.5f * dpi_scale;
-                p.shadow_alpha = (is_dark ? 0.10f : 0.06f) * op;
+                p.shadow_sigma = 4.5f * dpi_scale;
+                p.shadow_alpha = (is_dark ? 0.16f : 0.09f) * op;
             }
             if (glass_enabled) {
                 p.glass_strength = op;
-                p.blur_mix = 0.85f;
-                p.edge_width_px = (p.corner_radius <= 0.5f) ? 0.0f : (8.0f * dpi_scale);
-                p.refraction_px = (p.corner_radius <= 0.5f) ? 0.0f : (4.0f * dpi_scale);
-                p.dispersion_px = (p.corner_radius <= 0.5f) ? 0.0f : 0.02f;
-                p.specular_alpha = (p.corner_radius <= 0.5f) ? 0.0f : ((is_dark ? 0.24f : 0.30f) * op);
-                p.noise_alpha = noise_alpha * op;
+                if (is_edge_flush) {
+                    // Top filmstrip / full-bleed liquid glass: vibrant translucent layer with crisp bottom bevel rim.
+                    p.blur_mix = 0.48f;
+                    p.edge_width_px = 9.0f * dpi_scale;
+                    p.refraction_px = 7.5f * dpi_scale;
+                    p.dispersion_px = 0.04f;
+                    p.specular_alpha = (is_dark ? 0.36f : 0.42f) * op;
+                    p.noise_alpha = 0.007f * op;
+                } else {
+                    // Floating FrostedPanel (InfoPanel etc.): matches bottom liquid glass toolbar optical language.
+                    p.blur_mix = 0.56f;
+                    p.edge_width_px = 10.0f * dpi_scale;
+                    p.refraction_px = 11.0f * dpi_scale;
+                    p.dispersion_px = 0.06f;
+                    p.specular_alpha = (is_dark ? 0.44f : 0.52f) * op;
+                    p.noise_alpha = 0.008f * op;
+                }
             } else {
                 p.glass_strength = 0.0f;
             }

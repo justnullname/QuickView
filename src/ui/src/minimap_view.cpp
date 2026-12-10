@@ -70,7 +70,13 @@ MinimapLayout MinimapView::ComputeLayout(const MinimapInput& in, float dpi_scale
     lay.outer_rect = Rect{mx, my, box_w, box_h};
 
     const float close_sz = DpToPx(16.0f, s);
-    lay.close_btn_rect = Rect{lay.outer_rect.Right() - close_sz, lay.outer_rect.y, close_sz, close_sz};
+    const float close_inset = DpToPx(3.0f, s);
+    lay.close_btn_rect = Rect{
+        lay.outer_rect.Right() - close_sz - close_inset,
+        lay.outer_rect.y + close_inset,
+        close_sz,
+        close_sz
+    };
 
     // Isotropic fit of oriented image inside outer_rect (matches v6 CalculateMinimapGeometry).
     const float sx = lay.outer_rect.w / static_cast<float>(in.oriented_w);
@@ -232,12 +238,11 @@ void MinimapView::Emit(qv::rhi::ISdfUiBatcher& batcher,
     lay.outer_rect.ToArray(bg.rect);
     bg.corner_radius = r;
     bg.squircle_n = 2.0f;
-    bg.fill_rgba8 = ScaleColorAlpha(0xBF0D0D0Fu, tokens.surface_opacity_scale);
-    bg.border_rgba8 = 0x55FFFFFFu;
-    bg.border_width = std::max(1.0f, DpToPx(1.0f, s));
+    bg.fill_rgba8 = ScaleColorAlpha(0xD80D0E12u, tokens.surface_opacity_scale);
     batcher.PushPrimitive(bg);
 
-    // Zero-redecode reuse of primary GPU texture with synchronized D4 orientation.
+    // Zero-redecode reuse of primary GPU texture with synchronized D4 orientation and
+    // single-pass rounded outside-viewport dimming (eliminates 4-corner rectangular scrim bleed).
     if (in.primary_tex != qv::rhi::kInvalidTexture) {
         qv::rhi::UiTexturedQuad q{};
         q.texture_handle = in.primary_tex;
@@ -246,25 +251,15 @@ void MinimapView::Emit(qv::rhi::ISdfUiBatcher& batcher,
         q.corner_radius_px = r;
         q.opacity = 1.0f;
         q.ortho_rot_flip = in.ortho_rot_flip;
+        if (lay.image_rect.w > 1.0f && lay.image_rect.h > 1.0f) {
+            q.highlight_uv_rect[0] = std::clamp((lay.viewport_box.x - lay.image_rect.x) / lay.image_rect.w, 0.0f, 1.0f);
+            q.highlight_uv_rect[1] = std::clamp((lay.viewport_box.y - lay.image_rect.y) / lay.image_rect.h, 0.0f, 1.0f);
+            q.highlight_uv_rect[2] = std::clamp((lay.viewport_box.Right() - lay.image_rect.x) / lay.image_rect.w, 0.0f, 1.0f);
+            q.highlight_uv_rect[3] = std::clamp((lay.viewport_box.Bottom() - lay.image_rect.y) / lay.image_rect.h, 0.0f, 1.0f);
+            q.outside_dim_alpha = 0.38f;
+        }
         batcher.PushTexturedQuad(q);
     }
-
-    // Subtle dimmed scrim outside the active viewport box (4 non-overlapping bands clipped to outer_rect).
-    auto push_scrim = [&](float rx, float ry, float rw, float rh) noexcept {
-        if (rw <= 0.5f || rh <= 0.5f) return;
-        qv::rhi::SdfPrimitive sc{};
-        sc.rect[0] = rx; sc.rect[1] = ry; sc.rect[2] = rw; sc.rect[3] = rh;
-        sc.fill_rgba8 = 0x52000000u;
-        sc.squircle_n = 2.0f;
-        lay.outer_rect.ToBoundsArray(sc.clip_rect);
-        batcher.PushPrimitive(sc);
-    };
-    const Rect& o = lay.outer_rect;
-    const Rect& v = lay.viewport_box;
-    push_scrim(o.x, o.y, o.w, v.y - o.y);                             // Top band
-    push_scrim(o.x, v.Bottom(), o.w, o.Bottom() - v.Bottom());        // Bottom band
-    push_scrim(o.x, v.y, v.x - o.x, v.h);                             // Left band
-    push_scrim(v.Right(), v.y, o.Right() - v.Right(), v.h);           // Right band
 
     // Theme accent viewport box overlay (v6: 15% accent fill + 1.5dp 85% accent stroke).
     qv::rhi::SdfPrimitive vp{};
@@ -277,28 +272,40 @@ void MinimapView::Emit(qv::rhi::ISdfUiBatcher& batcher,
     lay.outer_rect.ToBoundsArray(vp.clip_rect);
     batcher.PushPrimitive(vp);
 
-    // Outer hairline border over image edges so rounded frame stays crisp.
-    qv::rhi::SdfPrimitive frame{};
-    lay.outer_rect.ToArray(frame.rect);
-    frame.corner_radius = r;
-    frame.squircle_n = 2.0f;
-    frame.border_rgba8 = 0xAAFFFFFFu;
-    frame.border_width = std::max(1.0f, DpToPx(1.0f, s));
-    batcher.PushPrimitive(frame);
+    // v6 dual-contrast outer border: 1px dark outer contour + 1px bright silver-white inner hairline
+    // so the minimap boundary remains crisp on both pure white and pure black backgrounds.
+    const float bw = std::max(1.0f, std::round(DpToPx(1.0f, s)));
+    qv::rhi::SdfPrimitive outer_ring{};
+    Rect{lay.outer_rect.x - bw, lay.outer_rect.y - bw,
+         lay.outer_rect.w + bw * 2.0f, lay.outer_rect.h + bw * 2.0f}.ToArray(outer_ring.rect);
+    outer_ring.corner_radius = r + bw;
+    outer_ring.squircle_n = 2.0f;
+    outer_ring.border_rgba8 = 0xC8000000u;
+    outer_ring.border_width = bw;
+    batcher.PushPrimitive(outer_ring);
 
-    // Top-right 16x16dp close button (v6: subtle x, vivid red highlight on hover).
-    if (close_hovered_) {
-        qv::rhi::SdfPrimitive cb{};
-        lay.close_btn_rect.ToArray(cb.rect);
-        cb.corner_radius = DpToPx(3.0f, s);
-        cb.squircle_n = 2.0f;
-        cb.fill_rgba8 = 0xCCE61A1Au;
-        lay.outer_rect.ToBoundsArray(cb.clip_rect);
-        batcher.PushPrimitive(cb);
-    }
-    const float ic_sz = DpToPx(9.0f, s);
+    qv::rhi::SdfPrimitive inner_ring{};
+    lay.outer_rect.ToArray(inner_ring.rect);
+    inner_ring.corner_radius = r;
+    inner_ring.squircle_n = 2.0f;
+    inner_ring.border_rgba8 = 0xE6FFFFFFu;
+    inner_ring.border_width = bw;
+    batcher.PushPrimitive(inner_ring);
+
+    // Top-right 16x16dp close button with subtle dark rounded capsule backing (red on hover).
+    qv::rhi::SdfPrimitive cb{};
+    lay.close_btn_rect.ToArray(cb.rect);
+    cb.corner_radius = DpToPx(4.0f, s);
+    cb.squircle_n = 2.0f;
+    cb.fill_rgba8 = close_hovered_ ? 0xE6E53935u : (minimap_hovered_ ? 0xBA101216u : 0x99101216u);
+    cb.border_rgba8 = close_hovered_ ? 0x40FFFFFFu : 0x2EFFFFFFu;
+    cb.border_width = 1.0f;
+    lay.outer_rect.ToBoundsArray(cb.clip_rect);
+    batcher.PushPrimitive(cb);
+
+    const float ic_sz = DpToPx(8.5f, s);
     const Rect ic_r = CenterIn(lay.close_btn_rect, ic_sz, ic_sz);
-    const uint32_t x_col = close_hovered_ ? 0xFFFFFFFFu : (minimap_hovered_ ? 0xE6FFFFFFu : 0x99FFFFFFu);
+    const uint32_t x_col = close_hovered_ ? 0xFFFFFFFFu : (minimap_hovered_ ? 0xF2FFFFFFu : 0xD8FFFFFFu);
     (void)batcher.PushVectorIcon("ui.close", ic_r.x, ic_r.y, ic_sz, x_col);
 }
 

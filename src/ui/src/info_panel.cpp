@@ -119,24 +119,30 @@ Rect InfoPanel::ComputePanelRect(float viewport_w_px,
         panel_w = std::clamp(non_text_w + MeasureUtf8Width(line, 11.0f, batcher),
                              DpToPx(140.0f, s), max_panel_w);
     } else {
-        // v6 DrawInfoPanel blueprint: clamp(220..300dp), 8dp padding, 26dp header, 20dp row height, 60dp label col
+        // v6 compact InfoPanel blueprint: no title header bar, starts directly at Row 0 (File),
+        // icon(18dp) + label(54dp) + value, 18dp compact row height, width clamped to 230..310dp.
         const float pad = DpToPx(8.0f, s);
-        const float row_h = DpToPx(20.0f, s);
-        const float header_h = DpToPx(26.0f, s);
-        const float label_col_w = DpToPx(60.0f, s);
-        BuildRows(data, DpToPx(210.0f, s), 11.0f, batcher);
+        const float row_h = DpToPx(18.0f, s);
+        const float icon_col_w = DpToPx(18.0f, s);
+        const float label_col_w = DpToPx(54.0f, s);
+        BuildRows(data, DpToPx(220.0f, s), 11.0f, batcher);
 
-        float max_row_w = DpToPx(220.0f, s);
-        for (const auto& r : rows_) {
-            const float w = pad * 2.0f + label_col_w + MeasureUtf8Width(r.value, 11.0f, batcher) + DpToPx(16.0f, s);
+        float max_row_w = DpToPx(230.0f, s);
+        for (size_t i = 0; i < rows_.size(); ++i) {
+            const auto& r = rows_[i];
+            float w = pad * 2.0f + icon_col_w + label_col_w + MeasureUtf8Width(r.value, 11.0f, batcher) + DpToPx(14.0f, s);
+            if (!r.value_sub.empty()) {
+                w += MeasureUtf8Width(r.value_sub, 11.0f, batcher) + DpToPx(8.0f, s);
+            }
+            if (i == 0u) w += DpToPx(38.0f, s); // Room for top-right '-' and 'x' buttons
             max_row_w = std::max(max_row_w, w);
         }
-        panel_w = std::clamp(max_row_w, DpToPx(220.0f, s), std::min(DpToPx(300.0f, s), max_right - min_left));
-        panel_h = header_h + static_cast<float>(rows_.size()) * row_h + DpToPx(12.0f, s);
+        panel_w = std::clamp(max_row_w, DpToPx(230.0f, s), std::min(DpToPx(310.0f, s), max_right - min_left));
+        panel_h = DpToPx(6.0f, s) + static_cast<float>(rows_.size()) * row_h + DpToPx(8.0f, s);
         if (data.has_histogram) {
-            panel_h += DpToPx(80.0f, s);
+            panel_h += DpToPx(74.0f, s);
         }
-        panel_h = std::min(panel_h, std::max(DpToPx(80.0f, s), viewport_h_px - top_bound - margin * 2.0f));
+        panel_h = std::min(panel_h, std::max(DpToPx(64.0f, s), viewport_h_px - top_bound - margin * 2.0f));
     }
 
     float px = 0.0f;
@@ -339,61 +345,41 @@ void InfoPanel::Emit(qv::rhi::ISdfUiBatcher& batcher,
 
         widgets::ButtonOpts plus_opt{};
         plus_opt.variant = widgets::ButtonVariant::IconGhost;
-        plus_opt.label = "+";
+        plus_opt.icon_id = "ui.plus";
+        plus_opt.icon_size_dp = 9.0f;
         plus_opt.hovered = toggle_hovered_;
-        plus_opt.font_size_dip_override = 12.0f;
         widgets::DrawButton(batcher, tokens, toggle_btn_rect_, plus_opt);
 
         widgets::ButtonOpts close_opt{};
         close_opt.variant = widgets::ButtonVariant::IconGhost;
         close_opt.icon_id = "ui.close";
-        close_opt.icon_size_dp = 9.0f;
+        close_opt.icon_size_dp = 8.5f;
         close_opt.hovered = close_hovered_;
         widgets::DrawButton(batcher, tokens, close_btn_rect_, close_opt);
         return;
     }
 
-    // Full mode: v6 DrawInfoPanel blueprint (8dp corner radius, 8dp padding, 26dp header, 20dp rows)
+    // Full mode: liquid-glass FrostedPanel with compact v6 layout (no title header bar or divider).
     widgets::DrawSurface(batcher, tokens, SurfaceVariant::FrostedPanel,
-                         panel_rect_, DpToPx(8.0f, s), 1.0f);
+                         panel_rect_, DpToPx(10.0f, s), 1.0f);
 
     const float pad = DpToPx(8.0f, s);
-    const float header_h = DpToPx(26.0f, s);
     const float btn_sz = DpToPx(16.0f, s);
-    const float btn_y = panel_rect_.y + DpToPx(4.0f, s);
-    close_btn_rect_ = Rect{panel_rect_.Right() - DpToPx(4.0f, s) - btn_sz, btn_y, btn_sz, btn_sz};
-    toggle_btn_rect_ = Rect{panel_rect_.Right() - DpToPx(24.0f, s) - btn_sz, btn_y, btn_sz, btn_sz};
+    const float btn_y = panel_rect_.y + DpToPx(5.0f, s);
+    close_btn_rect_ = Rect{panel_rect_.Right() - DpToPx(5.0f, s) - btn_sz, btn_y, btn_sz, btn_sz};
+    toggle_btn_rect_ = Rect{close_btn_rect_.x - DpToPx(3.0f, s) - btn_sz, btn_y, btn_sz, btn_sz};
 
-    batcher.PushTextRun("Image Info", panel_rect_.x + pad, panel_rect_.y + DpToPx(6.0f, s),
-                        std::max(40.0f, toggle_btn_rect_.x - panel_rect_.x - pad),
-                        tokens.font_caption_dip, tokens.fg_muted, tokens.locale_bcp47, true);
-
-    widgets::ButtonOpts minus_opt{};
-    minus_opt.variant = widgets::ButtonVariant::IconGhost;
-    minus_opt.label = "-";
-    minus_opt.hovered = toggle_hovered_;
-    minus_opt.font_size_dip_override = 12.0f;
-    widgets::DrawButton(batcher, tokens, toggle_btn_rect_, minus_opt);
-
-    widgets::ButtonOpts close_opt{};
-    close_opt.variant = widgets::ButtonVariant::IconGhost;
-    close_opt.icon_id = "ui.close";
-    close_opt.icon_size_dp = 9.0f;
-    close_opt.hovered = close_hovered_;
-    widgets::DrawButton(batcher, tokens, close_btn_rect_, close_opt);
-
-    // Subtle hairline divider under header
-    widgets::DrawDivider(batcher, tokens,
-                         Rect{panel_rect_.x + pad, panel_rect_.y + header_h - 1.0f, panel_rect_.w - pad * 2.0f, 1.0f},
-                         false, 0.7f);
-
-    // Key-value grid (v6 GRID_LABEL_WIDTH=60dp, GRID_ROW_HEIGHT=20dp, GRID_PADDING=6dp)
-    const float label_col_w = DpToPx(60.0f, s);
-    const float row_h = DpToPx(20.0f, s);
-    const float value_max_w = std::max(40.0f, panel_rect_.w - pad * 2.0f - label_col_w - DpToPx(4.0f, s));
+    // Key-value grid: icon(18dp) + label(54dp) + value, compact 18dp rows starting directly at File.
+    const float icon_col_w = DpToPx(18.0f, s);
+    const float label_col_w = DpToPx(54.0f, s);
+    const float row_h = DpToPx(18.0f, s);
+    const float value_x = panel_rect_.x + pad + icon_col_w + label_col_w;
+    const float value_max_w = std::max(40.0f, panel_rect_.Right() - pad - value_x);
     BuildRows(data, value_max_w, tokens.font_caption_dip, &batcher);
 
-    float cur_y = panel_rect_.y + header_h + DpToPx(2.0f, s);
+    float cur_y = panel_rect_.y + DpToPx(6.0f, s);
+    const float icon_sz = DpToPx(12.0f, s);
+    const uint32_t icon_col = ScaleColorAlpha(tokens.fg_muted, 0.88f);
     for (size_t i = 0; i < rows_.size(); ++i) {
         auto& row = rows_[i];
         row.rect_px = Rect{panel_rect_.x + pad * 0.5f, cur_y, panel_rect_.w - pad, row_h};
@@ -404,18 +390,62 @@ void InfoPanel::Emit(qv::rhi::ISdfUiBatcher& batcher,
             hl.fill_rgba8 = tokens.bg_hover;
             batcher.PushPrimitive(hl);
         }
-        const float ty = cur_y + DpToPx(3.0f, s);
-        batcher.PushTextRun(row.label, panel_rect_.x + pad, ty, label_col_w - DpToPx(4.0f, s),
+        if (!row.icon_id.empty()) {
+            const float ix = panel_rect_.x + pad + std::floor((icon_col_w - DpToPx(4.0f, s) - icon_sz) * 0.5f);
+            const float iy = cur_y + std::floor((row_h - icon_sz) * 0.5f + 0.5f);
+            (void)batcher.PushVectorIcon(row.icon_id, ix, iy, icon_sz, icon_col);
+        }
+        const float ty = cur_y + DpToPx(2.0f, s);
+        batcher.PushTextRun(row.label, panel_rect_.x + pad + icon_col_w, ty, label_col_w - DpToPx(3.0f, s),
                             tokens.font_caption_dip, tokens.fg_muted, tokens.locale_bcp47, false);
-        batcher.PushTextRun(row.display_value, panel_rect_.x + pad + label_col_w, ty, value_max_w,
-                            tokens.font_caption_dip, tokens.fg_normal, tokens.locale_bcp47, false);
+
+        const float row_val_w = (i == 0u) ? std::max(36.0f, value_max_w - DpToPx(38.0f, s)) : value_max_w;
+        if (row.display_sub.empty()) {
+            batcher.PushTextRun(row.display_value, value_x, ty, row_val_w,
+                                tokens.font_caption_dip, tokens.fg_normal, tokens.locale_bcp47, false);
+        } else {
+            const float main_w = MeasureUtf8Width(row.display_value, tokens.font_caption_dip, &batcher);
+            const float gap = DpToPx(5.0f, s);
+            batcher.PushTextRun(row.display_value, value_x, ty, std::min(row_val_w, main_w + 4.0f),
+                                tokens.font_caption_dip, tokens.fg_normal, tokens.locale_bcp47, false);
+            const float sub_x = value_x + main_w + gap;
+            const float sub_w = std::max(10.0f, value_x + row_val_w - sub_x);
+            if (sub_x < value_x + row_val_w - 8.0f) {
+                batcher.PushTextRun(row.display_sub, sub_x, ty, sub_w,
+                                    tokens.font_caption_dip, tokens.fg_muted, tokens.locale_bcp47, false);
+            }
+        }
         cur_y += row_h;
     }
 
-    // 256-bin RGB overlaid GPU histogram (v6 height=70dp, 6dp top gap)
+    // Top-right ultra-lightweight 16x16dp '-' and 'x' buttons (subtle idle, hover highlight / red close).
+    if (toggle_hovered_) {
+        qv::rhi::SdfPrimitive th{};
+        toggle_btn_rect_.ToArray(th.rect);
+        th.corner_radius = DpToPx(4.0f, s);
+        th.fill_rgba8 = tokens.bg_hover;
+        batcher.PushPrimitive(th);
+    }
+    const float ctl_ic = DpToPx(8.5f, s);
+    const Rect min_ic = CenterIn(toggle_btn_rect_, ctl_ic, ctl_ic);
+    const uint32_t min_col = toggle_hovered_ ? tokens.fg_normal : ScaleColorAlpha(tokens.fg_muted, 0.72f);
+    (void)batcher.PushVectorIcon("ui.minus", min_ic.x, min_ic.y, ctl_ic, min_col);
+
+    if (close_hovered_) {
+        qv::rhi::SdfPrimitive ch{};
+        close_btn_rect_.ToArray(ch.rect);
+        ch.corner_radius = DpToPx(4.0f, s);
+        ch.fill_rgba8 = 0xD9E53935u;
+        batcher.PushPrimitive(ch);
+    }
+    const Rect cls_ic = CenterIn(close_btn_rect_, ctl_ic, ctl_ic);
+    const uint32_t cls_col = close_hovered_ ? 0xFFFFFFFFu : ScaleColorAlpha(tokens.fg_muted, 0.72f);
+    (void)batcher.PushVectorIcon("ui.close", cls_ic.x, cls_ic.y, ctl_ic, cls_col);
+
+    // Frameless 256-bin RGB overlaid GPU histogram fused at panel bottom (64dp height, 6dp top gap).
     hist_rect_ = Rect{};
     if (data.has_histogram) {
-        const float hist_h = DpToPx(70.0f, s);
+        const float hist_h = DpToPx(64.0f, s);
         const float hy = cur_y + DpToPx(6.0f, s);
         if (hy + hist_h <= panel_rect_.Bottom() - DpToPx(2.0f, s)) {
             hist_rect_ = Rect{panel_rect_.x + pad, hy, panel_rect_.w - pad * 2.0f, hist_h};

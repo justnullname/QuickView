@@ -110,11 +110,23 @@ void ParseExifSubIfd(const TiffView& tv, uint32_t ifd_off, ExifData& out) noexce
             case 0x829D: // FNumber
                 (void)ReadRational(tv, type, val_ptr, out.f_number);
                 break;
+            case 0x8822: // ExposureProgram
+                out.exposure_program = static_cast<int16_t>(ReadShortOrLong(tv, type, val_ptr));
+                break;
             case 0x8827: // ISOSpeedRatings
                 out.iso_speed = static_cast<uint16_t>(ReadShortOrLong(tv, type, val_ptr));
                 break;
             case 0x9003: // DateTimeOriginal
                 if (type == 2u) out.date_time_original = ReadAsciiTag(tv, count, val_ptr);
+                break;
+            case 0x9204: // ExposureBiasValue
+                out.has_exposure_bias = ReadRational(tv, type, val_ptr, out.exposure_bias);
+                break;
+            case 0x9207: // MeteringMode
+                out.metering_mode = static_cast<int16_t>(ReadShortOrLong(tv, type, val_ptr));
+                break;
+            case 0x9209: // Flash
+                out.flash = static_cast<int16_t>(ReadShortOrLong(tv, type, val_ptr));
                 break;
             case 0x920A: // FocalLength
                 (void)ReadRational(tv, type, val_ptr, out.focal_length);
@@ -127,6 +139,9 @@ void ParseExifSubIfd(const TiffView& tv, uint32_t ifd_off, ExifData& out) noexce
                 break;
             case 0xA003: // PixelYDimension
                 out.image_height = ReadShortOrLong(tv, type, val_ptr);
+                break;
+            case 0xA403: // WhiteBalance
+                out.white_balance = static_cast<int16_t>(ReadShortOrLong(tv, type, val_ptr));
                 break;
             case 0xA405: // FocalLengthIn35mmFilm
                 out.focal_length_35mm = static_cast<uint16_t>(ReadShortOrLong(tv, type, val_ptr));

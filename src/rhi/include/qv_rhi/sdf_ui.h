@@ -59,6 +59,10 @@ struct UiTexturedQuad {
     float    corner_radius_px = 0.0f;           // analytic rounded-rect AA clip
     float    opacity = 1.0f;
     uint32_t ortho_rot_flip = 0u;               // D4 rotation/flip (PackOrthoRotFlipD4)
+    // Optional normalized [u0, v0, u1, v1] highlight window in dst_rect space (e.g. Minimap viewport):
+    // pixels outside this rect are dimmed by outside_dim_alpha inside the SAME rounded-rect AA clip.
+    float    highlight_uv_rect[4] = {};
+    float    outside_dim_alpha = 0.0f;
 };
 
 struct IconPathDesc {

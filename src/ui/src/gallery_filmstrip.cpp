@@ -163,10 +163,10 @@ GalleryView::FilmMetrics GalleryView::ComputeFilmMetrics(float vp_w, float vp_h,
     fm.left_arrow_rect = Rect{DpToPx(6.0f, s), arr_y, arr_w, arr_h};
     fm.right_arrow_rect = Rect{vp_w - DpToPx(6.0f, s) - arr_w, arr_y, arr_w, arr_h};
 
-    const float handle_w = DpToPx(44.0f, s);
-    const float handle_h = DpToPx(14.0f, s);
+    const float handle_w = DpToPx(48.0f, s);
+    const float handle_h = DpToPx(20.0f, s);
     fm.handle_rect = Rect{std::floor((vp_w - handle_w) * 0.5f + 0.5f),
-                          fm.strip_h_px - DpToPx(4.0f, s), handle_w, handle_h};
+                          fm.strip_h_px - DpToPx(2.0f, s), handle_w, handle_h};
     return fm;
 }
 
@@ -402,18 +402,34 @@ void GalleryView::EmitFilmstrip(qv::rhi::ISdfUiBatcher& batcher, const UiTokens&
     pin_opt.active = pinned_;
     widgets::DrawButton(batcher, tokens, fm.pin_rect, pin_opt);
 
-    // Bottom drag handle pill (pull down to expand to FullGrid)
-    const Rect pill{
-        fm.handle_rect.CenterX() - DpToPx(18.0f, s),
-        fm.strip_h_px + DpToPx(3.0f, s),
-        DpToPx(36.0f, s),
-        std::max(2.0f, DpToPx(3.0f, s))
-    };
+    // v6 GalleryOverlay blueprint: centered 32dp slim pill + 10dp chevron_down with 1px contrast shadow.
+    const float h_cx = fm.handle_rect.CenterX();
+    const float pill_w = DpToPx(32.0f, s);
+    const float pill_h = std::max(1.5f, DpToPx(1.8f, s));
+    const float pill_y = fm.strip_h_px + DpToPx(4.5f, s);
+    const float sh_off = std::max(1.0f, std::round(DpToPx(1.0f, s)));
+    const uint32_t sh_col = tokens.is_dark ? 0x99000000u : 0xB8FFFFFFu;
+    const uint32_t fg_col = handle_hovered_
+                                ? tokens.accent
+                                : (tokens.is_dark ? 0xD9FFFFFFu : 0xCC1E1E1Eu);
+
+    qv::rhi::SdfPrimitive hp_sh{};
+    Rect{h_cx - pill_w * 0.5f, pill_y + sh_off, pill_w, pill_h}.ToArray(hp_sh.rect);
+    hp_sh.corner_radius = pill_h * 0.5f;
+    hp_sh.fill_rgba8 = sh_col;
+    batcher.PushPrimitive(hp_sh);
+
     qv::rhi::SdfPrimitive hp{};
-    pill.ToArray(hp.rect);
-    hp.corner_radius = pill.h * 0.5f;
-    hp.fill_rgba8 = handle_hovered_ ? tokens.accent : tokens.border_strong;
+    Rect{h_cx - pill_w * 0.5f, pill_y, pill_w, pill_h}.ToArray(hp.rect);
+    hp.corner_radius = pill_h * 0.5f;
+    hp.fill_rgba8 = fg_col;
     batcher.PushPrimitive(hp);
+
+    const float chev_sz = DpToPx(10.0f, s);
+    const float chev_x = std::floor(h_cx - chev_sz * 0.5f + 0.5f);
+    const float chev_y = pill_y + pill_h + DpToPx(1.0f, s);
+    (void)batcher.PushVectorIcon("ui.chevron_down", chev_x, chev_y + sh_off, chev_sz, sh_col);
+    (void)batcher.PushVectorIcon("ui.chevron_down", chev_x, chev_y, chev_sz, fg_col);
 }
 
 GalleryAction GalleryView::OnWheel(float x_px, float y_px, float delta_y, uint64_t now_ms,

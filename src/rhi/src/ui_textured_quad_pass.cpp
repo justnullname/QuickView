@@ -21,8 +21,11 @@ struct alignas(16) UiTexQuadGpuUniforms {
     float    is_premultiplied = 0.0f;
     float    is_hdr_scrgb = 0.0f;
     float    paper_white_scrgb = 1.0f;
+    float    highlight_uv_rect[4] = {};
+    float    outside_dim_alpha = 0.0f;
+    float    _pad[3] = {};
 };
-static_assert(sizeof(UiTexQuadGpuUniforms) == 96);
+static_assert(sizeof(UiTexQuadGpuUniforms) == 128);
 
 } // namespace
 
@@ -102,6 +105,8 @@ void UiTexturedQuadPass::DrawRange(ID3D11DeviceContext* ctx,
         u.is_premultiplied = entry->is_premultiplied ? 1.0f : 0.0f;
         u.is_hdr_scrgb = is_hdr_scrgb ? 1.0f : 0.0f;
         u.paper_white_scrgb = 1.0f;
+        std::memcpy(u.highlight_uv_rect, q.highlight_uv_rect, sizeof(u.highlight_uv_rect));
+        u.outside_dim_alpha = std::clamp(q.outside_dim_alpha, 0.0f, 1.0f);
 
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(ctx->Map(cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {

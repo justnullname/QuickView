@@ -162,7 +162,8 @@ private:
         float   bar_h = 36.0f;
         Rect    grid_rect{};
         Rect    bar_rect{};
-        Rect    seg_rect{};
+        Rect    grid_btn_rect{};
+        Rect    detail_btn_rect{};
         Rect    auto_rect{};
         Rect    slider_rect{};
         Rect    close_rect{};

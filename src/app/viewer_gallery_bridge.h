@@ -102,14 +102,15 @@ private:
 
     std::shared_ptr<std::atomic<bool>> alive_;
     ViewerSession*                     bound_session_ = nullptr;
-    std::string                        active_codec_name_ = "N/A";
+    std::string                        active_codec_name_;
     bool                               env_m3b2_all_open_ = false;
     bool                               applied_demo_init_ = false;
     float                              last_pinned_inset_px_ = 0.0f;
 
-    // Cached InfoPanelData + EXIF + on-demand 256-bin histogram state
+    // Cached InfoPanelData + EXIF + 64KiB header bytes + on-demand 256-bin histogram state
     qv::ui::InfoPanelData              info_data_{};
     std::string                        exif_cached_path_;
+    std::vector<uint8_t>               header_bytes_cached_;
     qv::codecs::ExifData               exif_cached_{};
     qv::rhi::RhiTextureHandle          hist_cached_tex_ = qv::rhi::kInvalidTexture;
     qv::rhi::RhiTextureHandle          hist_gpu_tex_ = qv::rhi::kInvalidTexture;

@@ -29,14 +29,23 @@ struct InfoPanelData {
     uint64_t    file_size_bytes = 0;
 
     // Optional EXIF / capture metadata
-    std::string camera_utf8;          // e.g. "Sony ILCE-7M4"
-    std::string exposure_utf8;        // e.g. "50mm  f/1.8  1/250s  ISO 100"
-    std::string date_taken_utf8;      // e.g. "2026-05-01 14:22:10"
+    std::string camera_utf8;           // e.g. "Sony ILCE-7M4"
+    std::string exposure_utf8;         // e.g. "ISO 400  f/8.0  1/60s"
+    std::string exposure_bias_utf8;    // e.g. "+0.3 EV"
+    std::string lens_utf8;             // e.g. "FE 50mm F1.4 GM"
+    std::string focal_utf8;            // e.g. "50mm"
+    std::string focal_35mm_utf8;       // e.g. "(75mm eq)"
+    std::string flash_utf8;            // e.g. "No Flash"
+    std::string white_balance_utf8;    // e.g. "Auto"
+    std::string metering_mode_utf8;    // e.g. "Pattern"
+    std::string exposure_program_utf8; // e.g. "Aperture Priority"
+    std::string software_utf8;         // e.g. "Adobe Lightroom"
+    std::string date_taken_utf8;       // e.g. "2026:05:01 14:22:10"
 
     // Color, HDR & codec details
-    std::string color_profile_utf8;   // e.g. "Display P3 [ICC]" or "sRGB (Untagged)"
-    std::string hdr_summary_utf8;     // e.g. "HDR scRGB (Peak 1000 nits)" or "SDR OKLab"
-    std::string format_details_utf8;  // e.g. "JXL 10-bit BGRA8"
+    std::string color_profile_utf8;   // e.g. "sRGB IEC61966-2.1 [ICC]" or "sRGB (Untagged)"
+    std::string hdr_summary_utf8;     // Non-empty only for HDR content / active HDR output
+    std::string format_details_utf8;  // e.g. "JPEG 4:4:4 Q~93" or "PNG 8-bit RGBA"
 
     // On-demand 256-bin GPU histogram (populated only when Full mode is open).
     // hist_tex is a single 256x64 RGBA8 texture rendered once per image change for 1-quad GPU draw.
@@ -57,9 +66,12 @@ struct InfoPanelAction {
 };
 
 struct InfoPanelRow {
+    std::string_view icon_id{};
     std::string label;
     std::string value;
+    std::string value_sub;
     std::string display_value;
+    std::string display_sub;
     std::string copy_payload;
     std::string copy_label;
     Rect        rect_px{};

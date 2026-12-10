@@ -40,22 +40,24 @@ GalleryView::GridMetrics GalleryView::ComputeGridMetrics(float vp_w, float vp_h,
     gm.rows = (count > 0u) ? static_cast<int32_t>((count + static_cast<size_t>(gm.cols) - 1u) / static_cast<size_t>(gm.cols)) : 0;
     gm.content_h = gm.pad_px * 2.0f + ((gm.rows > 0) ? (static_cast<float>(gm.rows) * (gm.cell_h + gm.gap_px) - gm.gap_px) : 0.0f);
 
-    // Bottom bar controls layout: [Grid|Detail] ... [Auto Toggle] [Slider 120dp] ... [Close]
+    // v6 GalleryOverlay bottom bar layout (32dp height):
+    // Left: two 16dp pure-icon toggles (14dp gap) | Center: "auto" + 120dp slim slider + "+" | Right: 14dp close icon
     const float bar_cy = gm.bar_rect.CenterY();
-    const float seg_w = DpToPx(112.0f, s);
-    const float seg_h = DpToPx(24.0f, s);
-    gm.seg_rect = Rect{DpToPx(14.0f, s), bar_cy - seg_h * 0.5f, seg_w, seg_h};
+    const float mode_hit = DpToPx(22.0f, s);
+    const float mode_y = bar_cy - mode_hit * 0.5f;
+    gm.grid_btn_rect = Rect{DpToPx(15.0f, s), mode_y, mode_hit, mode_hit};
+    gm.detail_btn_rect = Rect{DpToPx(45.0f, s), mode_y, mode_hit, mode_hit};
 
     const float slider_w = DpToPx(120.0f, s);
     const float slider_h = DpToPx(20.0f, s);
     gm.slider_rect = Rect{std::floor(vp_w * 0.5f - slider_w * 0.5f + 0.5f), bar_cy - slider_h * 0.5f, slider_w, slider_h};
 
-    const float auto_w = DpToPx(72.0f, s);
+    const float auto_w = DpToPx(36.0f, s);
     const float auto_h = DpToPx(22.0f, s);
-    gm.auto_rect = Rect{gm.slider_rect.x - auto_w - DpToPx(10.0f, s), bar_cy - auto_h * 0.5f, auto_w, auto_h};
+    gm.auto_rect = Rect{gm.slider_rect.x - auto_w - DpToPx(8.0f, s), bar_cy - auto_h * 0.5f, auto_w, auto_h};
 
-    const float close_sz = DpToPx(24.0f, s);
-    gm.close_rect = Rect{vp_w - DpToPx(14.0f, s) - close_sz, bar_cy - close_sz * 0.5f, close_sz, close_sz};
+    const float close_hit = DpToPx(22.0f, s);
+    gm.close_rect = Rect{vp_w - DpToPx(16.0f, s) - close_hit, bar_cy - close_hit * 0.5f, close_hit, close_hit};
     return gm;
 }
 
@@ -189,7 +191,9 @@ GalleryAction GalleryView::OnPointerMove(float x_px, float y_px, uint64_t now_ms
     const bool prev_sb = scrollbar_hovered_;
     const int32_t prev_idx = hovered_index_;
 
-    seg_hovered_ = widgets::HitTestSegmentedControl(gm.seg_rect, 2u, x_px, y_px);
+    seg_hovered_ = gm.grid_btn_rect.Contains(x_px, y_px)
+                       ? 0
+                       : (gm.detail_btn_rect.Contains(x_px, y_px) ? 1 : -1);
     auto_hovered_ = gm.auto_rect.Contains(x_px, y_px);
     slider_hovered_ = gm.slider_rect.Contains(x_px, y_px);
     close_hovered_ = gm.close_rect.Contains(x_px, y_px);
@@ -252,9 +256,8 @@ GalleryAction GalleryView::OnPointerDown(float x_px, float y_px, uint64_t now_ms
     act.needs_redraw = true;
 
     if (gm.bar_rect.Contains(x_px, y_px)) {
-        const int32_t seg = widgets::HitTestSegmentedControl(gm.seg_rect, 2u, x_px, y_px);
-        if (seg == 0) { view_style_ = GalleryViewStyle::Grid; return act; }
-        if (seg == 1) { view_style_ = GalleryViewStyle::Detail; return act; }
+        if (gm.grid_btn_rect.Contains(x_px, y_px)) { view_style_ = GalleryViewStyle::Grid; return act; }
+        if (gm.detail_btn_rect.Contains(x_px, y_px)) { view_style_ = GalleryViewStyle::Detail; return act; }
         if (gm.auto_rect.Contains(x_px, y_px)) { auto_cols_ = !auto_cols_; return act; }
         if (gm.slider_rect.Contains(x_px, y_px)) {
             slider_dragging_ = true;
@@ -307,11 +310,19 @@ GalleryAction GalleryView::OnPointerDown(float x_px, float y_px, uint64_t now_ms
     return act;
 }
 
-GalleryAction GalleryView::OnPointerUp(float, float, uint64_t now_ms,
-                                       float, float, float, const GalleryDataSource&) noexcept {
+GalleryAction GalleryView::OnPointerUp(float x_px, float y_px, uint64_t now_ms,
+                                       float vp_w, float vp_h, float dpi,
+                                       const GalleryDataSource& src) noexcept {
     GalleryAction act{};
     if (dragging_handle_) {
         dragging_handle_ = false;
+        if (mode_ == GalleryMode::Filmstrip) {
+            const float s = (dpi > 0.25f) ? dpi : 1.0f;
+            const FilmMetrics fm = ComputeFilmMetrics(vp_w, vp_h, s, src);
+            if (fm.handle_rect.Contains(x_px, y_px) || (y_px - handle_drag_start_y_) > DpToPx(12.0f, s)) {
+                Open(GalleryMode::FullGrid, selected_index_, now_ms);
+            }
+        }
         act.consumed = true;
         act.needs_redraw = true;
     }
@@ -456,47 +467,79 @@ void GalleryView::EmitFullGrid(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& 
         widgets::DrawScrollBar(batcher, tokens, gm.scrollbar_rect, sb);
     }
 
-    // Bottom bar controls (pure M3-B1 widgets)
-    widgets::DrawSurface(batcher, tokens, SurfaceVariant::SubCard, gm.bar_rect, 0.0f, 1.0f);
-    widgets::DrawDivider(batcher, tokens, Rect{0.0f, gm.bar_rect.y, vp_w, 1.0f}, false, 1.0f);
+    // v6 GalleryOverlay bottom bar: seamless hairline divider, pure-icon Grid/Detail toggles,
+    // minimalist "auto" text + 120dp slim slider + "+", and right-aligned close icon.
+    widgets::DrawDivider(batcher, tokens, Rect{0.0f, gm.bar_rect.y, vp_w, 1.0f}, false, 0.85f);
 
-    static constexpr std::string_view kStyleLabels[2] = {"Grid", "Detail"};
-    widgets::SegmentedOpts seg{};
-    seg.items = kStyleLabels;
-    seg.selected_index = (view_style_ == GalleryViewStyle::Detail) ? 1 : 0;
-    seg.hovered_index = seg_hovered_;
-    widgets::DrawSegmentedControl(batcher, tokens, gm.seg_rect, seg);
+    const float mode_ic = DpToPx(16.0f, s);
+    const Rect mode_rects[2] = {gm.grid_btn_rect, gm.detail_btn_rect};
+    static constexpr std::string_view kModeIcons[2] = {"view.gallery", "gallery.detail"};
+    for (int m = 0; m < 2; ++m) {
+        const bool active = (m == 0) ? (view_style_ == GalleryViewStyle::Grid) : (view_style_ == GalleryViewStyle::Detail);
+        const bool hov = (seg_hovered_ == m);
+        if (hov) {
+            qv::rhi::SdfPrimitive hb{};
+            mode_rects[m].ToArray(hb.rect);
+            hb.corner_radius = DpToPx(5.0f, s);
+            hb.fill_rgba8 = tokens.bg_hover;
+            batcher.PushPrimitive(hb);
+        }
+        const Rect ir = CenterIn(mode_rects[m], mode_ic, mode_ic);
+        const uint32_t col = active ? tokens.accent : ScaleColorAlpha(tokens.fg_normal, hov ? 0.90f : 0.45f);
+        (void)batcher.PushVectorIcon(kModeIcons[m], ir.x, ir.y, mode_ic, col);
+    }
 
-    widgets::ToggleOpts auto_opt{};
-    auto_opt.variant = widgets::ToggleVariant::Switch;
-    auto_opt.label = "Auto";
-    auto_opt.checked = auto_cols_;
-    auto_opt.hovered = auto_hovered_;
-    widgets::DrawToggle(batcher, tokens, gm.auto_rect, auto_opt);
+    if (auto_hovered_) {
+        qv::rhi::SdfPrimitive ah{};
+        gm.auto_rect.ToArray(ah.rect);
+        ah.corner_radius = DpToPx(4.0f, s);
+        ah.fill_rgba8 = tokens.bg_hover;
+        batcher.PushPrimitive(ah);
+    }
+    const uint32_t auto_col = auto_cols_ ? tokens.accent : ScaleColorAlpha(tokens.fg_normal, auto_hovered_ ? 0.82f : 0.45f);
+    const float auto_tw = batcher.MeasureTextWidthPx("auto", 11.0f, tokens.locale_bcp47, false);
+    batcher.PushTextRun("auto", std::max(gm.auto_rect.x, gm.auto_rect.Right() - auto_tw - DpToPx(2.0f, s)),
+                        gm.bar_rect.CenterY() - DpToPx(6.5f, s), gm.auto_rect.w, 11.0f, auto_col, tokens.locale_bcp47, false);
 
-    widgets::SliderOpts sl{};
-    sl.variant = widgets::SliderVariant::Standard;
-    sl.value_01 = std::clamp((preferred_thumb_px_ - kThumbMinPx) / (kThumbMaxPx - kThumbMinPx), 0.0f, 1.0f);
-    sl.hovered = slider_hovered_;
-    sl.dragging = slider_dragging_;
-    widgets::DrawSlider(batcher, tokens, gm.slider_rect, sl);
+    // Slim 120dp slider (v6: 2dp track, accent fill only in manual mode, muted thumb in auto mode).
+    const float sl_v01 = std::clamp((preferred_thumb_px_ - kThumbMinPx) / (kThumbMaxPx - kThumbMinPx), 0.0f, 1.0f);
+    const float tr_h = std::max(2.0f, DpToPx(2.0f, s));
+    const float tr_y = gm.bar_rect.CenterY() - tr_h * 0.5f;
+    const float thumb_x = gm.slider_rect.x + sl_v01 * gm.slider_rect.w;
+    qv::rhi::SdfPrimitive tr{};
+    Rect{gm.slider_rect.x, tr_y, gm.slider_rect.w, tr_h}.ToArray(tr.rect);
+    tr.corner_radius = tr_h * 0.5f;
+    tr.fill_rgba8 = ScaleColorAlpha(tokens.fg_normal, 0.20f);
+    batcher.PushPrimitive(tr);
+    if (!auto_cols_ && sl_v01 > 0.005f) {
+        Rect{gm.slider_rect.x, tr_y, std::max(tr_h, sl_v01 * gm.slider_rect.w), tr_h}.ToArray(tr.rect);
+        tr.fill_rgba8 = tokens.accent;
+        batcher.PushPrimitive(tr);
+    }
+    const float th_r = DpToPx((slider_hovered_ || slider_dragging_) ? 6.0f : 5.0f, s);
+    qv::rhi::SdfPrimitive th{};
+    Rect{thumb_x - th_r, gm.bar_rect.CenterY() - th_r, th_r * 2.0f, th_r * 2.0f}.ToArray(th.rect);
+    th.corner_radius = th_r;
+    th.fill_rgba8 = auto_cols_ ? ScaleColorAlpha(tokens.fg_normal, 0.38f) : tokens.accent;
+    batcher.PushPrimitive(th);
 
-    const size_t msel = MultiSelectedCount();
-    if (msel > 0u) {
+    const float plus_sz = DpToPx(10.0f, s);
+    (void)batcher.PushVectorIcon("ui.plus", gm.slider_rect.Right() + DpToPx(8.0f, s),
+                                 gm.bar_rect.CenterY() - plus_sz * 0.5f, plus_sz, ScaleColorAlpha(tokens.fg_normal, 0.45f));
+
+    if (const size_t msel = MultiSelectedCount(); msel > 0u) {
         char sbuf[32]{};
         std::snprintf(sbuf, sizeof(sbuf), "%zu selected", msel);
-        batcher.PushTextRun(sbuf, gm.slider_rect.Right() + DpToPx(16.0f, s),
-                            gm.bar_rect.CenterY() - DpToPx(6.0f, s),
-                            std::max(40.0f, gm.close_rect.x - gm.slider_rect.Right() - DpToPx(24.0f, s)),
+        const float sx = gm.slider_rect.Right() + DpToPx(28.0f, s);
+        batcher.PushTextRun(sbuf, sx, gm.bar_rect.CenterY() - DpToPx(6.0f, s),
+                            std::max(40.0f, gm.close_rect.x - sx - DpToPx(12.0f, s)),
                             tokens.font_caption_dip, tokens.accent, tokens.locale_bcp47, false);
     }
 
-    widgets::ButtonOpts close_opt{};
-    close_opt.variant = widgets::ButtonVariant::IconGhost;
-    close_opt.icon_id = "ui.close";
-    close_opt.icon_size_dp = 12.0f;
-    close_opt.hovered = close_hovered_;
-    widgets::DrawButton(batcher, tokens, gm.close_rect, close_opt);
+    const float cl_sz = DpToPx(14.0f, s);
+    const Rect cl_r = CenterIn(gm.close_rect, cl_sz, cl_sz);
+    (void)batcher.PushVectorIcon("ui.close", cl_r.x, cl_r.y, cl_sz,
+                                 close_hovered_ ? tokens.accent : ScaleColorAlpha(tokens.fg_normal, 0.65f));
 }
 
 } // namespace qv::ui

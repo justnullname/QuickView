@@ -420,6 +420,7 @@ add_executable(QuickView7 WIN32
     app/viewer_media_bridge.cpp
     app/viewer_toolbar_commands.cpp
     app/viewer_gallery_bridge.cpp
+    app/viewer_info_meta.cpp
     app/viewer_thumb_cache.cpp
     app/viewer_ui_bridge.cpp
     app/bench_hooks.cpp

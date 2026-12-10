@@ -16,7 +16,13 @@ struct ExifData {
     double      exposure_time = 0.0;
     double      f_number = 0.0;
     double      focal_length = 0.0;
+    double      exposure_bias = 0.0;
+    bool        has_exposure_bias = false;
     uint16_t    focal_length_35mm = 0;
+    int16_t     flash = -1;            // -1 = absent; bit 0 = fired
+    int16_t     white_balance = -1;    // -1 = absent; 0 = Auto, 1 = Manual
+    int16_t     metering_mode = -1;    // -1 = absent; EXIF 0x9207 enum
+    int16_t     exposure_program = -1; // -1 = absent; EXIF 0x8822 enum
     std::string make;
     std::string model;
     std::string software;

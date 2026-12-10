@@ -43,6 +43,9 @@ public:
     bool IsHdrOutputActive() const noexcept { return last_hdr_active_; }
     bool HasLut3D() const noexcept { return lut3d_tex_ != qv::rhi::kInvalidTexture; }
     float EffectivePeakNits() const noexcept { return display_state_.EffectivePeakNits(); }
+    std::span<const uint8_t> FrameIccBytes() const noexcept { return frame_icc_copy_; }
+    const qv::core::ColorMeta& FrameColorMeta() const noexcept { return frame_color_; }
+    bool HasFrameColor() const noexcept { return has_frame_color_; }
     double LastColorScanMs() const noexcept { return last_color_scan_ms_; }
     double LastLutBakeMs() const noexcept { return last_lut_bake_ms_; }
 

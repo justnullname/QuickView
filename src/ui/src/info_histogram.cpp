@@ -147,56 +147,89 @@ void InfoPanel::BuildRows(const InfoPanelData& data,
                           float font_size_dip,
                           const qv::rhi::ISdfUiBatcher* batcher) const {
     rows_.clear();
-    auto push_row = [&](std::string_view label, std::string value,
-                        std::string copy_payload = {}, std::string copy_label = {}) {
+    auto push_row = [&](std::string_view icon_id, std::string_view label,
+                        std::string value, std::string value_sub = {},
+                        std::string copy_payload = {}, std::string copy_label = {},
+                        float custom_max_w_px = -1.0f) {
         if (value.empty()) return;
         InfoPanelRow r{};
+        r.icon_id = icon_id;
         r.label.assign(label);
-        r.copy_payload = copy_payload.empty() ? value : std::move(copy_payload);
+        r.value_sub = std::move(value_sub);
+        r.copy_payload = copy_payload.empty()
+                             ? (r.value_sub.empty() ? value : (value + " " + r.value_sub))
+                             : std::move(copy_payload);
         r.copy_label = copy_label.empty() ? r.label : std::move(copy_label);
-        if (label == "File" && value_max_w_px > 10.0f) {
-            r.display_value = MiddleEllipsizeUtf8(value, value_max_w_px, font_size_dip, batcher);
+        const float max_w = (custom_max_w_px > 10.0f) ? custom_max_w_px : value_max_w_px;
+        float main_max_w = max_w;
+        float sub_max_w = 0.0f;
+        if (!r.value_sub.empty() && max_w > 24.0f) {
+            const float sub_natural = MeasureUtf8WidthLocal(r.value_sub, font_size_dip, batcher) + 6.0f;
+            const float min_main = max_w * 0.42f;
+            sub_max_w = std::min(sub_natural, std::max(0.0f, max_w - min_main));
+            main_max_w = std::max(24.0f, max_w - sub_max_w);
+        }
+        if (label == "File" && main_max_w > 10.0f) {
+            r.display_value = MiddleEllipsizeUtf8(value, main_max_w, font_size_dip, batcher);
             r.truncated = (r.display_value != value);
         } else {
-            r.display_value = EndEllipsizeUtf8Local(value, value_max_w_px, font_size_dip, batcher, r.truncated);
+            r.display_value = EndEllipsizeUtf8Local(value, main_max_w, font_size_dip, batcher, r.truncated);
+        }
+        if (!r.value_sub.empty()) {
+            bool sub_trunc = false;
+            r.display_sub = EndEllipsizeUtf8Local(r.value_sub, std::max(16.0f, sub_max_w), font_size_dip, batcher, sub_trunc);
+            r.truncated = r.truncated || sub_trunc;
         }
         r.value = std::move(value);
         rows_.push_back(std::move(r));
     };
 
     if (!data.file_name_utf8.empty()) {
-        push_row("File", data.file_name_utf8,
+        // Reserve top-right 38dp for the compact '-' and 'x' buttons on Row 0 (no header bar).
+        const float file_max_w = std::max(36.0f, value_max_w_px - 38.0f);
+        push_row("info.file", "File", data.file_name_utf8, {},
                  data.full_path_utf8.empty() ? data.file_name_utf8 : data.full_path_utf8,
-                 "File Path");
+                 "File Path", file_max_w);
     }
     if (data.queue_total > 0u) {
-        char buf[64]{};
+        char pos_buf[32]{};
+        std::snprintf(pos_buf, sizeof(pos_buf), "%u/%u",
+                      static_cast<unsigned>(data.queue_index), static_cast<unsigned>(data.queue_total));
+        std::string page_sub;
         if (data.page_total > 1u) {
-            std::snprintf(buf, sizeof(buf), "%u / %u (Page %u/%u)",
-                          static_cast<unsigned>(data.queue_index), static_cast<unsigned>(data.queue_total),
+            char pbuf[32]{};
+            std::snprintf(pbuf, sizeof(pbuf), "P%u/%u",
                           static_cast<unsigned>(data.page_index), static_cast<unsigned>(data.page_total));
-        } else {
-            std::snprintf(buf, sizeof(buf), "%u / %u",
-                          static_cast<unsigned>(data.queue_index), static_cast<unsigned>(data.queue_total));
+            page_sub = pbuf;
         }
-        push_row("Index", buf);
+        push_row("info.position", "Position", pos_buf, std::move(page_sub));
     }
     if (data.image_width > 0u && data.image_height > 0u) {
-        char buf[64]{};
+        char dim_buf[48]{};
+        char mp_buf[48]{};
+        const double mp = (static_cast<double>(data.image_width) * static_cast<double>(data.image_height)) / 1000000.0;
         const int pct = std::max(1, static_cast<int>(std::lround(data.zoom_scale * 100.0f)));
-        std::snprintf(buf, sizeof(buf), "%u x %u (%d%%)",
-                      static_cast<unsigned>(data.image_width), static_cast<unsigned>(data.image_height), pct);
-        push_row("Size", buf);
+        std::snprintf(dim_buf, sizeof(dim_buf), "%u\xC3\x97%u",
+                      static_cast<unsigned>(data.image_width), static_cast<unsigned>(data.image_height));
+        std::snprintf(mp_buf, sizeof(mp_buf), "(%.1fMP)@%d%%", mp, pct);
+        push_row("info.size", "Size", dim_buf, mp_buf);
     }
     if (data.file_size_bytes > 0u) {
-        push_row("Disk", FormatByteSize(data.file_size_bytes));
+        push_row("info.disk", "Disk", FormatByteSize(data.file_size_bytes));
     }
-    if (!data.camera_utf8.empty()) push_row("Camera", data.camera_utf8);
-    if (!data.exposure_utf8.empty()) push_row("Exposure", data.exposure_utf8);
-    if (!data.date_taken_utf8.empty()) push_row("Date", data.date_taken_utf8);
-    if (!data.color_profile_utf8.empty()) push_row("Color", data.color_profile_utf8);
-    if (!data.hdr_summary_utf8.empty()) push_row("HDR", data.hdr_summary_utf8);
-    if (!data.format_details_utf8.empty()) push_row("Format", data.format_details_utf8);
+    if (!data.date_taken_utf8.empty()) push_row("info.date", "Date", data.date_taken_utf8);
+    if (!data.camera_utf8.empty()) push_row("info.camera", "Camera", data.camera_utf8);
+    if (!data.exposure_utf8.empty()) push_row("info.exposure", "Exp", data.exposure_utf8, data.exposure_bias_utf8);
+    if (!data.lens_utf8.empty()) push_row("info.lens", "Lens", data.lens_utf8);
+    if (!data.focal_utf8.empty()) push_row("info.focal", "Focal", data.focal_utf8, data.focal_35mm_utf8);
+    if (!data.color_profile_utf8.empty()) push_row("info.profile", "Profile", data.color_profile_utf8);
+    if (!data.hdr_summary_utf8.empty()) push_row("ui.star", "HDR", data.hdr_summary_utf8);
+    if (!data.flash_utf8.empty()) push_row("info.exposure", "Flash", data.flash_utf8);
+    if (!data.white_balance_utf8.empty()) push_row("info.wb", "W.Bal", data.white_balance_utf8);
+    if (!data.metering_mode_utf8.empty()) push_row("info.focal", "Meter", data.metering_mode_utf8);
+    if (!data.exposure_program_utf8.empty()) push_row("view.info", "Prog", data.exposure_program_utf8);
+    if (!data.software_utf8.empty()) push_row("info.program", "Program", data.software_utf8);
+    if (!data.format_details_utf8.empty()) push_row("info.format", "Format", data.format_details_utf8);
 }
 
 void BuildRgbHistogramRgba8(const uint32_t hist_r[256],
@@ -277,13 +310,9 @@ void EmitRgbHistogram256(qv::rhi::ISdfUiBatcher& batcher,
                          float opacity) noexcept {
     if (rect_px.Empty() || opacity <= 0.005f) return;
 
-    // Subtle SubCard plot backdrop via M3-B1 unified surface channel (zero shadow).
-    widgets::DrawSurface(batcher, tokens, SurfaceVariant::SubCard, rect_px,
-                         DpToPx(4.0f, tokens.dpi_scale), opacity);
-
-    const float pad = DpToPx(3.0f, tokens.dpi_scale);
-    const Rect plot = Inset(rect_px, pad);
-    if (plot.w < 16.0f || plot.h < 8.0f) return;
+    // Frameless histogram directly fused onto the liquid glass panel bottom (no muddy grey SubCard box).
+    if (rect_px.w < 16.0f || rect_px.h < 8.0f) return;
+    const Rect plot = rect_px;
 
     // Fast path: single 256x64 RGBA8 texture draw (1 GPU quad, < 0.02ms).
     if (hist_tex != qv::rhi::kInvalidTexture) {
@@ -291,7 +320,7 @@ void EmitRgbHistogram256(qv::rhi::ISdfUiBatcher& batcher,
         q.texture_handle = hist_tex;
         plot.ToArray(q.dst_rect);
         rect_px.ToArray(q.clip_rect);
-        q.corner_radius_px = DpToPx(2.0f, tokens.dpi_scale);
+        q.corner_radius_px = 0.0f;
         q.opacity = opacity;
         batcher.PushTexturedQuad(q);
         return;
