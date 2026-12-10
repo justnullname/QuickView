@@ -1,6 +1,7 @@
 #include "viewer_gallery_bridge.h"
 #include "viewer_color_bridge.h"
 #include "viewer_info_meta.h"
+#include "qv_codecs/image_metadata.h"
 #include "viewer_media_bridge.h"
 #include "viewer_session.h"
 #include "viewer_toolbar_commands.h"
@@ -311,7 +312,9 @@ void ViewerGalleryBridge::ParseExifHeaderCached(ViewerSession& session, std::str
     const size_t got = src->ReadAt(0, header_bytes_cached_);
     header_bytes_cached_.resize(got);
     if (got >= 16u) {
-        (void)qv::codecs::ParseExifFromJpeg(std::span<const uint8_t>(header_bytes_cached_.data(), got), exif_cached_);
+        (void)qv::codecs::ExtractExifFromContainer(
+            std::span<const uint8_t>(header_bytes_cached_.data(), got),
+            qv::codecs::FormatKind::Unknown, exif_cached_);
     }
 }
 

@@ -233,6 +233,7 @@ uint64_t SteadyClockMs() noexcept;
 HardwareMemoryInfo QueryHardwareMemory() noexcept;
 uint32_t QueryPrimaryMonitorWorkAreaPx(int32_t out_rect[4], float* out_dpi_scale = nullptr) noexcept;
 qv::core::SystemThemeSnapshot QueryWin32SystemTheme() noexcept;
+std::string_view DetectSystemLocaleBcp47() noexcept;
 void DwmFlushSync() noexcept;
 
 // Platform service factories.

@@ -1,10 +1,16 @@
 #include "qv_codecs/exif_parser.h"
 #include "qv_core/str_util.h"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
 namespace qv::codecs {
+
+namespace detail {
+void ParseGpsSubIfd(const uint8_t* tiff_data, size_t tiff_size, bool le,
+                    uint32_t gps_ifd_off, ExifData& out) noexcept;
+} // namespace detail
 
 namespace {
 
@@ -119,6 +125,9 @@ void ParseExifSubIfd(const TiffView& tv, uint32_t ifd_off, ExifData& out) noexce
             case 0x9003: // DateTimeOriginal
                 if (type == 2u) out.date_time_original = ReadAsciiTag(tv, count, val_ptr);
                 break;
+            case 0x9201: // ShutterSpeedValue (APEX Tv)
+                out.has_shutter_speed_apex = ReadRational(tv, type, val_ptr, out.shutter_speed_apex);
+                break;
             case 0x9204: // ExposureBiasValue
                 out.has_exposure_bias = ReadRational(tv, type, val_ptr, out.exposure_bias);
                 break;
@@ -130,6 +139,9 @@ void ParseExifSubIfd(const TiffView& tv, uint32_t ifd_off, ExifData& out) noexce
                 break;
             case 0x920A: // FocalLength
                 (void)ReadRational(tv, type, val_ptr, out.focal_length);
+                break;
+            case 0x9291: // SubSecTimeOriginal
+                if (type == 2u) out.sub_sec_time_original = ReadAsciiTag(tv, count, val_ptr);
                 break;
             case 0xA001: // ColorSpace
                 out.color_space = static_cast<uint16_t>(ReadShortOrLong(tv, type, val_ptr));
@@ -146,12 +158,21 @@ void ParseExifSubIfd(const TiffView& tv, uint32_t ifd_off, ExifData& out) noexce
             case 0xA405: // FocalLengthIn35mmFilm
                 out.focal_length_35mm = static_cast<uint16_t>(ReadShortOrLong(tv, type, val_ptr));
                 break;
+            case 0xA433: // LensMake
+                if (type == 2u) out.lens_make = ReadAsciiTag(tv, count, val_ptr);
+                break;
             case 0xA434: // LensModel
                 if (type == 2u) out.lens_model = ReadAsciiTag(tv, count, val_ptr);
                 break;
             default:
                 break;
         }
+    }
+
+    // APEX ShutterSpeedValue (0x9201) fallback when ExposureTime (0x829A) is absent: T = 2^(-Tv).
+    if (out.exposure_time <= 0.0 && out.has_shutter_speed_apex && std::isfinite(out.shutter_speed_apex)) {
+        const double clamped_tv = std::clamp(out.shutter_speed_apex, -10.0, 20.0);
+        out.exposure_time = std::pow(2.0, -clamped_tv);
     }
 }
 
@@ -203,6 +224,7 @@ bool ParseTiffBody(std::span<const uint8_t> tiff_bytes, size_t tiff_base_in_jpeg
     const uint16_t num_entries = std::min<uint16_t>(ReadU16(tv.data + ifd0_off, le), 512u);
     size_t pos = static_cast<size_t>(ifd0_off) + 2u;
     uint32_t exif_sub_ifd = 0;
+    uint32_t gps_sub_ifd = 0;
 
     for (uint16_t i = 0; i < num_entries; ++i, pos += 12u) {
         if (!tv.InBounds(pos, 12u)) break;
@@ -227,8 +249,14 @@ bool ParseTiffBody(std::span<const uint8_t> tiff_bytes, size_t tiff_base_in_jpeg
             case 0x0131: // Software
                 if (type == 2u) out.software = ReadAsciiTag(tv, count, val_ptr);
                 break;
+            case 0x0132: // DateTime (fallback when DateTimeOriginal is absent)
+                if (type == 2u) out.date_time = ReadAsciiTag(tv, count, val_ptr);
+                break;
             case 0x8769: // ExifOffset SubIFD
                 exif_sub_ifd = ReadShortOrLong(tv, type, val_ptr);
+                break;
+            case 0x8825: // GPSInfo SubIFD
+                gps_sub_ifd = ReadShortOrLong(tv, type, val_ptr);
                 break;
             default:
                 break;
@@ -245,6 +273,14 @@ bool ParseTiffBody(std::span<const uint8_t> tiff_bytes, size_t tiff_base_in_jpeg
 
     if (exif_sub_ifd > 0u && exif_sub_ifd != ifd0_off) {
         ParseExifSubIfd(tv, exif_sub_ifd, out);
+    }
+
+    if (out.date_time_original.empty() && !out.date_time.empty()) {
+        out.date_time_original = out.date_time;
+    }
+
+    if (gps_sub_ifd > 0u && gps_sub_ifd != ifd0_off) {
+        detail::ParseGpsSubIfd(tv.data, tv.size, tv.le, gps_sub_ifd, out);
     }
 
     out.valid = true;
@@ -331,6 +367,11 @@ bool ProbeWebPHeader(std::span<const uint8_t> buf, FastHeaderProbe& out) noexcep
 }
 
 } // namespace
+
+bool ParseExifTiffBody(std::span<const uint8_t> tiff_bytes, ExifData& out_exif) noexcept {
+    out_exif = ExifData{};
+    return ParseTiffBody(tiff_bytes, 0u, out_exif);
+}
 
 bool ParseExifSegment(std::span<const uint8_t> exif_segment, ExifData& out_exif) noexcept {
     out_exif = ExifData{};

@@ -183,6 +183,9 @@ add_library(qv_codecs STATIC
     codecs/src/simd_pixel_ops.cpp
     codecs/src/simd_float_ops.cpp
     codecs/src/exif_parser.cpp
+    codecs/src/exif_gps.cpp
+    codecs/src/metadata_probe.cpp
+    codecs/src/metadata_isobmff.cpp
     codecs/src/codec_registry.cpp
     codecs/src/preview_extractor.cpp
     codecs/src/codec_jpeg.cpp
@@ -247,6 +250,9 @@ qv7_apply_common_flags(qv_codecs SPEED)
 if(ENABLE_LTO AND (MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
     set_source_files_properties(
         codecs/src/archive_vfs.cpp
+        codecs/src/exif_gps.cpp
+        codecs/src/metadata_probe.cpp
+        codecs/src/metadata_isobmff.cpp
         codecs/src/color_pipeline.cpp
         codecs/src/svg_classifier.cpp
         codecs/src/codec_svg.cpp
@@ -392,6 +398,15 @@ qv7_apply_common_flags(qv_rhi SIZE)
 # ============================================================================
 add_library(qv_ui STATIC
     ui/src/ui_tokens.cpp
+    ui/src/i18n_strings.cpp
+    ui/src/i18n_blob_en.cpp
+    ui/src/i18n_blob_zh_cn.cpp
+    ui/src/i18n_blob_zh_tw.cpp
+    ui/src/i18n_blob_ja.cpp
+    ui/src/i18n_blob_ru.cpp
+    ui/src/i18n_blob_de.cpp
+    ui/src/i18n_blob_es.cpp
+    ui/src/i18n_blob_fr.cpp
     ui/src/icon_library.cpp
     ui/src/widgets.cpp
     ui/src/toolbar_view.cpp
@@ -542,6 +557,7 @@ if(TARGET GTest::gtest_main)
         tests_v7/SdfAtlasTests.cpp
         tests_v7/ThemeSystemTests.cpp
         tests_v7/UiLayoutAndPolicyTests.cpp
+        tests_v7/MetadataAndI18nTests.cpp
     )
     target_link_libraries(QuickView7Tests PRIVATE
         qv_core

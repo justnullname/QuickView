@@ -357,14 +357,9 @@ public:
         const std::u16string wpath = Utf8ToUtf16(path_utf8);
         if (wpath.empty()) return nullptr;
 
-        HANDLE hf = ::CreateFileW(
-            reinterpret_cast<const wchar_t*>(wpath.c_str()),
-            GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr,
-            OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
-            nullptr);
+        HANDLE hf = ::CreateFileW(reinterpret_cast<const wchar_t*>(wpath.c_str()), GENERIC_READ,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hf == INVALID_HANDLE_VALUE) return nullptr;
 
         LARGE_INTEGER fsize{};
@@ -435,14 +430,9 @@ bool ReadWholeFileBytes(std::string_view path_utf8, std::vector<uint8_t>& out_by
     const std::u16string wpath = Utf8ToUtf16(path_utf8);
     if (wpath.empty()) return false;
 
-    HANDLE hf = ::CreateFileW(
-        reinterpret_cast<const wchar_t*>(wpath.c_str()),
-        GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr,
-        OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
-        nullptr);
+    HANDLE hf = ::CreateFileW(reinterpret_cast<const wchar_t*>(wpath.c_str()), GENERIC_READ,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (hf == INVALID_HANDLE_VALUE) return false;
 
     LARGE_INTEGER sz{};
@@ -480,10 +470,25 @@ HardwareMemoryInfo QueryHardwareMemory() noexcept {
     if (::GlobalMemoryStatusEx(&ms)) {
         return HardwareMemoryInfo{ms.ullTotalPhys, ms.ullAvailPhys, ms.ullAvailPageFile};
     }
-    return HardwareMemoryInfo{
-        16ull * 1024ull * 1024ull * 1024ull,
-        8ull * 1024ull * 1024ull * 1024ull,
-        16ull * 1024ull * 1024ull * 1024ull};
+    constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
+    return HardwareMemoryInfo{16ull * kGiB, 8ull * kGiB, 16ull * kGiB};
+}
+
+std::string_view DetectSystemLocaleBcp47() noexcept {
+    const LANGID lid = ::GetUserDefaultUILanguage();
+    switch (PRIMARYLANGID(lid)) {
+        case LANG_CHINESE: {
+            const WORD sub = SUBLANGID(lid);
+            return (sub == SUBLANG_CHINESE_SIMPLIFIED || sub == SUBLANG_CHINESE_SINGAPORE)
+                       ? "zh-CN" : "zh-TW";
+        }
+        case LANG_JAPANESE: return "ja-JP";
+        case LANG_RUSSIAN:  return "ru-RU";
+        case LANG_GERMAN:   return "de-DE";
+        case LANG_SPANISH:  return "es-ES";
+        case LANG_FRENCH:   return "fr-FR";
+        default:            return "en-US";
+    }
 }
 
 void* AllocDedicatedVirtualBytes(size_t bytes) noexcept {
