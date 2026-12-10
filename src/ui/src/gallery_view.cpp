@@ -108,13 +108,14 @@ GalleryAction GalleryView::OnPointerMove(float x_px, float y_px, uint64_t now_ms
         if (!policy_.IsSuspended() && !src.items.empty()) {
             const float cx = vp_w * 0.5f;
             const float hw = DpToPx(kHotspotWidthDp * 0.5f, s);
-            const float hh = DpToPx(kHotspotHeightDp, s);
+            const float hh = DpToPx(std::max(5.0f, cfg_.trigger_area_height_dp), s);
             const bool in_hot = (y_px >= 0.0f && y_px <= hh && x_px >= cx - hw && x_px <= cx + hw);
             if (in_hot != hovering_hotspot_) {
                 hovering_hotspot_ = in_hot;
+                hotspot_enter_ms_ = in_hot ? now_ms : 0u;
                 act.needs_redraw = true;
             }
-            if (in_hot) {
+            if (in_hot && cfg_.trigger_mode == 0) {
                 Open(GalleryMode::Filmstrip, src.active_nav_index, now_ms);
                 act.needs_redraw = true;
             }
@@ -134,14 +135,21 @@ GalleryAction GalleryView::OnPointerMove(float x_px, float y_px, uint64_t now_ms
             return act;
         }
 
-        // 40dp expanded leave tolerance band below filmstrip edge.
+        // 40dp expanded leave tolerance band below filmstrip edge with exit_delay_sec grace.
         const float leave_limit_y = fm.strip_h_px + DpToPx(kLeaveToleranceDp, s);
         if (!pinned_ && y_px > leave_limit_y) {
-            Close(false);
-            act.closed_overlay = true;
-            act.needs_redraw = true;
+            if (filmstrip_leave_ms_ == 0u) {
+                filmstrip_leave_ms_ = now_ms;
+            }
+            const uint64_t delay_ms = static_cast<uint64_t>(std::max(0.0f, cfg_.exit_delay_sec) * 1000.0f);
+            if (delay_ms <= 50u || now_ms >= filmstrip_leave_ms_ + delay_ms) {
+                Close(false);
+                act.closed_overlay = true;
+                act.needs_redraw = true;
+            }
             return act;
         }
+        filmstrip_leave_ms_ = 0u;
 
         const bool prev_pin = pin_hovered_;
         const bool prev_l = arrow_left_hovered_;
@@ -212,8 +220,20 @@ GalleryAction GalleryView::OnPointerDown(float x_px, float y_px, uint64_t now_ms
                                          float vp_w, float vp_h, float dpi,
                                          const GalleryDataSource& src) noexcept {
     GalleryAction act{};
-    if (mode_ == GalleryMode::Hidden) return act;
     const float s = (dpi > 0.25f) ? dpi : 1.0f;
+    if (mode_ == GalleryMode::Hidden) {
+        if (cfg_.trigger_mode == 2 && !policy_.IsSuspended() && !src.items.empty()) {
+            const float cx = vp_w * 0.5f;
+            const float hw = DpToPx(kHotspotWidthDp * 0.5f, s);
+            const float hh = DpToPx(std::max(5.0f, cfg_.trigger_area_height_dp), s);
+            if (y_px >= 0.0f && y_px <= hh && x_px >= cx - hw && x_px <= cx + hw) {
+                Open(GalleryMode::Filmstrip, src.active_nav_index, now_ms);
+                act.consumed = true;
+                act.needs_redraw = true;
+            }
+        }
+        return act;
+    }
 
     if (mode_ == GalleryMode::Filmstrip) {
         const FilmMetrics fm = ComputeFilmMetrics(vp_w, vp_h, s, src);
@@ -225,11 +245,17 @@ GalleryAction GalleryView::OnPointerDown(float x_px, float y_px, uint64_t now_ms
 
         if (fm.pin_rect.Contains(x_px, y_px)) {
             SetPinned(!pinned_);
+            pending_writeback_.pin_dirty = true;
+            pending_writeback_.always_show_filmstrip = pinned_;
             return act;
         }
         if (fm.handle_rect.Contains(x_px, y_px)) {
-            dragging_handle_ = true;
-            handle_drag_start_y_ = y_px;
+            if (cfg_.expand_on_click_only) {
+                Open(GalleryMode::FullGrid, selected_index_, now_ms);
+            } else {
+                dragging_handle_ = true;
+                handle_drag_start_y_ = y_px;
+            }
             return act;
         }
         if (fm.left_arrow_rect.Contains(x_px, y_px)) {
@@ -246,6 +272,10 @@ GalleryAction GalleryView::OnPointerDown(float x_px, float y_px, uint64_t now_ms
         if (idx >= 0) {
             selected_index_ = idx;
             act.open_index = idx;
+            if (!pinned_ && !cfg_.keep_visible_on_thumb_click) {
+                Close(false);
+                act.closed_overlay = true;
+            }
         }
         return act;
     }
@@ -256,9 +286,24 @@ GalleryAction GalleryView::OnPointerDown(float x_px, float y_px, uint64_t now_ms
     act.needs_redraw = true;
 
     if (gm.bar_rect.Contains(x_px, y_px)) {
-        if (gm.grid_btn_rect.Contains(x_px, y_px)) { view_style_ = GalleryViewStyle::Grid; return act; }
-        if (gm.detail_btn_rect.Contains(x_px, y_px)) { view_style_ = GalleryViewStyle::Detail; return act; }
-        if (gm.auto_rect.Contains(x_px, y_px)) { auto_cols_ = !auto_cols_; return act; }
+        if (gm.grid_btn_rect.Contains(x_px, y_px)) {
+            view_style_ = GalleryViewStyle::Grid;
+            pending_writeback_.view_style_dirty = true;
+            pending_writeback_.view_style = 0;
+            return act;
+        }
+        if (gm.detail_btn_rect.Contains(x_px, y_px)) {
+            view_style_ = GalleryViewStyle::Detail;
+            pending_writeback_.view_style_dirty = true;
+            pending_writeback_.view_style = 1;
+            return act;
+        }
+        if (gm.auto_rect.Contains(x_px, y_px)) {
+            auto_cols_ = !auto_cols_;
+            pending_writeback_.thumb_size_dirty = true;
+            pending_writeback_.thumb_size_px = auto_cols_ ? 0 : static_cast<int32_t>(std::lround(preferred_thumb_px_));
+            return act;
+        }
         if (gm.slider_rect.Contains(x_px, y_px)) {
             slider_dragging_ = true;
             auto_cols_ = false;
@@ -357,9 +402,13 @@ void GalleryView::EmitFullGrid(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& 
     grid_max_scroll_y_ = std::max(0.0f, gm.content_h - gm.grid_rect.h);
     grid_scroll_y_ = std::clamp(grid_scroll_y_, 0.0f, grid_max_scroll_y_);
 
-    // Single full-viewport DockedEdgeBar backdrop.
-    widgets::DrawSurface(batcher, tokens, SurfaceVariant::DockedEdgeBar, Rect{0.0f, 0.0f, vp_w, vp_h}, 0.0f, 1.0f);
+    // Single full-viewport DockedEdgeBar backdrop (opacity driven by ConfigStore gallery_backdrop_opacity).
+    widgets::DrawSurface(batcher, tokens, SurfaceVariant::DockedEdgeBar, Rect{0.0f, 0.0f, vp_w, vp_h}, 0.0f,
+                         BackdropOpacityScale());
 
+    if (count == 0u) {
+        EmitEmptyState(batcher, tokens, gm.grid_rect);
+    }
     if (count > 0u) {
         const float sy = gm.cell_h + gm.gap_px;
         const int32_t first_row = std::max<int32_t>(0, static_cast<int32_t>(std::floor((grid_scroll_y_ - gm.pad_px) / sy)));
@@ -414,19 +463,7 @@ void GalleryView::EmitFullGrid(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& 
             }
 
             if (view_style_ == GalleryViewStyle::Detail) {
-                const float tx = thumb_rect.Right() + DpToPx(12.0f, s);
-                const float tw = std::max(20.0f, cell.Right() - tx - DpToPx(12.0f, s));
-                const std::string name = InfoPanel::MiddleEllipsizeUtf8(src.items[i].name_utf8, tw, tokens.font_body_dip, &batcher);
-                batcher.PushTextRun(name, tx, cell.y + DpToPx(8.0f, s), tw, tokens.font_body_dip,
-                                    tokens.fg_normal, tokens.locale_bcp47, false);
-                std::string meta = InfoPanel::FormatByteSize(src.items[i].size_bytes);
-                if (!src.items[i].ext_upper.empty()) {
-                    meta += "  |  ";
-                    meta += src.items[i].ext_upper;
-                }
-                if (src.items[i].is_cloud_placeholder) meta += "  [Cloud]";
-                batcher.PushTextRun(meta, tx, cell.y + DpToPx(28.0f, s), tw, tokens.font_caption_dip,
-                                    tokens.fg_muted, tokens.locale_bcp47, false);
+                EmitDetailCardText(batcher, tokens, cell, thumb_rect, src.items[i]);
             }
 
             if (is_sel || is_msel || is_hov) {
@@ -467,79 +504,8 @@ void GalleryView::EmitFullGrid(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& 
         widgets::DrawScrollBar(batcher, tokens, gm.scrollbar_rect, sb);
     }
 
-    // v6 GalleryOverlay bottom bar: seamless hairline divider, pure-icon Grid/Detail toggles,
-    // minimalist "auto" text + 120dp slim slider + "+", and right-aligned close icon.
-    widgets::DrawDivider(batcher, tokens, Rect{0.0f, gm.bar_rect.y, vp_w, 1.0f}, false, 0.85f);
-
-    const float mode_ic = DpToPx(16.0f, s);
-    const Rect mode_rects[2] = {gm.grid_btn_rect, gm.detail_btn_rect};
-    static constexpr std::string_view kModeIcons[2] = {"view.gallery", "gallery.detail"};
-    for (int m = 0; m < 2; ++m) {
-        const bool active = (m == 0) ? (view_style_ == GalleryViewStyle::Grid) : (view_style_ == GalleryViewStyle::Detail);
-        const bool hov = (seg_hovered_ == m);
-        if (hov) {
-            qv::rhi::SdfPrimitive hb{};
-            mode_rects[m].ToArray(hb.rect);
-            hb.corner_radius = DpToPx(5.0f, s);
-            hb.fill_rgba8 = tokens.bg_hover;
-            batcher.PushPrimitive(hb);
-        }
-        const Rect ir = CenterIn(mode_rects[m], mode_ic, mode_ic);
-        const uint32_t col = active ? tokens.accent : ScaleColorAlpha(tokens.fg_normal, hov ? 0.90f : 0.45f);
-        (void)batcher.PushVectorIcon(kModeIcons[m], ir.x, ir.y, mode_ic, col);
-    }
-
-    if (auto_hovered_) {
-        qv::rhi::SdfPrimitive ah{};
-        gm.auto_rect.ToArray(ah.rect);
-        ah.corner_radius = DpToPx(4.0f, s);
-        ah.fill_rgba8 = tokens.bg_hover;
-        batcher.PushPrimitive(ah);
-    }
-    const uint32_t auto_col = auto_cols_ ? tokens.accent : ScaleColorAlpha(tokens.fg_normal, auto_hovered_ ? 0.82f : 0.45f);
-    const float auto_tw = batcher.MeasureTextWidthPx("auto", 11.0f, tokens.locale_bcp47, false);
-    batcher.PushTextRun("auto", std::max(gm.auto_rect.x, gm.auto_rect.Right() - auto_tw - DpToPx(2.0f, s)),
-                        gm.bar_rect.CenterY() - DpToPx(6.5f, s), gm.auto_rect.w, 11.0f, auto_col, tokens.locale_bcp47, false);
-
-    // Slim 120dp slider (v6: 2dp track, accent fill only in manual mode, muted thumb in auto mode).
-    const float sl_v01 = std::clamp((preferred_thumb_px_ - kThumbMinPx) / (kThumbMaxPx - kThumbMinPx), 0.0f, 1.0f);
-    const float tr_h = std::max(2.0f, DpToPx(2.0f, s));
-    const float tr_y = gm.bar_rect.CenterY() - tr_h * 0.5f;
-    const float thumb_x = gm.slider_rect.x + sl_v01 * gm.slider_rect.w;
-    qv::rhi::SdfPrimitive tr{};
-    Rect{gm.slider_rect.x, tr_y, gm.slider_rect.w, tr_h}.ToArray(tr.rect);
-    tr.corner_radius = tr_h * 0.5f;
-    tr.fill_rgba8 = ScaleColorAlpha(tokens.fg_normal, 0.20f);
-    batcher.PushPrimitive(tr);
-    if (!auto_cols_ && sl_v01 > 0.005f) {
-        Rect{gm.slider_rect.x, tr_y, std::max(tr_h, sl_v01 * gm.slider_rect.w), tr_h}.ToArray(tr.rect);
-        tr.fill_rgba8 = tokens.accent;
-        batcher.PushPrimitive(tr);
-    }
-    const float th_r = DpToPx((slider_hovered_ || slider_dragging_) ? 6.0f : 5.0f, s);
-    qv::rhi::SdfPrimitive th{};
-    Rect{thumb_x - th_r, gm.bar_rect.CenterY() - th_r, th_r * 2.0f, th_r * 2.0f}.ToArray(th.rect);
-    th.corner_radius = th_r;
-    th.fill_rgba8 = auto_cols_ ? ScaleColorAlpha(tokens.fg_normal, 0.38f) : tokens.accent;
-    batcher.PushPrimitive(th);
-
-    const float plus_sz = DpToPx(10.0f, s);
-    (void)batcher.PushVectorIcon("ui.plus", gm.slider_rect.Right() + DpToPx(8.0f, s),
-                                 gm.bar_rect.CenterY() - plus_sz * 0.5f, plus_sz, ScaleColorAlpha(tokens.fg_normal, 0.45f));
-
-    if (const size_t msel = MultiSelectedCount(); msel > 0u) {
-        char sbuf[32]{};
-        std::snprintf(sbuf, sizeof(sbuf), "%zu selected", msel);
-        const float sx = gm.slider_rect.Right() + DpToPx(28.0f, s);
-        batcher.PushTextRun(sbuf, sx, gm.bar_rect.CenterY() - DpToPx(6.0f, s),
-                            std::max(40.0f, gm.close_rect.x - sx - DpToPx(12.0f, s)),
-                            tokens.font_caption_dip, tokens.accent, tokens.locale_bcp47, false);
-    }
-
-    const float cl_sz = DpToPx(14.0f, s);
-    const Rect cl_r = CenterIn(gm.close_rect, cl_sz, cl_sz);
-    (void)batcher.PushVectorIcon("ui.close", cl_r.x, cl_r.y, cl_sz,
-                                 close_hovered_ ? tokens.accent : ScaleColorAlpha(tokens.fg_normal, 0.65f));
+    // Bottom bar (mode toggles, localized auto/selected labels, slim slider, close icon).
+    EmitGridBottomBar(batcher, tokens, vp_w, gm);
 }
 
 } // namespace qv::ui

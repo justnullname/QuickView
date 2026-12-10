@@ -410,14 +410,17 @@ add_library(qv_ui STATIC
     ui/src/icon_library.cpp
     ui/src/widgets.cpp
     ui/src/toolbar_view.cpp
+    ui/src/toolbar_layout.cpp
     ui/src/toolbar_playback_bar.cpp
     ui/src/hud_osd.cpp
     ui/src/debug_hud.cpp
     ui/src/info_panel.cpp
+    ui/src/info_rows_builder.cpp
     ui/src/info_histogram.cpp
     ui/src/minimap_view.cpp
     ui/src/gallery_filmstrip.cpp
     ui/src/gallery_view.cpp
+    ui/src/gallery_detail_format.cpp
     ui/src/ui_root.cpp
 )
 target_include_directories(qv_ui PUBLIC
@@ -480,6 +483,7 @@ add_executable(QuickView7 WIN32
     app/viewer_info_meta.cpp
     app/viewer_thumb_cache.cpp
     app/viewer_config_bridge.cpp
+    app/viewer_panel_sync.cpp
     app/viewer_ui_bridge.cpp
     app/bench_hooks.cpp
     app/res/QuickView7.rc

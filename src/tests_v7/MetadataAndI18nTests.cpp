@@ -1,7 +1,11 @@
 #include "qv_codecs/exif_parser.h"
 #include "qv_codecs/image_metadata.h"
 #include "qv_pal/platform.h"
+#include "qv_ui/gallery_view.h"
 #include "qv_ui/i18n_strings.h"
+#include "qv_ui/info_panel.h"
+#include "qv_ui/minimap_view.h"
+#include "qv_ui/toolbar_view.h"
 #include <gtest/gtest.h>
 #include <cmath>
 #include <cstdint>
@@ -460,4 +464,41 @@ TEST(MetadataAndI18nTests, AllEightLanguagesCompleteValidUtf8AndResolution) {
     const std::string_view sys_bcp47 = qv::pal::DetectSystemLocaleBcp47();
     EXPECT_FALSE(sys_bcp47.empty());
     EXPECT_NE(qv::ui::ResolveAutoLanguage(sys_bcp47), qv::ui::Language::Auto);
+}
+
+TEST(MetadataAndI18nTests, AllFourPanelsEightLanguageUtf8Labels) {
+    constexpr qv::ui::Language kAllLangs[qv::ui::kLanguageCount] = {
+        qv::ui::Language::EnUs, qv::ui::Language::ZhCn, qv::ui::Language::ZhTw, qv::ui::Language::JaJp,
+        qv::ui::Language::RuRu, qv::ui::Language::DeDe, qv::ui::Language::EsEs, qv::ui::Language::FrFr,
+    };
+
+    std::set<std::string_view> tb_tips;
+    std::set<std::string_view> mm_tips;
+    std::set<std::string_view> info_gps_lbls;
+    std::set<std::string> gal_sel_lbls;
+
+    for (qv::ui::Language lang : kAllLangs) {
+        const auto tb_tip = qv::ui::ResolveToolbarTooltip(lang, "view.gallery", false, true);
+        const auto mm_tip = qv::ui::MinimapView::LocalizedCloseTooltip(lang);
+        const auto info_file = qv::ui::InfoPanel::LocalizedFieldLabel(lang, "File");
+        const auto info_gps = qv::ui::InfoPanel::LocalizedFieldLabel(lang, "GPS");
+        const auto gal_auto = qv::ui::GalleryView::LocalizedAutoLabel(lang);
+        const auto gal_empty = qv::ui::GalleryView::LocalizedEmptyState(lang);
+        const auto gal_cloud = qv::ui::GalleryView::LocalizedCloudBadge(lang);
+        const std::string gal_sel = qv::ui::GalleryView::FormatSelectedCount(3u, lang);
+
+        for (std::string_view s : {tb_tip, mm_tip, info_file, info_gps, gal_auto, gal_empty, gal_cloud, std::string_view(gal_sel)}) {
+            ASSERT_FALSE(s.empty());
+            ASSERT_TRUE(IsValidUtf8(s));
+        }
+        tb_tips.insert(tb_tip);
+        mm_tips.insert(mm_tip);
+        info_gps_lbls.insert(info_file);
+        gal_sel_lbls.insert(gal_sel);
+    }
+
+    EXPECT_GE(tb_tips.size(), 6u);
+    EXPECT_EQ(mm_tips.size(), 8u);
+    EXPECT_GE(info_gps_lbls.size(), 6u);
+    EXPECT_EQ(gal_sel_lbls.size(), 8u);
 }

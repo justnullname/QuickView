@@ -15,6 +15,8 @@ void GalleryView::Open(GalleryMode target_mode, int32_t active_index, uint64_t n
     last_synced_nav_ = active_index;
     policy_.dismissed_by_user = false;
     hovering_hotspot_ = false;
+    hotspot_enter_ms_ = 0u;
+    filmstrip_leave_ms_ = 0u;
     recenter_pending_ = false;
     last_user_scroll_ms_ = 0u;
     (void)now_ms;
@@ -27,6 +29,8 @@ void GalleryView::Close(bool by_user) noexcept {
     scrollbar_dragging_ = false;
     hovered_index_ = -1;
     hovering_hotspot_ = false;
+    hotspot_enter_ms_ = 0u;
+    filmstrip_leave_ms_ = 0u;
     if (by_user) {
         policy_.dismissed_by_user = true;
     }
@@ -91,8 +95,9 @@ float GalleryView::FilmstripHeightPx(float viewport_w_px, float viewport_h_px, f
         return 0.0f;
     }
     const float s = (dpi_scale > 0.25f) ? dpi_scale : 1.0f;
+    const float pref_cell_dp = std::clamp(cfg_.filmstrip_height_dp - 24.0f, 64.0f, 260.0f);
     const float cell_dp = FilmstripPolicy::ComputeAdaptiveCellDp(
-        FilmstripPolicy::kDefaultCellSizeDp, viewport_w_px, viewport_h_px, s, img_w, img_h);
+        pref_cell_dp, viewport_w_px, viewport_h_px, s, img_w, img_h);
     const float cell_px = DpToPx(cell_dp, s);
     const float gap_px = std::floor(cell_px * 0.10f + 0.5f);
     return cell_px + gap_px * 2.0f + DpToPx(12.0f, s);
@@ -104,46 +109,13 @@ float GalleryView::PinnedTopInsetPx(float viewport_w_px, float viewport_h_px, fl
     return FilmstripHeightPx(viewport_w_px, viewport_h_px, dpi_scale, img_w, img_h);
 }
 
-size_t GalleryView::MultiSelectedCount() const noexcept {
-    size_t c = 0u;
-    for (uint8_t v : multi_selected_) {
-        if (v != 0u) ++c;
-    }
-    return c;
-}
-
-bool GalleryView::IsMultiSelected(size_t index) const noexcept {
-    return index < multi_selected_.size() && multi_selected_[index] != 0u;
-}
-
-void GalleryView::ClearMultiSelection() noexcept {
-    multi_selected_.clear();
-    multi_anchor_ = -1;
-}
-
-void GalleryView::ToggleMultiSelect(size_t index, size_t total, bool shift_range) noexcept {
-    if (index >= total) return;
-    if (multi_selected_.size() < total) {
-        multi_selected_.resize(total, 0u);
-    }
-    if (shift_range && multi_anchor_ >= 0 && static_cast<size_t>(multi_anchor_) < total) {
-        const size_t lo = std::min(static_cast<size_t>(multi_anchor_), index);
-        const size_t hi = std::max(static_cast<size_t>(multi_anchor_), index);
-        for (size_t i = lo; i <= hi; ++i) {
-            multi_selected_[i] = 1u;
-        }
-    } else {
-        multi_selected_[index] = (multi_selected_[index] == 0u) ? 1u : 0u;
-        multi_anchor_ = static_cast<int32_t>(index);
-    }
-}
-
 GalleryView::FilmMetrics GalleryView::ComputeFilmMetrics(float vp_w, float vp_h, float dpi,
                                                          const GalleryDataSource& src) const noexcept {
     FilmMetrics fm{};
     const float s = (dpi > 0.25f) ? dpi : 1.0f;
+    const float pref_cell_dp = std::clamp(cfg_.filmstrip_height_dp - 24.0f, 64.0f, 260.0f);
     const float cell_dp = FilmstripPolicy::ComputeAdaptiveCellDp(
-        FilmstripPolicy::kDefaultCellSizeDp, vp_w, vp_h, s,
+        pref_cell_dp, vp_w, vp_h, s,
         src.main_img_oriented_w, src.main_img_oriented_h);
     fm.cell_px = DpToPx(cell_dp, s);
     fm.gap_px = std::max(DpToPx(8.0f, s), std::floor(fm.cell_px * 0.10f + 0.5f));
@@ -245,13 +217,34 @@ bool GalleryView::Update(uint64_t now_ms,
         }
     }
 
-    // 3. 150ms debounced thumbnail cache tier switch (320px vs 512px at 210px threshold).
+    // 3. 150ms debounced thumbnail cache tier switch + ConfigStore writeback.
     if (slider_tier_dirty_) {
         if (!slider_dragging_ && now_ms >= slider_last_change_ms_ + kSliderDebounceMs) {
             applied_thumb_tier_ = (preferred_thumb_px_ >= kThumbTierThresholdPx)
                                       ? kThumbTierLarge
                                       : kThumbTierSmall;
             slider_tier_dirty_ = false;
+            pending_writeback_.thumb_size_dirty = true;
+            pending_writeback_.thumb_size_px = auto_cols_ ? 0 : static_cast<int32_t>(std::lround(preferred_thumb_px_));
+        } else {
+            keep_ticking = true;
+        }
+    }
+
+    // 4. Hotspot dwell trigger (trigger_mode == 1) & unpinned filmstrip exit delay.
+    if (mode_ == GalleryMode::Hidden && hovering_hotspot_ && cfg_.trigger_mode == 1 &&
+        !policy_.IsSuspended() && !src.items.empty()) {
+        const uint64_t dwell_ms = static_cast<uint64_t>(std::max(0.05f, cfg_.dwell_time_sec) * 1000.0f);
+        if (now_ms >= hotspot_enter_ms_ + dwell_ms) {
+            Open(GalleryMode::Filmstrip, src.active_nav_index, now_ms);
+        } else {
+            keep_ticking = true;
+        }
+    }
+    if (mode_ == GalleryMode::Filmstrip && !pinned_ && filmstrip_leave_ms_ != 0u) {
+        const uint64_t delay_ms = static_cast<uint64_t>(std::max(0.05f, cfg_.exit_delay_sec) * 1000.0f);
+        if (now_ms >= filmstrip_leave_ms_ + delay_ms) {
+            Close(false);
         } else {
             keep_ticking = true;
         }
@@ -307,9 +300,14 @@ void GalleryView::EmitFilmstrip(qv::rhi::ISdfUiBatcher& batcher, const UiTokens&
     film_max_scroll_x_ = std::max(0.0f, total_w - vp_w);
     film_scroll_x_ = std::clamp(film_scroll_x_, 0.0f, film_max_scroll_x_);
 
-    // Single edge-flush DockedEdgeBar surface (zero outer bottom shadow) + hairline bottom divider.
-    widgets::DrawSurface(batcher, tokens, SurfaceVariant::DockedEdgeBar, fm.strip_rect, 0.0f, 1.0f);
+    // Single edge-flush DockedEdgeBar surface + hairline bottom divider.
+    last_pin_rect_ = fm.pin_rect;
+    widgets::DrawSurface(batcher, tokens, SurfaceVariant::DockedEdgeBar, fm.strip_rect, 0.0f, BackdropOpacityScale());
     widgets::DrawDivider(batcher, tokens, Rect{0.0f, fm.strip_h_px - 1.0f, vp_w, 1.0f}, false, 0.85f);
+
+    if (count == 0u) {
+        EmitEmptyState(batcher, tokens, fm.strip_rect);
+    }
 
     if (count > 0u) {
         const size_t first_idx = (film_scroll_x_ > fm.side_margin_px)
@@ -353,7 +351,8 @@ void GalleryView::EmitFilmstrip(qv::rhi::ISdfUiBatcher& batcher, const UiTokens&
             } else {
                 widgets::DrawSurface(batcher, tokens, SurfaceVariant::SubCard, cell, cell_r, 1.0f);
                 if (src.items[i].is_cloud_placeholder) {
-                    batcher.PushTextRun("Cloud", cell.x + DpToPx(6.0f, s), cell.CenterY() - DpToPx(6.0f, s),
+                    batcher.PushTextRun(LocalizedCloudBadge(tokens.resolved_language),
+                                        cell.x + DpToPx(6.0f, s), cell.CenterY() - DpToPx(6.0f, s),
                                         cell.w - DpToPx(12.0f, s), tokens.font_caption_dip,
                                         tokens.fg_muted, tokens.locale_bcp47, false);
                 }

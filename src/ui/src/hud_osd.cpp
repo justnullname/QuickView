@@ -24,12 +24,14 @@ void HudOsd::SetEnabled(bool enabled) noexcept {
 void HudOsd::ShowTransient(std::string_view text_utf8,
                            uint64_t now_ms,
                            uint64_t duration_ms,
-                           float progress_01) {
-    if (!enabled_ || text_utf8.empty()) return;
+                           float progress_01,
+                           bool critical) {
+    if ((!enabled_ && !critical) || text_utf8.empty()) return;
     transient_text_.assign(text_utf8);
     transient_progress_ = progress_01;
     transient_expire_ms_ = now_ms + std::max<uint64_t>(duration_ms, 100u);
     transient_active_ = true;
+    transient_critical_ = critical;
     opacity_ = 1.0f;
 }
 
@@ -52,6 +54,7 @@ void HudOsd::ClearPersistentTask() noexcept {
 
 void HudOsd::ClearAll() noexcept {
     transient_active_ = false;
+    transient_critical_ = false;
     transient_text_.clear();
     transient_progress_ = -1.0f;
     persistent_active_ = false;
@@ -61,19 +64,20 @@ void HudOsd::ClearAll() noexcept {
 }
 
 bool HudOsd::Update(uint64_t now_ms) noexcept {
-    if (!enabled_) {
+    if (!enabled_ && !transient_critical_) {
         opacity_ = 0.0f;
         return false;
     }
     if (transient_active_) {
         if (now_ms >= transient_expire_ms_) {
             transient_active_ = false;
+            transient_critical_ = false;
             transient_text_.clear();
             transient_progress_ = -1.0f;
-            opacity_ = persistent_active_ ? 1.0f : 0.0f;
+            opacity_ = (enabled_ && persistent_active_) ? 1.0f : 0.0f;
         } else {
             const uint64_t rem = transient_expire_ms_ - now_ms;
-            if (!persistent_active_ && rem < 180u) {
+            if ((!enabled_ || !persistent_active_) && rem < 180u) {
                 opacity_ = static_cast<float>(rem) / 180.0f;
             } else {
                 opacity_ = 1.0f;
@@ -81,7 +85,7 @@ bool HudOsd::Update(uint64_t now_ms) noexcept {
             return true;
         }
     }
-    if (persistent_active_) {
+    if (enabled_ && persistent_active_) {
         opacity_ = 1.0f;
         return true;
     }

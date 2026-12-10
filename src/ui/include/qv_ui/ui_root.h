@@ -38,6 +38,12 @@ struct UiPointerOutcome {
     float       new_pan_y_px = 0.0f;
     bool        allow_window_drag = false;
     int32_t     gallery_open_index = -1;
+    bool        info_dock_changed = false;
+    uint8_t     info_align_x = 0;
+    uint8_t     info_align_y = 0;
+    float       info_offset_x_dp = 16.0f;
+    float       info_offset_y_dp = 32.0f;
+    bool        minimap_closed = false;
     std::string copy_text_utf8;
     std::string copy_osd_utf8;
 };

@@ -1,6 +1,8 @@
 #pragma once
+#include "qv_core/config_store.h"
 #include "qv_rhi/rhi_device.h"
 #include "qv_rhi/sdf_ui.h"
+#include "qv_ui/i18n_strings.h"
 #include "qv_ui/ui_layout.h"
 #include "qv_ui/ui_tokens.h"
 #include <cstdint>
@@ -42,10 +44,14 @@ struct InfoPanelData {
     std::string software_utf8;         // e.g. "Adobe Lightroom"
     std::string date_taken_utf8;       // e.g. "2026:05:01 14:22:10"
 
-    // Color, HDR & codec details
+    // Color, HDR, GPS & codec details
     std::string color_profile_utf8;   // e.g. "sRGB IEC61966-2.1 [ICC]" or "sRGB (Untagged)"
     std::string hdr_summary_utf8;     // Non-empty only for HDR content / active HDR output
     std::string format_details_utf8;  // e.g. "JPEG 4:4:4 Q~93" or "PNG 8-bit RGBA"
+    std::string gps_utf8;             // Formatted coordinates + optional altitude
+    std::string gps_copy_utf8;        // Clean decimal coordinate string for clipboard
+    std::string raw_status_utf8;      // Optional RAW / paired RAW status
+    uint8_t     rating_stars = 0;     // 0..5 star rating
 
     // On-demand 256-bin GPU histogram (populated only when Full mode is open).
     // hist_tex is a single 256x64 RGBA8 texture rendered once per image change for 1-quad GPU draw.
@@ -57,10 +63,25 @@ struct InfoPanelData {
     uint32_t                  hist_b[256] = {};
 };
 
+struct InfoPanelConfig {
+    int32_t     scale_preset = 0; // 0=Global(1.0), 1=100%, 2=125%, 3=150%, 4=175%, 5=200%
+    std::string lite_items_normal = "Zoom,Position,File,Size,Disk,Format";
+    std::string lite_items_compare = "File,Size,Disk,Sharp,Ent,BPP,Date";
+    std::string full_items_normal = "Histogram,File,Position,RAW,Rating,Size,Disk,Date,Camera,Exp,Lens,Focal,Profile,HDR,Flash,W.Bal,Meter,Prog,Program,Format,GPS";
+    std::string full_items_compare = "Histogram,File,RAW,Rating,Size,Disk,Date,Camera,Exp,Lens,Focal,Profile,HDR,Flash,W.Bal,Meter,Prog,Program,Format,Sharp,Ent,BPP,GPS";
+    std::string lite_separator = " \xC2\xB7 ";
+    bool        compare_mode = false;
+};
+
 struct InfoPanelAction {
     bool        consumed = false;
     bool        needs_redraw = false;
     bool        closed_panel = false;
+    bool        dock_changed = false;
+    uint8_t     new_align_x = 0;
+    uint8_t     new_align_y = 0;
+    float       new_offset_x_dp = 16.0f;
+    float       new_offset_y_dp = 32.0f;
     std::string copy_text_utf8;
     std::string copy_osd_utf8;
 };
@@ -74,6 +95,7 @@ struct InfoPanelRow {
     std::string display_sub;
     std::string copy_payload;
     std::string copy_label;
+    StringId    copy_osd_id = StringId::OSD_Copied;
     Rect        rect_px{};
     bool        truncated = false;
 };
@@ -94,6 +116,15 @@ public:
     void ToggleCompact() noexcept; // Hidden <-> Compact (Tab); Full -> Hidden
     void ToggleFull() noexcept;    // Hidden/Compact -> Full (I); Full -> Hidden
 
+    void ApplyConfig(const qv::core::AppConfig& cfg, bool apply_startup_mode = false);
+    void SetConfig(const InfoPanelConfig& cfg) { cfg_ = cfg; }
+    const InfoPanelConfig& Config() const noexcept { return cfg_; }
+    void SetLanguage(Language lang) noexcept { language_ = lang; }
+    Language ActiveLanguage() const noexcept { return language_; }
+    float ScaleFactor() const noexcept;
+    bool ShouldShowHistogram() const noexcept;
+    const std::vector<InfoPanelRow>& Rows() const noexcept { return rows_; }
+
     void SetDock(uint8_t align_x, uint8_t align_y, float offset_x_dp, float offset_y_dp) noexcept {
         align_x_ = (align_x != 0u) ? 1u : 0u;
         align_y_ = (align_y != 0u) ? 1u : 0u;
@@ -102,6 +133,8 @@ public:
     }
     uint8_t AlignX() const noexcept { return align_x_; }
     uint8_t AlignY() const noexcept { return align_y_; }
+    float OffsetXDp() const noexcept { return offset_x_dp_; }
+    float OffsetYDp() const noexcept { return offset_y_dp_; }
     const Rect& LastPanelRect() const noexcept { return panel_rect_; }
 
     // Pure layout solver (also directly unit-testable without GPU).
@@ -155,8 +188,8 @@ public:
                                            const qv::rhi::ISdfUiBatcher* batcher) noexcept;
 
     static std::string FormatByteSize(uint64_t bytes) noexcept;
+    static std::string_view LocalizedFieldLabel(Language lang, std::string_view key) noexcept;
 
-private:
     void BuildRows(const InfoPanelData& data,
                    float value_max_w_px,
                    float font_size_dip,
@@ -166,11 +199,15 @@ private:
                                  float font_size_dip,
                                  const qv::rhi::ISdfUiBatcher* batcher) const;
 
+private:
+
     InfoPanelMode              mode_ = InfoPanelMode::Hidden;
+    InfoPanelConfig            cfg_{};
+    mutable Language           language_ = Language::EnUs;
     uint8_t                    align_x_ = 0u; // 0 = left, 1 = right
     uint8_t                    align_y_ = 0u; // 0 = top,  1 = bottom
-    float                      offset_x_dp_ = 12.0f;
-    float                      offset_y_dp_ = 12.0f;
+    float                      offset_x_dp_ = 16.0f;
+    float                      offset_y_dp_ = 32.0f;
     bool                       hidden_by_hotspot_ = false;
 
     mutable Rect               panel_rect_{};

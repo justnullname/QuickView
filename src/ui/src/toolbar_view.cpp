@@ -6,78 +6,6 @@
 
 namespace qv::ui {
 
-ToolbarLayoutConfig::ToolbarLayoutConfig() {
-    InitDefaults();
-}
-
-void ToolbarLayoutConfig::InitDefaults() {
-    standard_items_ = {
-        {"nav.prev",               "nav.prev",               "", "Previous Image",  true, true,  100},
-        {"nav.next",               "nav.next",               "", "Next Image",      true, true,  100},
-        {"transform.rotate_left",  "transform.rotate_left",  "", "Rotate Left",     true, false, 80},
-        {"transform.rotate_right", "transform.rotate_right", "", "Rotate Right",    true, false, 80},
-        {"transform.flip_h",       "transform.flip_h",       "", "Flip Horizontal", true, false, 70},
-        {"view.zoom_100",          "view.zoom_100",          "", "Actual Size 1:1", true, false, 85},
-        {"view.fit",               "view.fit",               "", "Fit to Window",   true, false, 85},
-        {"view.gallery",           "view.gallery",           "", "Gallery (T)",     true, false, 45},
-        {"view.info",              "view.info",              "", "Info Panel (I)",  true, false, 55},
-        {"view.minimap",           "view.minimap",           "", "Minimap (M)",     true, false, 40},
-        {"toolbar.pin",            "view.pin",               "", "Pin Toolbar",     true, true,  95},
-    };
-
-    animated_items_ = {
-        {"nav.prev",        "nav.prev",        "",     "Previous Image",   true, false, 60},
-        {"anim.step_prev",  "anim.step_prev",  "",     "Previous Frame",   true, false, 80},
-        {"anim.toggle_play","anim.pause",      "",     "Play / Pause",     true, true,  100},
-        {"anim.step_next",  "anim.step_next",  "",     "Next Frame",       true, false, 80},
-        {"anim.speed_toggle","anim.speed",     "1.0x", "Playback Speed",   true, false, 75},
-        {"nav.next",        "nav.next",        "",     "Next Image",       true, false, 60},
-        {"toolbar.pin",     "view.pin",        "",     "Pin Toolbar",      true, true,  95},
-    };
-}
-
-const std::vector<ToolbarItemConfig>& ToolbarLayoutConfig::Items(ToolbarMode mode) const noexcept {
-    return (mode == ToolbarMode::Animated) ? animated_items_ : standard_items_;
-}
-
-std::vector<ToolbarItemConfig>& ToolbarLayoutConfig::MutableItems(ToolbarMode mode) noexcept {
-    return (mode == ToolbarMode::Animated) ? animated_items_ : standard_items_;
-}
-
-bool ToolbarLayoutConfig::SetItemVisible(ToolbarMode mode, std::string_view command_key, bool visible) noexcept {
-    auto& items = MutableItems(mode);
-    for (auto& it : items) {
-        if (it.command_key == command_key) {
-            if (!visible && it.required) {
-                return false; // Required buttons cannot be hidden
-            }
-            it.visible = visible;
-            return true;
-        }
-    }
-    return false;
-}
-
-bool ToolbarLayoutConfig::MoveItem(ToolbarMode mode, size_t from_index, size_t to_index) noexcept {
-    auto& items = MutableItems(mode);
-    if (from_index >= items.size() || to_index >= items.size()) return false;
-    if (from_index == to_index) return true;
-    ToolbarItemConfig moved = std::move(items[from_index]);
-    items.erase(items.begin() + static_cast<ptrdiff_t>(from_index));
-    items.insert(items.begin() + static_cast<ptrdiff_t>(to_index), std::move(moved));
-    return true;
-}
-
-bool ToolbarLayoutConfig::AppendItem(ToolbarMode mode, ToolbarItemConfig item) {
-    if (item.command_key.empty()) return false;
-    auto& items = MutableItems(mode);
-    for (const auto& existing : items) {
-        if (existing.command_key == item.command_key) return false;
-    }
-    items.push_back(std::move(item));
-    return true;
-}
-
 bool ToolbarView::ComputeLayout(float viewport_w_px,
                                 float viewport_h_px,
                                 float dpi_scale,
@@ -94,11 +22,12 @@ bool ToolbarView::ComputeLayout(float viewport_w_px,
     out_speed_capsule_rect = Rect{};
     out_slots.clear();
 
-    if (viewport_w_px <= 1.0f || viewport_h_px <= 1.0f) return false;
+    if (!state.show_toolbar || viewport_w_px <= 1.0f || viewport_h_px <= 1.0f) return false;
 
     const float s = std::clamp(dpi_scale, 0.75f, 3.0f);
     const float btn_d = DpToPx(32.0f, s);
     const float pill_w = DpToPx(64.0f, s);
+    const float sep_w = DpToPx(8.0f, s);
     const float gap = DpToPx(6.0f, s);
     const float pad_x = DpToPx(10.0f, s);
     const float pad_y = DpToPx(4.0f, s);
@@ -127,8 +56,9 @@ bool ToolbarView::ComputeLayout(float viewport_w_px,
         if (it.command_key == "view.gallery" && (vp_w_dip < 600.0f || vp_h_dip < 450.0f)) {
             continue;
         }
-        const bool is_pill = !it.label.empty();
-        active.push_back(Candidate{i, is_pill ? pill_w : btn_d, it.required, it.priority, is_pill});
+        const bool is_pill = !it.is_separator && !it.label.empty();
+        const float item_w = it.is_separator ? sep_w : (is_pill ? pill_w : btn_d);
+        active.push_back(Candidate{i, item_w, it.required, it.priority, is_pill});
     }
 
     auto measure_width = [&]() -> float {
@@ -178,9 +108,19 @@ bool ToolbarView::ComputeLayout(float viewport_w_px,
         slot.command_key = cfg.command_key;
         slot.icon_id = cfg.icon_id;
         slot.label = cfg.label;
-        slot.tooltip = cfg.tooltip;
+        slot.is_separator = cfg.is_separator;
+        slot.tooltip = cfg.is_separator
+                           ? std::string_view{}
+                           : ResolveToolbarTooltip(state.language, cfg.command_key, state.pinned,
+                                                   state.anim_playing, cfg.tooltip);
         slot.rect_px = Rect{cursor_x, btn_y, c.w, btn_d};
         slot.is_pill = c.is_pill;
+        if (cfg.is_separator) {
+            slot.enabled = false;
+            out_slots.push_back(slot);
+            cursor_x += c.w + gap;
+            continue;
+        }
 
         if (cfg.command_key == "anim.toggle_play") {
             slot.icon_id = state.anim_playing ? "anim.pause" : "anim.play";
@@ -340,7 +280,7 @@ ToolbarAction ToolbarView::OnPointerMove(float x_px, float y_px, uint64_t now_ms
 
     if (IsVisible()) {
         for (size_t i = 0; i < slots_.size(); ++i) {
-            if (slots_[i].rect_px.Contains(x_px, y_px)) {
+            if (!slots_[i].is_separator && slots_[i].rect_px.Contains(x_px, y_px)) {
                 hovered_slot_ = static_cast<int32_t>(i);
                 break;
             }
@@ -413,7 +353,7 @@ ToolbarAction ToolbarView::OnPointerDown(float x_px, float y_px, uint64_t now_ms
     }
 
     for (size_t i = 0; i < slots_.size(); ++i) {
-        if (slots_[i].rect_px.Contains(x_px, y_px)) {
+        if (!slots_[i].is_separator && slots_[i].rect_px.Contains(x_px, y_px)) {
             pressed_slot_ = static_cast<int32_t>(i);
             if (state.ui_animations_enabled) {
                 ripple_cx_ = x_px;
@@ -513,8 +453,10 @@ void ToolbarView::Emit(qv::rhi::ISdfUiBatcher& batcher,
                        float viewport_h_px,
                        const ToolbarRuntimeState& state,
                        const qv::core::CommandBus* cmd_bus) noexcept {
-    if (opacity_ <= 0.005f || state.exclusive_overlay_open) return;
-    const bool ok = ComputeLayout(viewport_w_px, viewport_h_px, tokens.dpi_scale, state, cmd_bus,
+    if (opacity_ <= 0.005f || !state.show_toolbar || state.exclusive_overlay_open) return;
+    ToolbarRuntimeState st = state;
+    st.language = tokens.resolved_language;
+    const bool ok = ComputeLayout(viewport_w_px, viewport_h_px, tokens.dpi_scale, st, cmd_bus,
                                   capsule_rect_, scrub_rect_, frame_pill_rect_,
                                   speed_capsule_rect_, slots_);
     bar_hidden_by_width_ = !ok;
@@ -551,6 +493,12 @@ void ToolbarView::Emit(qv::rhi::ISdfUiBatcher& batcher,
     batcher.SetAdaptiveGlyphLuma(tokens.glass_enabled, cap_arr);
     for (size_t i = 0; i < slots_.size(); ++i) {
         const auto& sl = slots_[i];
+        if (sl.is_separator) {
+            const Rect div_r{sl.rect_px.CenterX() - 0.5f, sl.rect_px.y + DpToPx(6.0f, s),
+                             1.0f, std::max(4.0f, sl.rect_px.h - DpToPx(12.0f, s))};
+            widgets::DrawDivider(batcher, tokens, div_r, true, opacity_ * 0.75f);
+            continue;
+        }
         widgets::ButtonOpts b{};
         b.variant = sl.is_pill ? widgets::ButtonVariant::Pill : widgets::ButtonVariant::IconGhost;
         b.icon_id = sl.icon_id;

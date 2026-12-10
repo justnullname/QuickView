@@ -3,6 +3,7 @@
 #include "viewer_config_bridge.h"
 #include "viewer_gallery_bridge.h"
 #include "viewer_media_bridge.h"
+#include "viewer_panel_sync.h"
 #include "viewer_session.h"
 #include "viewer_titan_bridge.h"
 #include "viewer_toolbar_commands.h"
@@ -33,45 +34,19 @@ bool ReadEnvUtf8(const wchar_t* name, std::string& out) {
     return !out.empty();
 }
 
-struct BridgeBinding {
-    void*           session_ctx = nullptr;
-    ViewerUiBridge* bridge = nullptr;
-};
-
-constexpr size_t kMaxBindings = 16;
-BridgeBinding g_bindings[kMaxBindings]{};
+struct BridgeBinding { void* session_ctx = nullptr; ViewerUiBridge* bridge = nullptr; };
+BridgeBinding g_bindings[16]{};
 
 void RegisterBinding(void* session_ctx, ViewerUiBridge* bridge) noexcept {
     if (!session_ctx || !bridge) return;
-    for (auto& b : g_bindings) {
-        if (b.session_ctx == session_ctx || b.bridge == bridge) {
-            b.session_ctx = session_ctx;
-            b.bridge = bridge;
-            return;
-        }
-    }
-    for (auto& b : g_bindings) {
-        if (!b.bridge) {
-            b.session_ctx = session_ctx;
-            b.bridge = bridge;
-            return;
-        }
-    }
+    for (auto& b : g_bindings) { if (b.session_ctx == session_ctx || b.bridge == bridge) { b = {session_ctx, bridge}; return; } }
+    for (auto& b : g_bindings) { if (!b.bridge) { b = {session_ctx, bridge}; return; } }
 }
-
 void UnregisterBinding(ViewerUiBridge* bridge) noexcept {
-    for (auto& b : g_bindings) {
-        if (b.bridge == bridge) {
-            b.session_ctx = nullptr;
-            b.bridge = nullptr;
-        }
-    }
+    for (auto& b : g_bindings) { if (b.bridge == bridge) b = {}; }
 }
-
 ViewerUiBridge* FindBridge(void* session_ctx) noexcept {
-    for (const auto& b : g_bindings) {
-        if (b.session_ctx == session_ctx) return b.bridge;
-    }
+    for (const auto& b : g_bindings) { if (b.session_ctx == session_ctx) return b.bridge; }
     return nullptr;
 }
 
@@ -79,6 +54,7 @@ ViewerUiBridge* FindBridge(void* session_ctx) noexcept {
 
 ViewerUiBridge::ViewerUiBridge()
     : config_bridge_(std::make_unique<ViewerConfigBridge>()),
+      panel_sync_(std::make_unique<ViewerPanelSync>()),
       gallery_bridge_(std::make_unique<ViewerGalleryBridge>()) {
     config_bridge_->LoadRuntimeEnvOverrides();
     std::string val;
@@ -86,6 +62,7 @@ ViewerUiBridge::ViewerUiBridge()
     if ((ReadEnvUtf8(L"QV7_TOOLBAR_PIN", val) && val == "1") ||
         (ReadEnvUtf8(L"QV7_GLASS_DEMO", val) && val == "1") ||
         gallery_bridge_->IsAllOpenDemoActive()) {
+        env_toolbar_pin_ = true;
         toolbar_pinned_ = true;
         ui_root_.Toolbar().ForceShowNow();
     }
@@ -128,6 +105,11 @@ void ViewerUiBridge::AttachProviders(const UiTelemetryProviders& providers) noex
             providers_.services->scheduler.get(), providers_.services->config_path_utf8,
             dpi, false, qv::core::ThemeMode::System, -1.0f);
         palette_ = config_bridge_->Palette();
+        if (panel_sync_) {
+            panel_sync_->SyncFromConfigStore(
+                providers_.services->config_store, ui_root_, ActiveLanguage(),
+                toolbar_pinned_, env_toolbar_pin_, gallery_bridge_->IsAllOpenDemoActive());
+        }
     }
     if (orig_cb_ctx_) {
         RegisterBinding(orig_cb_ctx_, this);
@@ -175,7 +157,7 @@ void ViewerUiBridge::OnActiveCodecChanged(std::string_view loader_name) noexcept
         last_observed_scale_ = session->view_.scale;
         if (gallery_bridge_) gallery_bridge_->OnImageActivated(*session, *this, loader_name);
         if (session->boot_slot_ && session->boot_slot_->ram_guard_skipped) {
-            ShowTransientOsd("[Skipped: RAM Guard]", qv::pal::SteadyClockMs(), 2500u);
+            ShowTransientOsd("[Skipped: RAM Guard]", qv::pal::SteadyClockMs(), 2500u, -1.0f, true);
         }
     }
 }
@@ -206,8 +188,8 @@ void ViewerUiBridge::DetachFromRhi() noexcept {
 }
 
 void ViewerUiBridge::ShowTransientOsd(std::string_view text_utf8, uint64_t now_ms,
-                                      uint64_t duration_ms, float progress_01) {
-    ui_root_.Osd().ShowTransient(text_utf8, now_ms, duration_ms, progress_01);
+                                      uint64_t duration_ms, float progress_01, bool critical) {
+    ui_root_.Osd().ShowTransient(text_utf8, now_ms, duration_ms, progress_01, critical);
     SyncUiAnimTimer(true);
     if (providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
 }
@@ -224,11 +206,11 @@ void ViewerUiBridge::ClearPersistentOsd() noexcept {
 
 void ViewerUiBridge::ToggleToolbarPinned() noexcept {
     toolbar_pinned_ = !toolbar_pinned_;
-    if (toolbar_pinned_) {
-        ui_root_.Toolbar().ForceShowNow();
-    } else {
-        SyncUiAnimTimer(true);
+    if (panel_sync_ && providers_.services) {
+        panel_sync_->WriteToolbarPinned(providers_.services->config_store, toolbar_pinned_);
     }
+    if (toolbar_pinned_) ui_root_.Toolbar().ForceShowNow();
+    else SyncUiAnimTimer(true);
     if (providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
 }
 
@@ -375,8 +357,9 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
             }
             if (res.speed_changed) {
                 anim_speed_ = res.new_speed;
-                char sbuf[32]{};
-                std::snprintf(sbuf, sizeof(sbuf), "Speed %.2gx", static_cast<double>(anim_speed_));
+                char sbuf[48]{};
+                const auto sp = qv::ui::GetString(ActiveLanguage(), qv::ui::StringId::Toolbar_Tooltip_AnimSpeed);
+                std::snprintf(sbuf, sizeof(sbuf), "%.*s %.2gx", static_cast<int>(sp.size()), sp.data(), static_cast<double>(anim_speed_));
                 ShowTransientOsd(sbuf, now_ms);
             }
             if (ui_root_.Toolbar().IsAnimating() || gallery_bridge_->HasPendingUploads()) SyncUiAnimTimer(true);
@@ -469,6 +452,10 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
         }
     }
     const auto& tokens = config_bridge_->Tokens();
+    if (panel_sync_) {
+        panel_sync_->SyncFromConfigStore(providers_.services->config_store, ui_root_, tokens.resolved_language,
+                                         toolbar_pinned_, env_toolbar_pin_, gallery_bridge_->IsAllOpenDemoActive());
+    }
     const float dpi = tokens.dpi_scale;
     batcher.SetDpiScale(dpi);
     batcher.SetGlassBlurEnabled(tokens.glass_enabled, tokens.glass_blur_radius_px);
@@ -490,6 +477,7 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
     const bool keep_anim = ui_root_.Update(now_ms, static_cast<float>(cw), static_cast<float>(ch),
                                            dpi, tb_state, cmd_bus, panels_ptr) ||
                            (gallery_bridge_ && gallery_bridge_->HasPendingUploads());
+    FlushPanelWritebacks(nullptr);
     SyncUiAnimTimer(keep_anim);
 
     if (!ui_root_.HasVisibleUi(panels_ptr, dpi)) {

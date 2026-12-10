@@ -49,9 +49,10 @@ void ViewerToolbarCommands::RedrawAfterViewMutate(ViewerSession& s) noexcept {
 }
 
 void ViewerToolbarCommands::ShowZoomOsd(const ViewerSession& session, ViewerUiBridge& ui_bridge, uint64_t now_ms) {
-    char buf[48]{};
+    char buf[64]{};
     const int pct = std::max(1, static_cast<int>(std::lround(session.view_.scale * 100.0f)));
-    std::snprintf(buf, sizeof(buf), "Zoom %d%%", pct);
+    const auto pfx = qv::ui::GetString(ui_bridge.ActiveLanguage(), qv::ui::StringId::OSD_ZoomPrefix);
+    std::snprintf(buf, sizeof(buf), "%.*s %d%%", static_cast<int>(pfx.size()), pfx.data(), pct);
     ui_bridge.ShowTransientOsd(buf, now_ms);
 }
 
@@ -82,8 +83,9 @@ void ViewerToolbarCommands::RegisterAll(ViewerSession& session, ViewerUiBridge& 
             auto* b = static_cast<CmdBindCtx*>(c);
             qv::core::ApplyVisualRotateCW(b->session->view_.transform, -1);
             RedrawAfterViewMutate(*b->session);
-            char msg[48]{};
-            std::snprintf(msg, sizeof(msg), "Rotate %u deg",
+            const auto lbl = qv::ui::GetString(b->ui->ActiveLanguage(), qv::ui::StringId::Toolbar_Tooltip_RotateL);
+            char msg[64]{};
+            std::snprintf(msg, sizeof(msg), "%.*s (%u\xC2\xB0)", static_cast<int>(lbl.size()), lbl.data(),
                           static_cast<unsigned>(b->session->view_.transform.user_rot_steps * 90u));
             b->ui->ShowTransientOsd(msg, qv::pal::SteadyClockMs());
             return true;
@@ -95,8 +97,9 @@ void ViewerToolbarCommands::RegisterAll(ViewerSession& session, ViewerUiBridge& 
             auto* b = static_cast<CmdBindCtx*>(c);
             qv::core::ApplyVisualRotateCW(b->session->view_.transform, +1);
             RedrawAfterViewMutate(*b->session);
-            char msg[48]{};
-            std::snprintf(msg, sizeof(msg), "Rotate %u deg",
+            const auto lbl = qv::ui::GetString(b->ui->ActiveLanguage(), qv::ui::StringId::Toolbar_Tooltip_RotateR);
+            char msg[64]{};
+            std::snprintf(msg, sizeof(msg), "%.*s (%u\xC2\xB0)", static_cast<int>(lbl.size()), lbl.data(),
                           static_cast<unsigned>(b->session->view_.transform.user_rot_steps * 90u));
             b->ui->ShowTransientOsd(msg, qv::pal::SteadyClockMs());
             return true;
@@ -108,8 +111,8 @@ void ViewerToolbarCommands::RegisterAll(ViewerSession& session, ViewerUiBridge& 
             auto* b = static_cast<CmdBindCtx*>(c);
             qv::core::ApplyVisualFlipH(b->session->view_.transform);
             RedrawAfterViewMutate(*b->session);
-            b->ui->ShowTransientOsd(b->session->view_.transform.user_flip_h ? "Flip Horizontal: ON" : "Flip Horizontal: OFF",
-                                    qv::pal::SteadyClockMs());
+            const auto lbl = qv::ui::GetString(b->ui->ActiveLanguage(), qv::ui::StringId::Toolbar_Tooltip_FlipH);
+            b->ui->ShowTransientOsd(lbl, qv::pal::SteadyClockMs());
             return true;
         },
         [](void* c, uint32_t) {
@@ -193,8 +196,9 @@ void ViewerToolbarCommands::RegisterAll(ViewerSession& session, ViewerUiBridge& 
         [](void* c, const qv::core::CommandContext&) {
             auto* b = static_cast<CmdBindCtx*>(c);
             b->ui->ToggleToolbarPinned();
-            b->ui->ShowTransientOsd(b->ui->IsToolbarPinned() ? "Toolbar Pinned" : "Toolbar Auto-Hide",
-                                    qv::pal::SteadyClockMs());
+            const auto sid = b->ui->IsToolbarPinned() ? qv::ui::StringId::Toolbar_Tooltip_Pin
+                                                      : qv::ui::StringId::Toolbar_Tooltip_Unpin;
+            b->ui->ShowTransientOsd(qv::ui::GetString(b->ui->ActiveLanguage(), sid), qv::pal::SteadyClockMs());
             return true;
         },
         [](void* c, uint32_t) {
@@ -207,8 +211,8 @@ void ViewerToolbarCommands::RegisterAll(ViewerSession& session, ViewerUiBridge& 
         [](void* c, const qv::core::CommandContext&) {
             auto* b = static_cast<CmdBindCtx*>(c);
             const bool playing = b->ui->ToggleAnimPlaying();
-            b->ui->ShowTransientOsd(playing ? "Animation: Playing" : "Animation: Paused",
-                                    qv::pal::SteadyClockMs());
+            const auto sid = playing ? qv::ui::StringId::OSD_AnimPlaying : qv::ui::StringId::OSD_AnimPaused;
+            b->ui->ShowTransientOsd(qv::ui::GetString(b->ui->ActiveLanguage(), sid), qv::pal::SteadyClockMs());
             return true;
         });
 
@@ -216,7 +220,8 @@ void ViewerToolbarCommands::RegisterAll(ViewerSession& session, ViewerUiBridge& 
         qv::core::CommandGroup::Playback, qv::core::WHEN_IS_ANIMATED,
         [](void* c, const qv::core::CommandContext&) {
             auto* b = static_cast<CmdBindCtx*>(c);
-            b->ui->ShowTransientOsd("Previous Frame", qv::pal::SteadyClockMs());
+            b->ui->ShowTransientOsd(qv::ui::GetString(b->ui->ActiveLanguage(), qv::ui::StringId::Toolbar_Tooltip_AnimPrev),
+                                    qv::pal::SteadyClockMs());
             return true;
         });
 
@@ -224,7 +229,8 @@ void ViewerToolbarCommands::RegisterAll(ViewerSession& session, ViewerUiBridge& 
         qv::core::CommandGroup::Playback, qv::core::WHEN_IS_ANIMATED,
         [](void* c, const qv::core::CommandContext&) {
             auto* b = static_cast<CmdBindCtx*>(c);
-            b->ui->ShowTransientOsd("Next Frame", qv::pal::SteadyClockMs());
+            b->ui->ShowTransientOsd(qv::ui::GetString(b->ui->ActiveLanguage(), qv::ui::StringId::Toolbar_Tooltip_AnimNext),
+                                    qv::pal::SteadyClockMs());
             return true;
         });
 
@@ -257,11 +263,19 @@ qv::ui::ToolbarRuntimeState ViewerToolbarCommands::BuildRuntimeState(
                   ? qv::ui::ToolbarMode::Animated
                   : qv::ui::ToolbarMode::Standard;
     st.pinned = ui_bridge.IsToolbarPinned();
-    st.ui_animations_enabled = true;
+    const auto* cfg = ui_bridge.ActiveConfig();
+    st.show_toolbar = cfg ? cfg->show_toolbar : true;
+    st.ui_animations_enabled = cfg ? cfg->glass_animations : true;
+    st.language = ui_bridge.ActiveLanguage();
     st.anim_playing = ui_bridge.IsAnimPlaying();
     st.anim_speed = ui_bridge.AnimSpeed();
-    st.anim_frame_index = 0u;
-    st.anim_frame_count = (st.mode == qv::ui::ToolbarMode::Animated) ? 24u : 0u;
+    if (session.media_bridge_ && session.media_bridge_->IsAnimationActive()) {
+        st.anim_frame_index = session.media_bridge_->AnimFrameIndex();
+        st.anim_frame_count = session.media_bridge_->AnimFrameCount();
+    } else {
+        st.anim_frame_index = 0u;
+        st.anim_frame_count = 0u;
+    }
     return st;
 }
 

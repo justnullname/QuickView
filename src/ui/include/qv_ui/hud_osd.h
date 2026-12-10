@@ -29,10 +29,12 @@ public:
     OsdAnchor Anchor() const noexcept { return anchor_; }
 
     // Shows a transient OSD message (overrides persistent task until expiry).
+    // When show_osd is disabled, non-critical messages are suppressed; critical warnings still display.
     void ShowTransient(std::string_view text_utf8,
                        uint64_t now_ms,
                        uint64_t duration_ms = kDefaultTransientMs,
-                       float progress_01 = -1.0f);
+                       float progress_01 = -1.0f,
+                       bool critical = false);
 
     // Sets/updates a persistent background task (e.g. Titan decode / AI SR progress).
     void SetPersistentTask(std::string_view text_utf8, float progress_01 = -1.0f);
@@ -47,7 +49,7 @@ public:
     std::string_view ActiveText() const noexcept;
     float ActiveProgress() const noexcept;
     bool IsShowingTransient() const noexcept { return transient_active_; }
-    bool IsVisible() const noexcept { return enabled_ && HasActiveContent() && opacity_ > 0.005f; }
+    bool IsVisible() const noexcept { return (enabled_ || transient_critical_) && HasActiveContent() && opacity_ > 0.005f; }
 
     void Emit(qv::rhi::ISdfUiBatcher& batcher,
               const UiTokens& tokens,
@@ -63,6 +65,7 @@ private:
     Rect        last_pill_rect_{};
 
     bool        transient_active_ = false;
+    bool        transient_critical_ = false;
     std::string transient_text_;
     float       transient_progress_ = -1.0f;
     uint64_t    transient_expire_ms_ = 0;

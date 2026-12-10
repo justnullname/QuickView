@@ -14,6 +14,7 @@ namespace qv::app {
 struct AppServices;
 class ViewerColorBridge;
 class ViewerConfigBridge;
+class ViewerPanelSync;
 class ViewerTitanBridge;
 class ViewerMediaBridge;
 class ViewerGalleryBridge;
@@ -53,7 +54,8 @@ public:
 
     void ShowTransientOsd(std::string_view text_utf8, uint64_t now_ms,
                           uint64_t duration_ms = qv::ui::HudOsd::kDefaultTransientMs,
-                          float progress_01 = -1.0f);
+                          float progress_01 = -1.0f,
+                          bool critical = false);
     void SetPersistentOsd(std::string_view text_utf8, float progress_01 = -1.0f);
     void ClearPersistentOsd() noexcept;
 
@@ -65,6 +67,9 @@ public:
 
     bool IsHudVisible() const noexcept { return ui_root_.Hud().IsVisible(); }
     const qv::core::ThemePalette& Palette() const noexcept { return palette_; }
+    qv::ui::Language ActiveLanguage() const noexcept;
+    const qv::core::AppConfig* ActiveConfig() const noexcept;
+    void FlushPanelWritebacks(const qv::ui::UiPointerOutcome* outcome) noexcept;
     qv::ui::UiRoot& Root() noexcept { return ui_root_; }
     ViewerGalleryBridge* GalleryBridge() noexcept { return gallery_bridge_.get(); }
 
@@ -84,6 +89,7 @@ private:
 
     qv::ui::UiRoot                        ui_root_{};
     std::unique_ptr<ViewerConfigBridge>   config_bridge_;
+    std::unique_ptr<ViewerPanelSync>      panel_sync_;
     std::unique_ptr<ViewerGalleryBridge>  gallery_bridge_;
     qv::core::ThemePalette                palette_{};
     UiTelemetryProviders     providers_{};
@@ -98,6 +104,7 @@ private:
     float                    smoothed_fps_ = 0.0f;
     uint32_t                 overlay_frame_count_ = 0;
     bool                     toolbar_pinned_ = false;
+    bool                     env_toolbar_pin_ = false;
     bool                     anim_playing_ = true;
     float                    anim_speed_ = 1.0f;
     bool                     ui_timer_active_ = false;

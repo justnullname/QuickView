@@ -351,4 +351,157 @@ TEST(UiLayoutAndPolicyTests, GalleryCloudPlaceholderFlagSkipsLookup) {
     EXPECT_EQ(tr.cloud_lookups, 0u);
 }
 
+TEST(UiLayoutAndPolicyTests, ToolbarConfigLayoutAndOsdShowPolicy) {
+    qv::core::ConfigStore store;
+    store.Mutate(qv::core::kDomToolbar, [](qv::core::AppConfig& cfg) {
+        auto& mode0 = cfg.toolbar_layouts.modes[0];
+        mode0.count = 4;
+        mode0.order[0] = 5;   // view.zoom_100
+        mode0.order[1] = 254; // separator
+        mode0.order[2] = 8;   // view.info
+        mode0.order[3] = 10;  // toolbar.pin
+        mode0.hidden_mask = (1ULL << 8); // hide view.info
+        cfg.lock_bottom_toolbar = true;
+        cfg.show_osd = false;
+    });
+
+    qv::ui::ToolbarView tb;
+    tb.LayoutConfig().ApplyConfigLayout(store.Config().toolbar_layouts);
+    const auto& items = tb.LayoutConfig().Items(qv::ui::ToolbarMode::Standard);
+    ASSERT_GE(items.size(), 4u);
+    EXPECT_EQ(items[0].command_key, "view.zoom_100");
+    EXPECT_TRUE(items[0].visible);
+    EXPECT_TRUE(items[1].is_separator);
+    EXPECT_EQ(items[2].command_key, "toolbar.pin");
+    EXPECT_TRUE(items[2].visible);
+    EXPECT_EQ(items[3].command_key, "view.info");
+    EXPECT_FALSE(items[3].visible);
+
+    qv::ui::HudOsd osd;
+    osd.SetEnabled(store.Config().show_osd);
+    osd.ShowTransient("Zoom 100%", 1000u, 1500u, -1.0f, false);
+    EXPECT_FALSE(osd.IsVisible());
+    osd.ShowTransient("[Skipped: RAM Guard]", 1000u, 1500u, -1.0f, true);
+    EXPECT_TRUE(osd.IsVisible());
+}
+
+TEST(UiLayoutAndPolicyTests, InfoPanelConfigFilteringGpsAndMultipage) {
+    qv::core::ConfigStore store;
+    store.Mutate(qv::core::kDomInfoPanel, [](qv::core::AppConfig& cfg) {
+        cfg.exif_panel_mode = 2; // Full
+        cfg.info_panel_scale = 2; // 125%
+        cfg.info_panel_full_normal = "Position,GPS,File";
+        cfg.info_panel_lite_normal = "File,Position";
+        cfg.info_panel_lite_separator = " | ";
+    });
+
+    qv::ui::InfoPanel panel;
+    panel.ApplyConfig(store.Config(), true);
+    EXPECT_TRUE(panel.IsFull());
+    EXPECT_NEAR(panel.ScaleFactor(), 1.25f, 1e-4f);
+    EXPECT_FALSE(panel.ShouldShowHistogram());
+
+    qv::ui::InfoPanelData d{};
+    d.file_name_utf8 = "tokyo.heic";
+    d.full_path_utf8 = "D:\\Photos\\tokyo.heic";
+    d.queue_index = 3;
+    d.queue_total = 20;
+    d.page_index = 2;
+    d.page_total = 5;
+    d.gps_utf8 = "35.6812\xC2\xB0 N, 139.7671\xC2\xB0 E (42m)";
+    d.gps_copy_utf8 = "35.681200, 139.767100";
+    d.camera_utf8 = "Sony ILCE-7M4"; // filtered out by full_items_normal
+
+    panel.SetLanguage(qv::ui::Language::ZhCn);
+    const std::string lite = panel.BuildCompactLine(d, 480.0f, 12.0f, nullptr);
+    EXPECT_NE(lite.find("tokyo.heic"), std::string::npos);
+    EXPECT_NE(lite.find("P2/5"), std::string::npos);
+    EXPECT_NE(lite.find(" | "), std::string::npos);
+
+    panel.BuildRows(d, 220.0f, 12.0f, nullptr);
+    ASSERT_EQ(panel.Rows().size(), 3u);
+    EXPECT_NE(panel.Rows()[0].value.find("3/20"), std::string::npos);
+    EXPECT_NE(panel.Rows()[0].value_sub.find("P2/5"), std::string::npos);
+    EXPECT_EQ(panel.Rows()[1].copy_payload, "35.681200, 139.767100");
+    EXPECT_EQ(panel.Rows()[1].copy_osd_id, qv::ui::StringId::OSD_CoordinatesCopied);
+    EXPECT_EQ(panel.Rows()[2].value, "tokyo.heic");
+}
+
+TEST(UiLayoutAndPolicyTests, MinimapShowNavigatorTriStateAndDock) {
+    qv::core::ConfigStore store;
+    qv::ui::MinimapView mm;
+
+    qv::ui::MinimapInput in{};
+    in.oriented_w = 1000;
+    in.oriented_h = 800;
+    in.viewport_w_px = 1280.0f;
+    in.viewport_h_px = 800.0f;
+    in.zoom_scale = 0.5f; // NOT overflowing
+
+    // Mode 0 (Auto): hidden when not overflowing, visible when overflowing
+    store.Mutate(qv::core::kDomMinimap, [](qv::core::AppConfig& c) { c.show_navigator = 0; });
+    mm.ApplyConfig(store.Config());
+    EXPECT_FALSE(mm.ComputeLayout(in, 1.0f).visible);
+    in.zoom_scale = 2.0f; // overflowing
+    EXPECT_TRUE(mm.ComputeLayout(in, 1.0f).visible);
+
+    // Mode 1 (Always): visible even when not overflowing
+    store.Mutate(qv::core::kDomMinimap, [](qv::core::AppConfig& c) {
+        c.show_navigator = 1;
+        c.navigator_align_x = 0;
+        c.navigator_align_y = 1;
+    });
+    mm.ApplyConfig(store.Config());
+    in.zoom_scale = 0.5f;
+    const auto lay_always = mm.ComputeLayout(in, 1.0f);
+    EXPECT_TRUE(lay_always.visible);
+    EXPECT_LT(lay_always.outer_rect.x, 100.0f);
+    EXPECT_GT(lay_always.outer_rect.y, 400.0f);
+
+    // Mode 2 (Off): hidden even when overflowing
+    store.Mutate(qv::core::kDomMinimap, [](qv::core::AppConfig& c) { c.show_navigator = 2; });
+    mm.ApplyConfig(store.Config());
+    in.zoom_scale = 2.0f;
+    EXPECT_FALSE(mm.ComputeLayout(in, 1.0f).visible);
+}
+
+TEST(UiLayoutAndPolicyTests, GalleryDetailColumnsMaskAndConfigWriteback) {
+    qv::ui::GalleryItemView it{};
+    it.name_utf8 = "frame.png";
+    it.full_path_utf8 = "D:\\Trips\\Kyoto\\frame.png";
+    it.ext_upper = "PNG";
+    it.format_utf8 = "PNG";
+    it.image_width = 3840;
+    it.image_height = 2160;
+    it.size_bytes = 2048u * 1024u;
+    it.mtime_100ns = 133800000000000000LL; // valid Windows FILETIME
+    it.entropy_bits = 7.42f;
+
+    const std::string all_cols = qv::ui::GalleryView::FormatDetailMetadataLine(it, 0x3Fu, qv::ui::Language::EnUs);
+    EXPECT_NE(all_cols.find("3840"), std::string::npos);
+    EXPECT_NE(all_cols.find("2.00 MB"), std::string::npos);
+    EXPECT_NE(all_cols.find("PNG"), std::string::npos);
+    EXPECT_NE(all_cols.find("Kyoto"), std::string::npos);
+    EXPECT_NE(all_cols.find("7.42 b"), std::string::npos);
+
+    const std::string only_res_fmt = qv::ui::GalleryView::FormatDetailMetadataLine(it, 0x05u, qv::ui::Language::EnUs);
+    EXPECT_NE(only_res_fmt.find("3840"), std::string::npos);
+    EXPECT_NE(only_res_fmt.find("PNG"), std::string::npos);
+    EXPECT_EQ(only_res_fmt.find("Kyoto"), std::string::npos);
+    EXPECT_EQ(only_res_fmt.find("7.42 b"), std::string::npos);
+
+    // Slider debounce writes back thumbnail_size_px
+    qv::ui::GalleryView gv;
+    qv::ui::GalleryDataSource src{};
+    std::vector<qv::ui::GalleryItemView> items(1, it);
+    src.items = items;
+    gv.SetAutoColumns(false);
+    gv.SetPreferredThumbSizePx(240.0f, 1000u);
+    (void)gv.Update(1200u, 1280.0f, 800.0f, 1.0f, src);
+    qv::ui::GalleryPendingWriteback wb{};
+    ASSERT_TRUE(gv.ConsumePendingConfigWriteback(wb));
+    EXPECT_TRUE(wb.thumb_size_dirty);
+    EXPECT_EQ(wb.thumb_size_px, 240);
+}
+
 } // namespace

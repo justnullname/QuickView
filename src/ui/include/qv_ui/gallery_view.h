@@ -1,11 +1,14 @@
 #pragma once
+#include "qv_core/config_store.h"
 #include "qv_rhi/rhi_device.h"
 #include "qv_rhi/sdf_ui.h"
 #include "qv_ui/filmstrip_policy.h"
+#include "qv_ui/i18n_strings.h"
 #include "qv_ui/ui_layout.h"
 #include "qv_ui/ui_tokens.h"
 #include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -25,8 +28,38 @@ enum class GalleryViewStyle : uint8_t {
 struct GalleryItemView {
     std::string_view name_utf8{};
     std::string_view ext_upper{};
+    std::string_view full_path_utf8{};
+    std::string_view format_utf8{};
     uint64_t         size_bytes = 0;
+    int64_t          mtime_100ns = 0; // Windows FILETIME 100ns ticks since 1601-01-01
+    uint32_t         image_width = 0;
+    uint32_t         image_height = 0;
+    float            entropy_bits = 0.0f;
     bool             is_cloud_placeholder = false;
+};
+
+struct GalleryConfig {
+    int32_t  trigger_mode = 1;                  // 0=Hover Auto, 1=Hover Hotspot Delay, 2=Click Hotspot
+    bool     always_show_filmstrip = false;
+    bool     expand_on_click_only = true;
+    bool     keep_visible_on_thumb_click = false;
+    float    trigger_area_height_dp = 20.0f;
+    float    dwell_time_sec = 0.18f;
+    float    exit_delay_sec = 0.80f;
+    int32_t  thumbnail_size_px = 0;             // 0=Auto columns, >0=manual px
+    float    filmstrip_height_dp = 140.0f;
+    int32_t  view_style = 0;                    // 0=Grid, 1=Detail
+    float    backdrop_opacity_pct = 0.0f;       // 0=default UiTokens opacity, 1..100=override %
+    uint32_t detail_columns_mask = 0x3Fu;       // bit0=Res, bit1=Size, bit2=Format, bit3=Loc, bit4=Modified, bit5=Entropy
+};
+
+struct GalleryPendingWriteback {
+    bool    thumb_size_dirty = false;
+    int32_t thumb_size_px = 0;
+    bool    view_style_dirty = false;
+    int32_t view_style = 0;
+    bool    pin_dirty = false;
+    bool    always_show_filmstrip = false;
 };
 
 struct GalleryThumbInfo {
@@ -95,6 +128,23 @@ public:
     void SetViewStyle(GalleryViewStyle style) noexcept { view_style_ = style; }
     void SetPreferredThumbSizePx(float size_px, uint64_t now_ms) noexcept;
     void SetAutoColumns(bool enabled) noexcept { auto_cols_ = enabled; }
+
+    void ApplyConfig(const qv::core::AppConfig& cfg, bool apply_startup_state = false) noexcept;
+    void SetConfig(const GalleryConfig& cfg, bool apply_startup_state = false) noexcept;
+    const GalleryConfig& Config() const noexcept { return cfg_; }
+    bool ConsumePendingConfigWriteback(GalleryPendingWriteback& out) noexcept;
+
+    // 6-column detail formatter & 8-language localized labels (pure C++23, directly unit-testable).
+    static std::string FormatDetailMetadataLine(const GalleryItemView& item,
+                                                uint32_t columns_mask,
+                                                Language lang) noexcept;
+    static std::string FormatFileTimeUtc(int64_t filetime_100ns) noexcept;
+    static std::string_view LocalizedAutoLabel(Language lang) noexcept;
+    static std::string FormatSelectedCount(size_t count, Language lang) noexcept;
+    static std::string_view LocalizedCloudBadge(Language lang) noexcept;
+    static std::string_view LocalizedEmptyState(Language lang) noexcept;
+    static std::string_view LocalizedPinTooltip(bool pinned, Language lang) noexcept;
+    bool GetHoveredTooltip(Rect& out_anchor, std::string_view& out_text, Language lang) const noexcept;
 
     // Modal suspend hook (Settings/Crop/Help/etc.).
     void SetModalSuspended(bool suspended, bool always_show_cfg, int32_t active_index, uint64_t now_ms) noexcept;
@@ -197,6 +247,14 @@ private:
                        float vp_w, float vp_h, const GalleryDataSource& src) noexcept;
     void EmitFullGrid(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
                       float vp_w, float vp_h, const GalleryDataSource& src) noexcept;
+    void EmitDetailCardText(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
+                            const Rect& cell, const Rect& thumb_rect,
+                            const GalleryItemView& item) const noexcept;
+    void EmitEmptyState(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
+                        const Rect& area) const noexcept;
+    void EmitGridBottomBar(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
+                           float vp_w, const GridMetrics& gm) const noexcept;
+    float BackdropOpacityScale() const noexcept;
     static void EmitThumbQuadAspectFill(qv::rhi::ISdfUiBatcher& batcher,
                                         const GalleryThumbInfo& th,
                                         const Rect& dst_rect,
@@ -206,6 +264,8 @@ private:
 
     GalleryMode          mode_ = GalleryMode::Hidden;
     GalleryViewStyle     view_style_ = GalleryViewStyle::Grid;
+    GalleryConfig        cfg_{};
+    GalleryPendingWriteback pending_writeback_{};
     FilmstripPolicy      policy_{};
     bool                 pinned_ = false;
     bool                 auto_cols_ = true;
@@ -213,6 +273,9 @@ private:
     uint32_t             applied_thumb_tier_ = kThumbTierSmall;
     bool                 slider_tier_dirty_ = false;
     uint64_t             slider_last_change_ms_ = 0u;
+    uint64_t             hotspot_enter_ms_ = 0u;
+    uint64_t             filmstrip_leave_ms_ = 0u;
+    Rect                 last_pin_rect_{};
 
     int32_t              selected_index_ = -1;
     int32_t              hovered_index_ = -1;

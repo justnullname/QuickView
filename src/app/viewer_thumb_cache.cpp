@@ -167,6 +167,14 @@ bool ViewerGalleryBridge::PumpPendingThumbUploads(qv::rhi::IRhiDevice* rhi,
         if (h == qv::rhi::kInvalidTexture) continue;
         uploaded_any = true;
 
+        // Backfill probed dimensions into GalleryItemView for Detail-mode resolution column.
+        for (auto& gv : gallery_items_) {
+            if (gv.full_path_utf8 == item.path_utf8 && gv.image_width == 0u) {
+                gv.image_width = item.frame.width;
+                gv.image_height = item.frame.height;
+                break;
+            }
+        }
         bool replaced = false;
         for (auto& e : thumb_cache_) {
             if (e.path_utf8 == item.path_utf8) {

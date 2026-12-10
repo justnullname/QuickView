@@ -191,7 +191,13 @@ void ViewerGalleryBridge::ToggleInfoCommand(ViewerSession& session, ViewerUiBrid
     const uint64_t now_ms = qv::pal::SteadyClockMs();
     auto& root = ui_bridge.Root();
     const bool was_open = root.Info().IsOpen();
-    root.Info().ToggleFull();
+    if (!was_open) {
+        const auto* cfg = ui_bridge.ActiveConfig();
+        const bool default_full = cfg && (cfg->toolbar_info_default == 1);
+        root.Info().SetMode(default_full ? qv::ui::InfoPanelMode::Full : qv::ui::InfoPanelMode::Compact);
+    } else {
+        root.Info().ToggleFull();
+    }
     if (was_open && !root.Info().IsOpen()) {
         root.NotifyOverlayClosed(now_ms, session.input_arbiter_.get());
     }
@@ -208,12 +214,18 @@ void ViewerGalleryBridge::ToggleMinimapCommand(ViewerSession& session, ViewerUiB
     if (cur_vis) {
         root.NotifyOverlayClosed(now_ms, session.input_arbiter_.get());
     }
-    ui_bridge.ShowTransientOsd(cur_vis ? "Minimap: Hidden" : "Minimap: Auto/Show", now_ms);
+    const auto lang = ui_bridge.ActiveLanguage();
+    std::string msg(qv::ui::GetString(lang, qv::ui::StringId::Settings_Label_ShowNavigator));
+    msg += ": ";
+    msg += qv::ui::GetString(lang, cur_vis ? qv::ui::StringId::Settings_Option_Off
+                                           : qv::ui::StringId::Settings_Option_Auto);
+    ui_bridge.ShowTransientOsd(msg, now_ms);
     ViewerToolbarCommands::RedrawAfterViewMutate(session);
 }
 
 void ViewerGalleryBridge::ApplyUiOutcome(ViewerSession& session, ViewerUiBridge& ui_bridge,
                                          const qv::ui::UiPointerOutcome& out, uint64_t now_ms) noexcept {
+    ui_bridge.FlushPanelWritebacks(&out);
     if (out.pan_changed) {
         session.view_.pan_x = out.new_pan_x_px;
         session.view_.pan_y = out.new_pan_y_px;
@@ -221,8 +233,9 @@ void ViewerGalleryBridge::ApplyUiOutcome(ViewerSession& session, ViewerUiBridge&
     }
     if (!out.copy_text_utf8.empty()) {
         if (CopyUtf8ToClipboard(out.copy_text_utf8)) {
+            const auto fallback = qv::ui::GetString(ui_bridge.ActiveLanguage(), qv::ui::StringId::OSD_Copied);
             ui_bridge.ShowTransientOsd(
-                out.copy_osd_utf8.empty() ? "Copied" : std::string_view(out.copy_osd_utf8), now_ms);
+                out.copy_osd_utf8.empty() ? fallback : std::string_view(out.copy_osd_utf8), now_ms);
         }
     }
     if (out.gallery_open_index >= 0 && session.navigator_) {
@@ -270,7 +283,7 @@ qv::ui::UiPanelsContext ViewerGalleryBridge::PreparePanelsContext(
     SyncPinnedFilmstripCanvasShift(session, ui_bridge);
     UpdateInfoPanelData(session, ui_bridge, allow_gpu_work);
     UpdateMinimapInput(session);
-    SyncGalleryItems(session);
+    SyncGalleryItems(session, ui_bridge);
 
     qv::ui::UiPanelsContext ctx{};
     ctx.info = &info_data_;
@@ -301,6 +314,7 @@ void ViewerGalleryBridge::ParseExifHeaderCached(ViewerSession& session, std::str
     if (exif_cached_path_ == path_utf8) return;
     exif_cached_path_.assign(path_utf8);
     exif_cached_ = qv::codecs::ExifData{};
+    meta_cached_ = qv::codecs::ImageMetadata{};
     header_bytes_cached_.clear();
     if (path_utf8.empty() || is_cloud_placeholder || !session.services_.platform) return;
     if (session.services_.platform->IsCloudPlaceholder(path_utf8)) return;
@@ -312,9 +326,13 @@ void ViewerGalleryBridge::ParseExifHeaderCached(ViewerSession& session, std::str
     const size_t got = src->ReadAt(0, header_bytes_cached_);
     header_bytes_cached_.resize(got);
     if (got >= 16u) {
-        (void)qv::codecs::ExtractExifFromContainer(
-            std::span<const uint8_t>(header_bytes_cached_.data(), got),
-            qv::codecs::FormatKind::Unknown, exif_cached_);
+        qv::codecs::MetadataProbeOptions opts{};
+        opts.loader_name = active_codec_name_;
+        opts.file_path_utf8 = path_utf8;
+        opts.pixel_format = session.img_pix_fmt_;
+        meta_cached_ = qv::codecs::ProbeImageMetadata(
+            header_bytes_cached_.data(), got, qv::codecs::FormatKind::Unknown, opts);
+        exif_cached_ = meta_cached_.exif;
     }
 }
 
@@ -341,6 +359,26 @@ void ViewerGalleryBridge::UpdateInfoPanelData(ViewerSession& session, ViewerUiBr
 
     ParseExifHeaderCached(session, info_data_.full_path_utf8, cur ? cur->is_cloud_placeholder : false);
     ApplyExifToInfoPanelData(exif_cached_, info_data_);
+    info_data_.gps_utf8 = meta_cached_.gps_formatted_utf8;
+    if (exif_cached_.has_gps) {
+        char gbuf[64]{};
+        std::snprintf(gbuf, sizeof(gbuf), "%.6f, %.6f", exif_cached_.gps_latitude, exif_cached_.gps_longitude);
+        info_data_.gps_copy_utf8 = gbuf;
+    } else {
+        info_data_.gps_copy_utf8.clear();
+    }
+    info_data_.rating_stars = meta_cached_.rating_stars;
+    if (session.media_bridge_ && session.media_bridge_->IsAnimationActive() &&
+        session.media_bridge_->AnimFrameCount() > 1u) {
+        info_data_.page_index = session.media_bridge_->AnimFrameIndex() + 1u;
+        info_data_.page_total = session.media_bridge_->AnimFrameCount();
+    } else if (meta_cached_.page_total > 1u) {
+        info_data_.page_index = meta_cached_.page_index + 1u;
+        info_data_.page_total = meta_cached_.page_total;
+    } else {
+        info_data_.page_index = 1u;
+        info_data_.page_total = 1u;
+    }
 
     if (session.color_bridge_) {
         const auto& cm = session.color_bridge_->FrameColorMeta();
@@ -349,14 +387,27 @@ void ViewerGalleryBridge::UpdateInfoPanelData(ViewerSession& session, ViewerUiBr
             session.color_bridge_->HasLut3D());
         const bool is_hdr_content =
             session.color_bridge_->IsHdrOutputActive() ||
+            meta_cached_.is_hdr ||
             session.img_pix_fmt_ == qv::core::PixelFormat::RGBA16F ||
             session.img_pix_fmt_ == qv::core::PixelFormat::RGBA32F ||
             cm.transfer == qv::core::TransferFn::PQ ||
             cm.transfer == qv::core::TransferFn::HLG;
         if (is_hdr_content) {
-            char hbuf[64]{};
-            std::snprintf(hbuf, sizeof(hbuf), "HDR (%.0f nits)",
-                          static_cast<double>(session.color_bridge_->EffectivePeakNits()));
+            const float cll = (cm.max_cll_nits > 0.0f) ? cm.max_cll_nits : meta_cached_.max_cll_nits;
+            const float fall = (cm.max_fall_nits > 0.0f) ? cm.max_fall_nits : meta_cached_.max_fall_nits;
+            char hbuf[96]{};
+            if (cll > 0.0f && fall > 0.0f) {
+                std::snprintf(hbuf, sizeof(hbuf), "HDR (%.0f nits \xC2\xB7 CLL %.0f / FALL %.0f)",
+                              static_cast<double>(session.color_bridge_->EffectivePeakNits()),
+                              static_cast<double>(cll), static_cast<double>(fall));
+            } else if (cll > 0.0f) {
+                std::snprintf(hbuf, sizeof(hbuf), "HDR (%.0f nits \xC2\xB7 CLL %.0f)",
+                              static_cast<double>(session.color_bridge_->EffectivePeakNits()),
+                              static_cast<double>(cll));
+            } else {
+                std::snprintf(hbuf, sizeof(hbuf), "HDR (%.0f nits)",
+                              static_cast<double>(session.color_bridge_->EffectivePeakNits()));
+            }
             info_data_.hdr_summary_utf8 = hbuf;
         } else {
             info_data_.hdr_summary_utf8.clear();
@@ -367,8 +418,10 @@ void ViewerGalleryBridge::UpdateInfoPanelData(ViewerSession& session, ViewerUiBr
         info_data_.hdr_summary_utf8.clear();
     }
 
-    info_data_.format_details_utf8 = BuildFormatDetailsUtf8(
-        header_bytes_cached_, active_codec_name_, info_data_.full_path_utf8, session.img_pix_fmt_);
+    info_data_.format_details_utf8 = !meta_cached_.format_details_utf8.empty()
+                                         ? meta_cached_.format_details_utf8
+                                         : BuildFormatDetailsUtf8(header_bytes_cached_, active_codec_name_,
+                                                                  info_data_.full_path_utf8, session.img_pix_fmt_);
 
     // On-demand 256-bin GPU histogram ONLY when Full panel is expanded and canvas texture changed
     if (allow_gpu_analysis && ui_bridge.Root().Info().IsFull() &&
@@ -409,7 +462,7 @@ void ViewerGalleryBridge::UpdateMinimapInput(ViewerSession& session) noexcept {
     minimap_in_.suppressed_by_overlay = false;
 }
 
-void ViewerGalleryBridge::SyncGalleryItems(ViewerSession& session) noexcept {
+void ViewerGalleryBridge::SyncGalleryItems(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept {
     gallery_src_.lookup_thumb = &ViewerGalleryBridge::LookupThumbThunk;
     gallery_src_.notify_visible_range = &ViewerGalleryBridge::NotifyVisibleRangeThunk;
     gallery_src_.user_ctx = this;
@@ -417,7 +470,8 @@ void ViewerGalleryBridge::SyncGalleryItems(ViewerSession& session) noexcept {
         session.img_logical_w_, session.img_logical_h_, session.view_.transform);
     gallery_src_.main_img_oriented_w = vd.width;
     gallery_src_.main_img_oriented_h = vd.height;
-    gallery_src_.always_show_filmstrip = env_m3b2_all_open_;
+    const auto* cfg = ui_bridge.ActiveConfig();
+    gallery_src_.always_show_filmstrip = env_m3b2_all_open_ || (cfg && cfg->show_filmstrip);
 
     if (!session.navigator_) {
         gallery_items_.clear();
@@ -443,7 +497,10 @@ void ViewerGalleryBridge::SyncGalleryItems(ViewerSession& session) noexcept {
             qv::ui::GalleryItemView gv{};
             gv.name_utf8 = nav_items[i].name_utf8;
             gv.ext_upper = gallery_ext_storage_[i];
+            gv.full_path_utf8 = nav_items[i].full_path_utf8;
+            gv.format_utf8 = gallery_ext_storage_[i];
             gv.size_bytes = nav_items[i].size_bytes;
+            gv.mtime_100ns = static_cast<int64_t>(nav_items[i].mtime_100ns);
             gv.is_cloud_placeholder = nav_items[i].is_cloud_placeholder;
             gallery_items_.push_back(gv);
         }

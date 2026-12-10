@@ -1,5 +1,6 @@
 #pragma once
 #include "qv_codecs/exif_parser.h"
+#include "qv_codecs/image_metadata.h"
 #include "qv_core/input_arbiter.h"
 #include "qv_rhi/rhi_device.h"
 #include "qv_ui/ui_root.h"
@@ -90,7 +91,7 @@ private:
                               uint32_t desired_tier_px) noexcept;
     bool PumpPendingThumbUploads(qv::rhi::IRhiDevice* rhi, ViewerUiBridge& ui_bridge) noexcept;
     void EvictOldestThumbIfNeeded(qv::rhi::IRhiDevice* rhi) noexcept;
-    void SyncGalleryItems(ViewerSession& session) noexcept;
+    void SyncGalleryItems(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept;
     void UpdateInfoPanelData(ViewerSession& session, ViewerUiBridge& ui_bridge,
                              bool allow_gpu_analysis) noexcept;
     void UpdateMinimapInput(ViewerSession& session) noexcept;
@@ -112,6 +113,7 @@ private:
     std::string                        exif_cached_path_;
     std::vector<uint8_t>               header_bytes_cached_;
     qv::codecs::ExifData               exif_cached_{};
+    qv::codecs::ImageMetadata          meta_cached_{};
     qv::rhi::RhiTextureHandle          hist_cached_tex_ = qv::rhi::kInvalidTexture;
     qv::rhi::RhiTextureHandle          hist_gpu_tex_ = qv::rhi::kInvalidTexture;
     bool                               hist_cached_valid_ = false;

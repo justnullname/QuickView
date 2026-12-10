@@ -185,6 +185,7 @@ UiPointerOutcome UiRoot::HandlePointerDown(float x_px, float y_px, uint64_t now_
         if (ma.consumed) {
             out.consumed = true;
             out.needs_redraw = ma.needs_redraw;
+            out.minimap_closed = ma.closed_minimap;
             out.pan_changed = ma.pan_changed;
             out.new_pan_x_px = ma.new_pan_x_px;
             out.new_pan_y_px = ma.new_pan_y_px;
@@ -221,6 +222,11 @@ UiPointerOutcome UiRoot::HandlePointerUp(float x_px, float y_px, uint64_t now_ms
     if (ia.consumed) {
         out.consumed = true;
         out.needs_redraw = ia.needs_redraw;
+        out.info_dock_changed = ia.dock_changed;
+        out.info_align_x = ia.new_align_x;
+        out.info_align_y = ia.new_align_y;
+        out.info_offset_x_dp = ia.new_offset_x_dp;
+        out.info_offset_y_dp = ia.new_offset_y_dp;
         out.copy_text_utf8 = ia.copy_text_utf8;
         out.copy_osd_utf8 = ia.copy_osd_utf8;
         return out;
@@ -338,6 +344,7 @@ void UiRoot::EmitWithTokens(qv::rhi::ISdfUiBatcher& batcher,
     }
 
     ToolbarRuntimeState st = tb_state;
+    st.language = tokens.resolved_language;
     if (exclusive_overlay_open_ || gallery_.IsFullGrid()) st.exclusive_overlay_open = true;
 
     const float top_inset = ComputeTopInsetPx(viewport_w_px, viewport_h_px, tokens.dpi_scale, panels);
@@ -385,6 +392,10 @@ void UiRoot::EmitWithTokens(qv::rhi::ISdfUiBatcher& batcher,
     if (has_tip) {
         tip_alpha = toolbar_.Opacity();
     } else if (!gallery_.IsFullGrid() && info_panel_.GetHoveredTooltip(anchor, tip)) {
+        has_tip = true;
+    } else if (!gallery_.IsFullGrid() && minimap_.GetHoveredTooltip(anchor, tip, tokens.resolved_language)) {
+        has_tip = true;
+    } else if (gallery_.GetHoveredTooltip(anchor, tip, tokens.resolved_language)) {
         has_tip = true;
     }
     if (has_tip) {

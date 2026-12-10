@@ -1,6 +1,8 @@
 #pragma once
 #include "qv_core/command_bus.h"
+#include "qv_core/config_store.h"
 #include "qv_rhi/sdf_ui.h"
+#include "qv_ui/i18n_strings.h"
 #include "qv_ui/ui_layout.h"
 #include "qv_ui/ui_tokens.h"
 #include <cstdint>
@@ -24,7 +26,17 @@ struct ToolbarItemConfig {
     bool        visible = true;
     bool        required = false; // Cannot be hidden by user customization or narrow-window culling
     uint8_t     priority = 50;    // Higher stays longer when narrowing window (culled right-to-left)
+    bool        is_separator = false;
 };
+
+inline constexpr uint8_t kToolbarSeparatorItemId = 254u;
+
+// Resolves localized UTF-8 tooltip text for built-in toolbar command keys using i18n_strings.
+std::string_view ResolveToolbarTooltip(Language lang,
+                                       std::string_view command_key,
+                                       bool pinned,
+                                       bool anim_playing,
+                                       std::string_view fallback = {}) noexcept;
 
 class ToolbarLayoutConfig {
 public:
@@ -32,6 +44,9 @@ public:
 
     const std::vector<ToolbarItemConfig>& Items(ToolbarMode mode) const noexcept;
     std::vector<ToolbarItemConfig>& MutableItems(ToolbarMode mode) noexcept;
+
+    // Applies ConfigStore::Config().toolbar_layouts (filters/reorders items & supports separators/plugins).
+    void ApplyConfigLayout(const qv::core::ToolbarLayoutConfig& cfg_layouts);
 
     // Sets item visibility; returns false and refuses hiding if item is marked required.
     bool SetItemVisible(ToolbarMode mode, std::string_view command_key, bool visible) noexcept;
@@ -44,14 +59,23 @@ public:
 
 private:
     void InitDefaults();
+    static void ApplyOrderedListToMode(const std::vector<ToolbarItemConfig>& defaults,
+                                       const qv::core::OrderedItemList& list,
+                                       std::vector<ToolbarItemConfig>& out_items);
 
+    std::vector<ToolbarItemConfig> standard_defaults_;
+    std::vector<ToolbarItemConfig> animated_defaults_;
     std::vector<ToolbarItemConfig> standard_items_;
     std::vector<ToolbarItemConfig> animated_items_;
+    std::vector<ToolbarItemConfig> plugin_standard_items_;
+    std::vector<ToolbarItemConfig> plugin_animated_items_;
 };
 
 struct ToolbarRuntimeState {
     ToolbarMode mode = ToolbarMode::Standard;
+    Language    language = Language::EnUs;
     uint32_t    active_when_mask = qv::core::WHEN_NONE;
+    bool        show_toolbar = true;
     bool        pinned = false;
     bool        exclusive_overlay_open = false;
     bool        ui_animations_enabled = true;
@@ -74,6 +98,7 @@ struct ToolbarResolvedSlot {
     bool            highlight = false;
     uint32_t        badge_count = 0;
     bool            is_pill = false;
+    bool            is_separator = false;
 };
 
 struct ToolbarAction {

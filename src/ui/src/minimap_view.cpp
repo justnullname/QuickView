@@ -5,6 +5,29 @@
 
 namespace qv::ui {
 
+std::string_view MinimapView::LocalizedCloseTooltip(Language lang) noexcept {
+    static constexpr std::string_view kCloseLabels[8] = {
+        "Close Navigator",
+        "\xE5\x85\xB3\xE9\x97\xAD\xE5\xAF\xBC\xE8\x88\xAA\xE5\x99\xA8",
+        "\xE9\x97\x9C\xE9\x96\x89\xE5\xB0\x8E\xE8\x88\xAA\xE5\x99\xA8",
+        "\xE3\x83\x8A\xE3\x83\x93\xE3\x82\xB2\xE3\x83\xBC\xE3\x82\xBF\xE3\x83\xBC\xE3\x82\x92\xE9\x96\x89\xE3\x81\x98\xE3\x82\x8B",
+        "\xD0\x97\xD0\xB0\xD0\xBA\xD1\x80\xD1\x8B\xD1\x82\xD1\x8C \xD0\xBD\xD0\xB0\xD0\xB2\xD0\xB8\xD0\xB3\xD0\xB0\xD1\x82\xD0\xBE\xD1\x80",
+        "Navigator schlie\xC3\x9F" "en",
+        "Cerrar navegador",
+        "Fermer le navigateur",
+    };
+    const uint8_t idx = static_cast<uint8_t>(lang);
+    const size_t li = (idx >= 1u && idx <= 8u) ? static_cast<size_t>(idx - 1u) : 0u;
+    return kCloseLabels[li];
+}
+
+bool MinimapView::GetHoveredTooltip(Rect& out_anchor, std::string_view& out_text, Language lang) const noexcept {
+    if (!last_layout_.visible || !close_hovered_) return false;
+    out_anchor = last_layout_.close_btn_rect;
+    out_text = LocalizedCloseTooltip(lang);
+    return true;
+}
+
 MinimapLayout MinimapView::ComputeLayout(const MinimapInput& in, float dpi_scale) const noexcept {
     MinimapLayout lay{};
     if (in.suppressed_by_overlay || in.oriented_w == 0u || in.oriented_h == 0u ||
@@ -20,17 +43,18 @@ MinimapLayout MinimapView::ComputeLayout(const MinimapInput& in, float dpi_scale
     const float scaled_h = static_cast<float>(in.oriented_h) * in.zoom_scale;
 
     lay.is_overflow = (scaled_w > eff_vp_w + 1.0f) || (scaled_h > eff_vp_h + 1.0f);
-    if (!lay.is_overflow) {
-        return lay;
-    }
 
     bool should_show = false;
     if (override_ == MinimapOverride::Show) {
         should_show = true;
     } else if (override_ == MinimapOverride::Hide) {
         should_show = false;
+    } else if (display_mode_ == 2) {
+        should_show = false;
+    } else if (display_mode_ == 1) {
+        should_show = true;
     } else {
-        should_show = in.auto_enabled;
+        should_show = in.auto_enabled && lay.is_overflow;
     }
     if (!should_show) {
         return lay;
@@ -256,7 +280,7 @@ void MinimapView::Emit(qv::rhi::ISdfUiBatcher& batcher,
             q.highlight_uv_rect[1] = std::clamp((lay.viewport_box.y - lay.image_rect.y) / lay.image_rect.h, 0.0f, 1.0f);
             q.highlight_uv_rect[2] = std::clamp((lay.viewport_box.Right() - lay.image_rect.x) / lay.image_rect.w, 0.0f, 1.0f);
             q.highlight_uv_rect[3] = std::clamp((lay.viewport_box.Bottom() - lay.image_rect.y) / lay.image_rect.h, 0.0f, 1.0f);
-            q.outside_dim_alpha = 0.38f;
+            q.outside_dim_alpha = lay.is_overflow ? 0.38f : 0.0f;
         }
         batcher.PushTexturedQuad(q);
     }

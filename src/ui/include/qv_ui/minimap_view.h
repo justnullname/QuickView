@@ -1,9 +1,13 @@
 #pragma once
+#include "qv_core/config_store.h"
 #include "qv_rhi/rhi_device.h"
 #include "qv_rhi/sdf_ui.h"
+#include "qv_ui/i18n_strings.h"
 #include "qv_ui/ui_layout.h"
 #include "qv_ui/ui_tokens.h"
+#include <algorithm>
 #include <cstdint>
+#include <string_view>
 
 namespace qv::ui {
 
@@ -67,6 +71,27 @@ public:
         offset_y_dp_ = offset_y_dp;
     }
 
+    // Apply ConfigStore minimap settings (0=Auto overflow, 1=Always, 2=Off + dock coordinates).
+    void ApplyConfig(const qv::core::AppConfig& cfg) noexcept {
+        display_mode_ = std::clamp(cfg.show_navigator, 0, 2);
+        SetDock(static_cast<uint8_t>(cfg.navigator_align_x != 0 ? 1 : 0),
+                static_cast<uint8_t>(cfg.navigator_align_y != 0 ? 1 : 0),
+                cfg.navigator_offset_x, cfg.navigator_offset_y);
+        if (display_mode_ == 2) {
+            override_ = MinimapOverride::Auto;
+        }
+    }
+
+    int32_t DisplayMode() const noexcept { return display_mode_; }
+    void SetDisplayMode(int32_t mode) noexcept { display_mode_ = std::clamp(mode, 0, 2); }
+    uint8_t AlignX() const noexcept { return align_x_; }
+    uint8_t AlignY() const noexcept { return align_y_; }
+    float OffsetXDp() const noexcept { return offset_x_dp_; }
+    float OffsetYDp() const noexcept { return offset_y_dp_; }
+
+    static std::string_view LocalizedCloseTooltip(Language lang) noexcept;
+    bool GetHoveredTooltip(Rect& out_anchor, std::string_view& out_text, Language lang) const noexcept;
+
     // Pure layout solver (directly unit-testable without GPU).
     MinimapLayout ComputeLayout(const MinimapInput& in, float dpi_scale) const noexcept;
 
@@ -94,6 +119,7 @@ private:
                                     float& out_pan_x, float& out_pan_y) noexcept;
 
     MinimapOverride override_ = MinimapOverride::Auto;
+    int32_t         display_mode_ = 0; // 0=Auto (overflow), 1=Always, 2=Off
     uint8_t         align_x_ = 1u; // Default top-right
     uint8_t         align_y_ = 0u;
     float           offset_x_dp_ = 12.0f;
