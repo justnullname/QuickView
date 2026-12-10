@@ -1,90 +1,90 @@
 {
   "schema_version": 1,
-  "tag": "v7_current",
+  "tag": "v7_m3b2",
   "environment": {
-    "timestamp_utc": "2026-12-10T04:12:02.613777+00:00",
-    "timestamp_local": "2026-12-10T12:12:02",
+    "timestamp_utc": "2026-12-10T05:10:30.085505+00:00",
+    "timestamp_local": "2026-12-10T13:10:30",
     "os": "Windows 10 Home China Dev (Build 29716.1013)",
     "cpu": "AMD Ryzen 7 4800H with Radeon Graphics",
     "logical_cores": 16,
     "total_ram_bytes": 16505966592,
     "gpus": [],
     "git_branch": "v7-dev",
-    "git_commit": "712d81874a10f223d282c0286031ed276c9f7196"
+    "git_commit": "e84a8354ced55edf390a038b8aa4cd134d05507c"
   },
   "binary": {
     "exe_rel_path": "out\\build\\Release-LTO\\src\\QuickView7.exe",
     "machine": "x64",
-    "total_bytes": 7713280,
+    "total_bytes": 7784448,
     "sections": [
       {
         "name": ".text",
-        "virtual_size": 6342839,
-        "raw_size": 6343168,
+        "virtual_size": 6404551,
+        "raw_size": 6404608,
         "virtual_address": "0x00001000",
         "characteristics": "0x60000020"
       },
       {
         "name": ".rdata",
-        "virtual_size": 1150836,
-        "raw_size": 1150976,
-        "virtual_address": "0x0060E000",
+        "virtual_size": 1159772,
+        "raw_size": 1160192,
+        "virtual_address": "0x0061D000",
         "characteristics": "0x40000040"
       },
       {
         "name": ".data",
         "virtual_size": 752992,
         "raw_size": 16384,
-        "virtual_address": "0x00727000",
+        "virtual_address": "0x00739000",
         "characteristics": "0xC0000040"
       },
       {
         "name": ".pdata",
-        "virtual_size": 58908,
-        "raw_size": 59392,
-        "virtual_address": "0x007DF000",
+        "virtual_size": 59808,
+        "raw_size": 59904,
+        "virtual_address": "0x007F1000",
         "characteristics": "0x40000040"
       },
       {
         "name": ".fptable",
         "virtual_size": 256,
         "raw_size": 512,
-        "virtual_address": "0x007EE000",
+        "virtual_address": "0x00800000",
         "characteristics": "0xC0000040"
       },
       {
         "name": ".ltfsmap",
         "virtual_size": 886,
         "raw_size": 1024,
-        "virtual_address": "0x007EF000",
+        "virtual_address": "0x00801000",
         "characteristics": "0x40000040"
       },
       {
         "name": ".tls",
         "virtual_size": 225,
         "raw_size": 512,
-        "virtual_address": "0x007F0000",
+        "virtual_address": "0x00802000",
         "characteristics": "0xC0000040"
       },
       {
         "name": "_RDATA",
         "virtual_size": 1268,
         "raw_size": 1536,
-        "virtual_address": "0x007F1000",
+        "virtual_address": "0x00803000",
         "characteristics": "0x40000040"
       },
       {
         "name": ".rsrc",
         "virtual_size": 125744,
         "raw_size": 125952,
-        "virtual_address": "0x007F2000",
+        "virtual_address": "0x00804000",
         "characteristics": "0x40000040"
       },
       {
         "name": ".reloc",
         "virtual_size": 12500,
         "raw_size": 12800,
-        "virtual_address": "0x00811000",
+        "virtual_address": "0x00823000",
         "characteristics": "0x42000040"
       }
     ],
@@ -108,12 +108,12 @@
         "exit_code": 0,
         "timed_out": false,
         "status": "ok",
-        "total_commit_ms": 44.3359,
-        "total_present_ms": 57.1849,
-        "decode_ms": 0.1765,
-        "private_ws_bytes": 19148800,
-        "peak_ws_bytes": 57503744,
-        "private_commit_bytes": 90693632,
+        "total_commit_ms": 71.0983,
+        "total_present_ms": 84.7168,
+        "decode_ms": 0.3552,
+        "private_ws_bytes": 19066880,
+        "peak_ws_bytes": 57511936,
+        "private_commit_bytes": 90300416,
         "loader_name": "PNG",
         "width": 16,
         "height": 16,
@@ -127,12 +127,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 34.5315,
-          "total_present_ms": 46.6748,
-          "decode_ms": 0.1553,
-          "private_ws_bytes": 18903040,
-          "peak_ws_bytes": 57241600,
-          "private_commit_bytes": 90513408,
+          "total_commit_ms": 32.0016,
+          "total_present_ms": 40.3581,
+          "decode_ms": 0.1549,
+          "private_ws_bytes": 19025920,
+          "peak_ws_bytes": 57458688,
+          "private_commit_bytes": 91746304,
           "loader_name": "PNG",
           "width": 16,
           "height": 16,
@@ -145,12 +145,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 33.6527,
-          "total_present_ms": 43.3128,
-          "decode_ms": 0.1757,
-          "private_ws_bytes": 18825216,
-          "peak_ws_bytes": 57241600,
-          "private_commit_bytes": 91021312,
+          "total_commit_ms": 28.2221,
+          "total_present_ms": 34.1727,
+          "decode_ms": 0.1554,
+          "private_ws_bytes": 18886656,
+          "peak_ws_bytes": 57298944,
+          "private_commit_bytes": 90181632,
           "loader_name": "PNG",
           "width": 16,
           "height": 16,
@@ -163,12 +163,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 31.9398,
-          "total_present_ms": 44.0126,
-          "decode_ms": 0.1739,
-          "private_ws_bytes": 18792448,
-          "peak_ws_bytes": 57167872,
-          "private_commit_bytes": 90079232,
+          "total_commit_ms": 40.8152,
+          "total_present_ms": 50.6661,
+          "decode_ms": 0.1862,
+          "private_ws_bytes": 18882560,
+          "peak_ws_bytes": 57253888,
+          "private_commit_bytes": 89804800,
           "loader_name": "PNG",
           "width": 16,
           "height": 16,
@@ -181,12 +181,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 34.3962,
-          "total_present_ms": 51.7445,
-          "decode_ms": 0.1818,
-          "private_ws_bytes": 18808832,
-          "peak_ws_bytes": 57225216,
-          "private_commit_bytes": 91344896,
+          "total_commit_ms": 32.0416,
+          "total_present_ms": 51.0534,
+          "decode_ms": 0.2165,
+          "private_ws_bytes": 18882560,
+          "peak_ws_bytes": 57323520,
+          "private_commit_bytes": 90181632,
           "loader_name": "PNG",
           "width": 16,
           "height": 16,
@@ -199,12 +199,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 36.7286,
-          "total_present_ms": 57.2469,
-          "decode_ms": 0.1954,
-          "private_ws_bytes": 18690048,
-          "peak_ws_bytes": 57106432,
-          "private_commit_bytes": 90804224,
+          "total_commit_ms": 28.8451,
+          "total_present_ms": 46.2184,
+          "decode_ms": 0.1404,
+          "private_ws_bytes": 19320832,
+          "peak_ws_bytes": 57663488,
+          "private_commit_bytes": 89534464,
           "loader_name": "PNG",
           "width": 16,
           "height": 16,
@@ -214,36 +214,36 @@
       ],
       "commit_ms": {
         "count": 5,
-        "median": 34.396,
-        "p95": 36.289,
-        "min": 31.94,
-        "max": 36.729
+        "median": 32.002,
+        "p95": 39.06,
+        "min": 28.222,
+        "max": 40.815
       },
       "present_ms": {
         "count": 5,
-        "median": 46.675,
-        "p95": 56.146,
-        "min": 43.313,
-        "max": 57.247
+        "median": 46.218,
+        "p95": 50.976,
+        "min": 34.173,
+        "max": 51.053
       },
       "decode_ms": {
         "count": 5,
-        "median": 0.176,
-        "p95": 0.193,
-        "min": 0.155,
-        "max": 0.195
+        "median": 0.155,
+        "p95": 0.21,
+        "min": 0.14,
+        "max": 0.216
       },
       "private_ws_bytes": {
         "count": 5,
-        "median": 18808832,
-        "p95": 18887475,
-        "max": 18903040
+        "median": 18886656,
+        "p95": 19261850,
+        "max": 19320832
       },
       "peak_ws_bytes": {
         "count": 5,
-        "median": 57225216,
-        "p95": 57241600,
-        "max": 57241600
+        "median": 57323520,
+        "p95": 57622528,
+        "max": 57663488
       }
     },
     {
@@ -263,12 +263,12 @@
         "exit_code": 0,
         "timed_out": false,
         "status": "ok",
-        "total_commit_ms": 37.4285,
-        "total_present_ms": 48.0891,
-        "decode_ms": 5.7715,
-        "private_ws_bytes": 25042944,
-        "peak_ws_bytes": 63111168,
-        "private_commit_bytes": 93822976,
+        "total_commit_ms": 41.3267,
+        "total_present_ms": 52.695,
+        "decode_ms": 6.3371,
+        "private_ws_bytes": 24494080,
+        "peak_ws_bytes": 62590976,
+        "private_commit_bytes": 94576640,
         "loader_name": "JPEG",
         "width": 896,
         "height": 1080,
@@ -282,12 +282,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 33.3748,
-          "total_present_ms": 46.4375,
-          "decode_ms": 5.3021,
-          "private_ws_bytes": 25108480,
-          "peak_ws_bytes": 63201280,
-          "private_commit_bytes": 95555584,
+          "total_commit_ms": 29.1044,
+          "total_present_ms": 47.0645,
+          "decode_ms": 5.419,
+          "private_ws_bytes": 24834048,
+          "peak_ws_bytes": 63160320,
+          "private_commit_bytes": 93192192,
           "loader_name": "JPEG",
           "width": 896,
           "height": 1080,
@@ -300,12 +300,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 32.7866,
-          "total_present_ms": 37.2783,
-          "decode_ms": 5.3233,
-          "private_ws_bytes": 24481792,
-          "peak_ws_bytes": 62607360,
-          "private_commit_bytes": 94846976,
+          "total_commit_ms": 29.7528,
+          "total_present_ms": 35.9899,
+          "decode_ms": 5.8839,
+          "private_ws_bytes": 25088000,
+          "peak_ws_bytes": 63111168,
+          "private_commit_bytes": 93585408,
           "loader_name": "JPEG",
           "width": 896,
           "height": 1080,
@@ -318,12 +318,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 43.3989,
-          "total_present_ms": 59.9176,
-          "decode_ms": 8.1703,
-          "private_ws_bytes": 24629248,
-          "peak_ws_bytes": 62709760,
-          "private_commit_bytes": 95772672,
+          "total_commit_ms": 28.8994,
+          "total_present_ms": 34.8544,
+          "decode_ms": 4.7707,
+          "private_ws_bytes": 24711168,
+          "peak_ws_bytes": 62730240,
+          "private_commit_bytes": 93290496,
           "loader_name": "JPEG",
           "width": 896,
           "height": 1080,
@@ -336,12 +336,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 34.07,
-          "total_present_ms": 40.2086,
-          "decode_ms": 5.7492,
-          "private_ws_bytes": 24612864,
-          "peak_ws_bytes": 62701568,
-          "private_commit_bytes": 93777920,
+          "total_commit_ms": 26.3297,
+          "total_present_ms": 41.7833,
+          "decode_ms": 4.7206,
+          "private_ws_bytes": 24907776,
+          "peak_ws_bytes": 62955520,
+          "private_commit_bytes": 94928896,
           "loader_name": "JPEG",
           "width": 896,
           "height": 1080,
@@ -354,12 +354,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 31.829,
-          "total_present_ms": 47.5583,
-          "decode_ms": 5.6803,
-          "private_ws_bytes": 24530944,
-          "peak_ws_bytes": 62492672,
-          "private_commit_bytes": 95272960,
+          "total_commit_ms": 27.4165,
+          "total_present_ms": 33.0816,
+          "decode_ms": 4.5061,
+          "private_ws_bytes": 24559616,
+          "peak_ws_bytes": 62603264,
+          "private_commit_bytes": 94957568,
           "loader_name": "JPEG",
           "width": 896,
           "height": 1080,
@@ -369,36 +369,36 @@
       ],
       "commit_ms": {
         "count": 5,
-        "median": 33.375,
-        "p95": 41.533,
-        "min": 31.829,
-        "max": 43.399
+        "median": 28.899,
+        "p95": 29.623,
+        "min": 26.33,
+        "max": 29.753
       },
       "present_ms": {
         "count": 5,
-        "median": 46.438,
-        "p95": 57.446,
-        "min": 37.278,
-        "max": 59.918
+        "median": 35.99,
+        "p95": 46.008,
+        "min": 33.082,
+        "max": 47.065
       },
       "decode_ms": {
         "count": 5,
-        "median": 5.68,
-        "p95": 7.686,
-        "min": 5.302,
-        "max": 8.17
+        "median": 4.771,
+        "p95": 5.791,
+        "min": 4.506,
+        "max": 5.884
       },
       "private_ws_bytes": {
         "count": 5,
-        "median": 24612864,
-        "p95": 25012634,
-        "max": 25108480
+        "median": 24834048,
+        "p95": 25051955,
+        "max": 25088000
       },
       "peak_ws_bytes": {
         "count": 5,
-        "median": 62701568,
-        "p95": 63102976,
-        "max": 63201280
+        "median": 62955520,
+        "p95": 63150490,
+        "max": 63160320
       }
     },
     {
@@ -418,12 +418,12 @@
         "exit_code": 0,
         "timed_out": false,
         "status": "ok",
-        "total_commit_ms": 200.1915,
-        "total_present_ms": 213.8112,
-        "decode_ms": 148.6839,
-        "private_ws_bytes": 33603584,
-        "peak_ws_bytes": 264458240,
-        "private_commit_bytes": 308183040,
+        "total_commit_ms": 151.1441,
+        "total_present_ms": 169.011,
+        "decode_ms": 117.6368,
+        "private_ws_bytes": 33587200,
+        "peak_ws_bytes": 264466432,
+        "private_commit_bytes": 307703808,
         "loader_name": "JPEG",
         "width": 7349,
         "height": 4899,
@@ -437,12 +437,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 163.727,
-          "total_present_ms": 181.2009,
-          "decode_ms": 125.4715,
-          "private_ws_bytes": 33705984,
-          "peak_ws_bytes": 264458240,
-          "private_commit_bytes": 305872896,
+          "total_commit_ms": 132.0335,
+          "total_present_ms": 138.2846,
+          "decode_ms": 97.8833,
+          "private_ws_bytes": 33550336,
+          "peak_ws_bytes": 264515584,
+          "private_commit_bytes": 306597888,
           "loader_name": "JPEG",
           "width": 7349,
           "height": 4899,
@@ -455,12 +455,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 156.4345,
-          "total_present_ms": 161.8094,
-          "decode_ms": 119.9485,
-          "private_ws_bytes": 33492992,
-          "peak_ws_bytes": 264667136,
-          "private_commit_bytes": 305373184,
+          "total_commit_ms": 129.1064,
+          "total_present_ms": 134.0031,
+          "decode_ms": 93.0968,
+          "private_ws_bytes": 33411072,
+          "peak_ws_bytes": 264491008,
+          "private_commit_bytes": 307355648,
           "loader_name": "JPEG",
           "width": 7349,
           "height": 4899,
@@ -473,12 +473,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 156.2041,
-          "total_present_ms": 162.986,
-          "decode_ms": 119.1309,
-          "private_ws_bytes": 33677312,
-          "peak_ws_bytes": 264466432,
-          "private_commit_bytes": 305418240,
+          "total_commit_ms": 124.2248,
+          "total_present_ms": 139.5391,
+          "decode_ms": 93.4249,
+          "private_ws_bytes": 33583104,
+          "peak_ws_bytes": 264564736,
+          "private_commit_bytes": 308142080,
           "loader_name": "JPEG",
           "width": 7349,
           "height": 4899,
@@ -491,12 +491,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 154.7665,
-          "total_present_ms": 163.2815,
-          "decode_ms": 118.8461,
-          "private_ws_bytes": 33529856,
-          "peak_ws_bytes": 264499200,
-          "private_commit_bytes": 305111040,
+          "total_commit_ms": 122.4057,
+          "total_present_ms": 136.5444,
+          "decode_ms": 93.0355,
+          "private_ws_bytes": 33505280,
+          "peak_ws_bytes": 264540160,
+          "private_commit_bytes": 307257344,
           "loader_name": "JPEG",
           "width": 7349,
           "height": 4899,
@@ -509,12 +509,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 153.278,
-          "total_present_ms": 162.7135,
-          "decode_ms": 117.0443,
-          "private_ws_bytes": 33689600,
-          "peak_ws_bytes": 264454144,
-          "private_commit_bytes": 305774592,
+          "total_commit_ms": 123.6406,
+          "total_present_ms": 142.723,
+          "decode_ms": 93.6173,
+          "private_ws_bytes": 33415168,
+          "peak_ws_bytes": 264478720,
+          "private_commit_bytes": 306884608,
           "loader_name": "JPEG",
           "width": 7349,
           "height": 4899,
@@ -524,36 +524,36 @@
       ],
       "commit_ms": {
         "count": 5,
-        "median": 156.204,
-        "p95": 162.269,
-        "min": 153.278,
-        "max": 163.727
+        "median": 124.225,
+        "p95": 131.448,
+        "min": 122.406,
+        "max": 132.034
       },
       "present_ms": {
         "count": 5,
-        "median": 162.986,
-        "p95": 177.617,
-        "min": 161.809,
-        "max": 181.201
+        "median": 138.285,
+        "p95": 142.086,
+        "min": 134.003,
+        "max": 142.723
       },
       "decode_ms": {
         "count": 5,
-        "median": 119.131,
-        "p95": 124.367,
-        "min": 117.044,
-        "max": 125.472
+        "median": 93.425,
+        "p95": 97.03,
+        "min": 93.035,
+        "max": 97.883
       },
       "private_ws_bytes": {
         "count": 5,
-        "median": 33677312,
-        "p95": 33702707,
-        "max": 33705984
+        "median": 33505280,
+        "p95": 33576550,
+        "max": 33583104
       },
       "peak_ws_bytes": {
         "count": 5,
-        "median": 264466432,
-        "p95": 264633549,
-        "max": 264667136
+        "median": 264515584,
+        "p95": 264559821,
+        "max": 264564736
       }
     },
     {
@@ -573,12 +573,12 @@
         "exit_code": 0,
         "timed_out": false,
         "status": "ok",
-        "total_commit_ms": 215.3151,
-        "total_present_ms": 230.8715,
-        "decode_ms": 180.5033,
-        "private_ws_bytes": 33419264,
-        "peak_ws_bytes": 246915072,
-        "private_commit_bytes": 307986432,
+        "total_commit_ms": 163.7411,
+        "total_present_ms": 166.9282,
+        "decode_ms": 138.8655,
+        "private_ws_bytes": 33759232,
+        "peak_ws_bytes": 247562240,
+        "private_commit_bytes": 310198272,
         "loader_name": "RAW",
         "width": 8736,
         "height": 5856,
@@ -592,12 +592,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 185.6489,
-          "total_present_ms": 195.9485,
-          "decode_ms": 157.0568,
-          "private_ws_bytes": 33845248,
-          "peak_ws_bytes": 247205888,
-          "private_commit_bytes": 309436416,
+          "total_commit_ms": 157.5735,
+          "total_present_ms": 166.7926,
+          "decode_ms": 132.9715,
+          "private_ws_bytes": 33517568,
+          "peak_ws_bytes": 247009280,
+          "private_commit_bytes": 309792768,
           "loader_name": "RAW",
           "width": 8736,
           "height": 5856,
@@ -610,12 +610,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 228.7332,
-          "total_present_ms": 238.1576,
-          "decode_ms": 194.1398,
-          "private_ws_bytes": 33832960,
-          "peak_ws_bytes": 247439360,
-          "private_commit_bytes": 309248000,
+          "total_commit_ms": 154.5522,
+          "total_present_ms": 171.3013,
+          "decode_ms": 129.0375,
+          "private_ws_bytes": 33574912,
+          "peak_ws_bytes": 247332864,
+          "private_commit_bytes": 309391360,
           "loader_name": "RAW",
           "width": 8736,
           "height": 5856,
@@ -628,12 +628,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 192.5546,
-          "total_present_ms": 196.2149,
-          "decode_ms": 162.2262,
-          "private_ws_bytes": 33894400,
-          "peak_ws_bytes": 247648256,
-          "private_commit_bytes": 310398976,
+          "total_commit_ms": 156.3517,
+          "total_present_ms": 170.7039,
+          "decode_ms": 130.7501,
+          "private_ws_bytes": 33492992,
+          "peak_ws_bytes": 247136256,
+          "private_commit_bytes": 308948992,
           "loader_name": "RAW",
           "width": 8736,
           "height": 5856,
@@ -646,12 +646,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 195.0895,
-          "total_present_ms": 213.2682,
-          "decode_ms": 164.8985,
-          "private_ws_bytes": 33628160,
-          "peak_ws_bytes": 247250944,
-          "private_commit_bytes": 309809152,
+          "total_commit_ms": 156.8937,
+          "total_present_ms": 170.3423,
+          "decode_ms": 131.7027,
+          "private_ws_bytes": 33558528,
+          "peak_ws_bytes": 247349248,
+          "private_commit_bytes": 308428800,
           "loader_name": "RAW",
           "width": 8736,
           "height": 5856,
@@ -664,12 +664,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 193.599,
-          "total_present_ms": 197.6574,
-          "decode_ms": 165.3989,
-          "private_ws_bytes": 33525760,
-          "peak_ws_bytes": 247107584,
-          "private_commit_bytes": 309526528,
+          "total_commit_ms": 153.1323,
+          "total_present_ms": 161.9452,
+          "decode_ms": 127.8269,
+          "private_ws_bytes": 33472512,
+          "peak_ws_bytes": 247189504,
+          "private_commit_bytes": 309268480,
           "loader_name": "RAW",
           "width": 8736,
           "height": 5856,
@@ -679,36 +679,36 @@
       ],
       "commit_ms": {
         "count": 5,
-        "median": 193.599,
-        "p95": 222.004,
-        "min": 185.649,
-        "max": 228.733
+        "median": 156.352,
+        "p95": 157.438,
+        "min": 153.132,
+        "max": 157.573
       },
       "present_ms": {
         "count": 5,
-        "median": 197.657,
-        "p95": 233.18,
-        "min": 195.948,
-        "max": 238.158
+        "median": 170.342,
+        "p95": 171.182,
+        "min": 161.945,
+        "max": 171.301
       },
       "decode_ms": {
         "count": 5,
-        "median": 164.899,
-        "p95": 188.392,
-        "min": 157.057,
-        "max": 194.14
+        "median": 130.75,
+        "p95": 132.718,
+        "min": 127.827,
+        "max": 132.971
       },
       "private_ws_bytes": {
         "count": 5,
-        "median": 33832960,
-        "p95": 33884570,
-        "max": 33894400
+        "median": 33517568,
+        "p95": 33571635,
+        "max": 33574912
       },
       "peak_ws_bytes": {
         "count": 5,
-        "median": 247250944,
-        "p95": 247606477,
-        "max": 247648256
+        "median": 247189504,
+        "p95": 247345971,
+        "max": 247349248
       }
     },
     {
@@ -728,12 +728,12 @@
         "exit_code": 0,
         "timed_out": false,
         "status": "ok",
-        "total_commit_ms": 352.3392,
-        "total_present_ms": 362.1084,
-        "decode_ms": 327.5262,
-        "private_ws_bytes": 33710080,
-        "peak_ws_bytes": 563085312,
-        "private_commit_bytes": 300204032,
+        "total_commit_ms": 311.3078,
+        "total_present_ms": 317.4284,
+        "decode_ms": 287.8558,
+        "private_ws_bytes": 33988608,
+        "peak_ws_bytes": 563437568,
+        "private_commit_bytes": 298557440,
         "loader_name": "AVIF",
         "width": 6000,
         "height": 4000,
@@ -747,12 +747,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 369.3704,
-          "total_present_ms": 382.2908,
-          "decode_ms": 324.297,
-          "private_ws_bytes": 33648640,
-          "peak_ws_bytes": 563281920,
-          "private_commit_bytes": 297619456,
+          "total_commit_ms": 293.433,
+          "total_present_ms": 304.0417,
+          "decode_ms": 271.5127,
+          "private_ws_bytes": 34152448,
+          "peak_ws_bytes": 563163136,
+          "private_commit_bytes": 298864640,
           "loader_name": "AVIF",
           "width": 6000,
           "height": 4000,
@@ -765,12 +765,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 358.454,
-          "total_present_ms": 365.7052,
-          "decode_ms": 334.0095,
-          "private_ws_bytes": 33710080,
-          "peak_ws_bytes": 562962432,
-          "private_commit_bytes": 300060672,
+          "total_commit_ms": 304.6246,
+          "total_present_ms": 320.4063,
+          "decode_ms": 279.0973,
+          "private_ws_bytes": 34062336,
+          "peak_ws_bytes": 563331072,
+          "private_commit_bytes": 300810240,
           "loader_name": "AVIF",
           "width": 6000,
           "height": 4000,
@@ -783,12 +783,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 329.9806,
-          "total_present_ms": 346.6328,
-          "decode_ms": 307.0175,
-          "private_ws_bytes": 34160640,
-          "peak_ws_bytes": 563126272,
-          "private_commit_bytes": 297316352,
+          "total_commit_ms": 301.4877,
+          "total_present_ms": 320.2303,
+          "decode_ms": 277.8686,
+          "private_ws_bytes": 33935360,
+          "peak_ws_bytes": 563146752,
+          "private_commit_bytes": 298815488,
           "loader_name": "AVIF",
           "width": 6000,
           "height": 4000,
@@ -801,12 +801,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 355.0725,
-          "total_present_ms": 365.8154,
-          "decode_ms": 330.2061,
-          "private_ws_bytes": 33820672,
-          "peak_ws_bytes": 563052544,
-          "private_commit_bytes": 298328064,
+          "total_commit_ms": 307.9909,
+          "total_present_ms": 319.1979,
+          "decode_ms": 279.6468,
+          "private_ws_bytes": 34267136,
+          "peak_ws_bytes": 563089408,
+          "private_commit_bytes": 300486656,
           "loader_name": "AVIF",
           "width": 6000,
           "height": 4000,
@@ -819,12 +819,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 357.2729,
-          "total_present_ms": 363.2512,
-          "decode_ms": 333.8385,
-          "private_ws_bytes": 34299904,
-          "peak_ws_bytes": 563105792,
-          "private_commit_bytes": 298131456,
+          "total_commit_ms": 321.5851,
+          "total_present_ms": 334.1594,
+          "decode_ms": 298.5496,
+          "private_ws_bytes": 34406400,
+          "peak_ws_bytes": 562872320,
+          "private_commit_bytes": 298594304,
           "loader_name": "AVIF",
           "width": 6000,
           "height": 4000,
@@ -834,36 +834,36 @@
       ],
       "commit_ms": {
         "count": 5,
-        "median": 357.273,
-        "p95": 367.187,
-        "min": 329.981,
-        "max": 369.37
+        "median": 304.625,
+        "p95": 318.866,
+        "min": 293.433,
+        "max": 321.585
       },
       "present_ms": {
         "count": 5,
-        "median": 365.705,
-        "p95": 378.996,
-        "min": 346.633,
-        "max": 382.291
+        "median": 320.23,
+        "p95": 331.409,
+        "min": 304.042,
+        "max": 334.159
       },
       "decode_ms": {
         "count": 5,
-        "median": 330.206,
-        "p95": 333.975,
-        "min": 307.017,
-        "max": 334.01
+        "median": 279.097,
+        "p95": 294.769,
+        "min": 271.513,
+        "max": 298.55
       },
       "private_ws_bytes": {
         "count": 5,
-        "median": 33820672,
-        "p95": 34272051,
-        "max": 34299904
+        "median": 34152448,
+        "p95": 34378547,
+        "max": 34406400
       },
       "peak_ws_bytes": {
         "count": 5,
-        "median": 563105792,
-        "p95": 563250790,
-        "max": 563281920
+        "median": 563146752,
+        "p95": 563297485,
+        "max": 563331072
       }
     },
     {
@@ -883,12 +883,12 @@
         "exit_code": 0,
         "timed_out": false,
         "status": "ok",
-        "total_commit_ms": 551.2829,
-        "total_present_ms": 557.101,
-        "decode_ms": 524.069,
-        "private_ws_bytes": 92360704,
-        "peak_ws_bytes": 291950592,
-        "private_commit_bytes": 187965440,
+        "total_commit_ms": 525.6164,
+        "total_present_ms": 529.4816,
+        "decode_ms": 501.5904,
+        "private_ws_bytes": 92700672,
+        "peak_ws_bytes": 292872192,
+        "private_commit_bytes": 188403712,
         "loader_name": "JXL",
         "width": 21057,
         "height": 17915,
@@ -902,12 +902,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 620.3859,
-          "total_present_ms": 626.2482,
-          "decode_ms": 590.8869,
-          "private_ws_bytes": 93851648,
-          "peak_ws_bytes": 293842944,
-          "private_commit_bytes": 189714432,
+          "total_commit_ms": 534.2034,
+          "total_present_ms": 549.2254,
+          "decode_ms": 504.8978,
+          "private_ws_bytes": 92225536,
+          "peak_ws_bytes": 292548608,
+          "private_commit_bytes": 188411904,
           "loader_name": "JXL",
           "width": 21057,
           "height": 17915,
@@ -920,12 +920,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 553.9206,
-          "total_present_ms": 562.7854,
-          "decode_ms": 526.8592,
-          "private_ws_bytes": 91680768,
-          "peak_ws_bytes": 291962880,
-          "private_commit_bytes": 187953152,
+          "total_commit_ms": 517.2507,
+          "total_present_ms": 536.0872,
+          "decode_ms": 494.0143,
+          "private_ws_bytes": 92221440,
+          "peak_ws_bytes": 292376576,
+          "private_commit_bytes": 188006400,
           "loader_name": "JXL",
           "width": 21057,
           "height": 17915,
@@ -938,12 +938,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 560.1986,
-          "total_present_ms": 562.9483,
-          "decode_ms": 531.7954,
-          "private_ws_bytes": 92151808,
-          "peak_ws_bytes": 291958784,
-          "private_commit_bytes": 187506688,
+          "total_commit_ms": 519.3268,
+          "total_present_ms": 535.0252,
+          "decode_ms": 494.2404,
+          "private_ws_bytes": 92184576,
+          "peak_ws_bytes": 292462592,
+          "private_commit_bytes": 187277312,
           "loader_name": "JXL",
           "width": 21057,
           "height": 17915,
@@ -956,12 +956,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 558.5488,
-          "total_present_ms": 563.6023,
-          "decode_ms": 530.5114,
-          "private_ws_bytes": 92909568,
-          "peak_ws_bytes": 292827136,
-          "private_commit_bytes": 188682240,
+          "total_commit_ms": 522.3675,
+          "total_present_ms": 535.0946,
+          "decode_ms": 500.1489,
+          "private_ws_bytes": 92446720,
+          "peak_ws_bytes": 292179968,
+          "private_commit_bytes": 187330560,
           "loader_name": "JXL",
           "width": 21057,
           "height": 17915,
@@ -974,12 +974,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 556.8796,
-          "total_present_ms": 562.8503,
-          "decode_ms": 529.5439,
-          "private_ws_bytes": 93319168,
-          "peak_ws_bytes": 293691392,
-          "private_commit_bytes": 190836736,
+          "total_commit_ms": 524.6707,
+          "total_present_ms": 534.3663,
+          "decode_ms": 501.763,
+          "private_ws_bytes": 91693056,
+          "peak_ws_bytes": 292077568,
+          "private_commit_bytes": 188088320,
           "loader_name": "JXL",
           "width": 21057,
           "height": 17915,
@@ -989,36 +989,36 @@
       ],
       "commit_ms": {
         "count": 5,
-        "median": 558.549,
-        "p95": 608.348,
-        "min": 553.921,
-        "max": 620.386
+        "median": 522.367,
+        "p95": 532.297,
+        "min": 517.251,
+        "max": 534.203
       },
       "present_ms": {
         "count": 5,
-        "median": 562.948,
-        "p95": 613.719,
-        "min": 562.785,
-        "max": 626.248
+        "median": 535.095,
+        "p95": 546.598,
+        "min": 534.366,
+        "max": 549.225
       },
       "decode_ms": {
         "count": 5,
-        "median": 530.511,
-        "p95": 579.069,
-        "min": 526.859,
-        "max": 590.887
+        "median": 500.149,
+        "p95": 504.271,
+        "min": 494.014,
+        "max": 504.898
       },
       "private_ws_bytes": {
         "count": 5,
-        "median": 92909568,
-        "p95": 93745152,
-        "max": 93851648
+        "median": 92221440,
+        "p95": 92402483,
+        "max": 92446720
       },
       "peak_ws_bytes": {
         "count": 5,
-        "median": 292827136,
-        "p95": 293812634,
-        "max": 293842944
+        "median": 292376576,
+        "p95": 292531405,
+        "max": 292548608
       }
     },
     {
@@ -1038,12 +1038,12 @@
         "exit_code": 0,
         "timed_out": false,
         "status": "ok",
-        "total_commit_ms": 1063.7708,
-        "total_present_ms": 1080.0051,
-        "decode_ms": 1000.394,
-        "private_ws_bytes": 229736448,
-        "peak_ws_bytes": 469512192,
-        "private_commit_bytes": 400740352,
+        "total_commit_ms": 956.7694,
+        "total_present_ms": 967.0962,
+        "decode_ms": 905.2352,
+        "private_ws_bytes": 226828288,
+        "peak_ws_bytes": 467632128,
+        "private_commit_bytes": 399024128,
         "loader_name": "HEIF",
         "width": 6000,
         "height": 4500,
@@ -1057,12 +1057,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 1069.4273,
-          "total_present_ms": 1076.4185,
-          "decode_ms": 1013.5958,
-          "private_ws_bytes": 229658624,
-          "peak_ws_bytes": 470396928,
-          "private_commit_bytes": 400023552,
+          "total_commit_ms": 936.933,
+          "total_present_ms": 950.4113,
+          "decode_ms": 884.6477,
+          "private_ws_bytes": 229380096,
+          "peak_ws_bytes": 469868544,
+          "private_commit_bytes": 399450112,
           "loader_name": "HEIF",
           "width": 6000,
           "height": 4500,
@@ -1075,12 +1075,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 1054.1916,
-          "total_present_ms": 1060.3583,
-          "decode_ms": 997.3364,
-          "private_ws_bytes": 229900288,
-          "peak_ws_bytes": 470544384,
-          "private_commit_bytes": 400105472,
+          "total_commit_ms": 929.6302,
+          "total_present_ms": 936.1353,
+          "decode_ms": 877.7573,
+          "private_ws_bytes": 248020992,
+          "peak_ws_bytes": 487710720,
+          "private_commit_bytes": 417734656,
           "loader_name": "HEIF",
           "width": 6000,
           "height": 4500,
@@ -1093,12 +1093,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 1231.9277,
-          "total_present_ms": 1242.8114,
-          "decode_ms": 1173.0069,
-          "private_ws_bytes": 247787520,
-          "peak_ws_bytes": 488894464,
-          "private_commit_bytes": 418824192,
+          "total_commit_ms": 941.4632,
+          "total_present_ms": 944.8976,
+          "decode_ms": 886.9145,
+          "private_ws_bytes": 248487936,
+          "peak_ws_bytes": 489410560,
+          "private_commit_bytes": 417910784,
           "loader_name": "HEIF",
           "width": 6000,
           "height": 4500,
@@ -1111,12 +1111,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 1039.33,
-          "total_present_ms": 1052.4846,
-          "decode_ms": 982.6825,
-          "private_ws_bytes": 228495360,
-          "peak_ws_bytes": 468451328,
-          "private_commit_bytes": 400711680,
+          "total_commit_ms": 952.2438,
+          "total_present_ms": 966.1541,
+          "decode_ms": 904.9104,
+          "private_ws_bytes": 248807424,
+          "peak_ws_bytes": 489922560,
+          "private_commit_bytes": 421027840,
           "loader_name": "HEIF",
           "width": 6000,
           "height": 4500,
@@ -1129,12 +1129,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 1043.5882,
-          "total_present_ms": 1054.4583,
-          "decode_ms": 987.3087,
-          "private_ws_bytes": 247812096,
-          "peak_ws_bytes": 487747584,
-          "private_commit_bytes": 418734080,
+          "total_commit_ms": 928.6461,
+          "total_present_ms": 931.4241,
+          "decode_ms": 869.6297,
+          "private_ws_bytes": 230264832,
+          "peak_ws_bytes": 470872064,
+          "private_commit_bytes": 401240064,
           "loader_name": "HEIF",
           "width": 6000,
           "height": 4500,
@@ -1144,36 +1144,36 @@
       ],
       "commit_ms": {
         "count": 5,
-        "median": 1054.192,
-        "p95": 1199.428,
-        "min": 1039.33,
-        "max": 1231.928
+        "median": 936.933,
+        "p95": 950.088,
+        "min": 928.646,
+        "max": 952.244
       },
       "present_ms": {
         "count": 5,
-        "median": 1060.358,
-        "p95": 1209.533,
-        "min": 1052.485,
-        "max": 1242.811
+        "median": 944.898,
+        "p95": 963.006,
+        "min": 931.424,
+        "max": 966.154
       },
       "decode_ms": {
         "count": 5,
-        "median": 997.336,
-        "p95": 1141.125,
-        "min": 982.683,
-        "max": 1173.007
+        "median": 884.648,
+        "p95": 901.311,
+        "min": 869.63,
+        "max": 904.91
       },
       "private_ws_bytes": {
         "count": 5,
-        "median": 229900288,
-        "p95": 247807181,
-        "max": 247812096
+        "median": 248020992,
+        "p95": 248743526,
+        "max": 248807424
       },
       "peak_ws_bytes": {
         "count": 5,
-        "median": 470544384,
-        "p95": 488665088,
-        "max": 488894464
+        "median": 487710720,
+        "p95": 489820160,
+        "max": 489922560
       }
     },
     {
@@ -1193,12 +1193,12 @@
         "exit_code": 0,
         "timed_out": false,
         "status": "ok",
-        "total_commit_ms": 66.4195,
-        "total_present_ms": 69.7939,
-        "decode_ms": 9.5393,
-        "private_ws_bytes": 25268224,
-        "peak_ws_bytes": 64008192,
-        "private_commit_bytes": 99958784,
+        "total_commit_ms": 53.6766,
+        "total_present_ms": 65.6972,
+        "decode_ms": 8.9207,
+        "private_ws_bytes": 25333760,
+        "peak_ws_bytes": 64077824,
+        "private_commit_bytes": 99463168,
         "loader_name": "SVG",
         "width": 3402,
         "height": 3402,
@@ -1212,12 +1212,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 57.0779,
-          "total_present_ms": 66.8769,
-          "decode_ms": 9.2295,
-          "private_ws_bytes": 25358336,
-          "peak_ws_bytes": 64077824,
-          "private_commit_bytes": 100323328,
+          "total_commit_ms": 53.2789,
+          "total_present_ms": 67.5129,
+          "decode_ms": 10.6466,
+          "private_ws_bytes": 25456640,
+          "peak_ws_bytes": 64172032,
+          "private_commit_bytes": 98693120,
           "loader_name": "SVG",
           "width": 3402,
           "height": 3402,
@@ -1230,12 +1230,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 54.8398,
-          "total_present_ms": 70.5041,
-          "decode_ms": 8.4946,
-          "private_ws_bytes": 25387008,
-          "peak_ws_bytes": 63553536,
-          "private_commit_bytes": 100315136,
+          "total_commit_ms": 52.9289,
+          "total_present_ms": 55.3791,
+          "decode_ms": 8.8471,
+          "private_ws_bytes": 25681920,
+          "peak_ws_bytes": 64356352,
+          "private_commit_bytes": 100589568,
           "loader_name": "SVG",
           "width": 3402,
           "height": 3402,
@@ -1248,12 +1248,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 56.6318,
-          "total_present_ms": 67.0573,
-          "decode_ms": 10.0956,
-          "private_ws_bytes": 25034752,
-          "peak_ws_bytes": 63741952,
-          "private_commit_bytes": 98951168,
+          "total_commit_ms": 48.8203,
+          "total_present_ms": 53.7658,
+          "decode_ms": 7.8101,
+          "private_ws_bytes": 25341952,
+          "peak_ws_bytes": 63557632,
+          "private_commit_bytes": 101441536,
           "loader_name": "SVG",
           "width": 3402,
           "height": 3402,
@@ -1266,12 +1266,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 57.2595,
-          "total_present_ms": 65.2052,
-          "decode_ms": 10.7749,
-          "private_ws_bytes": 25440256,
-          "peak_ws_bytes": 64114688,
-          "private_commit_bytes": 100364288,
+          "total_commit_ms": 59.9159,
+          "total_present_ms": 73.0012,
+          "decode_ms": 7.8671,
+          "private_ws_bytes": 25231360,
+          "peak_ws_bytes": 63901696,
+          "private_commit_bytes": 99844096,
           "loader_name": "SVG",
           "width": 3402,
           "height": 3402,
@@ -1284,12 +1284,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 64.5852,
-          "total_present_ms": 83.4254,
-          "decode_ms": 11.2849,
-          "private_ws_bytes": 25149440,
-          "peak_ws_bytes": 63852544,
-          "private_commit_bytes": 100352000,
+          "total_commit_ms": 60.8465,
+          "total_present_ms": 72.3192,
+          "decode_ms": 10.7532,
+          "private_ws_bytes": 25329664,
+          "peak_ws_bytes": 63922176,
+          "private_commit_bytes": 99086336,
           "loader_name": "SVG",
           "width": 3402,
           "height": 3402,
@@ -1299,36 +1299,36 @@
       ],
       "commit_ms": {
         "count": 5,
-        "median": 57.078,
-        "p95": 63.12,
-        "min": 54.84,
-        "max": 64.585
+        "median": 53.279,
+        "p95": 60.66,
+        "min": 48.82,
+        "max": 60.846
       },
       "present_ms": {
         "count": 5,
-        "median": 67.057,
-        "p95": 80.841,
-        "min": 65.205,
-        "max": 83.425
+        "median": 67.513,
+        "p95": 72.865,
+        "min": 53.766,
+        "max": 73.001
       },
       "decode_ms": {
         "count": 5,
-        "median": 10.096,
-        "p95": 11.183,
-        "min": 8.495,
-        "max": 11.285
+        "median": 8.847,
+        "p95": 10.732,
+        "min": 7.81,
+        "max": 10.753
       },
       "private_ws_bytes": {
         "count": 5,
-        "median": 25358336,
-        "p95": 25429606,
-        "max": 25440256
+        "median": 25341952,
+        "p95": 25636864,
+        "max": 25681920
       },
       "peak_ws_bytes": {
         "count": 5,
-        "median": 63852544,
-        "p95": 64107315,
-        "max": 64114688
+        "median": 63922176,
+        "p95": 64319488,
+        "max": 64356352
       }
     },
     {
@@ -1348,12 +1348,12 @@
         "exit_code": 0,
         "timed_out": false,
         "status": "ok",
-        "total_commit_ms": 1087.3898,
-        "total_present_ms": 1100.7575,
-        "decode_ms": 931.3335,
-        "private_ws_bytes": 60596224,
-        "peak_ws_bytes": 99201024,
-        "private_commit_bytes": 141611008,
+        "total_commit_ms": 879.6891,
+        "total_present_ms": 887.7196,
+        "decode_ms": 826.4603,
+        "private_ws_bytes": 59998208,
+        "peak_ws_bytes": 98680832,
+        "private_commit_bytes": 137428992,
         "loader_name": "SVG",
         "width": 6912,
         "height": 4608,
@@ -1367,12 +1367,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 1031.3013,
-          "total_present_ms": 1039.8015,
-          "decode_ms": 977.695,
-          "private_ws_bytes": 60313600,
-          "peak_ws_bytes": 98840576,
-          "private_commit_bytes": 139538432,
+          "total_commit_ms": 815.3074,
+          "total_present_ms": 830.7084,
+          "decode_ms": 768.4182,
+          "private_ws_bytes": 61050880,
+          "peak_ws_bytes": 99815424,
+          "private_commit_bytes": 140611584,
           "loader_name": "SVG",
           "width": 6912,
           "height": 4608,
@@ -1385,12 +1385,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 1010.616,
-          "total_present_ms": 1016.9191,
-          "decode_ms": 959.3454,
-          "private_ws_bytes": 60162048,
-          "peak_ws_bytes": 98693120,
-          "private_commit_bytes": 140083200,
+          "total_commit_ms": 818.3702,
+          "total_present_ms": 834.9605,
+          "decode_ms": 768.8087,
+          "private_ws_bytes": 60305408,
+          "peak_ws_bytes": 98922496,
+          "private_commit_bytes": 140201984,
           "loader_name": "SVG",
           "width": 6912,
           "height": 4608,
@@ -1403,12 +1403,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 1004.5784,
-          "total_present_ms": 1022.6848,
-          "decode_ms": 949.9005,
-          "private_ws_bytes": 60485632,
-          "peak_ws_bytes": 99037184,
-          "private_commit_bytes": 139694080,
+          "total_commit_ms": 861.4209,
+          "total_present_ms": 876.7903,
+          "decode_ms": 812.9415,
+          "private_ws_bytes": 60608512,
+          "peak_ws_bytes": 99225600,
+          "private_commit_bytes": 139419648,
           "loader_name": "SVG",
           "width": 6912,
           "height": 4608,
@@ -1421,12 +1421,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 972.8219,
-          "total_present_ms": 989.1408,
-          "decode_ms": 918.5882,
-          "private_ws_bytes": 60542976,
-          "peak_ws_bytes": 99110912,
-          "private_commit_bytes": 140419072,
+          "total_commit_ms": 852.4411,
+          "total_present_ms": 861.846,
+          "decode_ms": 802.0054,
+          "private_ws_bytes": 60645376,
+          "peak_ws_bytes": 99393536,
+          "private_commit_bytes": 141520896,
           "loader_name": "SVG",
           "width": 6912,
           "height": 4608,
@@ -1439,12 +1439,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 1039.2197,
-          "total_present_ms": 1049.5391,
-          "decode_ms": 985.2845,
-          "private_ws_bytes": 60456960,
-          "peak_ws_bytes": 99127296,
-          "private_commit_bytes": 140320768,
+          "total_commit_ms": 843.0334,
+          "total_present_ms": 860.6037,
+          "decode_ms": 792.9719,
+          "private_ws_bytes": 60440576,
+          "peak_ws_bytes": 99049472,
+          "private_commit_bytes": 139452416,
           "loader_name": "SVG",
           "width": 6912,
           "height": 4608,
@@ -1454,36 +1454,36 @@
       ],
       "commit_ms": {
         "count": 5,
-        "median": 1010.616,
-        "p95": 1037.636,
-        "min": 972.822,
-        "max": 1039.22
+        "median": 843.033,
+        "p95": 859.625,
+        "min": 815.307,
+        "max": 861.421
       },
       "present_ms": {
         "count": 5,
-        "median": 1022.685,
-        "p95": 1047.592,
-        "min": 989.141,
-        "max": 1049.539
+        "median": 860.604,
+        "p95": 873.801,
+        "min": 830.708,
+        "max": 876.79
       },
       "decode_ms": {
         "count": 5,
-        "median": 959.345,
-        "p95": 983.767,
-        "min": 918.588,
-        "max": 985.284
+        "median": 792.972,
+        "p95": 810.754,
+        "min": 768.418,
+        "max": 812.942
       },
       "private_ws_bytes": {
         "count": 5,
-        "median": 60456960,
-        "p95": 60531507,
-        "max": 60542976
+        "median": 60608512,
+        "p95": 60969779,
+        "max": 61050880
       },
       "peak_ws_bytes": {
         "count": 5,
-        "median": 99037184,
-        "p95": 99124019,
-        "max": 99127296
+        "median": 99225600,
+        "p95": 99731046,
+        "max": 99815424
       }
     },
     {
@@ -1503,12 +1503,12 @@
         "exit_code": 0,
         "timed_out": false,
         "status": "ok",
-        "total_commit_ms": 140.4099,
-        "total_present_ms": 152.9264,
-        "decode_ms": 79.0345,
-        "private_ws_bytes": 47362048,
-        "peak_ws_bytes": 85872640,
-        "private_commit_bytes": 134324224,
+        "total_commit_ms": 118.0116,
+        "total_present_ms": 124.7479,
+        "decode_ms": 72.3219,
+        "private_ws_bytes": 47542272,
+        "peak_ws_bytes": 86003712,
+        "private_commit_bytes": 133591040,
         "loader_name": "PSD",
         "width": 2560,
         "height": 1440,
@@ -1522,12 +1522,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 82.7177,
-          "total_present_ms": 98.2778,
-          "decode_ms": 33.1646,
-          "private_ws_bytes": 47611904,
-          "peak_ws_bytes": 86097920,
-          "private_commit_bytes": 134537216,
+          "total_commit_ms": 81.0506,
+          "total_present_ms": 86.232,
+          "decode_ms": 33.7536,
+          "private_ws_bytes": 47828992,
+          "peak_ws_bytes": 86298624,
+          "private_commit_bytes": 134213632,
           "loader_name": "PSD",
           "width": 2560,
           "height": 1440,
@@ -1540,12 +1540,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 90.5943,
-          "total_present_ms": 102.4608,
-          "decode_ms": 36.9323,
-          "private_ws_bytes": 47357952,
-          "peak_ws_bytes": 85815296,
-          "private_commit_bytes": 133259264,
+          "total_commit_ms": 80.3443,
+          "total_present_ms": 87.5411,
+          "decode_ms": 34.3359,
+          "private_ws_bytes": 47570944,
+          "peak_ws_bytes": 86102016,
+          "private_commit_bytes": 134000640,
           "loader_name": "PSD",
           "width": 2560,
           "height": 1440,
@@ -1558,12 +1558,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 96.0587,
-          "total_present_ms": 98.9517,
-          "decode_ms": 45.263,
-          "private_ws_bytes": 47337472,
-          "peak_ws_bytes": 85753856,
-          "private_commit_bytes": 132538368,
+          "total_commit_ms": 79.0764,
+          "total_present_ms": 88.1979,
+          "decode_ms": 33.9202,
+          "private_ws_bytes": 47849472,
+          "peak_ws_bytes": 86253568,
+          "private_commit_bytes": 133693440,
           "loader_name": "PSD",
           "width": 2560,
           "height": 1440,
@@ -1576,12 +1576,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 87.71,
-          "total_present_ms": 90.8186,
-          "decode_ms": 36.8332,
-          "private_ws_bytes": 47382528,
-          "peak_ws_bytes": 85749760,
-          "private_commit_bytes": 133697536,
+          "total_commit_ms": 79.255,
+          "total_present_ms": 88.9679,
+          "decode_ms": 31.6473,
+          "private_ws_bytes": 47378432,
+          "peak_ws_bytes": 85856256,
+          "private_commit_bytes": 133980160,
           "loader_name": "PSD",
           "width": 2560,
           "height": 1440,
@@ -1594,12 +1594,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 96.8481,
-          "total_present_ms": 108.2983,
-          "decode_ms": 42.7016,
-          "private_ws_bytes": 47267840,
-          "peak_ws_bytes": 85700608,
-          "private_commit_bytes": 132939776,
+          "total_commit_ms": 78.5032,
+          "total_present_ms": 88.2704,
+          "decode_ms": 32.3251,
+          "private_ws_bytes": 47480832,
+          "peak_ws_bytes": 85925888,
+          "private_commit_bytes": 133902336,
           "loader_name": "PSD",
           "width": 2560,
           "height": 1440,
@@ -1609,36 +1609,36 @@
       ],
       "commit_ms": {
         "count": 5,
-        "median": 90.594,
-        "p95": 96.69,
-        "min": 82.718,
-        "max": 96.848
+        "median": 79.255,
+        "p95": 80.909,
+        "min": 78.503,
+        "max": 81.051
       },
       "present_ms": {
         "count": 5,
-        "median": 98.952,
-        "p95": 107.131,
-        "min": 90.819,
-        "max": 108.298
+        "median": 88.198,
+        "p95": 88.828,
+        "min": 86.232,
+        "max": 88.968
       },
       "decode_ms": {
         "count": 5,
-        "median": 36.932,
-        "p95": 44.751,
-        "min": 33.165,
-        "max": 45.263
+        "median": 33.754,
+        "p95": 34.253,
+        "min": 31.647,
+        "max": 34.336
       },
       "private_ws_bytes": {
         "count": 5,
-        "median": 47357952,
-        "p95": 47566029,
-        "max": 47611904
+        "median": 47570944,
+        "p95": 47845376,
+        "max": 47849472
       },
       "peak_ws_bytes": {
         "count": 5,
-        "median": 85753856,
-        "p95": 86041395,
-        "max": 86097920
+        "median": 86102016,
+        "p95": 86289613,
+        "max": 86298624
       }
     },
     {
@@ -1658,12 +1658,12 @@
         "exit_code": 0,
         "timed_out": false,
         "status": "ok",
-        "total_commit_ms": 414.4414,
-        "total_present_ms": 432.9924,
-        "decode_ms": 378.7185,
-        "private_ws_bytes": 33619968,
-        "peak_ws_bytes": 341372928,
-        "private_commit_bytes": 238034944,
+        "total_commit_ms": 428.3412,
+        "total_present_ms": 438.5038,
+        "decode_ms": 402.0586,
+        "private_ws_bytes": 33640448,
+        "peak_ws_bytes": 341950464,
+        "private_commit_bytes": 239099904,
         "loader_name": "TIFF",
         "width": 7680,
         "height": 4320,
@@ -1677,12 +1677,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 137.6014,
-          "total_present_ms": 148.006,
-          "decode_ms": 110.178,
-          "private_ws_bytes": 33574912,
-          "peak_ws_bytes": 341385216,
-          "private_commit_bytes": 239800320,
+          "total_commit_ms": 123.1829,
+          "total_present_ms": 153.296,
+          "decode_ms": 99.1169,
+          "private_ws_bytes": 33669120,
+          "peak_ws_bytes": 341598208,
+          "private_commit_bytes": 238284800,
           "loader_name": "TIFF",
           "width": 7680,
           "height": 4320,
@@ -1695,12 +1695,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 139.6841,
-          "total_present_ms": 150.6762,
-          "decode_ms": 110.213,
-          "private_ws_bytes": 33464320,
-          "peak_ws_bytes": 341655552,
-          "private_commit_bytes": 237944832,
+          "total_commit_ms": 130.4782,
+          "total_present_ms": 136.1844,
+          "decode_ms": 102.9088,
+          "private_ws_bytes": 33505280,
+          "peak_ws_bytes": 341565440,
+          "private_commit_bytes": 239398912,
           "loader_name": "TIFF",
           "width": 7680,
           "height": 4320,
@@ -1713,12 +1713,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 147.6289,
-          "total_present_ms": 165.2783,
-          "decode_ms": 120.6725,
-          "private_ws_bytes": 33968128,
-          "peak_ws_bytes": 341495808,
-          "private_commit_bytes": 237686784,
+          "total_commit_ms": 117.5792,
+          "total_present_ms": 130.0623,
+          "decode_ms": 93.6027,
+          "private_ws_bytes": 33849344,
+          "peak_ws_bytes": 341843968,
+          "private_commit_bytes": 240128000,
           "loader_name": "TIFF",
           "width": 7680,
           "height": 4320,
@@ -1731,12 +1731,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 139.3558,
-          "total_present_ms": 150.0018,
-          "decode_ms": 112.219,
-          "private_ws_bytes": 33865728,
-          "peak_ws_bytes": 341377024,
-          "private_commit_bytes": 238678016,
+          "total_commit_ms": 124.8128,
+          "total_present_ms": 134.5171,
+          "decode_ms": 95.0299,
+          "private_ws_bytes": 33456128,
+          "peak_ws_bytes": 341426176,
+          "private_commit_bytes": 238448640,
           "loader_name": "TIFF",
           "width": 7680,
           "height": 4320,
@@ -1749,12 +1749,12 @@
           "exit_code": 0,
           "timed_out": false,
           "status": "ok",
-          "total_commit_ms": 150.5531,
-          "total_present_ms": 162.743,
-          "decode_ms": 122.5964,
-          "private_ws_bytes": 33554432,
-          "peak_ws_bytes": 341581824,
-          "private_commit_bytes": 236376064,
+          "total_commit_ms": 119.4238,
+          "total_present_ms": 124.4171,
+          "decode_ms": 94.225,
+          "private_ws_bytes": 33787904,
+          "peak_ws_bytes": 342110208,
+          "private_commit_bytes": 240029696,
           "loader_name": "TIFF",
           "width": 7680,
           "height": 4320,
@@ -1764,36 +1764,36 @@
       ],
       "commit_ms": {
         "count": 5,
-        "median": 139.684,
-        "p95": 149.968,
-        "min": 137.601,
-        "max": 150.553
+        "median": 123.183,
+        "p95": 129.345,
+        "min": 117.579,
+        "max": 130.478
       },
       "present_ms": {
         "count": 5,
-        "median": 150.676,
-        "p95": 164.771,
-        "min": 148.006,
-        "max": 165.278
+        "median": 134.517,
+        "p95": 149.874,
+        "min": 124.417,
+        "max": 153.296
       },
       "decode_ms": {
         "count": 5,
-        "median": 112.219,
-        "p95": 122.212,
-        "min": 110.178,
-        "max": 122.596
+        "median": 95.03,
+        "p95": 102.15,
+        "min": 93.603,
+        "max": 102.909
       },
       "private_ws_bytes": {
         "count": 5,
-        "median": 33574912,
-        "p95": 33947648,
-        "max": 33968128
+        "median": 33669120,
+        "p95": 33837056,
+        "max": 33849344
       },
       "peak_ws_bytes": {
         "count": 5,
-        "median": 341495808,
-        "p95": 341640806,
-        "max": 341655552
+        "median": 341598208,
+        "p95": 342056960,
+        "max": 342110208
       }
     }
   ],
@@ -1816,22 +1816,22 @@
         "src_height": 16,
         "hr": 0,
         "iterations_ms": [
-          0.0082,
-          0.0063,
-          0.0059,
-          0.0059,
-          0.0057
+          0.0052,
+          0.0042,
+          0.0038,
+          0.0038,
+          0.0037
         ],
         "stats_ms": {
           "count": 5,
-          "median": 0.006,
-          "p95": 0.008,
-          "min": 0.006,
-          "max": 0.008
+          "median": 0.004,
+          "p95": 0.005,
+          "min": 0.004,
+          "max": 0.005
         },
         "private_ws_bytes": 929792,
-        "peak_ws_bytes": 6283264,
-        "private_commit_bytes": 1871872
+        "peak_ws_bytes": 6258688,
+        "private_commit_bytes": 1884160
       },
       "full": {
         "status": "ok",
@@ -1845,10 +1845,10 @@
         "hr": 0,
         "iterations_ms": [
           0.0053,
-          0.0042,
-          0.004,
+          0.0041,
+          0.0039,
           0.0038,
-          0.0038
+          0.0037
         ],
         "stats_ms": {
           "count": 5,
@@ -1857,9 +1857,9 @@
           "min": 0.004,
           "max": 0.005
         },
-        "private_ws_bytes": 933888,
-        "peak_ws_bytes": 6283264,
-        "private_commit_bytes": 1875968
+        "private_ws_bytes": 925696,
+        "peak_ws_bytes": 6246400,
+        "private_commit_bytes": 1880064
       }
     },
     {
@@ -1880,21 +1880,21 @@
         "src_height": 1080,
         "hr": 0,
         "iterations_ms": [
-          26.8965,
-          26.1522,
-          26.7792,
-          26.4263,
-          25.3673
+          22.9772,
+          23.3431,
+          23.2807,
+          23.5654,
+          23.1692
         ],
         "stats_ms": {
           "count": 5,
-          "median": 26.426,
-          "p95": 26.873,
-          "min": 25.367,
-          "max": 26.896
+          "median": 23.281,
+          "p95": 23.521,
+          "min": 22.977,
+          "max": 23.565
         },
-        "private_ws_bytes": 1462272,
-        "peak_ws_bytes": 13299712,
+        "private_ws_bytes": 1458176,
+        "peak_ws_bytes": 13291520,
         "private_commit_bytes": 2678784
       },
       "full": {
@@ -1908,22 +1908,22 @@
         "src_height": 1080,
         "hr": 0,
         "iterations_ms": [
-          30.5123,
-          26.2466,
-          29.7379,
-          30.6806,
-          29.8517
+          24.2046,
+          23.6002,
+          23.5621,
+          23.6804,
+          23.4706
         ],
         "stats_ms": {
           "count": 5,
-          "median": 29.852,
-          "p95": 30.647,
-          "min": 26.247,
-          "max": 30.681
+          "median": 23.6,
+          "p95": 24.1,
+          "min": 23.471,
+          "max": 24.205
         },
-        "private_ws_bytes": 2867200,
-        "peak_ws_bytes": 15388672,
-        "private_commit_bytes": 3821568
+        "private_ws_bytes": 2863104,
+        "peak_ws_bytes": 15417344,
+        "private_commit_bytes": 3829760
       }
     },
     {
@@ -1944,19 +1944,19 @@
         "src_height": 600,
         "hr": 0,
         "iterations_ms": [
-          1.6116,
-          1.6091
+          1.2926,
+          1.2898
         ],
         "stats_ms": {
           "count": 2,
-          "median": 1.61,
-          "p95": 1.611,
-          "min": 1.609,
-          "max": 1.612
+          "median": 1.291,
+          "p95": 1.292,
+          "min": 1.29,
+          "max": 1.293
         },
         "private_ws_bytes": 3035136,
-        "peak_ws_bytes": 8155136,
-        "private_commit_bytes": 3985408
+        "peak_ws_bytes": 8134656,
+        "private_commit_bytes": 3981312
       },
       "full": {
         "status": "ok",
@@ -1969,18 +1969,18 @@
         "src_height": 600,
         "hr": 0,
         "iterations_ms": [
-          1.7014,
-          1.643
+          1.6753,
+          1.6731
         ],
         "stats_ms": {
           "count": 2,
-          "median": 1.672,
-          "p95": 1.698,
-          "min": 1.643,
-          "max": 1.701
+          "median": 1.674,
+          "p95": 1.675,
+          "min": 1.673,
+          "max": 1.675
         },
         "private_ws_bytes": 3035136,
-        "peak_ws_bytes": 8155136,
+        "peak_ws_bytes": 8134656,
         "private_commit_bytes": 3973120
       }
     },
@@ -2002,22 +2002,22 @@
         "src_height": 4899,
         "hr": 0,
         "iterations_ms": [
-          454.2403,
-          447.3971,
-          459.0209,
-          444.9217,
-          434.6389
+          391.7008,
+          436.4753,
+          398.1201,
+          401.5626,
+          423.5214
         ],
         "stats_ms": {
           "count": 5,
-          "median": 447.397,
-          "p95": 458.065,
-          "min": 434.639,
-          "max": 459.021
+          "median": 401.563,
+          "p95": 433.885,
+          "min": 391.701,
+          "max": 436.475
         },
-        "private_ws_bytes": 3162112,
-        "peak_ws_bytes": 127950848,
-        "private_commit_bytes": 4141056
+        "private_ws_bytes": 3153920,
+        "peak_ws_bytes": 127934464,
+        "private_commit_bytes": 4132864
       },
       "full": {
         "status": "ok",
@@ -2030,22 +2030,22 @@
         "src_height": 4899,
         "hr": 0,
         "iterations_ms": [
-          507.2169,
-          499.07,
-          521.7362,
-          501.938,
-          507.0156
+          447.8218,
+          433.5424,
+          417.2803,
+          419.127,
+          416.1638
         ],
         "stats_ms": {
           "count": 5,
-          "median": 507.016,
-          "p95": 518.832,
-          "min": 499.07,
-          "max": 521.736
+          "median": 419.127,
+          "p95": 444.966,
+          "min": 416.164,
+          "max": 447.822
         },
         "private_ws_bytes": 18939904,
-        "peak_ws_bytes": 179666944,
-        "private_commit_bytes": 20377600
+        "peak_ws_bytes": 179707904,
+        "private_commit_bytes": 20389888
       }
     },
     {
@@ -2066,19 +2066,19 @@
         "src_height": 17915,
         "hr": 0,
         "iterations_ms": [
-          1425.8422,
-          1424.1734
+          1225.711,
+          1228.3474
         ],
         "stats_ms": {
           "count": 2,
-          "median": 1425.008,
-          "p95": 1425.759,
-          "min": 1424.173,
-          "max": 1425.842
+          "median": 1227.029,
+          "p95": 1228.216,
+          "min": 1225.711,
+          "max": 1228.347
         },
-        "private_ws_bytes": 24645632,
-        "peak_ws_bytes": 155860992,
-        "private_commit_bytes": 26050560
+        "private_ws_bytes": 24649728,
+        "peak_ws_bytes": 155865088,
+        "private_commit_bytes": 26054656
       },
       "full": {
         "status": "ok",
@@ -2091,19 +2091,19 @@
         "src_height": 17915,
         "hr": 0,
         "iterations_ms": [
-          2341.5669,
-          2254.5683
+          1825.3471,
+          1842.6175
         ],
         "stats_ms": {
           "count": 2,
-          "median": 2298.068,
-          "p95": 2337.217,
-          "min": 2254.568,
-          "max": 2341.567
+          "median": 1833.982,
+          "p95": 1841.754,
+          "min": 1825.347,
+          "max": 1842.618
         },
         "private_ws_bytes": 925696,
-        "peak_ws_bytes": 1264734208,
-        "private_commit_bytes": 2560000
+        "peak_ws_bytes": 1264779264,
+        "private_commit_bytes": 2555904
       }
     },
     {
@@ -2124,22 +2124,22 @@
         "src_height": 12627,
         "hr": 0,
         "iterations_ms": [
-          91.0032,
-          88.7884,
-          89.6112,
-          90.588,
-          89.1369
+          80.1202,
+          80.2892,
+          80.2875,
+          78.2968,
+          80.5294
         ],
         "stats_ms": {
           "count": 5,
-          "median": 89.611,
-          "p95": 90.92,
-          "min": 88.788,
-          "max": 91.003
+          "median": 80.287,
+          "p95": 80.481,
+          "min": 78.297,
+          "max": 80.529
         },
-        "private_ws_bytes": 925696,
-        "peak_ws_bytes": 14864384,
-        "private_commit_bytes": 2199552
+        "private_ws_bytes": 921600,
+        "peak_ws_bytes": 14852096,
+        "private_commit_bytes": 1847296
       },
       "full": {
         "status": "ok",
@@ -2152,22 +2152,22 @@
         "src_height": 12627,
         "hr": 0,
         "iterations_ms": [
-          53.4104,
-          51.4976,
-          51.4461,
-          51.724,
-          52.861
+          48.4125,
+          47.6092,
+          49.0635,
+          48.4543,
+          47.9843
         ],
         "stats_ms": {
           "count": 5,
-          "median": 51.724,
-          "p95": 53.301,
-          "min": 51.446,
-          "max": 53.41
+          "median": 48.413,
+          "p95": 48.942,
+          "min": 47.609,
+          "max": 49.063
         },
-        "private_ws_bytes": 75206656,
-        "peak_ws_bytes": 91570176,
-        "private_commit_bytes": 76292096
+        "private_ws_bytes": 75202560,
+        "peak_ws_bytes": 91529216,
+        "private_commit_bytes": 76300288
       }
     },
     {
@@ -2188,19 +2188,19 @@
         "src_height": 4000,
         "hr": 0,
         "iterations_ms": [
-          552.492,
-          546.6844
+          516.7287,
+          510.733
         ],
         "stats_ms": {
           "count": 2,
-          "median": 549.588,
-          "p95": 552.202,
-          "min": 546.684,
-          "max": 552.492
+          "median": 513.731,
+          "p95": 516.429,
+          "min": 510.733,
+          "max": 516.729
         },
         "private_ws_bytes": 1265664,
         "peak_ws_bytes": 163680256,
-        "private_commit_bytes": 2408448
+        "private_commit_bytes": 2404352
       },
       "full": {
         "status": "ok",
@@ -2213,19 +2213,19 @@
         "src_height": 4000,
         "hr": 0,
         "iterations_ms": [
-          560.343,
-          551.8411
+          512.2314,
+          508.241
         ],
         "stats_ms": {
           "count": 2,
-          "median": 556.092,
-          "p95": 559.918,
-          "min": 551.841,
-          "max": 560.343
+          "median": 510.236,
+          "p95": 512.032,
+          "min": 508.241,
+          "max": 512.231
         },
-        "private_ws_bytes": 97267712,
-        "peak_ws_bytes": 284262400,
-        "private_commit_bytes": 98582528
+        "private_ws_bytes": 97259520,
+        "peak_ws_bytes": 284229632,
+        "private_commit_bytes": 98578432
       }
     },
     {
@@ -2253,9 +2253,9 @@
           "min": null,
           "max": null
         },
-        "private_ws_bytes": 884736,
-        "peak_ws_bytes": 6287360,
-        "private_commit_bytes": 5734400
+        "private_ws_bytes": 880640,
+        "peak_ws_bytes": 6283264,
+        "private_commit_bytes": 5730304
       },
       "full": {
         "status": "budget_capped",
@@ -2276,8 +2276,8 @@
           "max": null
         },
         "private_ws_bytes": 880640,
-        "peak_ws_bytes": 13938688,
-        "private_commit_bytes": 5828608
+        "peak_ws_bytes": 13807616,
+        "private_commit_bytes": 5836800
       }
     },
     {
@@ -2298,22 +2298,22 @@
         "src_height": 4284,
         "hr": 0,
         "iterations_ms": [
-          159.2322,
-          158.0639,
-          150.5345,
-          153.1326,
-          146.7746
+          133.469,
+          158.9597,
+          139.0062,
+          138.6183,
+          132.5498
         ],
         "stats_ms": {
           "count": 5,
-          "median": 153.133,
-          "p95": 158.999,
-          "min": 146.775,
-          "max": 159.232
+          "median": 138.618,
+          "p95": 154.969,
+          "min": 132.55,
+          "max": 158.96
         },
-        "private_ws_bytes": 2007040,
-        "peak_ws_bytes": 28794880,
-        "private_commit_bytes": 3506176
+        "private_ws_bytes": 2002944,
+        "peak_ws_bytes": 28758016,
+        "private_commit_bytes": 3502080
       },
       "full": {
         "status": "ok",
@@ -2326,22 +2326,22 @@
         "src_height": 4284,
         "hr": 0,
         "iterations_ms": [
-          149.9259,
-          150.6145,
-          148.5847,
-          155.1978,
-          155.3781
+          131.0253,
+          134.7668,
+          130.857,
+          133.1112,
+          132.0343
         ],
         "stats_ms": {
           "count": 5,
-          "median": 150.614,
-          "p95": 155.342,
-          "min": 148.585,
-          "max": 155.378
+          "median": 132.034,
+          "p95": 134.436,
+          "min": 130.857,
+          "max": 134.767
         },
-        "private_ws_bytes": 50020352,
-        "peak_ws_bytes": 76869632,
-        "private_commit_bytes": 51683328
+        "private_ws_bytes": 50024448,
+        "peak_ws_bytes": 76738560,
+        "private_commit_bytes": 51179520
       }
     },
     {
@@ -2362,22 +2362,22 @@
         "src_height": 5856,
         "hr": 0,
         "iterations_ms": [
-          77.0405,
-          75.8417,
-          83.0907,
-          79.5283,
-          76.2126
+          61.5639,
+          61.5859,
+          63.964,
+          62.5375,
+          67.1116
         ],
         "stats_ms": {
           "count": 5,
-          "median": 77.04,
-          "p95": 82.378,
-          "min": 75.842,
-          "max": 83.091
+          "median": 62.538,
+          "p95": 66.482,
+          "min": 61.564,
+          "max": 67.112
         },
-        "private_ws_bytes": 4820992,
-        "peak_ws_bytes": 27836416,
-        "private_commit_bytes": 5947392
+        "private_ws_bytes": 4837376,
+        "peak_ws_bytes": 27877376,
+        "private_commit_bytes": 5971968
       },
       "full": {
         "status": "ok",
@@ -2390,22 +2390,22 @@
         "src_height": 5856,
         "hr": 0,
         "iterations_ms": [
-          170.8332,
-          174.8725,
-          171.1039,
-          179.3443,
-          167.7532
+          129.9495,
+          129.3309,
+          134.2471,
+          131.4249,
+          128.7635
         ],
         "stats_ms": {
           "count": 5,
-          "median": 171.104,
-          "p95": 178.45,
-          "min": 167.753,
-          "max": 179.344
+          "median": 129.95,
+          "p95": 133.683,
+          "min": 128.763,
+          "max": 134.247
         },
-        "private_ws_bytes": 1691648,
-        "peak_ws_bytes": 226213888,
-        "private_commit_bytes": 2818048
+        "private_ws_bytes": 1687552,
+        "peak_ws_bytes": 226193408,
+        "private_commit_bytes": 2813952
       }
     },
     {
@@ -2426,22 +2426,22 @@
         "src_height": 4096,
         "hr": 0,
         "iterations_ms": [
-          0.4011,
-          0.3637,
-          0.3595,
-          0.3373,
-          0.3122
+          0.3243,
+          0.274,
+          0.2652,
+          0.2734,
+          0.2678
         ],
         "stats_ms": {
           "count": 5,
-          "median": 0.359,
-          "p95": 0.394,
-          "min": 0.312,
-          "max": 0.401
+          "median": 0.273,
+          "p95": 0.314,
+          "min": 0.265,
+          "max": 0.324
         },
         "private_ws_bytes": 1564672,
-        "peak_ws_bytes": 7811072,
-        "private_commit_bytes": 3440640
+        "peak_ws_bytes": 7839744,
+        "private_commit_bytes": 3436544
       },
       "full": {
         "status": "ok",
@@ -2454,22 +2454,22 @@
         "src_height": 4096,
         "hr": 0,
         "iterations_ms": [
-          0.4492,
-          0.453,
-          0.4691,
-          0.4383,
-          0.4235
+          0.2936,
+          0.2883,
+          0.2813,
+          0.3012,
+          0.2918
         ],
         "stats_ms": {
           "count": 5,
-          "median": 0.449,
-          "p95": 0.466,
-          "min": 0.423,
-          "max": 0.469
+          "median": 0.292,
+          "p95": 0.3,
+          "min": 0.281,
+          "max": 0.301
         },
         "private_ws_bytes": 1564672,
-        "peak_ws_bytes": 7806976,
-        "private_commit_bytes": 3444736
+        "peak_ws_bytes": 7831552,
+        "private_commit_bytes": 3436544
       }
     },
     {
@@ -2490,22 +2490,22 @@
         "src_height": 4000,
         "hr": 0,
         "iterations_ms": [
-          248.7927,
-          248.0615,
-          250.8634,
-          245.1615,
-          238.3411
+          241.9644,
+          226.7526,
+          226.9386,
+          222.1128,
+          228.7938
         ],
         "stats_ms": {
           "count": 5,
-          "median": 248.061,
-          "p95": 250.449,
-          "min": 238.341,
-          "max": 250.863
+          "median": 226.939,
+          "p95": 239.33,
+          "min": 222.113,
+          "max": 241.964
         },
-        "private_ws_bytes": 1662976,
-        "peak_ws_bytes": 328781824,
-        "private_commit_bytes": 2699264
+        "private_ws_bytes": 1650688,
+        "peak_ws_bytes": 337690624,
+        "private_commit_bytes": 2486272
       },
       "full": {
         "status": "ok",
@@ -2518,22 +2518,22 @@
         "src_height": 4000,
         "hr": 0,
         "iterations_ms": [
-          309.9111,
-          307.592,
-          310.9092,
-          317.1814,
-          299.9356
+          289.2752,
+          291.2109,
+          279.7649,
+          281.6305,
+          293.9274
         ],
         "stats_ms": {
           "count": 5,
-          "median": 309.911,
-          "p95": 315.927,
-          "min": 299.936,
-          "max": 317.181
+          "median": 289.275,
+          "p95": 293.384,
+          "min": 279.765,
+          "max": 293.927
         },
-        "private_ws_bytes": 97366016,
-        "peak_ws_bytes": 319959040,
-        "private_commit_bytes": 98492416
+        "private_ws_bytes": 97304576,
+        "peak_ws_bytes": 319840256,
+        "private_commit_bytes": 98623488
       }
     },
     {
@@ -2554,22 +2554,22 @@
         "src_height": 4000,
         "hr": 0,
         "iterations_ms": [
-          80.9286,
-          81.9336,
-          85.5281,
-          87.3507,
-          86.4246
+          67.3721,
+          71.2513,
+          67.5127,
+          69.0266,
+          72.8362
         ],
         "stats_ms": {
           "count": 5,
-          "median": 85.528,
-          "p95": 87.165,
-          "min": 80.929,
-          "max": 87.351
+          "median": 69.027,
+          "p95": 72.519,
+          "min": 67.372,
+          "max": 72.836
         },
-        "private_ws_bytes": 1667072,
-        "peak_ws_bytes": 193363968,
-        "private_commit_bytes": 2445312
+        "private_ws_bytes": 1757184,
+        "peak_ws_bytes": 193343488,
+        "private_commit_bytes": 2711552
       },
       "full": {
         "status": "ok",
@@ -2582,22 +2582,22 @@
         "src_height": 4000,
         "hr": 0,
         "iterations_ms": [
-          137.8881,
-          143.0171,
-          135.273,
-          148.4583,
-          136.9478
+          122.7415,
+          125.5608,
+          121.8632,
+          127.2163,
+          126.8337
         ],
         "stats_ms": {
           "count": 5,
-          "median": 137.888,
-          "p95": 147.37,
-          "min": 135.273,
-          "max": 148.458
+          "median": 125.561,
+          "p95": 127.14,
+          "min": 121.863,
+          "max": 127.216
         },
-        "private_ws_bytes": 73830400,
-        "peak_ws_bytes": 169340928,
-        "private_commit_bytes": 74981376
+        "private_ws_bytes": 73867264,
+        "peak_ws_bytes": 169267200,
+        "private_commit_bytes": 74805248
       }
     },
     {
@@ -2618,22 +2618,22 @@
         "src_height": 1080,
         "hr": 0,
         "iterations_ms": [
-          4.6781,
-          4.5205,
-          4.3005,
-          4.8488,
-          5.8203
+          5.0079,
+          4.8333,
+          3.9285,
+          4.3937,
+          5.5561
         ],
         "stats_ms": {
           "count": 5,
-          "median": 4.678,
-          "p95": 5.626,
-          "min": 4.301,
-          "max": 5.82
+          "median": 4.833,
+          "p95": 5.446,
+          "min": 3.929,
+          "max": 5.556
         },
-        "private_ws_bytes": 1515520,
-        "peak_ws_bytes": 8470528,
-        "private_commit_bytes": 2637824
+        "private_ws_bytes": 1478656,
+        "peak_ws_bytes": 8511488,
+        "private_commit_bytes": 2449408
       },
       "full": {
         "status": "ok",
@@ -2646,22 +2646,22 @@
         "src_height": 1080,
         "hr": 0,
         "iterations_ms": [
-          16.0746,
-          15.7037,
-          14.8636,
-          15.334,
-          15.5007
+          17.5285,
+          17.545,
+          14.8683,
+          14.65,
+          15.3733
         ],
         "stats_ms": {
           "count": 5,
-          "median": 15.501,
-          "p95": 16.0,
-          "min": 14.864,
-          "max": 16.075
+          "median": 15.373,
+          "p95": 17.542,
+          "min": 14.65,
+          "max": 17.545
         },
-        "private_ws_bytes": 6926336,
-        "peak_ws_bytes": 36540416,
-        "private_commit_bytes": 9256960
+        "private_ws_bytes": 7098368,
+        "peak_ws_bytes": 36995072,
+        "private_commit_bytes": 8818688
       }
     },
     {
@@ -2682,22 +2682,22 @@
         "src_height": 17915,
         "hr": 0,
         "iterations_ms": [
-          521.2685,
-          516.6545,
-          512.8015,
-          510.1956,
-          524.2744
+          495.2296,
+          505.1583,
+          499.4419,
+          511.5824,
+          486.2298
         ],
         "stats_ms": {
           "count": 5,
-          "median": 516.654,
-          "p95": 523.673,
-          "min": 510.196,
-          "max": 524.274
+          "median": 499.442,
+          "p95": 510.298,
+          "min": 486.23,
+          "max": 511.582
         },
-        "private_ws_bytes": 5545984,
-        "peak_ws_bytes": 249126912,
-        "private_commit_bytes": 6930432
+        "private_ws_bytes": 5640192,
+        "peak_ws_bytes": 249339904,
+        "private_commit_bytes": 7172096
       },
       "full": {
         "status": "ok",
@@ -2710,22 +2710,22 @@
         "src_height": 17915,
         "hr": 0,
         "iterations_ms": [
-          2971.0324,
-          2872.607,
-          3308.9072,
-          2994.7834,
-          2953.0829
+          2777.0011,
+          2695.1631,
+          2739.2717,
+          2926.6124,
+          2825.996
         ],
         "stats_ms": {
           "count": 5,
-          "median": 2971.032,
-          "p95": 3246.082,
-          "min": 2872.607,
-          "max": 3308.907
+          "median": 2777.001,
+          "p95": 2906.489,
+          "min": 2695.163,
+          "max": 2926.612
         },
-        "private_ws_bytes": 6139904,
-        "peak_ws_bytes": 3017265152,
-        "private_commit_bytes": 8347648
+        "private_ws_bytes": 5341184,
+        "peak_ws_bytes": 3017175040,
+        "private_commit_bytes": 7753728
       }
     },
     {
@@ -2746,22 +2746,22 @@
         "src_height": 4500,
         "hr": 0,
         "iterations_ms": [
-          330.3542,
-          351.8621,
-          410.6851,
-          474.7982,
-          368.5711
+          296.3702,
+          313.9014,
+          308.2618,
+          317.2627,
+          305.5073
         ],
         "stats_ms": {
           "count": 5,
-          "median": 368.571,
-          "p95": 461.976,
-          "min": 330.354,
-          "max": 474.798
+          "median": 308.262,
+          "p95": 316.59,
+          "min": 296.37,
+          "max": 317.263
         },
-        "private_ws_bytes": 121610240,
-        "peak_ws_bytes": 223584256,
-        "private_commit_bytes": 151252992
+        "private_ws_bytes": 117682176,
+        "peak_ws_bytes": 215314432,
+        "private_commit_bytes": 143147008
       },
       "full": {
         "status": "ok",
@@ -2774,22 +2774,22 @@
         "src_height": 4500,
         "hr": 0,
         "iterations_ms": [
-          760.9942,
-          754.1609,
-          762.8932,
-          768.4589,
-          733.847
+          711.792,
+          708.8826,
+          728.6554,
+          680.6684,
+          709.4183
         ],
         "stats_ms": {
           "count": 5,
-          "median": 760.994,
-          "p95": 767.346,
-          "min": 733.847,
-          "max": 768.459
+          "median": 709.418,
+          "p95": 725.283,
+          "min": 680.668,
+          "max": 728.655
         },
-        "private_ws_bytes": 255315968,
-        "peak_ws_bytes": 443088896,
-        "private_commit_bytes": 258551808
+        "private_ws_bytes": 254787584,
+        "peak_ws_bytes": 429916160,
+        "private_commit_bytes": 256905216
       }
     },
     {
@@ -2817,9 +2817,9 @@
           "min": null,
           "max": null
         },
-        "private_ws_bytes": 3109199872,
-        "peak_ws_bytes": 3338141696,
-        "private_commit_bytes": 12991942656
+        "private_ws_bytes": 3114450944,
+        "peak_ws_bytes": 3344986112,
+        "private_commit_bytes": 12991881216
       },
       "full": {
         "status": "error",
@@ -2839,9 +2839,9 @@
           "min": null,
           "max": null
         },
-        "private_ws_bytes": 2756608,
-        "peak_ws_bytes": 20029440,
-        "private_commit_bytes": 4530176
+        "private_ws_bytes": 2641920,
+        "peak_ws_bytes": 19816448,
+        "private_commit_bytes": 4468736
       }
     },
     {
@@ -2862,22 +2862,22 @@
         "src_height": 3402,
         "hr": 0,
         "iterations_ms": [
-          3.0909,
-          2.9827,
-          2.7533,
-          2.0201,
-          2.0753
+          2.9861,
+          2.9752,
+          2.5414,
+          2.6212,
+          2.0247
         ],
         "stats_ms": {
           "count": 5,
-          "median": 2.753,
-          "p95": 3.069,
-          "min": 2.02,
-          "max": 3.091
+          "median": 2.621,
+          "p95": 2.984,
+          "min": 2.025,
+          "max": 2.986
         },
-        "private_ws_bytes": 2265088,
-        "peak_ws_bytes": 7774208,
-        "private_commit_bytes": 3211264
+        "private_ws_bytes": 2260992,
+        "peak_ws_bytes": 7745536,
+        "private_commit_bytes": 3207168
       },
       "full": {
         "status": "ok",
@@ -2890,22 +2890,22 @@
         "src_height": 3402,
         "hr": 0,
         "iterations_ms": [
-          26.2239,
-          33.839,
-          30.2011,
-          29.9734,
-          28.4763
+          22.1474,
+          22.1376,
+          21.6317,
+          22.0183,
+          22.6683
         ],
         "stats_ms": {
           "count": 5,
-          "median": 29.973,
-          "p95": 33.111,
-          "min": 26.224,
-          "max": 33.839
+          "median": 22.138,
+          "p95": 22.564,
+          "min": 21.632,
+          "max": 22.668
         },
         "private_ws_bytes": 18227200,
-        "peak_ws_bytes": 24231936,
-        "private_commit_bytes": 19775488
+        "peak_ws_bytes": 24207360,
+        "private_commit_bytes": 19771392
       }
     },
     {
@@ -2926,22 +2926,22 @@
         "src_height": 4608,
         "hr": 0,
         "iterations_ms": [
-          472.481,
-          481.29,
-          478.6483,
-          479.4311,
-          475.0809
+          390.8148,
+          394.3201,
+          377.743,
+          437.8111,
+          389.991
         ],
         "stats_ms": {
           "count": 5,
-          "median": 478.648,
-          "p95": 480.918,
-          "min": 472.481,
-          "max": 481.29
+          "median": 390.815,
+          "p95": 429.113,
+          "min": 377.743,
+          "max": 437.811
         },
-        "private_ws_bytes": 39698432,
-        "peak_ws_bytes": 62382080,
-        "private_commit_bytes": 46329856
+        "private_ws_bytes": 39690240,
+        "peak_ws_bytes": 62410752,
+        "private_commit_bytes": 46325760
       },
       "full": {
         "status": "ok",
@@ -2954,22 +2954,22 @@
         "src_height": 4608,
         "hr": 0,
         "iterations_ms": [
-          2428.6161,
-          2394.798,
-          2411.1118,
-          2360.8371,
-          2397.6634
+          1935.3521,
+          2021.1961,
+          1905.4226,
+          1911.1574,
+          1880.1089
         ],
         "stats_ms": {
           "count": 5,
-          "median": 2397.663,
-          "p95": 2425.115,
-          "min": 2360.837,
-          "max": 2428.616
+          "median": 1911.157,
+          "p95": 2004.027,
+          "min": 1880.109,
+          "max": 2021.196
         },
-        "private_ws_bytes": 50270208,
-        "peak_ws_bytes": 78450688,
-        "private_commit_bytes": 56836096
+        "private_ws_bytes": 50282496,
+        "peak_ws_bytes": 76959744,
+        "private_commit_bytes": 56844288
       }
     },
     {
@@ -2990,19 +2990,19 @@
         "src_height": 1440,
         "hr": 0,
         "iterations_ms": [
-          0.1759,
-          0.1603
+          0.1544,
+          0.1436
         ],
         "stats_ms": {
           "count": 2,
-          "median": 0.168,
-          "p95": 0.175,
-          "min": 0.16,
-          "max": 0.176
+          "median": 0.149,
+          "p95": 0.154,
+          "min": 0.144,
+          "max": 0.154
         },
         "private_ws_bytes": 921600,
-        "peak_ws_bytes": 6488064,
-        "private_commit_bytes": 2396160
+        "peak_ws_bytes": 6529024,
+        "private_commit_bytes": 2400256
       },
       "full": {
         "status": "ok",
@@ -3015,19 +3015,19 @@
         "src_height": 1440,
         "hr": 0,
         "iterations_ms": [
-          41.8935,
-          38.4494
+          34.4895,
+          36.0109
         ],
         "stats_ms": {
           "count": 2,
-          "median": 40.171,
-          "p95": 41.721,
-          "min": 38.449,
-          "max": 41.894
+          "median": 35.25,
+          "p95": 35.935,
+          "min": 34.489,
+          "max": 36.011
         },
-        "private_ws_bytes": 15638528,
-        "peak_ws_bytes": 33521664,
-        "private_commit_bytes": 17104896
+        "private_ws_bytes": 15630336,
+        "peak_ws_bytes": 33435648,
+        "private_commit_bytes": 17100800
       }
     },
     {
@@ -3048,19 +3048,19 @@
         "src_height": 3456,
         "hr": 0,
         "iterations_ms": [
-          0.1871,
-          0.1729
+          0.1815,
+          0.158
         ],
         "stats_ms": {
           "count": 2,
-          "median": 0.18,
-          "p95": 0.186,
-          "min": 0.173,
-          "max": 0.187
+          "median": 0.17,
+          "p95": 0.18,
+          "min": 0.158,
+          "max": 0.181
         },
-        "private_ws_bytes": 983040,
-        "peak_ws_bytes": 6475776,
-        "private_commit_bytes": 2134016
+        "private_ws_bytes": 921600,
+        "peak_ws_bytes": 6524928,
+        "private_commit_bytes": 2142208
       },
       "full": {
         "status": "ok",
@@ -3073,19 +3073,19 @@
         "src_height": 3456,
         "hr": 0,
         "iterations_ms": [
-          90.7557,
-          77.1451
+          66.5323,
+          65.2041
         ],
         "stats_ms": {
           "count": 2,
-          "median": 83.95,
-          "p95": 90.075,
-          "min": 77.145,
-          "max": 90.756
+          "median": 65.868,
+          "p95": 66.466,
+          "min": 65.204,
+          "max": 66.532
         },
-        "private_ws_bytes": 72552448,
-        "peak_ws_bytes": 131612672,
-        "private_commit_bytes": 73846784
+        "private_ws_bytes": 72548352,
+        "peak_ws_bytes": 131526656,
+        "private_commit_bytes": 73850880
       }
     },
     {
@@ -3106,19 +3106,19 @@
         "src_height": 4320,
         "hr": 0,
         "iterations_ms": [
-          2.3797,
-          2.4422
+          2.4803,
+          2.9711
         ],
         "stats_ms": {
           "count": 2,
-          "median": 2.411,
-          "p95": 2.439,
-          "min": 2.38,
-          "max": 2.442
+          "median": 2.726,
+          "p95": 2.947,
+          "min": 2.48,
+          "max": 2.971
         },
-        "private_ws_bytes": 880640,
-        "peak_ws_bytes": 15319040,
-        "private_commit_bytes": 2478080
+        "private_ws_bytes": 884736,
+        "peak_ws_bytes": 15302656,
+        "private_commit_bytes": 2494464
       },
       "full": {
         "status": "ok",
@@ -3131,19 +3131,19 @@
         "src_height": 4320,
         "hr": 0,
         "iterations_ms": [
-          84.2811,
-          94.1618
+          67.9088,
+          69.6784
         ],
         "stats_ms": {
           "count": 2,
-          "median": 89.221,
-          "p95": 93.668,
-          "min": 84.281,
-          "max": 94.162
+          "median": 68.794,
+          "p95": 69.59,
+          "min": 67.909,
+          "max": 69.678
         },
         "private_ws_bytes": 1056768,
-        "peak_ws_bytes": 337969152,
-        "private_commit_bytes": 2260992
+        "peak_ws_bytes": 337936384,
+        "private_commit_bytes": 2256896
       }
     },
     {
@@ -3164,21 +3164,21 @@
         "src_height": 700,
         "hr": 0,
         "iterations_ms": [
-          5.5473,
-          5.7148,
-          5.2668,
-          5.5491,
-          5.634
+          5.0085,
+          5.3516,
+          5.1822,
+          4.5471,
+          4.4558
         ],
         "stats_ms": {
           "count": 5,
-          "median": 5.549,
-          "p95": 5.699,
-          "min": 5.267,
-          "max": 5.715
+          "median": 5.008,
+          "p95": 5.318,
+          "min": 4.456,
+          "max": 5.352
         },
-        "private_ws_bytes": 1191936,
-        "peak_ws_bytes": 6590464,
+        "private_ws_bytes": 1187840,
+        "peak_ws_bytes": 6569984,
         "private_commit_bytes": 2146304
       },
       "full": {
@@ -3192,22 +3192,22 @@
         "src_height": 700,
         "hr": 0,
         "iterations_ms": [
-          1.5484,
-          1.5149,
-          1.4924,
-          1.4946,
-          1.6249
+          1.643,
+          1.6451,
+          1.8444,
+          1.6571,
+          1.5465
         ],
         "stats_ms": {
           "count": 5,
-          "median": 1.515,
-          "p95": 1.61,
-          "min": 1.492,
-          "max": 1.625
+          "median": 1.645,
+          "p95": 1.807,
+          "min": 1.546,
+          "max": 1.844
         },
-        "private_ws_bytes": 4177920,
-        "peak_ws_bytes": 10276864,
-        "private_commit_bytes": 5271552
+        "private_ws_bytes": 4243456,
+        "peak_ws_bytes": 10395648,
+        "private_commit_bytes": 5861376
       }
     },
     {
@@ -3228,22 +3228,22 @@
         "src_height": 531,
         "hr": 0,
         "iterations_ms": [
-          7.8239,
-          7.4087,
-          7.9379,
-          6.9347,
-          8.1224
+          6.4376,
+          7.2077,
+          6.399,
+          7.5185,
+          6.344
         ],
         "stats_ms": {
           "count": 5,
-          "median": 7.824,
-          "p95": 8.085,
-          "min": 6.935,
-          "max": 8.122
+          "median": 6.438,
+          "p95": 7.456,
+          "min": 6.344,
+          "max": 7.519
         },
-        "private_ws_bytes": 937984,
-        "peak_ws_bytes": 6803456,
-        "private_commit_bytes": 2142208
+        "private_ws_bytes": 933888,
+        "peak_ws_bytes": 6750208,
+        "private_commit_bytes": 2154496
       },
       "full": {
         "status": "ok",
@@ -3256,22 +3256,22 @@
         "src_height": 531,
         "hr": 0,
         "iterations_ms": [
-          7.4766,
-          7.0225,
-          7.1434,
-          7.0493,
-          7.003
+          6.4706,
+          6.9068,
+          7.5124,
+          6.5125,
+          7.2989
         ],
         "stats_ms": {
           "count": 5,
-          "median": 7.049,
-          "p95": 7.41,
-          "min": 7.003,
-          "max": 7.477
+          "median": 6.907,
+          "p95": 7.47,
+          "min": 6.471,
+          "max": 7.512
         },
-        "private_ws_bytes": 3649536,
-        "peak_ws_bytes": 9326592,
-        "private_commit_bytes": 4722688
+        "private_ws_bytes": 3715072,
+        "peak_ws_bytes": 9273344,
+        "private_commit_bytes": 4730880
       }
     },
     {
@@ -3292,22 +3292,22 @@
         "src_height": 0,
         "hr": 0,
         "iterations_ms": [
-          26.934,
-          22.6906,
-          24.2817,
-          24.7458,
-          24.5803
+          18.7022,
+          17.1865,
+          18.7048,
+          17.7386,
+          18.4102
         ],
         "stats_ms": {
           "count": 5,
-          "median": 24.58,
-          "p95": 26.496,
-          "min": 22.691,
-          "max": 26.934
+          "median": 18.41,
+          "p95": 18.704,
+          "min": 17.186,
+          "max": 18.705
         },
-        "private_ws_bytes": 18173952,
-        "peak_ws_bytes": 80973824,
-        "private_commit_bytes": 67149824
+        "private_ws_bytes": 18051072,
+        "peak_ws_bytes": 80056320,
+        "private_commit_bytes": 66166784
       },
       "full": {
         "status": "ok",
@@ -3320,22 +3320,22 @@
         "src_height": 2400,
         "hr": 0,
         "iterations_ms": [
-          30.3647,
-          28.6388,
-          28.09,
-          27.573,
-          27.8497
+          24.4486,
+          21.9436,
+          23.4471,
+          22.4687,
+          21.4099
         ],
         "stats_ms": {
           "count": 5,
-          "median": 28.09,
-          "p95": 30.02,
-          "min": 27.573,
-          "max": 30.365
+          "median": 22.469,
+          "p95": 24.248,
+          "min": 21.41,
+          "max": 24.449
         },
-        "private_ws_bytes": 71208960,
-        "peak_ws_bytes": 133120000,
-        "private_commit_bytes": 162590720
+        "private_ws_bytes": 71565312,
+        "peak_ws_bytes": 132898816,
+        "private_commit_bytes": 163688448
       }
     }
   ],
@@ -3346,732 +3346,732 @@
     "completed_flips": 70,
     "commit_ms": {
       "count": 70,
-      "median": 23.494,
-      "p95": 678.13,
-      "min": 1.916,
-      "max": 763.221
+      "median": 21.267,
+      "p95": 570.227,
+      "min": 1.466,
+      "max": 735.226
     },
     "present_ms": {
       "count": 70,
-      "median": 29.062,
-      "p95": 696.618,
-      "min": 9.44,
-      "max": 767.012
+      "median": 28.733,
+      "p95": 578.356,
+      "min": 9.279,
+      "max": 739.809
     },
     "steady_private_ws_bytes": {
       "count": 70,
-      "median": 190799872,
-      "p95": 278787686,
-      "max": 306233344
+      "median": 175613952,
+      "p95": 273170637,
+      "max": 325132288
     },
     "steady_private_commit_bytes": {
       "count": 70,
-      "median": 390639616,
-      "p95": 481269555,
-      "max": 513445888
+      "median": 391153664,
+      "p95": 496875110,
+      "max": 528769024
     },
-    "final_private_ws_bytes": 265719808,
-    "final_private_commit_bytes": 474734592,
-    "peak_ws_bytes": 566784000,
+    "final_private_ws_bytes": 249901056,
+    "final_private_commit_bytes": 470474752,
+    "peak_ws_bytes": 586076160,
     "steps": [
       {
         "index": 1,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0002_item.heic",
-        "commit_ms": 763.2205,
-        "present_ms": 767.0116,
-        "private_ws_bytes": 250355712,
-        "private_commit_bytes": 455061504,
-        "peak_ws_bytes": 511815680,
+        "commit_ms": 735.2262,
+        "present_ms": 739.8087,
+        "private_ws_bytes": 269201408,
+        "private_commit_bytes": 471703552,
+        "peak_ws_bytes": 530599936,
         "error": false
       },
       {
         "index": 2,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0003_item.heic",
-        "commit_ms": 746.6066,
-        "present_ms": 758.8384,
-        "private_ws_bytes": 306233344,
-        "private_commit_bytes": 513445888,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 719.739,
+        "present_ms": 725.1957,
+        "private_ws_bytes": 325132288,
+        "private_commit_bytes": 528769024,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 3,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0004_item.avif",
-        "commit_ms": 31.9227,
-        "present_ms": 42.683,
-        "private_ws_bytes": 169783296,
-        "private_commit_bytes": 373088256,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 44.4929,
+        "present_ms": 59.162,
+        "private_ws_bytes": 172003328,
+        "private_commit_bytes": 374743040,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 4,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0005_item.avif",
-        "commit_ms": 20.2169,
-        "present_ms": 27.2172,
-        "private_ws_bytes": 173289472,
-        "private_commit_bytes": 376987648,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 21.3677,
+        "present_ms": 26.8178,
+        "private_ws_bytes": 175542272,
+        "private_commit_bytes": 377548800,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 5,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0006_item.avif",
-        "commit_ms": 19.7744,
-        "present_ms": 27.7588,
-        "private_ws_bytes": 173367296,
-        "private_commit_bytes": 377053184,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 20.9507,
+        "present_ms": 28.8525,
+        "private_ws_bytes": 175689728,
+        "private_commit_bytes": 377683968,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 6,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0007_item.avif",
-        "commit_ms": 18.3494,
-        "present_ms": 27.7064,
-        "private_ws_bytes": 173649920,
-        "private_commit_bytes": 377073664,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 18.4269,
+        "present_ms": 26.1033,
+        "private_ws_bytes": 175960064,
+        "private_commit_bytes": 377769984,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 7,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0008_item.avif",
-        "commit_ms": 19.3523,
-        "present_ms": 27.8633,
-        "private_ws_bytes": 173867008,
-        "private_commit_bytes": 376930304,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 19.2483,
+        "present_ms": 28.0765,
+        "private_ws_bytes": 176054272,
+        "private_commit_bytes": 377864192,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 8,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0009_item.avif",
-        "commit_ms": 19.5275,
-        "present_ms": 27.2298,
-        "private_ws_bytes": 173834240,
-        "private_commit_bytes": 376934400,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 19.6201,
+        "present_ms": 26.1667,
+        "private_ws_bytes": 176230400,
+        "private_commit_bytes": 378023936,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 9,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0010_item.avif",
-        "commit_ms": 19.0784,
-        "present_ms": 27.7386,
-        "private_ws_bytes": 173920256,
-        "private_commit_bytes": 376647680,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 19.218,
+        "present_ms": 26.7828,
+        "private_ws_bytes": 176214016,
+        "private_commit_bytes": 377999360,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 10,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0011_item.avif",
-        "commit_ms": 20.6776,
-        "present_ms": 27.5948,
-        "private_ws_bytes": 174002176,
-        "private_commit_bytes": 377229312,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 21.1666,
+        "present_ms": 26.8775,
+        "private_ws_bytes": 176349184,
+        "private_commit_bytes": 378130432,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 11,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0012_item.avif",
-        "commit_ms": 19.5753,
-        "present_ms": 27.5534,
-        "private_ws_bytes": 174104576,
-        "private_commit_bytes": 377331712,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 19.4161,
+        "present_ms": 27.082,
+        "private_ws_bytes": 176361472,
+        "private_commit_bytes": 378146816,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 12,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0013_item.avif",
-        "commit_ms": 46.2045,
-        "present_ms": 62.5863,
-        "private_ws_bytes": 189775872,
-        "private_commit_bytes": 393097216,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 42.6795,
+        "present_ms": 48.5513,
+        "private_ws_bytes": 191832064,
+        "private_commit_bytes": 393883648,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 13,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0014_item.avif",
-        "commit_ms": 39.2253,
-        "present_ms": 45.857,
-        "private_ws_bytes": 183173120,
-        "private_commit_bytes": 386285568,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 38.0943,
+        "present_ms": 44.4738,
+        "private_ws_bytes": 185368576,
+        "private_commit_bytes": 386945024,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 14,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0015_item.png",
-        "commit_ms": 166.1682,
-        "present_ms": 176.9079,
-        "private_ws_bytes": 201388032,
-        "private_commit_bytes": 470118400,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 154.4321,
+        "present_ms": 158.4467,
+        "private_ws_bytes": 203046912,
+        "private_commit_bytes": 471322624,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 15,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0016_item.avif",
-        "commit_ms": 35.5304,
-        "present_ms": 42.2764,
-        "private_ws_bytes": 116092928,
-        "private_commit_bytes": 367665152,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 32.0927,
+        "present_ms": 43.1666,
+        "private_ws_bytes": 101142528,
+        "private_commit_bytes": 368488448,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 16,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0017_item.avif",
-        "commit_ms": 46.7224,
-        "present_ms": 61.591,
-        "private_ws_bytes": 122511360,
-        "private_commit_bytes": 374870016,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 50.149,
+        "present_ms": 62.5498,
+        "private_ws_bytes": 107339776,
+        "private_commit_bytes": 375205888,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 17,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0018_item.avif",
-        "commit_ms": 38.0281,
-        "present_ms": 42.3891,
-        "private_ws_bytes": 125464576,
-        "private_commit_bytes": 378028032,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 41.3306,
+        "present_ms": 42.3114,
+        "private_ws_bytes": 110166016,
+        "private_commit_bytes": 377995264,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 18,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0019_item.jpg",
-        "commit_ms": 65.9972,
-        "present_ms": 80.6545,
-        "private_ws_bytes": 125440000,
-        "private_commit_bytes": 378540032,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 55.4585,
+        "present_ms": 80.7121,
+        "private_ws_bytes": 110145536,
+        "private_commit_bytes": 378478592,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 19,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0020_item.avif",
-        "commit_ms": 40.429,
-        "present_ms": 44.3666,
-        "private_ws_bytes": 119889920,
-        "private_commit_bytes": 372617216,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 39.0966,
+        "present_ms": 44.0224,
+        "private_ws_bytes": 104435712,
+        "private_commit_bytes": 372367360,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 20,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0021_item.avif",
-        "commit_ms": 14.5254,
-        "present_ms": 26.7524,
-        "private_ws_bytes": 126771200,
-        "private_commit_bytes": 379527168,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 14.1666,
+        "present_ms": 28.0774,
+        "private_ws_bytes": 111362048,
+        "private_commit_bytes": 379232256,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 21,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0022_item.avif",
-        "commit_ms": 31.46,
-        "present_ms": 44.4586,
-        "private_ws_bytes": 126980096,
-        "private_commit_bytes": 379731968,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 31.3376,
+        "present_ms": 45.6021,
+        "private_ws_bytes": 111628288,
+        "private_commit_bytes": 379498496,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 22,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0023_item.avif",
-        "commit_ms": 12.1221,
-        "present_ms": 27.2083,
-        "private_ws_bytes": 126873600,
-        "private_commit_bytes": 379592704,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 11.3646,
+        "present_ms": 26.9804,
+        "private_ws_bytes": 111489024,
+        "private_commit_bytes": 379342848,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 23,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0024_item.avif",
-        "commit_ms": 31.8591,
-        "present_ms": 44.8315,
-        "private_ws_bytes": 127053824,
-        "private_commit_bytes": 379777024,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 32.288,
+        "present_ms": 44.9152,
+        "private_ws_bytes": 111607808,
+        "private_commit_bytes": 379486208,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 24,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0025_item.avif",
-        "commit_ms": 13.4566,
-        "present_ms": 27.5511,
-        "private_ws_bytes": 126943232,
-        "private_commit_bytes": 379629568,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 11.294,
+        "present_ms": 27.4449,
+        "private_ws_bytes": 111464448,
+        "private_commit_bytes": 379326464,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 25,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0026_item.avif",
-        "commit_ms": 33.5345,
-        "present_ms": 44.3319,
-        "private_ws_bytes": 127082496,
-        "private_commit_bytes": 379785216,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 33.5831,
+        "present_ms": 62.3701,
+        "private_ws_bytes": 111616000,
+        "private_commit_bytes": 379473920,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 26,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0027_item.avif",
-        "commit_ms": 13.5064,
-        "present_ms": 27.8623,
-        "private_ws_bytes": 126853120,
-        "private_commit_bytes": 379576320,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 12.1311,
+        "present_ms": 26.6976,
+        "private_ws_bytes": 111468544,
+        "private_commit_bytes": 379314176,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 27,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0028_item.avif",
-        "commit_ms": 18.513,
-        "present_ms": 29.8936,
-        "private_ws_bytes": 121094144,
-        "private_commit_bytes": 375406592,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 15.6898,
+        "present_ms": 28.9836,
+        "private_ws_bytes": 105738240,
+        "private_commit_bytes": 374902784,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 28,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0029_item.heic",
-        "commit_ms": 707.0348,
-        "present_ms": 725.7878,
-        "private_ws_bytes": 249073664,
-        "private_commit_bytes": 467210240,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 407.3602,
+        "present_ms": 415.3553,
+        "private_ws_bytes": 257093632,
+        "private_commit_bytes": 483942400,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 29,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0030_item.heic",
-        "commit_ms": 454.8928,
-        "present_ms": 457.1607,
-        "private_ws_bytes": 276848640,
-        "private_commit_bytes": 490790912,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 400.4533,
+        "present_ms": 404.1626,
+        "private_ws_bytes": 273055744,
+        "private_commit_bytes": 496136192,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 30,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0031_item.heic",
-        "commit_ms": 494.2536,
-        "present_ms": 510.8342,
-        "private_ws_bytes": 276926464,
-        "private_commit_bytes": 490749952,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 489.1016,
+        "present_ms": 496.2846,
+        "private_ws_bytes": 273264640,
+        "private_commit_bytes": 497479680,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 31,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0032_item.png",
-        "commit_ms": 23.9036,
-        "present_ms": 26.3682,
-        "private_ws_bytes": 180248576,
-        "private_commit_bytes": 377720832,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 14.6248,
+        "present_ms": 24.0887,
+        "private_ws_bytes": 158248960,
+        "private_commit_bytes": 380657664,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 32,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0033_item.heic",
-        "commit_ms": 642.8009,
-        "present_ms": 660.9667,
-        "private_ws_bytes": 277778432,
-        "private_commit_bytes": 477630464,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 636.603,
+        "present_ms": 645.5062,
+        "private_ws_bytes": 256626688,
+        "private_commit_bytes": 481013760,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 33,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0034_item.avif",
-        "commit_ms": 70.2749,
-        "present_ms": 77.4869,
-        "private_ws_bytes": 186900480,
-        "private_commit_bytes": 386686976,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 72.1335,
+        "present_ms": 77.2674,
+        "private_ws_bytes": 165687296,
+        "private_commit_bytes": 390635520,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 34,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0035_item.jxl",
-        "commit_ms": 19.2222,
-        "present_ms": 26.3069,
-        "private_ws_bytes": 190107648,
-        "private_commit_bytes": 390082560,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 22.6169,
+        "present_ms": 24.7675,
+        "private_ws_bytes": 164540416,
+        "private_commit_bytes": 385703936,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 35,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0036_item.avif",
-        "commit_ms": 14.029,
-        "present_ms": 27.7719,
-        "private_ws_bytes": 185810944,
-        "private_commit_bytes": 385875968,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 18.8904,
+        "present_ms": 28.9877,
+        "private_ws_bytes": 161001472,
+        "private_commit_bytes": 382656512,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 36,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0037_item.HEIC",
-        "commit_ms": 436.9836,
-        "present_ms": 444.1529,
-        "private_ws_bytes": 278454272,
-        "private_commit_bytes": 475439104,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 415.5815,
+        "present_ms": 426.9029,
+        "private_ws_bytes": 257069056,
+        "private_commit_bytes": 478531584,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 37,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0038_item.heic",
-        "commit_ms": 458.1327,
-        "present_ms": 474.6819,
-        "private_ws_bytes": 279060480,
-        "private_commit_bytes": 476016640,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 426.7485,
+        "present_ms": 443.2575,
+        "private_ws_bytes": 257519616,
+        "private_commit_bytes": 479768576,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 38,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0039_item.heic",
-        "commit_ms": 448.9202,
-        "present_ms": 457.8383,
-        "private_ws_bytes": 288436224,
-        "private_commit_bytes": 479965184,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 431.1273,
+        "present_ms": 439.6681,
+        "private_ws_bytes": 281862144,
+        "private_commit_bytes": 502804480,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 39,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0040_item.heic",
-        "commit_ms": 449.6038,
-        "present_ms": 461.3904,
-        "private_ws_bytes": 288796672,
-        "private_commit_bytes": 482336768,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 435.7744,
+        "present_ms": 448.8571,
+        "private_ws_bytes": 282419200,
+        "private_commit_bytes": 503541760,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 40,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0041_item.avif",
-        "commit_ms": 57.086,
-        "present_ms": 74.5797,
-        "private_ws_bytes": 198815744,
-        "private_commit_bytes": 393388032,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 56.9981,
+        "present_ms": 69.8439,
+        "private_ws_bytes": 191946752,
+        "private_commit_bytes": 413290496,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 41,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0042_item.avif",
-        "commit_ms": 34.1276,
-        "present_ms": 42.7454,
-        "private_ws_bytes": 204206080,
-        "private_commit_bytes": 398782464,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 37.4362,
+        "present_ms": 42.8448,
+        "private_ws_bytes": 176095232,
+        "private_commit_bytes": 396926976,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 42,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0043_item.jpg",
-        "commit_ms": 26.2643,
-        "present_ms": 44.1441,
-        "private_ws_bytes": 203321344,
-        "private_commit_bytes": 397897728,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 11.5728,
+        "present_ms": 27.5303,
+        "private_ws_bytes": 175685632,
+        "private_commit_bytes": 396541952,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 43,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0044_item.png",
-        "commit_ms": 36.8124,
-        "present_ms": 42.6689,
-        "private_ws_bytes": 201592832,
-        "private_commit_bytes": 396185600,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 28.0761,
+        "present_ms": 43.9542,
+        "private_ws_bytes": 173961216,
+        "private_commit_bytes": 395313152,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 44,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0045_item.jxl",
-        "commit_ms": 20.636,
-        "present_ms": 27.7136,
-        "private_ws_bytes": 218398720,
-        "private_commit_bytes": 414429184,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 21.5938,
+        "present_ms": 25.7042,
+        "private_ws_bytes": 172683264,
+        "private_commit_bytes": 392519680,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 45,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0046_item.png",
-        "commit_ms": 42.05,
-        "present_ms": 42.8867,
-        "private_ws_bytes": 218398720,
-        "private_commit_bytes": 414429184,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 34.7977,
+        "present_ms": 42.5411,
+        "private_ws_bytes": 172752896,
+        "private_commit_bytes": 393437184,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 46,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0047_item.jpg",
-        "commit_ms": 20.5276,
-        "present_ms": 27.6204,
-        "private_ws_bytes": 217509888,
-        "private_commit_bytes": 413540352,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 11.0748,
+        "present_ms": 28.6138,
+        "private_ws_bytes": 171876352,
+        "private_commit_bytes": 392560640,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 47,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0048_item.jpg",
-        "commit_ms": 21.3917,
-        "present_ms": 24.6351,
-        "private_ws_bytes": 216621056,
-        "private_commit_bytes": 412647424,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 10.3047,
+        "present_ms": 27.0801,
+        "private_ws_bytes": 170987520,
+        "private_commit_bytes": 391671808,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 48,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0049_item.jpg",
-        "commit_ms": 23.0836,
-        "present_ms": 26.1446,
-        "private_ws_bytes": 216621056,
-        "private_commit_bytes": 412647424,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 10.5863,
+        "present_ms": 27.7025,
+        "private_ws_bytes": 170987520,
+        "private_commit_bytes": 391671808,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 49,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0050_item.avif",
-        "commit_ms": 47.1737,
-        "present_ms": 62.3117,
-        "private_ws_bytes": 220426240,
-        "private_commit_bytes": 416292864,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 47.6724,
+        "present_ms": 78.2093,
+        "private_ws_bytes": 175296512,
+        "private_commit_bytes": 396496896,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 50,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0051_item.avif",
-        "commit_ms": 42.8198,
-        "present_ms": 58.5239,
-        "private_ws_bytes": 224059392,
-        "private_commit_bytes": 419921920,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 45.755,
+        "present_ms": 58.3134,
+        "private_ws_bytes": 179396608,
+        "private_commit_bytes": 400515072,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 51,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0052_item.jpg",
-        "commit_ms": 33.6838,
-        "present_ms": 42.8397,
-        "private_ws_bytes": 223010816,
-        "private_commit_bytes": 418873344,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 10.0928,
+        "present_ms": 26.5143,
+        "private_ws_bytes": 178348032,
+        "private_commit_bytes": 399949824,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 52,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0053_item.png",
-        "commit_ms": 20.2426,
-        "present_ms": 25.5283,
-        "private_ws_bytes": 220905472,
-        "private_commit_bytes": 416759808,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 11.2756,
+        "present_ms": 27.6121,
+        "private_ws_bytes": 176214016,
+        "private_commit_bytes": 397836288,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 53,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0054_item.avif",
-        "commit_ms": 36.57,
-        "present_ms": 43.9377,
-        "private_ws_bytes": 221986816,
-        "private_commit_bytes": 417812480,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 36.7606,
+        "present_ms": 42.4465,
+        "private_ws_bytes": 177295360,
+        "private_commit_bytes": 398888960,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 54,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0055_item.avif",
-        "commit_ms": 36.6976,
-        "present_ms": 43.9925,
-        "private_ws_bytes": 226238464,
-        "private_commit_bytes": 422023168,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 38.6733,
+        "present_ms": 43.6005,
+        "private_ws_bytes": 181501952,
+        "private_commit_bytes": 403099648,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 55,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0056_item.jpg",
-        "commit_ms": 19.706,
-        "present_ms": 26.6015,
-        "private_ws_bytes": 225193984,
-        "private_commit_bytes": 420970496,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 10.0882,
+        "present_ms": 27.773,
+        "private_ws_bytes": 180453376,
+        "private_commit_bytes": 402046976,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 56,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0057_item.png",
-        "commit_ms": 18.8996,
-        "present_ms": 27.1066,
-        "private_ws_bytes": 220991488,
-        "private_commit_bytes": 416759808,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 10.4237,
+        "present_ms": 27.119,
+        "private_ws_bytes": 176250880,
+        "private_commit_bytes": 397836288,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 57,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0058_item.avif",
-        "commit_ms": 20.2179,
-        "present_ms": 26.4768,
-        "private_ws_bytes": 222040064,
-        "private_commit_bytes": 417812480,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 20.2978,
+        "present_ms": 26.2478,
+        "private_ws_bytes": 177299456,
+        "private_commit_bytes": 398888960,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 58,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0059_item.avif",
-        "commit_ms": 19.0837,
-        "present_ms": 27.0025,
-        "private_ws_bytes": 226242560,
-        "private_commit_bytes": 422023168,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 21.1283,
+        "present_ms": 27.0258,
+        "private_ws_bytes": 181501952,
+        "private_commit_bytes": 403099648,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 59,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0060_item.jpg",
-        "commit_ms": 19.756,
-        "present_ms": 26.9575,
-        "private_ws_bytes": 225193984,
-        "private_commit_bytes": 420974592,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 10.2805,
+        "present_ms": 27.8213,
+        "private_ws_bytes": 180453376,
+        "private_commit_bytes": 402051072,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 60,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0061_item.png",
-        "commit_ms": 12.3996,
-        "present_ms": 27.1071,
-        "private_ws_bytes": 220991488,
-        "private_commit_bytes": 416763904,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 3.1635,
+        "present_ms": 9.2792,
+        "private_ws_bytes": 176250880,
+        "private_commit_bytes": 397840384,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 61,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0062_item.jpg",
-        "commit_ms": 17.0814,
-        "present_ms": 27.5389,
-        "private_ws_bytes": 195624960,
-        "private_commit_bytes": 391196672,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 9.007,
+        "present_ms": 11.1692,
+        "private_ws_bytes": 164274176,
+        "private_commit_bytes": 394063872,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 62,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0063_item.jpg",
-        "commit_ms": 13.9611,
-        "present_ms": 27.5612,
-        "private_ws_bytes": 191426560,
-        "private_commit_bytes": 386981888,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 8.1496,
+        "present_ms": 10.9728,
+        "private_ws_bytes": 160518144,
+        "private_commit_bytes": 270524416,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 63,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0064_item.jpg",
-        "commit_ms": 9.9811,
-        "present_ms": 25.7687,
-        "private_ws_bytes": 189976576,
-        "private_commit_bytes": 385523712,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 2.3437,
+        "present_ms": 11.8609,
+        "private_ws_bytes": 159084544,
+        "private_commit_bytes": 269176832,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 64,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0065_item.jpg",
-        "commit_ms": 8.2253,
-        "present_ms": 9.9181,
-        "private_ws_bytes": 189976576,
-        "private_commit_bytes": 385523712,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 1.781,
+        "present_ms": 10.3402,
+        "private_ws_bytes": 159096832,
+        "private_commit_bytes": 269180928,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 65,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0066_item.jpg",
-        "commit_ms": 12.256,
-        "present_ms": 28.2096,
-        "private_ws_bytes": 190136320,
-        "private_commit_bytes": 385527808,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 4.6878,
+        "present_ms": 11.3867,
+        "private_ws_bytes": 159318016,
+        "private_commit_bytes": 269398016,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 66,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0067_item.jpg",
-        "commit_ms": 12.649,
-        "present_ms": 28.2314,
-        "private_ws_bytes": 190144512,
-        "private_commit_bytes": 385523712,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 5.0445,
+        "present_ms": 10.6065,
+        "private_ws_bytes": 159342592,
+        "private_commit_bytes": 269418496,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 67,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0068_item.jpg",
-        "commit_ms": 8.0403,
-        "present_ms": 9.7029,
-        "private_ws_bytes": 190144512,
-        "private_commit_bytes": 385523712,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 1.7501,
+        "present_ms": 10.5025,
+        "private_ws_bytes": 159342592,
+        "private_commit_bytes": 269418496,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 68,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0069_item.jpg",
-        "commit_ms": 8.8479,
-        "present_ms": 10.4199,
-        "private_ws_bytes": 190144512,
-        "private_commit_bytes": 385523712,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 1.466,
+        "present_ms": 10.3446,
+        "private_ws_bytes": 159342592,
+        "private_commit_bytes": 269418496,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 69,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0070_item.jpg",
-        "commit_ms": 1.9157,
-        "present_ms": 9.4397,
-        "private_ws_bytes": 190173184,
-        "private_commit_bytes": 385552384,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 1.6898,
+        "present_ms": 11.222,
+        "private_ws_bytes": 159391744,
+        "private_commit_bytes": 269467648,
+        "peak_ws_bytes": 586076160,
         "error": false
       },
       {
         "index": 70,
         "file": "D:/Works/Personal/Coding/QuickView/bench/.tmp_flip_seq/0001_item.heic",
-        "commit_ms": 733.1641,
-        "present_ms": 744.9423,
-        "private_ws_bytes": 265719808,
-        "private_commit_bytes": 473804800,
-        "peak_ws_bytes": 566784000,
+        "commit_ms": 715.9986,
+        "present_ms": 733.2079,
+        "private_ws_bytes": 249901056,
+        "private_commit_bytes": 469438464,
+        "peak_ws_bytes": 586076160,
         "error": false
       }
     ]

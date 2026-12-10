@@ -469,4 +469,83 @@ TEST(SdfAtlasTests, EvenOddHollowIconRasterizesCleanCutout) {
     EXPECT_GT(alpha[18u * 32u + 16u], 180u);
 }
 
+TEST(SdfAtlasTests, InterleavedTexturedQuadPreservesSubsequentSdfAndGlyphs) {
+    constexpr uint32_t kW = 256u;
+    constexpr uint32_t kH = 128u;
+    std::vector<uint8_t> black_bg(static_cast<size_t>(kW) * kH * 4u, 0u);
+    for (size_t i = 3; i < black_bg.size(); i += 4) black_bg[i] = 255u;
+
+    // Solid opaque red 32x32 texture
+    constexpr uint32_t kTex = 32u;
+    std::vector<uint8_t> red_tex(static_cast<size_t>(kTex) * kTex * 4u, 0u);
+    for (size_t i = 0; i < red_tex.size(); i += 4) {
+        red_tex[i + 0] = 255u;
+        red_tex[i + 1] = 0u;
+        red_tex[i + 2] = 0u;
+        red_tex[i + 3] = 255u;
+    }
+
+    const qv::core::ThemePalette dark_pal{};
+    const auto tok = qv::ui::ResolveUiTokens(dark_pal, 1.0f, "en-us", true, 1.0f);
+
+    // SDF #0: ClearCapsule on the left (10..70, 20..108)
+    const qv::rhi::SdfPrimitive sdf0 = tok.BuildSurfacePrimitive(
+        qv::ui::SurfaceVariant::ClearCapsule, qv::ui::Rect{10.0f, 20.0f, 60.0f, 88.0f}, 12.0f, 1.0f);
+
+    // TexturedQuad in middle (80..140, 20..108), clipped to (90..130, 20..108)
+    const float tex_dst[4] = {80.0f, 20.0f, 60.0f, 88.0f};
+    const float tex_clip[4] = {90.0f, 20.0f, 40.0f, 88.0f};
+
+    // SDF #1: Solid blue capsule on the right (150..240, 20..108)
+    qv::rhi::SdfPrimitive sdf1{};
+    sdf1.rect[0] = 150.0f; sdf1.rect[1] = 20.0f; sdf1.rect[2] = 90.0f; sdf1.rect[3] = 88.0f;
+    sdf1.corner_radius = 12.0f;
+    sdf1.squircle_n = 4.0f;
+    sdf1.fill_rgba8 = 0xFF1060F0u;
+    sdf1.glass_strength = 0.0f;
+
+    const qv::rhi::IconPathDesc sq_icon{"test.interleaved_sq", "M 2 2 H 22 V 22 H 2 Z", 24.0f};
+    const float icon0_r[4] = {98.0f, 52.0f, 24.0f, 24.0f};   // Over red textured quad
+    const float icon1_r[4] = {183.0f, 52.0f, 24.0f, 24.0f};  // Over blue SDF #1
+
+    std::vector<uint8_t> out;
+    ASSERT_TRUE(qv::rhi::RenderInterleavedSdfTexGlyphOffscreenWarpForTesting(
+        kW, kH, black_bg.data(), sdf0, red_tex.data(), kTex, kTex,
+        tex_dst, tex_clip, sq_icon, icon0_r, sdf1, icon1_r, out));
+
+    auto px = [&](uint32_t x, uint32_t y) -> const uint8_t* {
+        return &out[(static_cast<size_t>(y) * kW + x) * 4u];
+    };
+
+    // 1) TexturedQuad inside clip_rect (x=94, y=30) must be exact red (never blank/invisible).
+    const uint8_t* p_tex_in = px(94u, 30u);
+    EXPECT_GE(p_tex_in[0], 245u);
+    EXPECT_LE(p_tex_in[1], 10u);
+    EXPECT_LE(p_tex_in[2], 10u);
+
+    // 2) TexturedQuad outside clip_rect (x=84, y=30) must remain clipped to black background.
+    const uint8_t* p_tex_out = px(84u, 30u);
+    EXPECT_LE(p_tex_out[0], 10u);
+    EXPECT_LE(p_tex_out[1], 10u);
+    EXPECT_LE(p_tex_out[2], 10u);
+
+    // 3) Icon #0 after TexturedQuad (x=110, y=64) must be crisp pure white.
+    const uint8_t* p_ic0 = px(110u, 64u);
+    EXPECT_GE(p_ic0[0], 240u);
+    EXPECT_GE(p_ic0[1], 240u);
+    EXPECT_GE(p_ic0[2], 240u);
+
+    // 4) SDF #1 after TexturedQuad (x=160, y=30) must be exact blue (base_instance=1 works).
+    const uint8_t* p_sdf1 = px(160u, 30u);
+    EXPECT_LE(p_sdf1[0], 30u);
+    EXPECT_GE(p_sdf1[1], 80u);
+    EXPECT_GE(p_sdf1[2], 225u);
+
+    // 5) Icon #1 after SDF #1 (x=195, y=64) must be crisp pure white (scissor reset & base_instance=1).
+    const uint8_t* p_ic1 = px(195u, 64u);
+    EXPECT_GE(p_ic1[0], 240u);
+    EXPECT_GE(p_ic1[1], 240u);
+    EXPECT_GE(p_ic1[2], 240u);
+}
+
 } // namespace

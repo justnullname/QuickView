@@ -10,6 +10,8 @@ cbuffer GlyphPassUniforms : register(b0) {
     float  paper_white_scrgb;
     float  has_luma_grid;
     float  inv_atlas_h;
+    uint   base_instance;
+    uint3  _pad0;
 };
 
 struct GlyphQuadGpu {
@@ -48,7 +50,7 @@ float4 UnpackArgb8(uint argb) {
 }
 
 VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
-    GlyphQuadGpu q = b_quads[iid];
+    GlyphQuadGpu q = b_quads[base_instance + iid];
     float2 c = kQuadCorners[vid];
 
     // Expand adaptive glass glyphs by 1px downward to accommodate the 1px drop shadow without clipping.

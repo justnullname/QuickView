@@ -1,0 +1,521 @@
+#include "qv_ui/gallery_view.h"
+#include "qv_ui/widgets.h"
+#include <algorithm>
+#include <cmath>
+
+namespace qv::ui {
+
+void GalleryView::Open(GalleryMode target_mode, int32_t active_index, uint64_t now_ms) noexcept {
+    if (target_mode == GalleryMode::Hidden) {
+        Close(true);
+        return;
+    }
+    mode_ = target_mode;
+    selected_index_ = active_index;
+    last_synced_nav_ = active_index;
+    policy_.dismissed_by_user = false;
+    hovering_hotspot_ = false;
+    recenter_pending_ = false;
+    last_user_scroll_ms_ = 0u;
+    (void)now_ms;
+}
+
+void GalleryView::Close(bool by_user) noexcept {
+    mode_ = GalleryMode::Hidden;
+    dragging_handle_ = false;
+    slider_dragging_ = false;
+    scrollbar_dragging_ = false;
+    hovered_index_ = -1;
+    hovering_hotspot_ = false;
+    if (by_user) {
+        policy_.dismissed_by_user = true;
+    }
+}
+
+void GalleryView::ToggleFullGrid(int32_t active_index, uint64_t now_ms) noexcept {
+    if (mode_ == GalleryMode::FullGrid) {
+        if (pinned_) {
+            Open(GalleryMode::Filmstrip, active_index, now_ms);
+        } else {
+            Close(true);
+        }
+    } else {
+        Open(GalleryMode::FullGrid, active_index, now_ms);
+    }
+}
+
+void GalleryView::ToggleFilmstrip(int32_t active_index, uint64_t now_ms) noexcept {
+    if (mode_ == GalleryMode::Filmstrip) {
+        Close(true);
+    } else {
+        Open(GalleryMode::Filmstrip, active_index, now_ms);
+    }
+}
+
+void GalleryView::SetPinned(bool pinned) noexcept {
+    pinned_ = pinned;
+    if (pinned_) {
+        policy_.dismissed_by_user = false;
+    }
+}
+
+void GalleryView::SetPreferredThumbSizePx(float size_px, uint64_t now_ms) noexcept {
+    preferred_thumb_px_ = std::clamp(size_px, kThumbMinPx, kThumbMaxPx);
+    slider_tier_dirty_ = true;
+    slider_last_change_ms_ = now_ms;
+}
+
+void GalleryView::SetModalSuspended(bool suspended, bool always_show_cfg,
+                                    int32_t active_index, uint64_t now_ms) noexcept {
+    if (suspended) {
+        if (policy_.BeginSuspend(FilmstripSuspendReason::ModalOverlay,
+                                 mode_ == GalleryMode::Filmstrip, pinned_)) {
+            if (mode_ == GalleryMode::Filmstrip) {
+                Close(false);
+            }
+        }
+    } else {
+        bool restore_pinned = false;
+        if (policy_.EndSuspend(FilmstripSuspendReason::ModalOverlay, always_show_cfg, restore_pinned)) {
+            if (restore_pinned) {
+                pinned_ = true;
+                Open(GalleryMode::Filmstrip, active_index, now_ms);
+            }
+        }
+    }
+}
+
+float GalleryView::FilmstripHeightPx(float viewport_w_px, float viewport_h_px, float dpi_scale,
+                                     uint32_t img_w, uint32_t img_h) const noexcept {
+    if (mode_ != GalleryMode::Filmstrip || viewport_w_px <= 1.0f || viewport_h_px <= 1.0f) {
+        return 0.0f;
+    }
+    const float s = (dpi_scale > 0.25f) ? dpi_scale : 1.0f;
+    const float cell_dp = FilmstripPolicy::ComputeAdaptiveCellDp(
+        FilmstripPolicy::kDefaultCellSizeDp, viewport_w_px, viewport_h_px, s, img_w, img_h);
+    const float cell_px = DpToPx(cell_dp, s);
+    const float gap_px = std::floor(cell_px * 0.10f + 0.5f);
+    return cell_px + gap_px * 2.0f + DpToPx(12.0f, s);
+}
+
+float GalleryView::PinnedTopInsetPx(float viewport_w_px, float viewport_h_px, float dpi_scale,
+                                    uint32_t img_w, uint32_t img_h) const noexcept {
+    if (!pinned_ || mode_ != GalleryMode::Filmstrip) return 0.0f;
+    return FilmstripHeightPx(viewport_w_px, viewport_h_px, dpi_scale, img_w, img_h);
+}
+
+size_t GalleryView::MultiSelectedCount() const noexcept {
+    size_t c = 0u;
+    for (uint8_t v : multi_selected_) {
+        if (v != 0u) ++c;
+    }
+    return c;
+}
+
+bool GalleryView::IsMultiSelected(size_t index) const noexcept {
+    return index < multi_selected_.size() && multi_selected_[index] != 0u;
+}
+
+void GalleryView::ClearMultiSelection() noexcept {
+    multi_selected_.clear();
+    multi_anchor_ = -1;
+}
+
+void GalleryView::ToggleMultiSelect(size_t index, size_t total, bool shift_range) noexcept {
+    if (index >= total) return;
+    if (multi_selected_.size() < total) {
+        multi_selected_.resize(total, 0u);
+    }
+    if (shift_range && multi_anchor_ >= 0 && static_cast<size_t>(multi_anchor_) < total) {
+        const size_t lo = std::min(static_cast<size_t>(multi_anchor_), index);
+        const size_t hi = std::max(static_cast<size_t>(multi_anchor_), index);
+        for (size_t i = lo; i <= hi; ++i) {
+            multi_selected_[i] = 1u;
+        }
+    } else {
+        multi_selected_[index] = (multi_selected_[index] == 0u) ? 1u : 0u;
+        multi_anchor_ = static_cast<int32_t>(index);
+    }
+}
+
+GalleryView::FilmMetrics GalleryView::ComputeFilmMetrics(float vp_w, float vp_h, float dpi,
+                                                         const GalleryDataSource& src) const noexcept {
+    FilmMetrics fm{};
+    const float s = (dpi > 0.25f) ? dpi : 1.0f;
+    const float cell_dp = FilmstripPolicy::ComputeAdaptiveCellDp(
+        FilmstripPolicy::kDefaultCellSizeDp, vp_w, vp_h, s,
+        src.main_img_oriented_w, src.main_img_oriented_h);
+    fm.cell_px = DpToPx(cell_dp, s);
+    fm.gap_px = std::max(DpToPx(8.0f, s), std::floor(fm.cell_px * 0.10f + 0.5f));
+    fm.side_margin_px = DpToPx(40.0f, s);
+    fm.strip_h_px = fm.cell_px + fm.gap_px * 2.0f + DpToPx(12.0f, s);
+    fm.strip_rect = Rect{0.0f, 0.0f, vp_w, fm.strip_h_px};
+    fm.thumbs_clip = Rect{fm.side_margin_px - DpToPx(4.0f, s), DpToPx(4.0f, s),
+                          std::max(0.0f, vp_w - fm.side_margin_px * 2.0f + DpToPx(8.0f, s)),
+                          fm.strip_h_px - DpToPx(8.0f, s)};
+
+    const float pin_sz = DpToPx(24.0f, s);
+    fm.pin_rect = Rect{DpToPx(8.0f, s), DpToPx(8.0f, s), pin_sz, pin_sz};
+
+    const float arr_w = DpToPx(28.0f, s);
+    const float arr_h = DpToPx(44.0f, s);
+    const float arr_y = std::floor((fm.strip_h_px - arr_h) * 0.5f + 0.5f);
+    fm.left_arrow_rect = Rect{DpToPx(6.0f, s), arr_y, arr_w, arr_h};
+    fm.right_arrow_rect = Rect{vp_w - DpToPx(6.0f, s) - arr_w, arr_y, arr_w, arr_h};
+
+    const float handle_w = DpToPx(44.0f, s);
+    const float handle_h = DpToPx(14.0f, s);
+    fm.handle_rect = Rect{std::floor((vp_w - handle_w) * 0.5f + 0.5f),
+                          fm.strip_h_px - DpToPx(4.0f, s), handle_w, handle_h};
+    return fm;
+}
+
+int32_t GalleryView::HitTestFilmstripItem(float x_px, float y_px,
+                                          const FilmMetrics& fm, size_t count) const noexcept {
+    if (count == 0u || !fm.thumbs_clip.Contains(x_px, y_px)) return -1;
+    const float cell_y = fm.gap_px + DpToPx(4.0f, 1.0f);
+    if (y_px < cell_y || y_px > cell_y + fm.cell_px) return -1;
+    const float stride = fm.cell_px + fm.gap_px;
+    const float rel_x = x_px - fm.side_margin_px + film_scroll_x_;
+    if (rel_x < 0.0f) return -1;
+    const int32_t idx = static_cast<int32_t>(std::floor(rel_x / stride));
+    if (idx < 0 || static_cast<size_t>(idx) >= count) return -1;
+    const float in_cell = rel_x - static_cast<float>(idx) * stride;
+    if (in_cell > fm.cell_px) return -1;
+    return idx;
+}
+
+void GalleryView::EnsureSelectionVisibleFilmstrip(const FilmMetrics& fm, size_t count) noexcept {
+    if (selected_index_ < 0 || static_cast<size_t>(selected_index_) >= count) return;
+    const float stride = fm.cell_px + fm.gap_px;
+    const float total_w = fm.side_margin_px * 2.0f + static_cast<float>(count) * stride - fm.gap_px;
+    film_max_scroll_x_ = std::max(0.0f, total_w - fm.strip_rect.w);
+    const float item_cx = fm.side_margin_px + static_cast<float>(selected_index_) * stride + fm.cell_px * 0.5f;
+    const float target = item_cx - fm.strip_rect.w * 0.5f;
+    film_scroll_x_ = std::clamp(target, 0.0f, film_max_scroll_x_);
+}
+
+bool GalleryView::Update(uint64_t now_ms,
+                         float viewport_w_px, float viewport_h_px, float dpi_scale,
+                         const GalleryDataSource& src) noexcept {
+    bool keep_ticking = false;
+
+    // 1. Enforce narrow-window (< 360x280dp) filmstrip suspend / restore policy.
+    const bool large_enough = FilmstripPolicy::IsWindowLargeEnough(viewport_w_px, viewport_h_px, dpi_scale);
+    if (!large_enough) {
+        if (policy_.BeginSuspend(FilmstripSuspendReason::WindowTooSmall,
+                                 mode_ == GalleryMode::Filmstrip, pinned_)) {
+            if (mode_ == GalleryMode::Filmstrip) {
+                Close(false);
+            }
+        }
+    } else if (policy_.HasReason(FilmstripSuspendReason::WindowTooSmall)) {
+        bool restore_pinned = false;
+        if (policy_.EndSuspend(FilmstripSuspendReason::WindowTooSmall,
+                               src.always_show_filmstrip, restore_pinned)) {
+            if (restore_pinned) {
+                pinned_ = true;
+                Open(GalleryMode::Filmstrip, src.active_nav_index, now_ms);
+            }
+        }
+    }
+
+    // 2. Sync active navigator index changes into selection & recenter if outside 3000ms cooldown.
+    if (src.active_nav_index != last_synced_nav_) {
+        last_synced_nav_ = src.active_nav_index;
+        selected_index_ = src.active_nav_index;
+        if (mode_ == GalleryMode::Filmstrip) {
+            if (last_user_scroll_ms_ == 0u || (now_ms >= last_user_scroll_ms_ + kRecenterCooldownMs)) {
+                const FilmMetrics fm = ComputeFilmMetrics(viewport_w_px, viewport_h_px, dpi_scale, src);
+                EnsureSelectionVisibleFilmstrip(fm, src.items.size());
+                recenter_pending_ = false;
+            } else {
+                recenter_pending_ = true;
+            }
+        }
+    }
+
+    if (recenter_pending_ && mode_ == GalleryMode::Filmstrip) {
+        if (now_ms >= last_user_scroll_ms_ + kRecenterCooldownMs) {
+            const FilmMetrics fm = ComputeFilmMetrics(viewport_w_px, viewport_h_px, dpi_scale, src);
+            EnsureSelectionVisibleFilmstrip(fm, src.items.size());
+            recenter_pending_ = false;
+        } else {
+            keep_ticking = true;
+        }
+    }
+
+    // 3. 150ms debounced thumbnail cache tier switch (320px vs 512px at 210px threshold).
+    if (slider_tier_dirty_) {
+        if (!slider_dragging_ && now_ms >= slider_last_change_ms_ + kSliderDebounceMs) {
+            applied_thumb_tier_ = (preferred_thumb_px_ >= kThumbTierThresholdPx)
+                                      ? kThumbTierLarge
+                                      : kThumbTierSmall;
+            slider_tier_dirty_ = false;
+        } else {
+            keep_ticking = true;
+        }
+    }
+
+    return keep_ticking;
+}
+
+void GalleryView::EmitThumbQuadAspectFill(qv::rhi::ISdfUiBatcher& batcher,
+                                          const GalleryThumbInfo& th,
+                                          const Rect& dst_rect,
+                                          const Rect& clip_rect,
+                                          float radius_px,
+                                          float opacity) noexcept {
+    if (th.tex_handle == qv::rhi::kInvalidTexture || dst_rect.Empty()) return;
+    qv::rhi::UiTexturedQuad q{};
+    q.texture_handle = th.tex_handle;
+    dst_rect.ToArray(q.dst_rect);
+    clip_rect.ToArray(q.clip_rect);
+    q.corner_radius_px = radius_px;
+    q.opacity = opacity;
+
+    // Center-crop UV calculation for clean aspect-fill inside square/card thumbnails.
+    if (th.tex_w > 0u && th.tex_h > 0u) {
+        const float src_ar = static_cast<float>(th.tex_w) / static_cast<float>(th.tex_h);
+        const float dst_ar = dst_rect.w / dst_rect.h;
+        if (src_ar > dst_ar) {
+            const float keep_u = dst_ar / src_ar;
+            const float u0 = (1.0f - keep_u) * 0.5f;
+            q.uv_rect[0] = u0;
+            q.uv_rect[1] = 0.0f;
+            q.uv_rect[2] = 1.0f - u0;
+            q.uv_rect[3] = 1.0f;
+        } else if (dst_ar > src_ar) {
+            const float keep_v = src_ar / dst_ar;
+            const float v0 = (1.0f - keep_v) * 0.5f;
+            q.uv_rect[0] = 0.0f;
+            q.uv_rect[1] = v0;
+            q.uv_rect[2] = 1.0f;
+            q.uv_rect[3] = 1.0f - v0;
+        }
+    }
+    batcher.PushTexturedQuad(q);
+}
+
+void GalleryView::EmitFilmstrip(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
+                                float vp_w, float vp_h, const GalleryDataSource& src) noexcept {
+    const float s = tokens.dpi_scale;
+    const FilmMetrics fm = ComputeFilmMetrics(vp_w, vp_h, s, src);
+    const size_t count = src.items.size();
+    const float stride = fm.cell_px + fm.gap_px;
+    const float total_w = (count > 0u) ? (fm.side_margin_px * 2.0f + static_cast<float>(count) * stride - fm.gap_px) : 0.0f;
+    film_max_scroll_x_ = std::max(0.0f, total_w - vp_w);
+    film_scroll_x_ = std::clamp(film_scroll_x_, 0.0f, film_max_scroll_x_);
+
+    // Single edge-flush FrostedPanel surface (zero outer bottom shadow) + hairline bottom divider.
+    widgets::DrawSurface(batcher, tokens, SurfaceVariant::FrostedPanel, fm.strip_rect, 0.0f, 1.0f);
+    widgets::DrawDivider(batcher, tokens, Rect{0.0f, fm.strip_h_px - 1.0f, vp_w, 1.0f}, false, 0.85f);
+
+    if (count > 0u) {
+        const size_t first_idx = (film_scroll_x_ > fm.side_margin_px)
+                                     ? static_cast<size_t>((film_scroll_x_ - fm.side_margin_px) / stride)
+                                     : 0u;
+        const size_t last_idx = std::min(count - 1u,
+                                         static_cast<size_t>((film_scroll_x_ + vp_w) / stride) + 1u);
+        const size_t center_idx = (selected_index_ >= 0 && static_cast<size_t>(selected_index_) < count)
+                                      ? static_cast<size_t>(selected_index_)
+                                      : ((first_idx + last_idx) / 2u);
+        if (src.notify_visible_range) {
+            src.notify_visible_range(src.user_ctx, first_idx, last_idx, center_idx, kThumbTierSmall);
+        }
+
+        const float cell_y = fm.gap_px + DpToPx(4.0f, s);
+        const float cell_r = DpToPx(6.0f, s);
+        const float border_w = (s >= 1.5f) ? 3.0f : 2.0f;
+        const float border_off = border_w * 0.5f;
+        for (size_t i = first_idx; i <= last_idx; ++i) {
+            const float cx = fm.side_margin_px + static_cast<float>(i) * stride - film_scroll_x_;
+            const bool is_sel = (static_cast<int32_t>(i) == selected_index_);
+            const bool is_hov = (static_cast<int32_t>(i) == hovered_index_);
+            // v6 GalleryOverlay.cpp:1946-1962 subtle bounded hover/selection expansion.
+            float exp_px = 0.0f;
+            if (is_hov) exp_px = std::min(fm.cell_px * 0.04f, fm.gap_px * 0.40f);
+            else if (is_sel) exp_px = std::min(fm.cell_px * 0.015f, fm.gap_px * 0.15f);
+            const Rect cell{
+                std::floor(cx - exp_px + 0.5f),
+                std::floor(cell_y - exp_px + 0.5f),
+                std::floor(fm.cell_px + exp_px * 2.0f + 0.5f),
+                std::floor(fm.cell_px + exp_px * 2.0f + 0.5f)
+            };
+            if (cell.Right() < fm.thumbs_clip.x || cell.x > fm.thumbs_clip.Right()) continue;
+
+            GalleryThumbInfo th{};
+            if (src.lookup_thumb && !src.items[i].is_cloud_placeholder) {
+                th = src.lookup_thumb(src.user_ctx, i, kThumbTierSmall);
+            }
+            if (th.tex_handle != qv::rhi::kInvalidTexture) {
+                EmitThumbQuadAspectFill(batcher, th, cell, fm.thumbs_clip, cell_r, 1.0f);
+            } else {
+                widgets::DrawSurface(batcher, tokens, SurfaceVariant::SubCard, cell, cell_r, 1.0f);
+                if (src.items[i].is_cloud_placeholder) {
+                    batcher.PushTextRun("Cloud", cell.x + DpToPx(6.0f, s), cell.CenterY() - DpToPx(6.0f, s),
+                                        cell.w - DpToPx(12.0f, s), tokens.font_caption_dip,
+                                        tokens.fg_muted, tokens.locale_bcp47, false);
+                }
+            }
+
+            if (is_sel || is_hov) {
+                qv::rhi::SdfPrimitive br{};
+                const Rect br_r = is_sel ? Rect{cell.x - border_off, cell.y - border_off,
+                                                cell.w + border_off * 2.0f, cell.h + border_off * 2.0f}
+                                         : cell;
+                br_r.ToArray(br.rect);
+                fm.thumbs_clip.ToBoundsArray(br.clip_rect);
+                br.corner_radius = is_sel ? (cell_r + border_off) : cell_r;
+                br.squircle_n = 2.0f;
+                br.border_rgba8 = is_sel ? tokens.accent : tokens.border_strong;
+                br.border_width = is_sel ? border_w : std::max(1.0f, DpToPx(1.0f, s));
+                batcher.PushPrimitive(br);
+            }
+        }
+    }
+
+    // Left / Right navigation arrows
+    if (film_scroll_x_ > 1.0f) {
+        widgets::ButtonOpts lo{};
+        lo.variant = widgets::ButtonVariant::IconGhost;
+        lo.icon_id = "nav.prev";
+        lo.icon_size_dp = 14.0f;
+        lo.hovered = arrow_left_hovered_;
+        widgets::DrawButton(batcher, tokens, fm.left_arrow_rect, lo);
+    }
+    if (film_scroll_x_ < film_max_scroll_x_ - 1.0f) {
+        widgets::ButtonOpts ro{};
+        ro.variant = widgets::ButtonVariant::IconGhost;
+        ro.icon_id = "nav.next";
+        ro.icon_size_dp = 14.0f;
+        ro.hovered = arrow_right_hovered_;
+        widgets::DrawButton(batcher, tokens, fm.right_arrow_rect, ro);
+    }
+
+    // Top-left Pin button
+    widgets::ButtonOpts pin_opt{};
+    pin_opt.variant = widgets::ButtonVariant::IconGhost;
+    pin_opt.icon_id = pinned_ ? "view.unpin" : "view.pin";
+    pin_opt.icon_size_dp = 13.0f;
+    pin_opt.hovered = pin_hovered_;
+    pin_opt.active = pinned_;
+    widgets::DrawButton(batcher, tokens, fm.pin_rect, pin_opt);
+
+    // Bottom drag handle pill (pull down to expand to FullGrid)
+    const Rect pill{
+        fm.handle_rect.CenterX() - DpToPx(18.0f, s),
+        fm.strip_h_px + DpToPx(3.0f, s),
+        DpToPx(36.0f, s),
+        std::max(2.0f, DpToPx(3.0f, s))
+    };
+    qv::rhi::SdfPrimitive hp{};
+    pill.ToArray(hp.rect);
+    hp.corner_radius = pill.h * 0.5f;
+    hp.fill_rgba8 = handle_hovered_ ? tokens.accent : tokens.border_strong;
+    batcher.PushPrimitive(hp);
+}
+
+GalleryAction GalleryView::OnWheel(float x_px, float y_px, float delta_y, uint64_t now_ms,
+                                   float vp_w, float vp_h, float dpi,
+                                   const GalleryDataSource& src) noexcept {
+    GalleryAction act{};
+    if (mode_ == GalleryMode::Hidden) return act;
+    const float s = (dpi > 0.25f) ? dpi : 1.0f;
+
+    if (mode_ == GalleryMode::Filmstrip) {
+        const FilmMetrics fm = ComputeFilmMetrics(vp_w, vp_h, s, src);
+        if (!fm.strip_rect.Contains(x_px, y_px)) return act;
+        const float step = (fm.cell_px + fm.gap_px) * 1.5f;
+        film_scroll_x_ = std::clamp(film_scroll_x_ - delta_y * step, 0.0f, film_max_scroll_x_);
+        last_user_scroll_ms_ = now_ms;
+        act.consumed = true;
+        act.needs_redraw = true;
+        return act;
+    }
+
+    const GridMetrics gm = ComputeGridMetrics(vp_w, vp_h, s, src.items.size());
+    grid_max_scroll_y_ = std::max(0.0f, gm.content_h - gm.grid_rect.h);
+    grid_scroll_y_ = std::clamp(grid_scroll_y_ - delta_y * DpToPx(96.0f, s), 0.0f, grid_max_scroll_y_);
+    act.consumed = true;
+    act.needs_redraw = true;
+    return act;
+}
+
+GalleryAction GalleryView::OnKeyDown(uint32_t vk_code, uint64_t now_ms,
+                                     float vp_w, float vp_h, float dpi,
+                                     const GalleryDataSource& src) noexcept {
+    static constexpr uint32_t kVkReturn = 0x0Du;
+    static constexpr uint32_t kVkEscape = 0x1Bu;
+    static constexpr uint32_t kVkLeft   = 0x25u;
+    static constexpr uint32_t kVkUp     = 0x26u;
+    static constexpr uint32_t kVkRight  = 0x27u;
+    static constexpr uint32_t kVkDown   = 0x28u;
+
+    GalleryAction act{};
+    if (mode_ == GalleryMode::Hidden) return act;
+    const size_t count = src.items.size();
+
+    if (vk_code == kVkEscape) {
+        if (mode_ == GalleryMode::FullGrid && pinned_) {
+            Open(GalleryMode::Filmstrip, selected_index_, now_ms);
+        } else {
+            Close(true);
+            act.closed_overlay = true;
+        }
+        act.consumed = true;
+        act.needs_redraw = true;
+        return act;
+    }
+
+    if (mode_ == GalleryMode::Filmstrip) {
+        if (pinned_ && (vk_code == kVkLeft || vk_code == kVkRight)) {
+            return act; // Yield Left/Right to main canvas navigation when pinned.
+        }
+        return act;
+    }
+
+    if (count == 0u) return act;
+    const GridMetrics gm = ComputeGridMetrics(vp_w, vp_h, dpi, count);
+    int32_t cur = std::clamp<int32_t>(selected_index_, 0, static_cast<int32_t>(count) - 1);
+    if (vk_code == kVkLeft)       cur = std::max<int32_t>(0, cur - 1);
+    else if (vk_code == kVkRight) cur = std::min<int32_t>(static_cast<int32_t>(count) - 1, cur + 1);
+    else if (vk_code == kVkUp)    cur = std::max<int32_t>(0, cur - gm.cols);
+    else if (vk_code == kVkDown)  cur = std::min<int32_t>(static_cast<int32_t>(count) - 1, cur + gm.cols);
+    else if (vk_code == kVkReturn) {
+        act.open_index = cur;
+        if (pinned_) {
+            Open(GalleryMode::Filmstrip, cur, now_ms);
+        } else {
+            Close(true);
+            act.closed_overlay = true;
+        }
+        act.consumed = true;
+        act.needs_redraw = true;
+        return act;
+    } else {
+        return act;
+    }
+
+    selected_index_ = cur;
+    EnsureSelectionVisibleGrid(gm, count);
+    act.consumed = true;
+    act.needs_redraw = true;
+    return act;
+}
+
+void GalleryView::OnPointerLeave(uint64_t) noexcept {
+    hovering_hotspot_ = false;
+    pin_hovered_ = false;
+    arrow_left_hovered_ = false;
+    arrow_right_hovered_ = false;
+    handle_hovered_ = false;
+    seg_hovered_ = -1;
+    auto_hovered_ = false;
+    slider_hovered_ = false;
+    close_hovered_ = false;
+    scrollbar_hovered_ = false;
+    hovered_index_ = -1;
+}
+
+} // namespace qv::ui

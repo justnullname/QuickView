@@ -226,6 +226,7 @@ set(_qv7_analysis_cs_hdr "${_qv7_gen_shader_dir}/image_analysis_bytecode.h")
 set(_qv7_kawase_hdr "${_qv7_gen_shader_dir}/kawase_blur_bytecode.h")
 set(_qv7_sdf_glass_hdr "${_qv7_gen_shader_dir}/sdf_liquid_glass_bytecode.h")
 set(_qv7_glyph_quad_hdr "${_qv7_gen_shader_dir}/glyph_icon_quad_bytecode.h")
+set(_qv7_ui_tex_quad_hdr "${_qv7_gen_shader_dir}/ui_textured_quad_bytecode.h")
 set(_qv7_tonemap_hlsli "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/tone_map_common.hlsli")
 add_custom_command(
     OUTPUT "${_qv7_uber_canvas_hdr}"
@@ -297,12 +298,26 @@ add_custom_command(
     COMMENT "Offline FXC compiling glyph_icon_quad.hlsl -> glyph_icon_quad_bytecode.h"
     VERBATIM
 )
+add_custom_command(
+    OUTPUT "${_qv7_ui_tex_quad_hdr}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/v7_gates/compile_hlsl_to_header.py"
+        --hlsl "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/ui_textured_quad.hlsl"
+        --out "${_qv7_ui_tex_quad_hdr}"
+        --spec "VSMain:vs_5_0:kUiTexQuadVsBytecode"
+        --spec "PSMain:ps_5_0:kUiTexQuadPsBytecode"
+    DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/ui_textured_quad.hlsl"
+        "${CMAKE_SOURCE_DIR}/tools/v7_gates/compile_hlsl_to_header.py"
+    COMMENT "Offline FXC compiling ui_textured_quad.hlsl -> ui_textured_quad_bytecode.h"
+    VERBATIM
+)
 add_custom_target(qv_rhi_shaders DEPENDS
     "${_qv7_uber_canvas_hdr}"
     "${_qv7_analysis_cs_hdr}"
     "${_qv7_kawase_hdr}"
     "${_qv7_sdf_glass_hdr}"
     "${_qv7_glyph_quad_hdr}"
+    "${_qv7_ui_tex_quad_hdr}"
 )
 
 add_library(qv_rhi STATIC
@@ -316,6 +331,7 @@ add_library(qv_rhi STATIC
     rhi/src/svg_path_rasterizer.cpp
     rhi/src/glyph_icon_atlas.cpp
     rhi/src/kawase_blur_pass.cpp
+    rhi/src/ui_textured_quad_pass.cpp
     rhi/src/sdf_ui_batcher.cpp
     rhi/src/sdf_ui_warp_test_helper.cpp
 )
@@ -341,6 +357,11 @@ add_library(qv_ui STATIC
     ui/src/toolbar_playback_bar.cpp
     ui/src/hud_osd.cpp
     ui/src/debug_hud.cpp
+    ui/src/info_panel.cpp
+    ui/src/info_histogram.cpp
+    ui/src/minimap_view.cpp
+    ui/src/gallery_filmstrip.cpp
+    ui/src/gallery_view.cpp
     ui/src/ui_root.cpp
 )
 target_include_directories(qv_ui PUBLIC
@@ -398,6 +419,8 @@ add_executable(QuickView7 WIN32
     app/viewer_titan_master.cpp
     app/viewer_media_bridge.cpp
     app/viewer_toolbar_commands.cpp
+    app/viewer_gallery_bridge.cpp
+    app/viewer_thumb_cache.cpp
     app/viewer_ui_bridge.cpp
     app/bench_hooks.cpp
     app/res/QuickView7.rc

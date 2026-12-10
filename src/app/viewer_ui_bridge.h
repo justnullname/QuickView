@@ -15,6 +15,7 @@ struct AppServices;
 class ViewerColorBridge;
 class ViewerTitanBridge;
 class ViewerMediaBridge;
+class ViewerGalleryBridge;
 
 struct UiTelemetryProviders {
     AppServices*             services = nullptr;
@@ -63,6 +64,7 @@ public:
     bool IsHudVisible() const noexcept { return ui_root_.Hud().IsVisible(); }
     const qv::core::ThemePalette& Palette() const noexcept { return palette_; }
     qv::ui::UiRoot& Root() noexcept { return ui_root_; }
+    ViewerGalleryBridge* GalleryBridge() noexcept { return gallery_bridge_.get(); }
 
 private:
     static void OnInputThunk(void* ctx, const qv::core::InputEvent& ev);
@@ -77,8 +79,9 @@ private:
     void EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& batcher) noexcept;
     void WriteTelemetryIfRequested(const qv::rhi::GpuFrameTimings& t) noexcept;
 
-    qv::ui::UiRoot           ui_root_{};
-    qv::core::ThemePalette   palette_{};
+    qv::ui::UiRoot                        ui_root_{};
+    std::unique_ptr<ViewerGalleryBridge>  gallery_bridge_;
+    qv::core::ThemePalette                palette_{};
     UiTelemetryProviders     providers_{};
 
     void*                    orig_cb_ctx_ = nullptr;

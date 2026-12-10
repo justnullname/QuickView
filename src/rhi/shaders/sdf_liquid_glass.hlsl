@@ -15,7 +15,7 @@ cbuffer SdfPassUniforms : register(b0) {
     float  dpi_scale;
     float  is_hdr_scrgb;
     float  paper_white_scrgb;
-    float  _pad0;
+    uint   base_instance;
 };
 
 struct SdfPrimitiveGpu {
@@ -47,7 +47,8 @@ static const float2 kQuadCorners[6] = {
 };
 
 VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
-    SdfPrimitiveGpu p = b_prims[iid];
+    uint idx = base_instance + iid;
+    SdfPrimitiveGpu p = b_prims[idx];
     float sh_sig = max(p.params0.w, 0.0f);
     float sh_off = (sh_sig > 0.25f) ? max(sh_sig * 0.55f, 3.5f * dpi_scale) : 0.0f;
     float pad = ceil(sh_sig * 3.0f + sh_off + max(p.params0.z, 0.0f) + 4.0f * dpi_scale);
@@ -63,7 +64,7 @@ VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
 
     VSOut o;
     o.px_pos = px;
-    o.inst_id = iid;
+    o.inst_id = idx;
     float2 ndc = float2(
         (px.x * inv_viewport_size.x) * 2.0f - 1.0f,
         1.0f - (px.y * inv_viewport_size.y) * 2.0f);

@@ -28,6 +28,14 @@ struct Rect {
         out[2] = w;
         out[3] = h;
     }
+
+    // [x0, y0, x1, y1] bounds convention required by SdfPrimitive::clip_rect in HLSL.
+    constexpr void ToBoundsArray(float out[4]) const noexcept {
+        out[0] = x;
+        out[1] = y;
+        out[2] = x + w;
+        out[3] = y + h;
+    }
 };
 
 inline float DpToPx(float dp, float dpi_scale) noexcept {

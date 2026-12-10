@@ -396,6 +396,24 @@ private:
     bool     frame_open_ = false;
 };
 
+class UiTexturedQuadPass {
+public:
+    bool Initialize(ID3D11Device* device) noexcept;
+    void Shutdown() noexcept;
+    void DrawRange(ID3D11DeviceContext* ctx,
+                   const TexturePool* tex_pool,
+                   const UiTexturedQuad* quads,
+                   uint32_t count,
+                   uint32_t vp_w,
+                   uint32_t vp_h,
+                   bool is_hdr_scrgb) noexcept;
+
+private:
+    ComRef<ID3D11VertexShader> vs_;
+    ComRef<ID3D11PixelShader>  ps_;
+    ComRef<ID3D11Buffer>       cb_;
+};
+
 class SdfUiBatcher final : public ISdfUiBatcher {
 public:
     bool Initialize(ID3D11Device* device) noexcept;
@@ -420,6 +438,7 @@ public:
         }
     }
     void PushPrimitive(const SdfPrimitive& prim) override;
+    void PushTexturedQuad(const UiTexturedQuad& quad) override;
     void PushGlyphQuad(const GlyphQuad& quad) override;
     void PushTextRun(std::string_view utf8_text, float x, float y, float max_w,
                      float font_size_dip, uint32_t color_rgba8,
@@ -443,7 +462,8 @@ public:
                        uint32_t vp_h,
                        bool is_hdr_scrgb,
                        uint64_t canvas_epoch,
-                       GpuFrameTimer* timer) noexcept;
+                       GpuFrameTimer* timer,
+                       const TexturePool* tex_pool = nullptr) noexcept;
 
 private:
     struct PyramidLevel {
@@ -475,6 +495,14 @@ private:
         bool      has_container = false;
     };
 
+    enum class DrawOpKind : uint8_t { Sdf = 0, Tex = 1, Glyph = 2 };
+    struct DrawOp {
+        DrawOpKind kind = DrawOpKind::Sdf;
+        uint32_t   start = 0u;
+        uint32_t   count = 0u;
+    };
+    void RecordDrawOp(DrawOpKind kind, uint32_t index);
+
     IGlyphRasterizer*             rasterizer_ = nullptr;
     GlyphIconAtlas                atlas_{1024u, 1024u};
     bool                          glass_blur_enabled_ = true;
@@ -491,7 +519,10 @@ private:
     DXGI_FORMAT                   blur_scene_fmt_ = DXGI_FORMAT_UNKNOWN;
 
     std::vector<SdfPrimitive>     prims_;
+    std::vector<UiTexturedQuad>   tex_quads_;
     std::vector<QueuedQuad>       quads_;
+    std::vector<DrawOp>           draw_ops_;
+    UiTexturedQuadPass            tex_pass_{};
 
     ComRef<ID3D11VertexShader>    vs_kawase_;
     ComRef<ID3D11PixelShader>     ps_kawase_down_;

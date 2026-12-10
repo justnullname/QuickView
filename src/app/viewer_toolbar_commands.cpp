@@ -1,4 +1,5 @@
 #include "viewer_toolbar_commands.h"
+#include "viewer_gallery_bridge.h"
 #include "viewer_media_bridge.h"
 #include "viewer_session.h"
 #include "viewer_titan_bridge.h"
@@ -155,24 +156,36 @@ void ViewerToolbarCommands::RegisterAll(ViewerSession& session, ViewerUiBridge& 
         qv::core::CommandGroup::View, qv::core::WHEN_HAS_IMAGE,
         [](void* c, const qv::core::CommandContext&) {
             auto* b = static_cast<CmdBindCtx*>(c);
-            b->ui->ShowTransientOsd("Gallery (M3-B2)", qv::pal::SteadyClockMs());
+            if (auto* gb = b->ui->GalleryBridge()) gb->ToggleGalleryCommand(*b->session, *b->ui);
             return true;
+        },
+        [](void* c, uint32_t) {
+            auto* b = static_cast<CmdBindCtx*>(c);
+            return qv::core::CommandBadge{0u, false, b->ui->Root().Gallery().IsVisible()};
         });
 
     reg(2107u, "view.info", "view.info",
         qv::core::CommandGroup::View, qv::core::WHEN_HAS_IMAGE,
         [](void* c, const qv::core::CommandContext&) {
             auto* b = static_cast<CmdBindCtx*>(c);
-            b->ui->ShowTransientOsd("Info / EXIF (M3-B2)", qv::pal::SteadyClockMs());
+            if (auto* gb = b->ui->GalleryBridge()) gb->ToggleInfoCommand(*b->session, *b->ui);
             return true;
+        },
+        [](void* c, uint32_t) {
+            auto* b = static_cast<CmdBindCtx*>(c);
+            return qv::core::CommandBadge{0u, false, b->ui->Root().Info().IsOpen()};
         });
 
     reg(2108u, "view.minimap", "view.minimap",
         qv::core::CommandGroup::View, qv::core::WHEN_HAS_IMAGE,
         [](void* c, const qv::core::CommandContext&) {
             auto* b = static_cast<CmdBindCtx*>(c);
-            b->ui->ShowTransientOsd("Minimap (M3-B2)", qv::pal::SteadyClockMs());
+            if (auto* gb = b->ui->GalleryBridge()) gb->ToggleMinimapCommand(*b->session, *b->ui);
             return true;
+        },
+        [](void* c, uint32_t) {
+            auto* b = static_cast<CmdBindCtx*>(c);
+            return qv::core::CommandBadge{0u, false, b->ui->Root().Minimap().LastVisible()};
         });
 
     reg(2109u, "toolbar.pin", "view.pin",

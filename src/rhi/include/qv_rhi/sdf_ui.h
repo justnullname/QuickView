@@ -51,6 +51,16 @@ struct GlyphQuad {
     uint8_t  _pad[3] = {};
 };
 
+struct UiTexturedQuad {
+    uint64_t texture_handle = 0;                // qv::rhi::RhiTextureHandle
+    float    dst_rect[4] = {};                  // x, y, w, h in physical pixels
+    float    uv_rect[4] = {0.0f, 0.0f, 1.0f, 1.0f}; // u0, v0, u1, v1
+    float    clip_rect[4] = {};                 // optional scissor clip (w>0 && h>0)
+    float    corner_radius_px = 0.0f;           // analytic rounded-rect AA clip
+    float    opacity = 1.0f;
+    uint32_t ortho_rot_flip = 0u;               // D4 rotation/flip (PackOrthoRotFlipD4)
+};
+
 struct IconPathDesc {
     std::string_view icon_id{};
     std::string_view svg_path_d{};
@@ -132,6 +142,7 @@ public:
         (void)container_rect_px;
     }
     virtual void PushPrimitive(const SdfPrimitive& prim) = 0;
+    virtual void PushTexturedQuad(const UiTexturedQuad& quad) { (void)quad; }
     virtual void PushGlyphQuad(const GlyphQuad& quad) = 0;
     virtual void PushTextRun(std::string_view utf8_text, float x, float y, float max_w,
                              float font_size_dip, uint32_t color_rgba8,
@@ -203,5 +214,22 @@ bool RenderSdfUiWithIconOffscreenWarpForTesting(uint32_t width,
                                                 float dpi_scale,
                                                 bool blur_enabled,
                                                 std::vector<uint8_t>& out_rgba8);
+
+// Extended WARP renderer interleaving SDF0 -> TexturedQuad(with clip_rect) -> Icon0 -> SDF1 -> Icon1
+// to verify base_instance offsets, texture SRV/clip, and pipeline state isolation in one frame.
+bool RenderInterleavedSdfTexGlyphOffscreenWarpForTesting(uint32_t width,
+                                                         uint32_t height,
+                                                         const uint8_t* bg_rgba8,
+                                                         const SdfPrimitive& first_sdf,
+                                                         const uint8_t* tex_rgba8,
+                                                         uint32_t tex_w,
+                                                         uint32_t tex_h,
+                                                         const float tex_dst_rect[4],
+                                                         const float tex_clip_rect[4],
+                                                         const IconPathDesc& icon,
+                                                         const float icon0_rect_px[4],
+                                                         const SdfPrimitive& second_sdf,
+                                                         const float icon1_rect_px[4],
+                                                         std::vector<uint8_t>& out_rgba8);
 
 } // namespace qv::rhi

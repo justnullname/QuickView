@@ -154,15 +154,22 @@ qv::rhi::SdfPrimitive UiTokens::BuildSurfacePrimitive(SurfaceVariant variant,
             p.fill_rgba8 = glass_enabled ? frosted_tint : ScaleColorAlpha(frosted_tint, op);
             p.border_rgba8 = glass_enabled ? 0u : ScaleColorAlpha(border_subtle, op);
             p.border_width = glass_enabled ? 0.0f : std::max(1.0f, 1.0f * dpi_scale);
-            p.shadow_sigma = 8.0f * dpi_scale;
-            p.shadow_alpha = (is_dark ? 0.24f : 0.14f) * op;
+            // Edge-flush panels (corner_radius == 0, e.g. Filmstrip/FullGrid) drop outer shadow cleanly;
+            // floating frosted panels use a restrained, light soft shadow instead of heavy capsule base shadow.
+            if (p.corner_radius <= 0.5f) {
+                p.shadow_sigma = 0.0f;
+                p.shadow_alpha = 0.0f;
+            } else {
+                p.shadow_sigma = 3.5f * dpi_scale;
+                p.shadow_alpha = (is_dark ? 0.10f : 0.06f) * op;
+            }
             if (glass_enabled) {
                 p.glass_strength = op;
                 p.blur_mix = 0.85f;
-                p.edge_width_px = 10.0f * dpi_scale;
-                p.refraction_px = 6.0f * dpi_scale;
-                p.dispersion_px = 0.03f;
-                p.specular_alpha = (is_dark ? 0.28f : 0.34f) * op;
+                p.edge_width_px = (p.corner_radius <= 0.5f) ? 0.0f : (8.0f * dpi_scale);
+                p.refraction_px = (p.corner_radius <= 0.5f) ? 0.0f : (4.0f * dpi_scale);
+                p.dispersion_px = (p.corner_radius <= 0.5f) ? 0.0f : 0.02f;
+                p.specular_alpha = (p.corner_radius <= 0.5f) ? 0.0f : ((is_dark ? 0.24f : 0.30f) * op);
                 p.noise_alpha = noise_alpha * op;
             } else {
                 p.glass_strength = 0.0f;

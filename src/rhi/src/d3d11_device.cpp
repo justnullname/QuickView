@@ -273,7 +273,7 @@ public:
             ui_batcher_.ExecutePasses(
                 device_.Get(), context_.Get(),
                 presenter_.GetBackBufferTex(hwnd), presenter_.GetRtv(hwnd),
-                sc_w, sc_h, sc_hdr, canvas_content_epoch_, &gpu_timer_);
+                sc_w, sc_h, sc_hdr, canvas_content_epoch_, &gpu_timer_, &tex_pool_);
         }
         gpu_timer_.EndFrameAndPoll(context_.Get(), last_gpu_timings_);
 

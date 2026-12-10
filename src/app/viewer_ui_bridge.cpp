@@ -1,5 +1,6 @@
 #include "viewer_ui_bridge.h"
 #include "viewer_color_bridge.h"
+#include "viewer_gallery_bridge.h"
 #include "viewer_media_bridge.h"
 #include "viewer_session.h"
 #include "viewer_titan_bridge.h"
@@ -29,16 +30,6 @@ bool ReadEnvUtf8(const wchar_t* name, std::string& out) {
     if (n == 0 || n >= 512) return false;
     out = qv::pal::Utf16ToUtf8(std::u16string_view(reinterpret_cast<const char16_t*>(buf), n));
     return !out.empty();
-}
-
-const char* BackdropName(qv::pal::BackdropStyle s) noexcept {
-    switch (s) {
-        case qv::pal::BackdropStyle::TransparentOverlay: return "TransparentOverlay";
-        case qv::pal::BackdropStyle::Mica:               return "Mica";
-        case qv::pal::BackdropStyle::MicaAlt:            return "MicaAlt";
-        case qv::pal::BackdropStyle::Acrylic:            return "Acrylic";
-        default:                                         return "Opaque";
-    }
 }
 
 struct BridgeBinding {
@@ -85,13 +76,15 @@ ViewerUiBridge* FindBridge(void* session_ctx) noexcept {
 
 } // namespace
 
-ViewerUiBridge::ViewerUiBridge() {
+ViewerUiBridge::ViewerUiBridge()
+    : gallery_bridge_(std::make_unique<ViewerGalleryBridge>()) {
     std::string val;
     if (ReadEnvUtf8(L"QV7_HUD_OPEN", val) && val == "1") {
         ui_root_.Hud().SetVisible(true);
     }
     if ((ReadEnvUtf8(L"QV7_TOOLBAR_PIN", val) && val == "1") ||
-        (ReadEnvUtf8(L"QV7_GLASS_DEMO", val) && val == "1")) {
+        (ReadEnvUtf8(L"QV7_GLASS_DEMO", val) && val == "1") ||
+        gallery_bridge_->IsAllOpenDemoActive()) {
         toolbar_pinned_ = true;
         ui_root_.Toolbar().ForceShowNow();
     }
@@ -191,6 +184,7 @@ void ViewerUiBridge::OnActiveCodecChanged(std::string_view loader_name) noexcept
     }
     if (auto* session = static_cast<ViewerSession*>(orig_cb_ctx_)) {
         last_observed_scale_ = session->view_.scale;
+        if (gallery_bridge_) gallery_bridge_->OnImageActivated(*session, *this, loader_name);
         if (session->boot_slot_ && session->boot_slot_->ram_guard_skipped) {
             ShowTransientOsd("[Skipped: RAM Guard]", qv::pal::SteadyClockMs(), 2500u);
         }
@@ -211,6 +205,9 @@ void ViewerUiBridge::RefreshSystemTheme() noexcept {
 void ViewerUiBridge::DetachFromRhi() noexcept {
     SyncUiAnimTimer(false);
     UnregisterBinding(this);
+    if (gallery_bridge_) {
+        gallery_bridge_->ReleaseGpuResources(providers_.services ? providers_.services->rhi.get() : nullptr);
+    }
     if (providers_.services && providers_.services->rhi) {
         providers_.services->rhi->SetUiOverlayCallback(nullptr, nullptr);
     }
@@ -290,9 +287,11 @@ void ViewerUiBridge::HandleTimer(uint32_t timer_id) noexcept {
         providers_.window->GetClientSizePx(cw, ch);
         const float dpi = providers_.window->DpiScale();
         const auto tb_state = ViewerToolbarCommands::BuildRuntimeState(*session, *this);
+        const auto panels = gallery_bridge_->PreparePanelsContext(*session, *this, true);
         const bool keep = ui_root_.Update(qv::pal::SteadyClockMs(),
                                           static_cast<float>(cw), static_cast<float>(ch), dpi,
-                                          tb_state, session->cmd_bus_.get());
+                                          tb_state, session->cmd_bus_.get(), &panels) ||
+                          gallery_bridge_->HasActiveThumbWork();
         SyncUiAnimTimer(keep);
         if (providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
         return;
@@ -306,6 +305,12 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
     auto* session = static_cast<ViewerSession*>(orig_cb_ctx_);
     const uint64_t now_ms = (ev.timestamp_ms > 0) ? ev.timestamp_ms : qv::pal::SteadyClockMs();
 
+    if (ev.type == qv::core::InputEventType::KeyDown) {
+        if (session && gallery_bridge_ && gallery_bridge_->HandleKeyDown(*session, *this, ev, now_ms)) {
+            SyncUiAnimTimer(true);
+            return;
+        }
+    }
     if (ev.type == qv::core::InputEventType::KeyDown && !ev.is_auto_repeat) {
         if (ev.vk_code == VK_F12) {
             ui_root_.Hud().ToggleVisible();
@@ -347,6 +352,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
         const float px = ev.x_dip * dpi;
         const float py = ev.y_dip * dpi;
         const auto tb_state = ViewerToolbarCommands::BuildRuntimeState(*session, *this);
+        const auto panels = gallery_bridge_->PreparePanelsContext(*session, *this, false);
         qv::core::CommandContext cctx{0u, tb_state.active_when_mask, {}, {}};
 
         if (ev.type == qv::core::InputEventType::FocusLost ||
@@ -356,17 +362,22 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
         } else if (ev.type == qv::core::InputEventType::MouseMove) {
             const auto res = ui_root_.HandlePointerMove(
                 px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), dpi,
-                tb_state, session->cmd_bus_.get());
-            if (ui_root_.Toolbar().IsAnimating()) SyncUiAnimTimer(true);
-            if (res.needs_redraw && providers_.request_redraw) {
-                providers_.request_redraw(providers_.redraw_ctx);
-            }
+                tb_state, session->cmd_bus_.get(), &panels, session->input_arbiter_.get());
+            gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
+            if (ui_root_.Toolbar().IsAnimating() || gallery_bridge_->HasPendingUploads()) SyncUiAnimTimer(true);
+            if (res.needs_redraw && providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
             if (res.consumed) return;
-        } else if (ev.type == qv::core::InputEventType::MouseDown &&
+        } else if ((ev.type == qv::core::InputEventType::MouseDown ||
+                    ev.type == qv::core::InputEventType::MouseDblClick) &&
                    ev.button == qv::core::MouseButton::Left) {
+            const bool ctrl = (ev.mods & qv::core::MOD_CTRL) != 0;
+            const bool shift = (ev.mods & qv::core::MOD_SHIFT) != 0;
+            const bool dbl = (ev.type == qv::core::InputEventType::MouseDblClick);
             const auto res = ui_root_.HandlePointerDown(
                 px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), dpi,
-                tb_state, session->cmd_bus_.get(), cctx);
+                tb_state, session->cmd_bus_.get(), cctx, &panels, session->input_arbiter_.get(),
+                ctrl, shift, dbl);
+            gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
             if (res.toggled_tile_grid && providers_.services && providers_.services->rhi) {
                 providers_.services->rhi->SetDebugTileBordersOverride(ui_root_.Hud().IsTileGridEnabled());
             }
@@ -376,20 +387,27 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
                 std::snprintf(sbuf, sizeof(sbuf), "Speed %.2gx", static_cast<double>(anim_speed_));
                 ShowTransientOsd(sbuf, now_ms);
             }
-            if (ui_root_.Toolbar().IsAnimating()) SyncUiAnimTimer(true);
-            if (res.needs_redraw && providers_.request_redraw) {
-                providers_.request_redraw(providers_.redraw_ctx);
-            }
-            if (res.consumed) return;
+            if (ui_root_.Toolbar().IsAnimating() || gallery_bridge_->HasPendingUploads()) SyncUiAnimTimer(true);
+            if (res.needs_redraw && providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
+            if (res.consumed && !res.allow_window_drag) return;
         } else if (ev.type == qv::core::InputEventType::MouseUp &&
                    ev.button == qv::core::MouseButton::Left) {
             const auto res = ui_root_.HandlePointerUp(
                 px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), dpi,
-                tb_state, session->cmd_bus_.get(), cctx);
+                tb_state, session->cmd_bus_.get(), cctx, &panels);
+            gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
             if (ui_root_.Toolbar().IsAnimating()) SyncUiAnimTimer(true);
-            if (res.needs_redraw && providers_.request_redraw) {
-                providers_.request_redraw(providers_.redraw_ctx);
-            }
+            if (res.needs_redraw && providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
+            if (res.consumed) return;
+        } else if (ev.type == qv::core::InputEventType::MouseWheel ||
+                   ev.type == qv::core::InputEventType::MouseHWheel) {
+            const float dx = (ev.type == qv::core::InputEventType::MouseHWheel) ? ev.wheel_delta : 0.0f;
+            const float dy = (ev.type == qv::core::InputEventType::MouseWheel) ? ev.wheel_delta : 0.0f;
+            const auto res = ui_root_.HandleWheel(
+                px, py, dx, dy, now_ms,
+                static_cast<float>(cw), static_cast<float>(ch), dpi, &panels);
+            gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
+            if (res.needs_redraw && providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
             if (res.consumed) return;
         }
     }
@@ -454,11 +472,17 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
         tb_state.pinned = toolbar_pinned_;
     }
 
+    const auto panels = (session && gallery_bridge_)
+                            ? gallery_bridge_->PreparePanelsContext(*session, *this, true)
+                            : qv::ui::UiPanelsContext{};
+    const qv::ui::UiPanelsContext* panels_ptr = (session && gallery_bridge_) ? &panels : nullptr;
+
     const bool keep_anim = ui_root_.Update(now_ms, static_cast<float>(cw), static_cast<float>(ch),
-                                           dpi, tb_state, cmd_bus);
+                                           dpi, tb_state, cmd_bus, panels_ptr) ||
+                           (gallery_bridge_ && gallery_bridge_->HasPendingUploads());
     SyncUiAnimTimer(keep_anim);
 
-    if (!ui_root_.HasVisibleUi()) {
+    if (!ui_root_.HasVisibleUi(panels_ptr, dpi)) {
         return; // Strictly 0 primitives / 0.00 ms UI GPU cost when hidden!
     }
 
@@ -466,16 +490,13 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
     const qv::ui::DebugHudSnapshot* snap_ptr = nullptr;
     if (ui_root_.Hud().IsVisible()) {
         snap.fps = smoothed_fps_;
-        snap.gpu_canvas_ms = timings.canvas_ms;
-        snap.gpu_blur_ms = timings.blur_ms;
-        snap.gpu_ui_ms = timings.ui_ms;
+        snap.gpu_canvas_ms = timings.canvas_ms; snap.gpu_blur_ms = timings.blur_ms; snap.gpu_ui_ms = timings.ui_ms;
         snap.adapter_name = (timings.adapter_name[0] != '\0') ? std::string_view(timings.adapter_name) : "D3D11";
         snap.codec_name = active_codec_name_;
         if (providers_.titan) {
             snap.titan_tier = static_cast<uint8_t>(providers_.titan->ActiveTier());
             snap.titan_lod = providers_.titan->ActiveLod();
-            snap.tiles_ready = providers_.titan->VisibleReadyTiles();
-            snap.tiles_visible = providers_.titan->VisibleTotalTiles();
+            snap.tiles_ready = providers_.titan->VisibleReadyTiles(); snap.tiles_visible = providers_.titan->VisibleTotalTiles();
         }
         if (providers_.media) snap.webview2_active = providers_.media->IsWebViewSvgActive();
         snap.swapchain_fp16 = providers_.services->rhi->IsSwapChainHdrScRgb(native_hwnd);
@@ -491,10 +512,9 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
         }
         if (providers_.services->governor) {
             constexpr float kToMb = 1.0f / (1024.0f * 1024.0f);
-            snap.ram_frame_mb = static_cast<float>(providers_.services->governor->GetStats(qv::core::BudgetDomain::CpuFrameCache).current_bytes) * kToMb;
-            snap.ram_tile_mb = static_cast<float>(providers_.services->governor->GetStats(qv::core::BudgetDomain::CpuTilePool).current_bytes) * kToMb;
-            snap.ram_scratch_mb = static_cast<float>(providers_.services->governor->GetStats(qv::core::BudgetDomain::ScratchArena).current_bytes) * kToMb;
-            snap.vram_mb = static_cast<float>(providers_.services->governor->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes) * kToMb;
+            auto mb = [&](qv::core::BudgetDomain d) { return static_cast<float>(providers_.services->governor->GetStats(d).current_bytes) * kToMb; };
+            snap.ram_frame_mb = mb(qv::core::BudgetDomain::CpuFrameCache); snap.ram_tile_mb = mb(qv::core::BudgetDomain::CpuTilePool);
+            snap.ram_scratch_mb = mb(qv::core::BudgetDomain::ScratchArena); snap.vram_mb = mb(qv::core::BudgetDomain::GpuVramPool);
         }
         snap_ptr = &snap;
     }
@@ -502,42 +522,8 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
     const auto& cfg = providers_.services->config_store.Config();
     ui_root_.Emit(batcher, palette_, static_cast<float>(cw), static_cast<float>(ch), dpi,
                   cfg.language_bcp47, cfg.glass_enabled, tb_state, cmd_bus, snap_ptr,
-                  env_glass_opacity_);
-}
-
-void ViewerUiBridge::WriteTelemetryIfRequested(const qv::rhi::GpuFrameTimings& t) noexcept {
-    if (telemetry_out_path_.empty()) return;
-    FILE* f = nullptr;
-    if (fopen_s(&f, telemetry_out_path_.c_str(), "wb") != 0 || !f) return;
-    const auto bstyle = providers_.window ? providers_.window->GetBackdropStyle()
-                                          : qv::pal::BackdropStyle::Opaque;
-    std::fprintf(
-        f,
-        "{\n"
-        "  \"valid\": %s,\n"
-        "  \"adapter\": \"%s\",\n"
-        "  \"canvas_ms\": %.4f,\n"
-        "  \"blur_ms\": %.4f,\n"
-        "  \"ui_ms\": %.4f,\n"
-        "  \"blur_reused_snapshot\": %s,\n"
-        "  \"hud_visible\": %s,\n"
-        "  \"toolbar_visible\": %s,\n"
-        "  \"osd_visible\": %s,\n"
-        "  \"backdrop_style\": \"%s\",\n"
-        "  \"frames\": %u\n"
-        "}\n",
-        t.valid ? "true" : "false",
-        t.adapter_name,
-        static_cast<double>(t.canvas_ms),
-        static_cast<double>(t.blur_ms),
-        static_cast<double>(t.ui_ms),
-        t.blur_reused_snapshot ? "true" : "false",
-        ui_root_.Hud().IsVisible() ? "true" : "false",
-        ui_root_.Toolbar().IsVisible() ? "true" : "false",
-        ui_root_.Osd().IsVisible() ? "true" : "false",
-        BackdropName(bstyle),
-        static_cast<unsigned>(overlay_frame_count_));
-    std::fclose(f);
+                  env_glass_opacity_, panels_ptr);
+    if (gallery_bridge_ && gallery_bridge_->HasActiveThumbWork()) SyncUiAnimTimer(true);
 }
 
 } // namespace qv::app
