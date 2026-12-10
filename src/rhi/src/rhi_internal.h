@@ -407,11 +407,26 @@ public:
 
     void SetGlassBlurEnabled(bool enabled, float blur_radius_px) noexcept override;
     void SetDpiScale(float dpi_scale) noexcept override { dpi_scale_ = (dpi_scale > 0.25f) ? dpi_scale : 1.0f; }
+    void SetAdaptiveGlyphLuma(bool enabled, const float* container_rect_px = nullptr) noexcept override {
+        adaptive_glyph_luma_ = enabled;
+        if (enabled && container_rect_px) {
+            adaptive_container_rect_[0] = container_rect_px[0];
+            adaptive_container_rect_[1] = container_rect_px[1];
+            adaptive_container_rect_[2] = container_rect_px[2];
+            adaptive_container_rect_[3] = container_rect_px[3];
+            has_adaptive_container_ = true;
+        } else {
+            has_adaptive_container_ = false;
+        }
+    }
     void PushPrimitive(const SdfPrimitive& prim) override;
     void PushGlyphQuad(const GlyphQuad& quad) override;
     void PushTextRun(std::string_view utf8_text, float x, float y, float max_w,
                      float font_size_dip, uint32_t color_rgba8,
                      std::string_view locale_bcp47, bool bold = false) override;
+    float MeasureTextWidthPx(std::string_view utf8_text, float font_size_dip,
+                             std::string_view locale_bcp47 = "en-US",
+                             bool bold = false) const noexcept override;
     bool RegisterVectorIcon(const IconPathDesc& desc) override;
     bool PushVectorIcon(std::string_view icon_id, float x, float y, float size_px,
                         uint32_t color_rgba8) override;
@@ -445,16 +460,27 @@ private:
     void RunKawasePass(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps,
                        ID3D11ShaderResourceView* src_srv, uint32_t src_w, uint32_t src_h,
                        ID3D11RenderTargetView* dst_rtv, uint32_t dst_w, uint32_t dst_h,
-                       float offset_px, bool is_first_pass) noexcept;
+                       float offset_px, bool is_first_pass,
+                       const D3D11_RECT* scissor_rects = nullptr,
+                       uint32_t scissor_count = 0u) noexcept;
     void ExecuteKawasePassIfNeeded(ID3D11Device* device, ID3D11DeviceContext* ctx,
                                    ID3D11Texture2D* back_buf, uint32_t vp_w, uint32_t vp_h,
                                    uint64_t canvas_epoch, bool& out_blur_ran, bool& out_blur_reused) noexcept;
     bool EnsurePrimBuffer(ID3D11Device* device, uint32_t count) noexcept;
     bool EnsureQuadBuffer(ID3D11Device* device, uint32_t count) noexcept;
 
+    struct QueuedQuad {
+        GlyphQuad quad{};
+        float     container_rect[4] = {};
+        bool      has_container = false;
+    };
+
     IGlyphRasterizer*             rasterizer_ = nullptr;
     GlyphIconAtlas                atlas_{1024u, 1024u};
     bool                          glass_blur_enabled_ = true;
+    bool                          adaptive_glyph_luma_ = false;
+    bool                          has_adaptive_container_ = false;
+    float                         adaptive_container_rect_[4] = {};
     float                         blur_radius_px_ = 18.0f;
     float                         dpi_scale_ = 1.0f;
     uint32_t                      active_glass_count_ = 0u;
@@ -465,7 +491,7 @@ private:
     DXGI_FORMAT                   blur_scene_fmt_ = DXGI_FORMAT_UNKNOWN;
 
     std::vector<SdfPrimitive>     prims_;
-    std::vector<GlyphQuad>        quads_;
+    std::vector<QueuedQuad>       quads_;
 
     ComRef<ID3D11VertexShader>    vs_kawase_;
     ComRef<ID3D11PixelShader>     ps_kawase_down_;
@@ -483,12 +509,13 @@ private:
     ComRef<ID3D11BlendState>      blend_opaque_;
     ComRef<ID3D11BlendState>      blend_premul_;
     ComRef<ID3D11RasterizerState> rast_no_cull_;
+    ComRef<ID3D11RasterizerState> rast_scissor_;
 
     ComRef<ID3D11Texture2D>          scene_tex_;
     ComRef<ID3D11ShaderResourceView> scene_srv_;
-    PyramidLevel                     down_levels_[4]{}; // 1/2, 1/4, 1/8, 1/16
-    PyramidLevel                     up_levels_[3]{};   // 1/8, 1/4, 1/2 (BgBlurTex)
-    PyramidLevel                     luma_grid_{};      // 1/32
+    PyramidLevel                     down_levels_[3]{}; // 1/2, 1/4, 1/8
+    PyramidLevel                     up_levels_[1]{};   // 1/4 (BgBlurTex)
+    PyramidLevel                     luma_grid_{};      // 1/16 (RG8: luma, alpha)
 
     ComRef<ID3D11Buffer>             prim_buf_;
     ComRef<ID3D11ShaderResourceView> prim_srv_;

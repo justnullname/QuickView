@@ -21,7 +21,17 @@ struct SdfPrimitive {
     float    dispersion_px = 0.0f;
     float    specular_alpha = 0.0f;
     float    noise_alpha = 0.0f;
+    float    blur_mix = 0.26f;        // 0 = sharp crystal refraction, 1 = full frosted blur
+    float    edge_width_px = 0.0f;    // 0 = auto (clamped to capsule half-height)
+    float    ripple_center[2] = {};   // Optional press ripple center in physical pixels
+    float    ripple_radius_px = 0.0f;
+    float    ripple_strength = 0.0f;  // 0 = disabled
     float    clip_rect[4] = {};
+    // Optional C3 smooth-min (smin) union with an adjacent partner capsule or droplet.
+    // Zero overhead when smin_k <= 0.01f.
+    float    partner_rect[4] = {};
+    float    partner_corner_radius = 0.0f;
+    float    smin_k = 0.0f;
 };
 
 struct GlyphKey {
@@ -87,6 +97,15 @@ public:
         void (*on_glyph)(void* ctx, uint64_t font_hash, uint32_t glyph_id,
                          float x_px, float y_px, const GlyphBitmapOut& bmp),
         void* ctx) = 0;
+    virtual float MeasureTextWidthDip(
+        std::string_view utf8_text, float font_size_dip,
+        std::string_view locale_bcp47, bool bold) {
+        (void)utf8_text;
+        (void)font_size_dip;
+        (void)locale_bcp47;
+        (void)bold;
+        return 0.0f;
+    }
 };
 
 class IGlyphAtlas {
@@ -108,11 +127,39 @@ public:
     virtual ~ISdfUiBatcher() = default;
     virtual void SetGlassBlurEnabled(bool enabled, float blur_radius_px) noexcept = 0;
     virtual void SetDpiScale(float dpi_scale) noexcept = 0;
+    virtual void SetAdaptiveGlyphLuma(bool enabled, const float* container_rect_px = nullptr) noexcept {
+        (void)enabled;
+        (void)container_rect_px;
+    }
     virtual void PushPrimitive(const SdfPrimitive& prim) = 0;
     virtual void PushGlyphQuad(const GlyphQuad& quad) = 0;
     virtual void PushTextRun(std::string_view utf8_text, float x, float y, float max_w,
                              float font_size_dip, uint32_t color_rgba8,
                              std::string_view locale_bcp47, bool bold = false) = 0;
+    virtual float MeasureTextWidthPx(std::string_view utf8_text, float font_size_dip,
+                                     std::string_view locale_bcp47 = "en-US",
+                                     bool bold = false) const noexcept {
+        (void)locale_bcp47;
+        (void)bold;
+        float units = 0.0f;
+        for (size_t i = 0; i < utf8_text.size();) {
+            const uint8_t b = static_cast<uint8_t>(utf8_text[i]);
+            if (b < 0x80u) {
+                units += (b == ' ' || b == '.' || b == ':' || b == '/' || b == 'i' || b == 'l') ? 0.34f : 0.56f;
+                i += 1u;
+            } else if ((b & 0xE0u) == 0xC0u) {
+                units += 0.62f;
+                i += 2u;
+            } else if ((b & 0xF0u) == 0xE0u) {
+                units += 1.0f;
+                i += 3u;
+            } else {
+                units += 1.0f;
+                i += 4u;
+            }
+        }
+        return units * font_size_dip;
+    }
     virtual bool RegisterVectorIcon(const IconPathDesc& desc) = 0;
     virtual bool PushVectorIcon(std::string_view icon_id, float x, float y, float size_px,
                                 uint32_t color_rgba8) = 0;
@@ -133,5 +180,28 @@ bool RasterizeSvgPathAlpha(std::string_view svg_path_d,
 // Creates a CPU-backed IGlyphAtlas for deterministic unit testing (no D3D11 device required).
 std::unique_ptr<IGlyphAtlas> CreateCpuGlyphAtlasForTesting(uint32_t width = 1024u,
                                                            uint32_t height = 1024u);
+
+// Offscreen D3D11 WARP renderer for deterministic SDF liquid glass pixel verification.
+bool RenderSdfUiOffscreenWarpForTesting(uint32_t width,
+                                        uint32_t height,
+                                        const uint8_t* bg_rgba8,
+                                        std::span<const SdfPrimitive> prims,
+                                        float dpi_scale,
+                                        bool blur_enabled,
+                                        std::vector<uint8_t>& out_rgba8);
+
+// Extended WARP renderer that also draws a centered vector icon with adaptive luma over prims[0].
+bool RenderSdfUiWithIconOffscreenWarpForTesting(uint32_t width,
+                                                uint32_t height,
+                                                const uint8_t* bg_rgba8,
+                                                std::span<const SdfPrimitive> prims,
+                                                const IconPathDesc& icon,
+                                                const float icon_rect_px[4],
+                                                uint32_t icon_color_rgba8,
+                                                bool adaptive_luma,
+                                                const float* container_rect_px,
+                                                float dpi_scale,
+                                                bool blur_enabled,
+                                                std::vector<uint8_t>& out_rgba8);
 
 } // namespace qv::rhi

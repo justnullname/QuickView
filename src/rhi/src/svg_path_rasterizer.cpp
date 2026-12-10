@@ -249,17 +249,18 @@ bool RasterizeSvgPathAlpha(std::string_view svg_path_d,
         std::sort(crossings.begin(), crossings.end(),
                   [](const Crossing& a, const Crossing& b) { return a.x < b.x; });
 
-        int winding = 0;
         const uint32_t dst_y = y / ss;
         uint32_t* dst_row = accum.data() + static_cast<size_t>(dst_y) * out_w;
-        for (size_t k = 0; k + 1 < crossings.size(); ++k) {
-            winding += crossings[k].dir;
-            if (winding != 0) {
-                const int x_start = std::clamp<int>(static_cast<int>(std::floor(crossings[k].x)), 0, static_cast<int>(hi_w));
-                const int x_end = std::clamp<int>(static_cast<int>(std::ceil(crossings[k + 1].x)), 0, static_cast<int>(hi_w));
-                for (int x = x_start; x < x_end; ++x) {
-                    dst_row[static_cast<uint32_t>(x) / ss] += 1u;
-                }
+        // Use even-odd parity fill rule (matching v6 D2D1_FILL_MODE_ALTERNATE) so hollow
+        // cutouts in pre-outlined vector icons punch out crisply, with exact subpixel-center
+        // coverage (x + 0.5 in [x_left, x_right)) to preserve crisp thin strokes.
+        for (size_t k = 0; k + 1 < crossings.size(); k += 2u) {
+            const int x_start = std::clamp<int>(
+                static_cast<int>(std::ceil(crossings[k].x - 0.5f)), 0, static_cast<int>(hi_w));
+            const int x_end = std::clamp<int>(
+                static_cast<int>(std::ceil(crossings[k + 1].x - 0.5f)), 0, static_cast<int>(hi_w));
+            for (int x = x_start; x < x_end; ++x) {
+                dst_row[static_cast<uint32_t>(x) / ss] += 1u;
             }
         }
     }

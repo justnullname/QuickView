@@ -60,6 +60,8 @@ struct BootFrameSlot {
 };
 
 class ViewerSession {
+    friend class ViewerUiBridge;
+    friend class ViewerToolbarCommands;
 public:
     static constexpr uint32_t kMsgGpuReady = 1u;        // WM_APP + 1 (matches D3D11RhiDevice)
     static constexpr uint32_t kMsgFrame0Ready = 2u;     // WM_APP + 2

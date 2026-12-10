@@ -181,7 +181,9 @@ public:
         const qv::core::PixelFrame& tile_frame, qv::core::TileKey key) override {
         if (!IsGpuReady()) return qv::core::TileAtlasSlot{};
         std::lock_guard<std::mutex> lk(mtx_);
-        return tile_atlas_.UploadTile(device_.Get(), context_.Get(), tile_frame, key);
+        const auto slot = tile_atlas_.UploadTile(device_.Get(), context_.Get(), tile_frame, key);
+        if (slot.valid) ++canvas_content_epoch_;
+        return slot;
     }
 
     void EvictTileSlot(qv::core::TileAtlasSlot slot) noexcept override {
@@ -218,6 +220,7 @@ public:
     void BeginFrame(void* native_hwnd, uint32_t clear_rgba8) override {
         if (!IsGpuReady() || !native_hwnd) return;
         std::lock_guard<std::mutex> lk(mtx_);
+        if (clear_rgba8 != last_clear_rgba8_) { last_clear_rgba8_ = clear_rgba8; ++canvas_content_epoch_; }
         HWND hwnd = static_cast<HWND>(native_hwnd);
         if (presenter_.BeginFrame(factory_.Get(), device_.Get(), context_.Get(), hwnd, clear_rgba8)) {
             gpu_timer_.BeginFrame(context_.Get());
@@ -583,17 +586,12 @@ private:
     bool                                 debug_tile_borders_override_ = false;
     uint64_t                             canvas_content_epoch_ = 1u;
     uint64_t                             last_canvas_sig_ = 0u;
+    uint32_t                             last_clear_rgba8_ = 0u;
     GpuFrameTimings                      last_gpu_timings_{};
 };
 
 } // namespace
 
-std::unique_ptr<IRhiDevice> CreateD3D11RhiDevice(qv::core::MemoryBudgetGovernor* governor) {
-    return std::make_unique<D3D11RhiDevice>(governor);
-}
-
-uint32_t GetRhiLayerVersion() noexcept {
-    return 701u;
-}
-
+std::unique_ptr<IRhiDevice> CreateD3D11RhiDevice(qv::core::MemoryBudgetGovernor* governor) { return std::make_unique<D3D11RhiDevice>(governor); }
+uint32_t GetRhiLayerVersion() noexcept { return 701u; }
 } // namespace qv::rhi

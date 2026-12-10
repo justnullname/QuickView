@@ -317,6 +317,7 @@ add_library(qv_rhi STATIC
     rhi/src/glyph_icon_atlas.cpp
     rhi/src/kawase_blur_pass.cpp
     rhi/src/sdf_ui_batcher.cpp
+    rhi/src/sdf_ui_warp_test_helper.cpp
 )
 add_dependencies(qv_rhi qv_rhi_shaders)
 target_compile_definitions(qv_rhi PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -333,8 +334,14 @@ qv7_apply_common_flags(qv_rhi SIZE)
 # Layer 3: qv_ui (Pure C++23 Declarative UI, depends ONLY on qv_core & qv_rhi)
 # ============================================================================
 add_library(qv_ui STATIC
-    ui/src/ui_stub.cpp
+    ui/src/ui_tokens.cpp
+    ui/src/icon_library.cpp
+    ui/src/widgets.cpp
+    ui/src/toolbar_view.cpp
+    ui/src/toolbar_playback_bar.cpp
+    ui/src/hud_osd.cpp
     ui/src/debug_hud.cpp
+    ui/src/ui_root.cpp
 )
 target_include_directories(qv_ui PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/include"
@@ -390,6 +397,7 @@ add_executable(QuickView7 WIN32
     app/viewer_titan_bridge.cpp
     app/viewer_titan_master.cpp
     app/viewer_media_bridge.cpp
+    app/viewer_toolbar_commands.cpp
     app/viewer_ui_bridge.cpp
     app/bench_hooks.cpp
     app/res/QuickView7.rc
@@ -467,6 +475,7 @@ if(TARGET GTest::gtest_main)
         tests_v7/SharpnessMtfTests.cpp
         tests_v7/SdfAtlasTests.cpp
         tests_v7/ThemeSystemTests.cpp
+        tests_v7/UiLayoutAndPolicyTests.cpp
     )
     target_link_libraries(QuickView7Tests PRIVATE
         qv_core

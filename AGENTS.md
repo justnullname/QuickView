@@ -50,6 +50,14 @@ Layer 1: qv_core (Pure C++23)       -> ZERO external / OS dependencies
 2. **Mandatory Real GUI Acceptance**: Unit tests alone are NEVER sufficient to close a milestone or UI/rendering batch. Every milestone must launch real `Release-LTO` `QuickView7.exe` and pass automated real-window verification (`gui_chaos_gate.py --seed 2026`: cold start, Named Pipe warm start, cross-format hot-switch, 30ms/90ms mid-flight interrupts, `SendMessageTimeoutW < 150ms`, `PrintWindow` visual sanity, memory recession).
 3. **Data-Driven Performance**: Any change touching startup, decode, rendering, or binary size must be benchmarked against `bench/v7_golden_baseline.json` (and must not regress `bench/v6_baseline.json`).
 
+## 4B. UI Visual Inheritance & Anti-Cruft Iron Law (Win10 -> Win11 Principle)
+1. **Extract Blueprints Only, Never Port Legacy Implementations**: `QuickView/` is strictly read-only and serves ONLY as a geometry & interaction specification. The extraction whitelist is strictly limited to:
+   - Original vector icon paths, stroke widths, and fill rules (`even-odd` / `D2D1_FILL_MODE_ALTERNATE`);
+   - Control DP heights, full-pill corner radii (`height * 0.5f`), spacings, padding, and relative layouts;
+   - Interaction hotzones, fade-in/out cadence, and mode catalogs.
+2. **Zero Tolerance Blacklist (Strictly Banned from v7)**: Never copy v6 multi-layer translucent backing films ("Material Booster Layer"), duplicate/multi-layer shadows, hardcoded local opacities bypassing unified config, `GeekGlass.cpp` legacy D2D optical hacks, or `switch-case` hardcoded button dispatch.
+3. **Single-Surface & Single-Opacity Lock**: Business views (`toolbar_view`, `hud_osd`, etc.) must NEVER assemble raw `SdfPrimitive` fill/shadow/blur parameters directly; every container must invoke `widgets::DrawSurface(SurfaceVariant)` **exactly once**, with opacity driven exclusively through the `UiTokens` single config channel (guaranteeing 100% linear opacity-slider response). Buttons inside glass containers must NEVER do "glass-on-glass" — only lightweight hover/press highlights.
+
 ## 5. Daily Build, ASan, Gate & Golden Ruler Commands
 
 ### A. Fast Debug-ASan Build & Full Unit Tests (including Judge A MTF Sharpness)

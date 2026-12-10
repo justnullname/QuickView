@@ -1,4 +1,7 @@
 #include "qv_ui/debug_hud.h"
+#include "qv_ui/ui_layout.h"
+#include "qv_ui/ui_tokens.h"
+#include "qv_ui/widgets.h"
 #include <algorithm>
 #include <cstdio>
 
@@ -40,10 +43,12 @@ void DebugHud::Emit(qv::rhi::ISdfUiBatcher& batcher,
         return;
     }
 
-    const float s = std::clamp(dpi_scale, 0.75f, 3.0f);
-    const float margin = 12.0f * s;
-    const float pad_x = 12.0f * s;
-    const float pad_y = 9.0f * s;
+    const qv::core::ThemePalette dark_pal{};
+    const UiTokens tokens = ResolveUiTokens(dark_pal, dpi_scale, "en-us", false);
+    const float s = tokens.dpi_scale;
+    const float margin = tokens.space_md;
+    const float pad_x = tokens.space_md;
+    const float pad_y = DpToPx(9.0f, s);
     const float font_px = 12.0f * s;
     const float line_h = 17.0f * s;
 
@@ -51,59 +56,27 @@ void DebugHud::Emit(qv::rhi::ISdfUiBatcher& batcher,
     const float card_h = pad_y * 2.0f + line_h * 4.0f + 4.0f * s;
     if (card_w < 120.0f || card_h < 40.0f) return;
 
-    card_rect_[0] = margin;
-    card_rect_[1] = margin;
-    card_rect_[2] = card_w;
-    card_rect_[3] = card_h;
+    const Rect card_r{margin, margin, card_w, card_h};
+    card_r.ToArray(card_rect_);
 
-    // Pure translucent dark card: strictly glass_strength = 0.0f (zero blur/refraction).
-    qv::rhi::SdfPrimitive card{};
-    card.rect[0] = card_rect_[0];
-    card.rect[1] = card_rect_[1];
-    card.rect[2] = card_rect_[2];
-    card.rect[3] = card_rect_[3];
-    card.corner_radius = 8.0f * s;
-    card.squircle_n = 4.0f;
-    card.fill_rgba8 = 0xCC101216u;
-    card.border_rgba8 = 0x38FFFFFFu;
-    card.border_width = std::max(1.0f, 1.0f * s);
-    card.glass_strength = 0.0f;
-    batcher.PushPrimitive(card);
+    // Migrated to UiTokens::SolidUtility (strictly glass_strength = 0.0f).
+    widgets::DrawSurface(batcher, tokens, SurfaceVariant::SolidUtility, card_r, DpToPx(8.0f, s), 1.0f);
 
-    // Top-right clickable [Grid: OFF/ON] button (no keyboard shortcut)
+    // Top-right clickable [Grid: OFF/ON] button via unified widgets::DrawButton.
     const float btn_w = 88.0f * s;
     const float btn_h = 20.0f * s;
-    grid_btn_rect_[0] = card_rect_[0] + card_rect_[2] - pad_x - btn_w;
-    grid_btn_rect_[1] = card_rect_[1] + pad_y - 2.0f * s;
-    grid_btn_rect_[2] = btn_w;
-    grid_btn_rect_[3] = btn_h;
+    const Rect btn_r{card_r.Right() - pad_x - btn_w, card_r.y + pad_y - 2.0f * s, btn_w, btn_h};
+    btn_r.ToArray(grid_btn_rect_);
 
-    qv::rhi::SdfPrimitive btn{};
-    btn.rect[0] = grid_btn_rect_[0];
-    btn.rect[1] = grid_btn_rect_[1];
-    btn.rect[2] = grid_btn_rect_[2];
-    btn.rect[3] = grid_btn_rect_[3];
-    btn.corner_radius = 4.0f * s;
-    btn.squircle_n = 4.0f;
-    if (tile_grid_enabled_) {
-        btn.fill_rgba8 = grid_btn_hovered_ ? 0xE62E7D32u : 0xCC256428u;
-        btn.border_rgba8 = 0x9966BB6Au;
-    } else {
-        btn.fill_rgba8 = grid_btn_hovered_ ? 0xCC303540u : 0xB022262Eu;
-        btn.border_rgba8 = 0x44FFFFFFu;
-    }
-    btn.border_width = 1.0f;
-    btn.glass_strength = 0.0f;
-    batcher.PushPrimitive(btn);
-
-    const char* btn_label = tile_grid_enabled_ ? "Grid: ON" : "Grid: OFF";
-    batcher.PushTextRun(btn_label,
-                        grid_btn_rect_[0] + 10.0f * s,
-                        grid_btn_rect_[1] + 2.0f * s,
-                        btn_w - 8.0f * s,
-                        11.0f * s,
-                        tile_grid_enabled_ ? 0xFFE8F5E9u : 0xFFD8DEE9u,
-                        "mono", true);
+    widgets::ButtonOpts bopts{};
+    bopts.variant = widgets::ButtonVariant::Secondary;
+    bopts.label = tile_grid_enabled_ ? "Grid: ON" : "Grid: OFF";
+    bopts.hovered = grid_btn_hovered_;
+    bopts.active = tile_grid_enabled_;
+    bopts.bold_label = true;
+    bopts.mono_label = true;
+    bopts.font_size_dip_override = 11.0f;
+    widgets::DrawButton(batcher, tokens, btn_r, bopts);
 
     char line1[256]{};
     char line2[256]{};
@@ -152,9 +125,9 @@ void DebugHud::Emit(qv::rhi::ISdfUiBatcher& batcher,
         static_cast<double>(snap.ram_scratch_mb),
         static_cast<double>(snap.vram_mb));
 
-    const float text_x = card_rect_[0] + pad_x;
-    const float text_y0 = card_rect_[1] + pad_y;
-    const float max_w_line1 = std::max(64.0f, (grid_btn_rect_[0] - text_x) - 8.0f * s);
+    const float text_x = card_r.x + pad_x;
+    const float text_y0 = card_r.y + pad_y;
+    const float max_w_line1 = std::max(64.0f, (btn_r.x - text_x) - 8.0f * s);
     const float max_w_full = std::max(64.0f, card_w - pad_x * 2.0f);
 
     batcher.PushTextRun(line1, text_x, text_y0 + line_h * 0.0f, max_w_line1, font_px, 0xFFF2F5F9u, "mono", false);

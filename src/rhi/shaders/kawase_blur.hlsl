@@ -69,13 +69,16 @@ float4 PSUpsample(VSOut inp) : SV_Target {
     return sum * (1.0f / 12.0f);
 }
 
-float PSLumaDownsample(VSOut inp) : SV_Target {
+float2 PSLumaDownsample(VSOut inp) : SV_Target {
     float2 hp = inv_src_size * 0.5f;
-    float3 c = 0.25f * (
-        t_src.Sample(s_lin, inp.uv + float2(-hp.x, -hp.y)).rgb +
-        t_src.Sample(s_lin, inp.uv + float2( hp.x, -hp.y)).rgb +
-        t_src.Sample(s_lin, inp.uv + float2(-hp.x,  hp.y)).rgb +
-        t_src.Sample(s_lin, inp.uv + float2( hp.x,  hp.y)).rgb
+    float4 c = 0.25f * (
+        t_src.Sample(s_lin, inp.uv + float2(-hp.x, -hp.y)) +
+        t_src.Sample(s_lin, inp.uv + float2( hp.x, -hp.y)) +
+        t_src.Sample(s_lin, inp.uv + float2(-hp.x,  hp.y)) +
+        t_src.Sample(s_lin, inp.uv + float2( hp.x,  hp.y))
     );
-    return saturate(dot(max(c, 0.0f), float3(0.2126f, 0.7152f, 0.0722f)));
+    float a = saturate(c.a);
+    float3 rgb = (a > 0.01f) ? saturate(max(c.rgb, 0.0f) / max(a, 0.01f)) : float3(0.0f, 0.0f, 0.0f);
+    float luma = saturate(dot(rgb, float3(0.2126f, 0.7152f, 0.0722f)));
+    return float2(luma, a);
 }

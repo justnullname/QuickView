@@ -24,7 +24,8 @@ struct alignas(16) GlyphPassUniforms {
     float inv_viewport_size[2] = {};
     float is_hdr_scrgb = 0.0f;
     float paper_white_scrgb = 1.0f;
-    float _pad0[2] = {};
+    float has_luma_grid = 0.0f;
+    float inv_atlas_h = 1.0f / 1024.0f;
 };
 static_assert(sizeof(GlyphPassUniforms) == 32);
 
@@ -32,18 +33,20 @@ struct alignas(16) SdfPrimitiveGpu {
     float    rect[4];
     float    params0[4]; // corner_radius, squircle_n, border_width, shadow_sigma
     float    params1[4]; // shadow_alpha, glass_strength, refraction_px, dispersion_px
-    float    params2[4]; // specular_alpha, noise_alpha, 0, 0
-    uint32_t colors[4];  // fill_argb8, border_argb8, 0, 0
+    float    params2[4]; // specular_alpha, noise_alpha, smin_k, partner_corner_radius
+    float    params3[4]; // blur_mix, edge_width_px, ripple_radius_px, ripple_strength
+    uint32_t colors[4];  // fill_argb8, border_argb8, bits(ripple_cx), bits(ripple_cy)
     float    clip_rect[4];
+    float    partner_rect[4];
 };
-static_assert(sizeof(SdfPrimitiveGpu) == 96);
+static_assert(sizeof(SdfPrimitiveGpu) == 128);
 
 struct alignas(16) GlyphQuadGpu {
     float    dst_rect[4];
     float    uv_rect[4];
     uint32_t color_argb8;
     uint32_t flags;
-    uint32_t _pad[2];
+    uint32_t container_uv_packed[2];
 };
 static_assert(sizeof(GlyphQuadGpu) == 48);
 
@@ -127,6 +130,11 @@ bool SdfUiBatcher::Initialize(ID3D11Device* device) noexcept {
         Shutdown();
         return false;
     }
+    rd.ScissorEnable = TRUE;
+    if (FAILED(device->CreateRasterizerState(&rd, rast_scissor_.Put()))) {
+        Shutdown();
+        return false;
+    }
 
     if (!atlas_.InitializeGpu(device)) {
         Shutdown();
@@ -140,6 +148,7 @@ void SdfUiBatcher::Shutdown() noexcept {
     atlas_.ReleaseGpuResources();
     quad_srv_.Reset(); quad_buf_.Reset(); quad_cap_ = 0u;
     prim_srv_.Reset(); prim_buf_.Reset(); prim_cap_ = 0u;
+    rast_scissor_.Reset();
     rast_no_cull_.Reset();
     blend_premul_.Reset();
     blend_opaque_.Reset();
@@ -154,6 +163,8 @@ void SdfUiBatcher::ResetFrame() noexcept {
     prims_.clear();
     quads_.clear();
     active_glass_count_ = 0u;
+    adaptive_glyph_luma_ = false;
+    has_adaptive_container_ = false;
     atlas_.BeginFrame();
 }
 
@@ -170,7 +181,16 @@ void SdfUiBatcher::PushPrimitive(const SdfPrimitive& prim) {
 }
 
 void SdfUiBatcher::PushGlyphQuad(const GlyphQuad& quad) {
-    quads_.push_back(quad);
+    QueuedQuad qq{};
+    qq.quad = quad;
+    if (adaptive_glyph_luma_) {
+        qq.quad.is_lcd_cleartype |= 0x2u;
+        if (has_adaptive_container_) {
+            std::memcpy(qq.container_rect, adaptive_container_rect_, sizeof(qq.container_rect));
+            qq.has_container = true;
+        }
+    }
+    quads_.push_back(qq);
 }
 
 void SdfUiBatcher::PushTextRun(std::string_view utf8_text, float x, float y, float max_w,
@@ -208,10 +228,20 @@ void SdfUiBatcher::PushTextRun(std::string_view utf8_text, float x, float y, flo
             const float dy = std::floor(c->origin_y + gy_px + bmp.bearing_y + 0.5f);
             if (c->self->atlas_.AcquireGlyphQuad(
                     key, bmp.pixels, bmp.width, bmp.height, bmp.stride, dx, dy, c->color, q)) {
-                c->self->quads_.push_back(q);
+                c->self->PushGlyphQuad(q);
             }
         },
         &ectx);
+}
+
+float SdfUiBatcher::MeasureTextWidthPx(std::string_view utf8_text, float font_size_dip,
+                                       std::string_view locale_bcp47, bool bold) const noexcept {
+    if (utf8_text.empty() || font_size_dip <= 0.0f) return 0.0f;
+    if (rasterizer_) {
+        const float measured = rasterizer_->MeasureTextWidthDip(utf8_text, font_size_dip, locale_bcp47, bold);
+        if (measured > 0.0f) return measured;
+    }
+    return ISdfUiBatcher::MeasureTextWidthPx(utf8_text, font_size_dip, locale_bcp47, bold);
 }
 
 bool SdfUiBatcher::RegisterVectorIcon(const IconPathDesc& desc) {
@@ -222,7 +252,7 @@ bool SdfUiBatcher::PushVectorIcon(std::string_view icon_id, float x, float y, fl
                                   uint32_t color_rgba8) {
     GlyphQuad q{};
     if (!atlas_.AcquireIconQuad(icon_id, x, y, size_px, color_rgba8, q)) return false;
-    quads_.push_back(q);
+    PushGlyphQuad(q);
     return true;
 }
 
@@ -333,11 +363,18 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
                 dst[i].params1[1] = glass_ready ? p.glass_strength : 0.0f;
                 dst[i].params1[2] = p.refraction_px; dst[i].params1[3] = p.dispersion_px;
                 dst[i].params2[0] = p.specular_alpha; dst[i].params2[1] = p.noise_alpha;
-                dst[i].params2[2] = 0.0f; dst[i].params2[3] = 0.0f;
+                dst[i].params2[2] = p.smin_k; dst[i].params2[3] = p.partner_corner_radius;
+                dst[i].params3[0] = p.blur_mix; dst[i].params3[1] = p.edge_width_px;
+                dst[i].params3[2] = p.ripple_radius_px; dst[i].params3[3] = p.ripple_strength;
                 dst[i].colors[0] = p.fill_rgba8; dst[i].colors[1] = p.border_rgba8;
-                dst[i].colors[2] = 0u; dst[i].colors[3] = 0u;
+                uint32_t rcx = 0u, rcy = 0u;
+                std::memcpy(&rcx, &p.ripple_center[0], sizeof(uint32_t));
+                std::memcpy(&rcy, &p.ripple_center[1], sizeof(uint32_t));
+                dst[i].colors[2] = rcx; dst[i].colors[3] = rcy;
                 dst[i].clip_rect[0] = p.clip_rect[0]; dst[i].clip_rect[1] = p.clip_rect[1];
                 dst[i].clip_rect[2] = p.clip_rect[2]; dst[i].clip_rect[3] = p.clip_rect[3];
+                dst[i].partner_rect[0] = p.partner_rect[0]; dst[i].partner_rect[1] = p.partner_rect[1];
+                dst[i].partner_rect[2] = p.partner_rect[2]; dst[i].partner_rect[3] = p.partner_rect[3];
             }
             ctx->Unmap(prim_buf_.Get(), 0);
         }
@@ -358,18 +395,19 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
         ctx->PSSetShader(ps_sdf_.Get(), nullptr, 0);
 
         ID3D11ShaderResourceView* vs_srvs[1] = {prim_srv_.Get()};
-        ID3D11ShaderResourceView* ps_srvs[3] = {
+        ID3D11ShaderResourceView* ps_srvs[4] = {
             prim_srv_.Get(),
-            blur_snapshot_valid_ ? up_levels_[2].srv.Get() : nullptr,
-            blur_snapshot_valid_ ? luma_grid_.srv.Get() : nullptr
+            blur_snapshot_valid_ ? up_levels_[0].srv.Get() : nullptr,
+            blur_snapshot_valid_ ? luma_grid_.srv.Get() : nullptr,
+            blur_snapshot_valid_ ? scene_srv_.Get() : nullptr
         };
         ctx->VSSetShaderResources(0, 1, vs_srvs);
-        ctx->PSSetShaderResources(0, 3, ps_srvs);
+        ctx->PSSetShaderResources(0, 4, ps_srvs);
         ctx->DrawInstanced(6, static_cast<UINT>(prims_.size()), 0, 0);
 
-        ID3D11ShaderResourceView* null_srvs[3] = {};
+        ID3D11ShaderResourceView* null_srvs[4] = {};
         ctx->VSSetShaderResources(0, 1, null_srvs);
-        ctx->PSSetShaderResources(0, 3, null_srvs);
+        ctx->PSSetShaderResources(0, 4, null_srvs);
     }
 
     if (has_quads && EnsureQuadBuffer(device, static_cast<uint32_t>(quads_.size()))) {
@@ -378,15 +416,31 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(ctx->Map(quad_buf_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
             auto* dst = static_cast<GlyphQuadGpu*>(mapped.pData);
+            const float inv_w = 1.0f / static_cast<float>(vp_w);
+            const float inv_h = 1.0f / static_cast<float>(vp_h);
+            auto pack_u16 = [](float v) -> uint32_t {
+                return static_cast<uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 65535.0f)) & 0xFFFFu;
+            };
             for (size_t i = 0; i < quads_.size(); ++i) {
-                const auto& q = quads_[i];
+                const auto& qq = quads_[i];
+                const auto& q = qq.quad;
                 dst[i].dst_rect[0] = q.dst_rect[0]; dst[i].dst_rect[1] = q.dst_rect[1];
                 dst[i].dst_rect[2] = q.dst_rect[2]; dst[i].dst_rect[3] = q.dst_rect[3];
                 dst[i].uv_rect[0] = q.uv_rect[0]; dst[i].uv_rect[1] = q.uv_rect[1];
                 dst[i].uv_rect[2] = q.uv_rect[2]; dst[i].uv_rect[3] = q.uv_rect[3];
                 dst[i].color_argb8 = q.color_rgba8;
                 dst[i].flags = q.is_lcd_cleartype;
-                dst[i]._pad[0] = 0u; dst[i]._pad[1] = 0u;
+                if (qq.has_container) {
+                    const uint32_t u0 = pack_u16(qq.container_rect[0] * inv_w);
+                    const uint32_t u1 = pack_u16((qq.container_rect[0] + qq.container_rect[2]) * inv_w);
+                    const uint32_t v0 = pack_u16(qq.container_rect[1] * inv_h);
+                    const uint32_t v1 = pack_u16((qq.container_rect[1] + qq.container_rect[3]) * inv_h);
+                    dst[i].container_uv_packed[0] = u0 | (u1 << 16u);
+                    dst[i].container_uv_packed[1] = v0 | (v1 << 16u);
+                } else {
+                    dst[i].container_uv_packed[0] = 0u;
+                    dst[i].container_uv_packed[1] = 0u;
+                }
             }
             ctx->Unmap(quad_buf_.Get(), 0);
         }
@@ -397,6 +451,8 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
         gu.inv_viewport_size[1] = 1.0f / static_cast<float>(vp_h);
         gu.is_hdr_scrgb = is_hdr_scrgb ? 1.0f : 0.0f;
         gu.paper_white_scrgb = 1.0f;
+        gu.has_luma_grid = blur_snapshot_valid_ ? 1.0f : 0.0f;
+        gu.inv_atlas_h = 1.0f / static_cast<float>(std::max<uint32_t>(1u, atlas_.GetStats().height));
         MapUpload(ctx, cb_glyph_.Get(), gu);
 
         ID3D11Buffer* cbs[1] = {cb_glyph_.Get()};
@@ -406,14 +462,18 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
         ctx->PSSetShader(ps_glyph_.Get(), nullptr, 0);
 
         ID3D11ShaderResourceView* vs_srvs[1] = {quad_srv_.Get()};
-        ID3D11ShaderResourceView* ps_srvs[2] = {nullptr, atlas_.Srv()};
+        ID3D11ShaderResourceView* ps_srvs[3] = {
+            nullptr,
+            atlas_.Srv(),
+            blur_snapshot_valid_ ? luma_grid_.srv.Get() : nullptr
+        };
         ctx->VSSetShaderResources(0, 1, vs_srvs);
-        ctx->PSSetShaderResources(0, 2, ps_srvs);
+        ctx->PSSetShaderResources(0, 3, ps_srvs);
         ctx->DrawInstanced(6, static_cast<UINT>(quads_.size()), 0, 0);
 
-        ID3D11ShaderResourceView* null_srvs[2] = {};
+        ID3D11ShaderResourceView* null_srvs[3] = {};
         ctx->VSSetShaderResources(0, 1, null_srvs);
-        ctx->PSSetShaderResources(0, 2, null_srvs);
+        ctx->PSSetShaderResources(0, 3, null_srvs);
     }
 
     if (timer) timer->MarkUiEnd(ctx, has_prims || has_quads);

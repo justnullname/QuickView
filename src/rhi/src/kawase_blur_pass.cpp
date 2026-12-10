@@ -1,6 +1,7 @@
 #include "rhi_internal.h"
 #include "kawase_blur_bytecode.h"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace qv::rhi::detail {
@@ -108,14 +109,20 @@ void GpuFrameTimer::EndFrameAndPoll(ID3D11DeviceContext* ctx, GpuFrameTimings& i
     ws.in_flight = true;
     frame_open_ = false;
 
-    const uint32_t read_idx = (write_idx_ + 1u) % kRingSize;
-    write_idx_ = read_idx;
+    const uint32_t next_write = (write_idx_ + 1u) % kRingSize;
+    write_idx_ = next_write;
 
-    auto& rs = slots_[read_idx];
-    if (!rs.in_flight || !rs.disjoint) return;
+    // Drain completed ring slots in chronological order (oldest -> newest) without blocking,
+    // so steady-state frames immediately observe blur_ms = 0.00ms instead of stalling on a 2-frame-old blur.
+    for (uint32_t offset = 0u; offset < kRingSize; ++offset) {
+        const uint32_t idx = (write_idx_ + offset) % kRingSize;
+        auto& rs = slots_[idx];
+        if (!rs.in_flight || !rs.disjoint) continue;
 
-    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
-    if (ctx->GetData(rs.disjoint.Get(), &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) {
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
+        if (ctx->GetData(rs.disjoint.Get(), &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) {
+            break;
+        }
         uint64_t t0 = 0, t1 = 0, t2 = 0, t3 = 0;
         const bool ok = !dj.Disjoint && dj.Frequency > 0 &&
             (ctx->GetData(rs.ts_start.Get(), &t0, sizeof(t0), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) &&
@@ -155,7 +162,7 @@ bool SdfUiBatcher::InitializeKawaseShaders(ID3D11Device* device) noexcept {
 bool SdfUiBatcher::EnsureBlurPyramid(ID3D11Device* device, uint32_t w, uint32_t h,
                                      DXGI_FORMAT scene_fmt) noexcept {
     if (blur_vp_w_ == w && blur_vp_h_ == h && blur_scene_fmt_ == scene_fmt &&
-        scene_tex_ && down_levels_[0].tex && up_levels_[2].tex && luma_grid_.tex) {
+        scene_tex_ && down_levels_[0].tex && up_levels_[0].tex && luma_grid_.tex) {
         return true;
     }
     ReleaseBlurPyramid();
@@ -176,9 +183,14 @@ bool SdfUiBatcher::EnsureBlurPyramid(ID3D11Device* device, uint32_t w, uint32_t 
         return false;
     }
 
-    const DXGI_FORMAT pyr_fmt = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    // Use 32bpp RGBA8 for SDR swapchains (halves GPU memory bandwidth) and FP16 only for HDR scRGB.
+    const DXGI_FORMAT pyr_fmt = (scene_fmt == DXGI_FORMAT_R16G16B16A16_FLOAT)
+                                    ? DXGI_FORMAT_R16G16B16A16_FLOAT
+                                    : DXGI_FORMAT_R8G8B8A8_UNORM;
+    // Proper 2x decimation chain (1/2 -> 1/4 -> 1/8 -> 1/4) eliminates high-frequency Nyquist shimmer
+    // while ROI-scissoring keeps dynamic Blur GPU time far below 0.5ms.
     uint32_t lw = w, lh = h;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 3; ++i) {
         lw = std::max<uint32_t>(1u, (lw + 1u) / 2u);
         lh = std::max<uint32_t>(1u, (lh + 1u) / 2u);
         down_levels_[i].w = lw;
@@ -190,20 +202,17 @@ bool SdfUiBatcher::EnsureBlurPyramid(ID3D11Device* device, uint32_t w, uint32_t 
         }
     }
 
-    const int down_ref[3] = {2, 1, 0};
-    for (int i = 0; i < 3; ++i) {
-        up_levels_[i].w = down_levels_[down_ref[i]].w;
-        up_levels_[i].h = down_levels_[down_ref[i]].h;
-        if (!CreateRtTex(device, up_levels_[i].w, up_levels_[i].h, pyr_fmt,
-                         up_levels_[i].tex, up_levels_[i].rtv, up_levels_[i].srv)) {
-            ReleaseBlurPyramid();
-            return false;
-        }
+    up_levels_[0].w = down_levels_[1].w;
+    up_levels_[0].h = down_levels_[1].h;
+    if (!CreateRtTex(device, up_levels_[0].w, up_levels_[0].h, pyr_fmt,
+                     up_levels_[0].tex, up_levels_[0].rtv, up_levels_[0].srv)) {
+        ReleaseBlurPyramid();
+        return false;
     }
 
-    luma_grid_.w = std::max<uint32_t>(1u, (down_levels_[3].w + 1u) / 2u);
-    luma_grid_.h = std::max<uint32_t>(1u, (down_levels_[3].h + 1u) / 2u);
-    if (!CreateRtTex(device, luma_grid_.w, luma_grid_.h, DXGI_FORMAT_R8_UNORM,
+    luma_grid_.w = std::max<uint32_t>(1u, (down_levels_[2].w + 1u) / 2u);
+    luma_grid_.h = std::max<uint32_t>(1u, (down_levels_[2].h + 1u) / 2u);
+    if (!CreateRtTex(device, luma_grid_.w, luma_grid_.h, DXGI_FORMAT_R8G8_UNORM,
                      luma_grid_.tex, luma_grid_.rtv, luma_grid_.srv)) {
         ReleaseBlurPyramid();
         return false;
@@ -231,7 +240,8 @@ void SdfUiBatcher::ReleaseBlurPyramid() noexcept {
 void SdfUiBatcher::RunKawasePass(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps,
                                  ID3D11ShaderResourceView* src_srv, uint32_t src_w, uint32_t src_h,
                                  ID3D11RenderTargetView* dst_rtv, uint32_t dst_w, uint32_t dst_h,
-                                 float offset_px, bool is_first_pass) noexcept {
+                                 float offset_px, bool is_first_pass,
+                                 const D3D11_RECT* scissor_rects, uint32_t scissor_count) noexcept {
     ID3D11ShaderResourceView* null_srv[1] = {nullptr};
     ctx->PSSetShaderResources(0, 1, null_srv);
     ctx->OMSetRenderTargets(1, &dst_rtv, nullptr);
@@ -254,7 +264,14 @@ void SdfUiBatcher::RunKawasePass(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps
     ctx->PSSetConstantBuffers(0, 1, cbs);
     ctx->PSSetShader(ps, nullptr, 0);
     ctx->PSSetShaderResources(0, 1, &src_srv);
-    ctx->Draw(3, 0);
+    if (scissor_rects && scissor_count > 0u) {
+        for (uint32_t i = 0u; i < scissor_count; ++i) {
+            ctx->RSSetScissorRects(1, &scissor_rects[i]);
+            ctx->Draw(3, 0);
+        }
+    } else {
+        ctx->Draw(3, 0);
+    }
     ctx->PSSetShaderResources(0, 1, null_srv);
 }
 
@@ -282,30 +299,120 @@ void SdfUiBatcher::ExecuteKawasePassIfNeeded(ID3D11Device* device,
     const float blend_zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     ctx->OMSetBlendState(blend_opaque_.Get(), blend_zero, 0xFFFFFFFFu);
     ctx->VSSetShader(vs_kawase_.Get(), nullptr, 0);
-    ctx->CopyResource(scene_tex_.Get(), back_buf);
 
-    const float k_scale = std::clamp((blur_radius_px_ / 18.0f) * dpi_scale_, 0.5f, 2.5f);
-    RunKawasePass(ctx, ps_kawase_down_.Get(), scene_srv_.Get(), vp_w, vp_h,
-                  down_levels_[0].rtv.Get(), down_levels_[0].w, down_levels_[0].h, 1.0f * k_scale, true);
-    for (int i = 1; i < 4; ++i) {
-        RunKawasePass(ctx, ps_kawase_down_.Get(),
-                      down_levels_[i - 1].srv.Get(), down_levels_[i - 1].w, down_levels_[i - 1].h,
-                      down_levels_[i].rtv.Get(), down_levels_[i].w, down_levels_[i].h, 1.25f * k_scale, false);
+    // Build up to 4 merged padded glass ROIs so dynamic zoom/pan only copies & blurs
+    // the ~3-8% screen area actually covered by glass capsules instead of 100% of the viewport.
+    struct RoiPx { LONG x0, y0, x1, y1; };
+    RoiPx rois[4]{};
+    uint32_t roi_count = 0u;
+    const LONG pad = static_cast<LONG>(std::ceil(56.0f * dpi_scale_));
+    const LONG max_w = static_cast<LONG>(vp_w);
+    const LONG max_h = static_cast<LONG>(vp_h);
+
+    auto add_roi = [&](const float r[4]) {
+        if (r[2] <= 0.5f || r[3] <= 0.5f) return;
+        RoiPx nr{
+            std::clamp<LONG>(static_cast<LONG>(std::floor(r[0])) - pad, 0, max_w),
+            std::clamp<LONG>(static_cast<LONG>(std::floor(r[1])) - pad, 0, max_h),
+            std::clamp<LONG>(static_cast<LONG>(std::ceil(r[0] + r[2])) + pad, 0, max_w),
+            std::clamp<LONG>(static_cast<LONG>(std::ceil(r[1] + r[3])) + pad, 0, max_h)
+        };
+        if (nr.x1 <= nr.x0 || nr.y1 <= nr.y0) return;
+        for (uint32_t i = 0u; i < roi_count; ++i) {
+            if (nr.x0 <= rois[i].x1 && nr.x1 >= rois[i].x0 &&
+                nr.y0 <= rois[i].y1 && nr.y1 >= rois[i].y0) {
+                rois[i].x0 = std::min(rois[i].x0, nr.x0);
+                rois[i].y0 = std::min(rois[i].y0, nr.y0);
+                rois[i].x1 = std::max(rois[i].x1, nr.x1);
+                rois[i].y1 = std::max(rois[i].y1, nr.y1);
+                return;
+            }
+        }
+        if (roi_count < 4u) {
+            rois[roi_count++] = nr;
+        } else {
+            rois[0].x0 = std::min(rois[0].x0, nr.x0);
+            rois[0].y0 = std::min(rois[0].y0, nr.y0);
+            rois[0].x1 = std::max(rois[0].x1, nr.x1);
+            rois[0].y1 = std::max(rois[0].y1, nr.y1);
+        }
+    };
+
+    for (const auto& p : prims_) {
+        if (p.glass_strength > 0.001f) {
+            add_roi(p.rect);
+            if (p.smin_k > 0.01f) add_roi(p.partner_rect);
+        }
     }
 
-    RunKawasePass(ctx, ps_kawase_luma_.Get(),
-                  down_levels_[3].srv.Get(), down_levels_[3].w, down_levels_[3].h,
-                  luma_grid_.rtv.Get(), luma_grid_.w, luma_grid_.h, 0.5f, false);
+    uint64_t roi_area = 0u;
+    for (uint32_t i = 0u; i < roi_count; ++i) {
+        roi_area += static_cast<uint64_t>(rois[i].x1 - rois[i].x0) *
+                    static_cast<uint64_t>(rois[i].y1 - rois[i].y0);
+    }
+    const bool use_roi = (roi_count > 0u) && rast_scissor_ &&
+                         (roi_area * 100ull < static_cast<uint64_t>(vp_w) * vp_h * 65ull);
 
+    if (use_roi) {
+        for (uint32_t i = 0u; i < roi_count; ++i) {
+            D3D11_BOX box{
+                static_cast<UINT>(rois[i].x0), static_cast<UINT>(rois[i].y0), 0u,
+                static_cast<UINT>(rois[i].x1), static_cast<UINT>(rois[i].y1), 1u
+            };
+            ctx->CopySubresourceRegion(scene_tex_.Get(), 0u, box.left, box.top, 0u, back_buf, 0u, &box);
+        }
+        ctx->RSSetState(rast_scissor_.Get());
+    } else {
+        ctx->CopyResource(scene_tex_.Get(), back_buf);
+    }
+
+    auto build_scissors = [&](uint32_t dst_w, uint32_t dst_h, D3D11_RECT out_sr[4]) -> uint32_t {
+        if (!use_roi) return 0u;
+        const float sx = static_cast<float>(dst_w) / static_cast<float>(vp_w);
+        const float sy = static_cast<float>(dst_h) / static_cast<float>(vp_h);
+        for (uint32_t i = 0u; i < roi_count; ++i) {
+            out_sr[i].left   = std::clamp<LONG>(static_cast<LONG>(std::floor(rois[i].x0 * sx)) - 2, 0, static_cast<LONG>(dst_w));
+            out_sr[i].top    = std::clamp<LONG>(static_cast<LONG>(std::floor(rois[i].y0 * sy)) - 2, 0, static_cast<LONG>(dst_h));
+            out_sr[i].right  = std::clamp<LONG>(static_cast<LONG>(std::ceil(rois[i].x1 * sx)) + 2, 0, static_cast<LONG>(dst_w));
+            out_sr[i].bottom = std::clamp<LONG>(static_cast<LONG>(std::ceil(rois[i].y1 * sy)) + 2, 0, static_cast<LONG>(dst_h));
+        }
+        return roi_count;
+    };
+
+    const float k_scale = std::clamp((blur_radius_px_ / 18.0f) * dpi_scale_, 0.5f, 2.2f);
+    D3D11_RECT sr[4]{};
+    uint32_t sr_n = build_scissors(down_levels_[0].w, down_levels_[0].h, sr);
+    RunKawasePass(ctx, ps_kawase_down_.Get(), scene_srv_.Get(), vp_w, vp_h,
+                  down_levels_[0].rtv.Get(), down_levels_[0].w, down_levels_[0].h, 1.0f * k_scale, true,
+                  sr_n ? sr : nullptr, sr_n);
+
+    sr_n = build_scissors(down_levels_[1].w, down_levels_[1].h, sr);
+    RunKawasePass(ctx, ps_kawase_down_.Get(),
+                  down_levels_[0].srv.Get(), down_levels_[0].w, down_levels_[0].h,
+                  down_levels_[1].rtv.Get(), down_levels_[1].w, down_levels_[1].h, 1.25f * k_scale, false,
+                  sr_n ? sr : nullptr, sr_n);
+
+    sr_n = build_scissors(down_levels_[2].w, down_levels_[2].h, sr);
+    RunKawasePass(ctx, ps_kawase_down_.Get(),
+                  down_levels_[1].srv.Get(), down_levels_[1].w, down_levels_[1].h,
+                  down_levels_[2].rtv.Get(), down_levels_[2].w, down_levels_[2].h, 1.25f * k_scale, false,
+                  sr_n ? sr : nullptr, sr_n);
+
+    sr_n = build_scissors(luma_grid_.w, luma_grid_.h, sr);
+    RunKawasePass(ctx, ps_kawase_luma_.Get(),
+                  down_levels_[2].srv.Get(), down_levels_[2].w, down_levels_[2].h,
+                  luma_grid_.rtv.Get(), luma_grid_.w, luma_grid_.h, 0.5f, false,
+                  sr_n ? sr : nullptr, sr_n);
+
+    sr_n = build_scissors(up_levels_[0].w, up_levels_[0].h, sr);
     RunKawasePass(ctx, ps_kawase_up_.Get(),
-                  down_levels_[3].srv.Get(), down_levels_[3].w, down_levels_[3].h,
-                  up_levels_[0].rtv.Get(), up_levels_[0].w, up_levels_[0].h, 1.0f * k_scale, false);
-    RunKawasePass(ctx, ps_kawase_up_.Get(),
-                  up_levels_[0].srv.Get(), up_levels_[0].w, up_levels_[0].h,
-                  up_levels_[1].rtv.Get(), up_levels_[1].w, up_levels_[1].h, 1.0f * k_scale, false);
-    RunKawasePass(ctx, ps_kawase_up_.Get(),
-                  up_levels_[1].srv.Get(), up_levels_[1].w, up_levels_[1].h,
-                  up_levels_[2].rtv.Get(), up_levels_[2].w, up_levels_[2].h, 1.0f * k_scale, false);
+                  down_levels_[2].srv.Get(), down_levels_[2].w, down_levels_[2].h,
+                  up_levels_[0].rtv.Get(), up_levels_[0].w, up_levels_[0].h, 1.25f * k_scale, false,
+                  sr_n ? sr : nullptr, sr_n);
+
+    if (use_roi) {
+        ctx->RSSetState(rast_no_cull_.Get());
+    }
 
     last_blurred_epoch_ = canvas_epoch;
     blur_snapshot_valid_ = true;

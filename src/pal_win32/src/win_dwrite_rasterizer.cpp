@@ -230,6 +230,37 @@ public:
         return SUCCEEDED(hr);
     }
 
+    float MeasureTextWidthDip(
+        std::string_view utf8_text, float font_size_dip,
+        std::string_view locale_bcp47, bool bold) override {
+        if (utf8_text.empty() || font_size_dip <= 0.0f) return 0.0f;
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (!EnsureFactoryLocked()) return 0.0f;
+
+        const bool is_mono = (locale_bcp47 == "mono" ||
+                              (locale_bcp47.size() >= 5 && locale_bcp47.substr(0, 5) == "mono;"));
+        IDWriteTextFormat* fmt = GetOrCreateFormatLocked(font_size_dip, bold, is_mono);
+        if (!fmt) return 0.0f;
+
+        const std::u16string wtext = Utf8ToUtf16(utf8_text);
+        if (wtext.empty()) return 0.0f;
+
+        IDWriteTextLayout* layout = nullptr;
+        if (FAILED(factory_->CreateTextLayout(
+                reinterpret_cast<const wchar_t*>(wtext.c_str()),
+                static_cast<UINT32>(wtext.size()),
+                fmt, 4096.0f, font_size_dip * 2.5f, &layout)) || !layout) {
+            return 0.0f;
+        }
+        DWRITE_TEXT_METRICS metrics{};
+        float width = 0.0f;
+        if (SUCCEEDED(layout->GetMetrics(&metrics))) {
+            width = metrics.widthIncludingTrailingWhitespace;
+        }
+        layout->Release();
+        return width;
+    }
+
 private:
     struct CachedFormat {
         uint16_t           size_x4 = 0;

@@ -1,7 +1,12 @@
 #include "qv_pal/platform.h"
 #include "qv_rhi/sdf_ui.h"
 #include "qv_ui/debug_hud.h"
+#include "qv_ui/icon_library.h"
+#include "qv_ui/toolbar_view.h"
+#include "qv_ui/ui_tokens.h"
 #include <gtest/gtest.h>
+#include <cmath>
+#include <cstdlib>
 #include <vector>
 
 namespace {
@@ -154,6 +159,314 @@ TEST(SdfAtlasTests, DebugHudZeroCostWhenHiddenAndZeroGlassWhenVisible) {
     const float btn_cy = b.prims[1].rect[1] + b.prims[1].rect[3] * 0.5f;
     EXPECT_TRUE(hud.HitTestGridButton(btn_cx, btn_cy));
     EXPECT_FALSE(hud.HitTestGridButton(5.0f, 5.0f));
+}
+
+TEST(SdfAtlasTests, WarpOffscreenRefractionHollowShadowAndSminFusion) {
+    constexpr uint32_t kW = 256u;
+    constexpr uint32_t kH = 128u;
+
+    // 1) Sharp macro color split (red left, blue right) across the left bevel edge so
+    // Kawase blur retains a strong horizontal gradient for refraction verification.
+    std::vector<uint8_t> stripe_bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+    for (uint32_t y = 0; y < kH; ++y) {
+        for (uint32_t x = 0; x < kW; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * kW + x) * 4u;
+            const bool left_half = (x < 46u);
+            stripe_bg[idx + 0] = left_half ? 250u : 15u;
+            stripe_bg[idx + 1] = 20u;
+            stripe_bg[idx + 2] = left_half ? 15u : 250u;
+            stripe_bg[idx + 3] = 255u;
+        }
+    }
+
+    const qv::core::ThemePalette pal{};
+    const auto tokens = qv::ui::ResolveUiTokens(pal, 1.0f, "en-us", true);
+    const qv::ui::Rect cap_r{40.0f, 24.0f, 176.0f, 80.0f};
+    qv::rhi::SdfPrimitive refr_prim = tokens.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, cap_r, 32.0f, 1.0f);
+    refr_prim.refraction_px = 6.0f;
+    refr_prim.noise_alpha = 0.0f;
+    refr_prim.specular_alpha = 0.0f;
+
+    qv::rhi::SdfPrimitive flat_prim = refr_prim;
+    flat_prim.refraction_px = 0.0f;
+
+    std::vector<uint8_t> out_refr, out_flat;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, stripe_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&refr_prim, 1u), 1.0f, true, out_refr));
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, stripe_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&flat_prim, 1u), 1.0f, true, out_flat));
+
+    // Center flat zone (t >= 1) must have strictly zero refraction distortion.
+    int max_center_diff = 0;
+    for (uint32_t y = 56u; y < 72u; ++y) {
+        for (uint32_t x = 104u; x < 152u; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * kW + x) * 4u;
+            for (int c = 0; c < 3; ++c) {
+                max_center_diff = std::max(max_center_diff, std::abs(int(out_refr[idx + c]) - int(out_flat[idx + c])));
+            }
+        }
+    }
+    EXPECT_EQ(max_center_diff, 0);
+
+    // Bevel rim zone (2..5 px inside left vertical edge) must exhibit real refraction shift.
+    int max_bevel_diff = 0;
+    for (uint32_t y = 54u; y < 74u; ++y) {
+        for (uint32_t x = 42u; x <= 46u; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * kW + x) * 4u;
+            for (int c = 0; c < 3; ++c) {
+                max_bevel_diff = std::max(max_bevel_diff, std::abs(int(out_refr[idx + c]) - int(out_flat[idx + c])));
+            }
+        }
+    }
+    EXPECT_GT(max_bevel_diff, 8);
+
+    // FrostedPanel renders cleanly without NaN/crash and tints backdrop.
+    qv::rhi::SdfPrimitive frost_prim = tokens.BuildSurfacePrimitive(qv::ui::SurfaceVariant::FrostedPanel, cap_r, 14.0f, 1.0f);
+    std::vector<uint8_t> out_frost;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, stripe_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&frost_prim, 1u), 1.0f, true, out_frost));
+    EXPECT_EQ(out_frost.size(), stripe_bg.size());
+
+    // 2) Hollow outer shadow strictly outside shape (d > 0); zero bleed inside (d < 0).
+    std::vector<uint8_t> empty_bg(static_cast<size_t>(kW) * kH * 4u, 0u);
+    qv::rhi::SdfPrimitive shadow_only{};
+    cap_r.ToArray(shadow_only.rect);
+    shadow_only.corner_radius = 20.0f;
+    shadow_only.squircle_n = 4.0f;
+    shadow_only.fill_rgba8 = 0x00000000u;
+    shadow_only.border_rgba8 = 0x00000000u;
+    shadow_only.border_width = 0.0f;
+    shadow_only.shadow_sigma = 8.0f;
+    shadow_only.shadow_alpha = 0.85f;
+    shadow_only.glass_strength = 0.0f;
+
+    std::vector<uint8_t> out_shadow;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, empty_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&shadow_only, 1u), 1.0f, false, out_shadow));
+    // Deep interior (d < -10): alpha must be strictly 0 (zero shadow bleed).
+    const size_t inner_idx = (64u * kW + 128u) * 4u;
+    EXPECT_EQ(out_shadow[inner_idx + 3], 0u);
+    // Just outside top edge (y = 20, d = +4): strictly zero top dark fog bleed!
+    const size_t top_outer_idx = (20u * kW + 128u) * 4u;
+    EXPECT_EQ(out_shadow[top_outer_idx + 3], 0u);
+    // Just outside bottom edge (y = 108, d = +4): downward-offset outer shadow is visibly present.
+    const size_t bot_outer_idx = (108u * kW + 128u) * 4u;
+    EXPECT_GT(out_shadow[bot_outer_idx + 3], 30u);
+
+    // 3) Polynomial smooth-min (smin) creates a smooth bridge in the gap between two adjacent capsules.
+    qv::rhi::SdfPrimitive pair_no_smin{};
+    pair_no_smin.rect[0] = 36.0f; pair_no_smin.rect[1] = 44.0f;
+    pair_no_smin.rect[2] = 84.0f; pair_no_smin.rect[3] = 40.0f;
+    pair_no_smin.corner_radius = 20.0f;
+    pair_no_smin.squircle_n = 4.5f;
+    pair_no_smin.fill_rgba8 = 0xFF3399FFu;
+    pair_no_smin.glass_strength = 0.0f;
+    pair_no_smin.partner_rect[0] = 132.0f; pair_no_smin.partner_rect[1] = 44.0f;
+    pair_no_smin.partner_rect[2] = 84.0f;  pair_no_smin.partner_rect[3] = 40.0f;
+    pair_no_smin.partner_corner_radius = 20.0f;
+    pair_no_smin.smin_k = 0.0f;
+
+    qv::rhi::SdfPrimitive pair_smin = pair_no_smin;
+    pair_smin.smin_k = 28.0f;
+
+    std::vector<uint8_t> out_no_smin, out_smin;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, empty_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&pair_no_smin, 1u), 1.0f, false, out_no_smin));
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, empty_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&pair_smin, 1u), 1.0f, false, out_smin));
+
+    // Midpoint of the 12px gap between x=120 and x=132 is x=126, y=64.
+    const size_t gap_idx = (64u * kW + 126u) * 4u;
+    EXPECT_EQ(out_no_smin[gap_idx + 3], 0u);
+    EXPECT_GT(out_smin[gap_idx + 3], 180u);
+}
+
+TEST(SdfAtlasTests, CrystalGlassOnWhiteAndTransparentBackdropNeverTurnsOpaqueBlack) {
+    constexpr uint32_t kW = 256u;
+    constexpr uint32_t kH = 128u;
+    std::vector<uint8_t> white_bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+    std::vector<uint8_t> transparent_bg(static_cast<size_t>(kW) * kH * 4u, 0u);
+
+    const qv::core::ThemePalette dark_pal{};
+    const auto tok_full = qv::ui::ResolveUiTokens(dark_pal, 1.0f, "en-us", true, 1.0f);
+    const auto tok_half = qv::ui::ResolveUiTokens(dark_pal, 1.0f, "en-us", true, 0.5f);
+    const qv::ui::Rect cap_r{28.0f, 44.0f, 200.0f, 40.0f};
+
+    const qv::rhi::SdfPrimitive p_full = tok_full.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, cap_r, -1.0f, 1.0f);
+    const qv::rhi::SdfPrimitive p_half = tok_half.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, cap_r, -1.0f, 1.0f);
+
+    std::vector<uint8_t> out_white_full, out_white_half, out_trans;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, white_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_full, 1u), 1.0f, true, out_white_full));
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, white_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_half, 1u), 1.0f, true, out_white_half));
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, transparent_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_full, 1u), 1.0f, true, out_trans));
+
+    const size_t center_idx = (64u * kW + 128u) * 4u;
+    // 1) Dark-theme smoked crystal attenuation on pure white (~0.63 transmission floor -> ~0.55 sRGB):
+    //    bright enough to stay smoked-crystal (never dead gray), while pure-white icon + 0.46 drop shadow stays crisp.
+    EXPECT_GE(out_white_full[center_idx + 1], 128u);
+    EXPECT_LE(out_white_full[center_idx + 1], 162u);
+
+    // 2) Single-channel linear opacity: 50% opacity scale produces ~50% tint delta on white.
+    const float delta_full = 255.0f - static_cast<float>(out_white_full[center_idx + 1]);
+    const float delta_half = 255.0f - static_cast<float>(out_white_half[center_idx + 1]);
+    ASSERT_GT(delta_full, 20.0f);
+    EXPECT_NEAR(delta_half / delta_full, 0.50f, 0.12f);
+
+    // 3) Transparent/Mica backdrop (RGBA=0,0,0,0) must stay translucent (alpha < 120), never opaque black!
+    EXPECT_GT(out_trans[center_idx + 3], 20u);
+    EXPECT_LT(out_trans[center_idx + 3], 120u);
+}
+
+TEST(SdfAtlasTests, LiquidDropletSpringConvergesAndStopsAnimation) {
+    qv::ui::ToolbarView tb;
+    qv::ui::ToolbarRuntimeState st{};
+    st.pinned = true;
+    st.ui_animations_enabled = true;
+    tb.ForceShowNow();
+
+    // Hover first button, then move to second button to excite spring + ripple.
+    (void)tb.Update(100u, 1280.0f, 800.0f, 1.0f, st, nullptr);
+    (void)tb.OnPointerMove(500.0f, 750.0f, 116u, 1280.0f, 800.0f, 1.0f, st, nullptr);
+    (void)tb.OnPointerDown(500.0f, 750.0f, 132u, 1280.0f, 800.0f, 1.0f, st, nullptr, {});
+
+    // Advance 60 frames (~960ms): spring + ripple must converge and stop redraw polling.
+    uint64_t t = 148u;
+    for (int i = 0; i < 60; ++i) {
+        (void)tb.Update(t, 1280.0f, 800.0f, 1.0f, st, nullptr);
+        t += 16u;
+    }
+    EXPECT_FALSE(tb.IsAnimating());
+}
+
+TEST(SdfAtlasTests, AdaptiveIconStaysPureWhiteOnMidGrayAndTurnsCharcoalOnWhite) {
+    constexpr uint32_t kW = 256u;
+    constexpr uint32_t kH = 128u;
+    std::vector<uint8_t> gray_bg(static_cast<size_t>(kW) * kH * 4u, 128u);
+    for (size_t i = 3; i < gray_bg.size(); i += 4) gray_bg[i] = 255u;
+    std::vector<uint8_t> white_bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+    // Mottled marble: 75% mid-gray + 25% bright white vein under the icon itself -> container avg < 0.68 -> stays pure white!
+    std::vector<uint8_t> mottled_bg = gray_bg;
+    for (uint32_t y = 40u; y < 88u; ++y) {
+        for (uint32_t x = 112u; x < 144u; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * kW + x) * 4u;
+            mottled_bg[idx + 0] = 250u; mottled_bg[idx + 1] = 250u; mottled_bg[idx + 2] = 250u;
+        }
+    }
+
+    const qv::core::ThemePalette dark_pal{};
+    const auto tok = qv::ui::ResolveUiTokens(dark_pal, 1.0f, "en-us", true, 1.0f);
+    const qv::ui::Rect cap_r{28.0f, 44.0f, 200.0f, 40.0f};
+    float cap_arr[4]{};
+    cap_r.ToArray(cap_arr);
+    const qv::rhi::SdfPrimitive cap_prim = tok.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, cap_r, -1.0f, 1.0f);
+
+    const qv::rhi::IconPathDesc sq_icon{"test.sq", "M 2 2 H 22 V 22 H 2 Z", 24.0f};
+    const float icon_r[4] = {116.0f, 52.0f, 24.0f, 24.0f};
+
+    std::vector<uint8_t> out_gray, out_white, out_mottled;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiWithIconOffscreenWarpForTesting(
+        kW, kH, gray_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&cap_prim, 1u),
+        sq_icon, icon_r, 0xFFF3F5F8u, true, cap_arr, 1.0f, true, out_gray));
+    ASSERT_TRUE(qv::rhi::RenderSdfUiWithIconOffscreenWarpForTesting(
+        kW, kH, white_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&cap_prim, 1u),
+        sq_icon, icon_r, 0xFFF3F5F8u, true, cap_arr, 1.0f, true, out_white));
+    ASSERT_TRUE(qv::rhi::RenderSdfUiWithIconOffscreenWarpForTesting(
+        kW, kH, mottled_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&cap_prim, 1u),
+        sq_icon, icon_r, 0xFFF3F5F8u, true, cap_arr, 1.0f, true, out_mottled));
+
+    const size_t ic_center = (64u * kW + 128u) * 4u;
+    // 1) 50% mid-gray backdrop: icon stays crisp pure white (#F8FAFC).
+    EXPECT_GE(out_gray[ic_center + 0], 235u);
+    EXPECT_GE(out_gray[ic_center + 1], 235u);
+    EXPECT_GE(out_gray[ic_center + 2], 235u);
+
+    // 2) Pure white backdrop (dark theme iOS smoked crystal): glass optically attenuates to smoked crystal
+    //    while icon stays crisp pure white (#F8FAFC) with 0.46 dark drop shadow.
+    EXPECT_GE(out_white[ic_center + 0], 235u);
+    EXPECT_GE(out_white[ic_center + 1], 235u);
+    EXPECT_GE(out_white[ic_center + 2], 235u);
+    const size_t glass_pt = (64u * kW + 70u) * 4u;
+    EXPECT_GE(out_white[glass_pt + 1], 128u);
+    EXPECT_LE(out_white[glass_pt + 1], 162u);
+
+    // 3) Mottled marble: icon stays pure white without flicker.
+    EXPECT_GE(out_mottled[ic_center + 0], 235u);
+    EXPECT_GE(out_mottled[ic_center + 1], 235u);
+    EXPECT_GE(out_mottled[ic_center + 2], 235u);
+}
+
+TEST(SdfAtlasTests, LightThemeGlassOnBlackAndWhiteBackdropMaintainsContrast) {
+    constexpr uint32_t kW = 256u;
+    constexpr uint32_t kH = 128u;
+    std::vector<uint8_t> black_bg(static_cast<size_t>(kW) * kH * 4u, 0u);
+    for (size_t i = 3; i < black_bg.size(); i += 4) black_bg[i] = 255u;
+    std::vector<uint8_t> white_bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+
+    qv::core::SystemThemeSnapshot sys{};
+    sys.system_is_dark = false;
+    const auto light_pal = qv::core::ResolveThemePalette(qv::core::ThemeMode::Light, sys);
+    const auto tok = qv::ui::ResolveUiTokens(light_pal, 1.0f, "en-us", true, 1.0f);
+
+    const qv::ui::Rect cap_r{28.0f, 44.0f, 200.0f, 40.0f};
+    float cap_arr[4]{};
+    cap_r.ToArray(cap_arr);
+    const qv::rhi::SdfPrimitive cap_prim = tok.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, cap_r, -1.0f, 1.0f);
+    const qv::rhi::IconPathDesc sq_icon{"test.sq_light", "M 2 2 H 22 V 22 H 2 Z", 24.0f};
+    const float icon_r[4] = {116.0f, 52.0f, 24.0f, 24.0f};
+
+    std::vector<uint8_t> out_black, out_white;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiWithIconOffscreenWarpForTesting(
+        kW, kH, black_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&cap_prim, 1u),
+        sq_icon, icon_r, tok.fg_normal, true, cap_arr, 1.0f, true, out_black));
+    ASSERT_TRUE(qv::rhi::RenderSdfUiWithIconOffscreenWarpForTesting(
+        kW, kH, white_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&cap_prim, 1u),
+        sq_icon, icon_r, tok.fg_normal, true, cap_arr, 1.0f, true, out_white));
+
+    auto srgb_to_lin = [](float v) -> float {
+        return (v <= 0.04045f) ? (v / 12.92f) : std::pow((v + 0.055f) / 1.055f, 2.4f);
+    };
+    auto pixel_luma = [&](const std::vector<uint8_t>& buf, size_t idx) -> float {
+        return 0.2126f * srgb_to_lin(buf[idx + 0] / 255.0f)
+             + 0.7152f * srgb_to_lin(buf[idx + 1] / 255.0f)
+             + 0.0722f * srgb_to_lin(buf[idx + 2] / 255.0f);
+    };
+
+    const size_t ic_center = (64u * kW + 128u) * 4u;
+    const size_t glass_pt = (64u * kW + 70u) * 4u;
+
+    // 1) Light theme on pure black: bright white crystal lift (~0.68..0.80 sRGB) + deep charcoal icon >= 5.5:1 contrast.
+    EXPECT_GE(out_black[glass_pt + 1], 168u);
+    EXPECT_LE(out_black[glass_pt + 1], 215u);
+    EXPECT_LE(out_black[ic_center + 1], 40u);
+    const float cr_black = (pixel_luma(out_black, glass_pt) + 0.05f) / (pixel_luma(out_black, ic_center) + 0.05f);
+    EXPECT_GE(cr_black, 5.5f);
+
+    // 2) Light theme on pure white: bright crystal glass + deep charcoal icon >= 12:1 contrast.
+    EXPECT_GE(out_white[glass_pt + 1], 230u);
+    EXPECT_LE(out_white[ic_center + 1], 40u);
+    const float cr_white = (pixel_luma(out_white, glass_pt) + 0.05f) / (pixel_luma(out_white, ic_center) + 0.05f);
+    EXPECT_GE(cr_white, 12.0f);
+}
+
+TEST(SdfAtlasTests, EvenOddHollowIconRasterizesCleanCutout) {
+    const auto icons = qv::ui::GetBuiltInIcons();
+    std::string_view info_d;
+    for (const auto& ic : icons) {
+        if (ic.icon_id == "view.info") {
+            info_d = ic.svg_path_d;
+            break;
+        }
+    }
+    ASSERT_FALSE(info_d.empty());
+    std::vector<uint8_t> alpha;
+    ASSERT_TRUE(qv::rhi::RasterizeSvgPathAlpha(info_d, 24.0f, 32u, 32u, 4u, alpha));
+    // Hollow area inside the info circle to the left of the "i" stem (x=9, y=16) must stay transparent.
+    EXPECT_EQ(alpha[16u * 32u + 9u], 0u);
+    // The "i" stem at center (x=16, y=18) must have strong coverage.
+    EXPECT_GT(alpha[18u * 32u + 16u], 180u);
 }
 
 } // namespace

@@ -1,12 +1,13 @@
-// QuickView v7.0 - Pass 2: Instanced Analytic SDF Liquid Glass (0kzh/glisse optics)
-// Supports:
-//   - Continuous-curvature Squircle SDF (n ~ 4.0..5.0) + analytic gradient normal
-//   - Bevel lens profile: t = clamp(-d / w, 0, 1), s(t) = (1 - t)^p
-//   - Rim refraction + optional RGB chromatic dispersion only on bevel (t < 1);
-//     center flat zone (t >= 1) does a single BgBlurTex fetch for razor-sharp text
-//   - Adaptive photo luminance vibrancy (1.35x) via 1/32 LumaGridTex
-//   - Directional Fresnel rim highlight, procedural IGN micro-grain, hollow outer shadow (d > 0)
-//   - Zero-blur pure translucent fallback path when glass_strength <= 0.001 (F12 HUD & Mica menus)
+// QuickView v7.0 - Pass 2: Instanced Analytic SDF Liquid Glass
+//
+// Optical model attribution:
+//   - G3 continuous corners, C3 smooth-min fusion, spherical lens bevel refraction,
+//     vibrancy boost, press ripple, directional specular + counter-lobe + sheen,
+//     and downward-offset hollow outer shadow adapted from:
+//       wynter-yaxley/atrium-desktop (MIT License)
+//   - Rim-soft 3-tap normal anti-aliasing, medial-axis seam suppression (axisFade),
+//     and subtle outer contour separation adapted from:
+//       shayann07/liquidglass (Apache-2.0 License)
 
 cbuffer SdfPassUniforms : register(b0) {
     float2 viewport_size;
@@ -21,14 +22,17 @@ struct SdfPrimitiveGpu {
     float4 rect;            // x, y, w, h in physical pixels
     float4 params0;         // corner_radius, squircle_n, border_width, shadow_sigma
     float4 params1;         // shadow_alpha, glass_strength, refraction_px, dispersion_px
-    float4 params2;         // specular_alpha, noise_alpha, 0, 0
-    uint4  colors;          // fill_argb8, border_argb8, 0, 0
+    float4 params2;         // specular_alpha, noise_alpha, smin_k, partner_corner_radius
+    float4 params3;         // blur_mix, edge_width_px, ripple_radius_px, ripple_strength
+    uint4  colors;          // fill_argb8, border_argb8, asuint(ripple_cx), asuint(ripple_cy)
     float4 clip_rect;       // x0, y0, x1, y1 (disabled when x1 <= x0 || y1 <= y0)
+    float4 partner_rect;    // x, y, w, h of optional C3 smooth-min partner capsule/droplet
 };
 
 StructuredBuffer<SdfPrimitiveGpu> b_prims     : register(t0);
-Texture2D<float4>                 t_bg_blur   : register(t1);
-Texture2D<float>                  t_luma_grid : register(t2);
+Texture2D<float4>                 t_bg_wide   : register(t1); // 1/4-res Dual Kawase blur (BgBlurTex)
+Texture2D<float2>                 t_luma_grid : register(t2); // 1/16 low-frequency backdrop (luma, alpha)
+Texture2D<float4>                 t_scene     : register(t3); // Sharp backdrop copy (SceneTex)
 SamplerState                      s_linear    : register(s0);
 
 struct VSOut {
@@ -44,9 +48,18 @@ static const float2 kQuadCorners[6] = {
 
 VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     SdfPrimitiveGpu p = b_prims[iid];
-    float pad = ceil(max(p.params0.w * 3.0f, 0.0f) + max(p.params0.z, 0.0f) + 2.0f);
+    float sh_sig = max(p.params0.w, 0.0f);
+    float sh_off = (sh_sig > 0.25f) ? max(sh_sig * 0.55f, 3.5f * dpi_scale) : 0.0f;
+    float pad = ceil(sh_sig * 3.0f + sh_off + max(p.params0.z, 0.0f) + 4.0f * dpi_scale);
+    float2 min_xy = p.rect.xy;
+    float2 max_xy = p.rect.xy + p.rect.zw;
+    if (p.params2.z > 0.01f && p.partner_rect.z > 0.5f && p.partner_rect.w > 0.5f) {
+        min_xy = min(min_xy, p.partner_rect.xy);
+        max_xy = max(max_xy, p.partner_rect.xy + p.partner_rect.zw);
+        pad += ceil(p.params2.z * 0.5f);
+    }
     float2 c = kQuadCorners[vid];
-    float2 px = p.rect.xy - pad + c * (p.rect.zw + pad * 2.0f);
+    float2 px = min_xy - pad + c * ((max_xy - min_xy) + pad * 2.0f);
 
     VSOut o;
     o.px_pos = px;
@@ -66,52 +79,94 @@ float4 UnpackArgb8(uint argb) {
     return float4(r, g, b, a);
 }
 
-// Continuous-curvature Squircle SDF + analytic gradient normal.
-// Returns float3(distance, normal.x, normal.y).
-float3 SdfSquircleAndNormal(float2 p, float2 half_size, float radius, float n_exp) {
-    float r = clamp(radius, 0.0f, min(half_size.x, half_size.y));
-    float2 sgn = float2(p.x < 0.0f ? -1.0f : 1.0f, p.y < 0.0f ? -1.0f : 1.0f);
-    float2 ap = abs(p);
-    float2 inner = max(half_size - r, 0.0f);
-    float2 q = ap - inner;
+// Atrium G3 continuous-curvature corner profile (k = dk/ds = 0 at straight joins).
+float2 CornerProfileG3(float2 b, float r) {
+    r = clamp(r, 0.0f, min(b.x, b.y));
+    float reach = min(r * 1.6f, min(b.x, b.y));
+    float v = 1.0f - 0.2928932188f * r / max(reach, 1e-6f);
+    float v2 = v * v;
+    float a = (abs(b.x - b.y) < 0.25f && abs(r - b.x) < 0.25f)
+                  ? 0.0f
+                  : max(0.02f, (2.0f * v2 * v2 - v2) / max(1.0f - v2, 1e-6f));
+    return float2(reach, a);
+}
 
+float SdCornerG3(float2 q, float r, float a) {
+    if (min(q.x, q.y) <= 0.0f) return max(q.x, q.y) - r;
+    if (r <= 0.5f) return length(q);
+    float n = length(q);
+    float2 v = float2(1.0f, 0.0f);
+    float2 deriv = float2(1.0f, 0.0f);
+    [unroll] for (int i = 0; i < 2; ++i) {
+        v = q / max(n, 1e-5f);
+        float2 v2 = v * v;
+        float2 den = a + (1.0f - a) * v2;
+        float2 f = (v2 * v2) / max(den, 1e-6f);
+        deriv = 2.0f * v * v2 * (2.0f * a + (1.0f - a) * v2) / max(den * den, 1e-6f);
+        n *= 1.0f + (f.x + f.y - 1.0f) / max(dot(v, deriv), 1e-5f);
+    }
+    return (n - r) * dot(v, deriv) / max(length(deriv), 1e-5f);
+}
+
+float SdfRoundedBox(float2 p, float2 half_size, float radius, float n_exp) {
+    float r = clamp(radius, 0.0f, min(half_size.x, half_size.y));
+    float2 ap = abs(p);
     if (r <= 0.5f) {
         float2 d_box = ap - half_size;
-        float outside = length(max(d_box, 0.0f));
-        float inside = min(max(d_box.x, d_box.y), 0.0f);
-        float d = outside + inside;
-        float2 g = (d > 0.0f)
-                       ? normalize(max(d_box, 0.0f) + 1e-6f)
-                       : ((d_box.x > d_box.y) ? float2(1.0f, 0.0f) : float2(0.0f, 1.0f));
-        return float3(d, g * sgn);
+        return length(max(d_box, 0.0f)) + min(max(d_box.x, d_box.y), 0.0f);
     }
-
+    if (n_exp > 2.05f) {
+        float2 prof = CornerProfileG3(half_size, r);
+        float2 q = ap - half_size + prof.x;
+        return SdCornerG3(q, prof.x, prof.y);
+    }
+    float2 inner = max(half_size - r, 0.0f);
+    float2 q = ap - inner;
     if (q.x > 0.0f && q.y > 0.0f) {
-        float n = clamp(n_exp, 2.0f, 6.0f);
-        float2 qn = max(q, 1e-5f);
-        float xn = pow(qn.x, n);
-        float yn = pow(qn.y, n);
-        float sum = xn + yn;
-        float lp = pow(sum, 1.0f / n);
-        float d = lp - r;
-        float2 grad = float2(pow(qn.x, n - 1.0f), pow(qn.y, n - 1.0f));
-        float2 nrm = normalize(grad + 1e-6f) * sgn;
-        return float3(d, nrm);
+        return length(q) - r;
     }
+    return max(q.x, q.y) - r;
+}
 
-    float d = max(q.x, q.y) - r;
-    float2 g = (q.x >= q.y) ? float2(1.0f, 0.0f) : float2(0.0f, 1.0f);
-    return float3(d, g * sgn);
+// Atrium C3 smooth minimum: zero curvature discontinuity at blend boundaries.
+float SminC3(float a, float b, float k) {
+    if (a - b <= -k) return a;
+    if (a - b >=  k) return b;
+    float x = (a - b) / k;
+    float x2 = x * x;
+    float poly = (8.0f + x2 * (3.0f + x2 * (13.0f + x2 * (-11.0f + 3.0f * x2)))) * (1.0f / 32.0f);
+    return (a + b) * 0.5f - k * poly;
+}
+
+float SdfScene(float2 px, SdfPrimitiveGpu p) {
+    float2 half_size = p.rect.zw * 0.5f;
+    float2 center = p.rect.xy + half_size;
+    float d = SdfRoundedBox(px - center, half_size, p.params0.x, p.params0.y);
+    float smin_k = p.params2.z;
+    if (smin_k > 0.01f && p.partner_rect.z > 0.5f && p.partner_rect.w > 0.5f) {
+        float2 p2_half = p.partner_rect.zw * 0.5f;
+        float2 p2_center = p.partner_rect.xy + p2_half;
+        float d2 = SdfRoundedBox(px - p2_center, p2_half, p.params2.w, p.params0.y);
+        d = SminC3(d, d2, smin_k);
+    }
+    return d;
+}
+
+float4 SampleSharpRimSoft(float2 px_coord, float2 nrm, float soften_px) {
+    float2 uv0 = saturate(px_coord * inv_viewport_size);
+    float4 c0 = t_scene.SampleLevel(s_linear, uv0, 0.0f);
+    if (soften_px <= 0.15f) {
+        return c0;
+    }
+    float2 sm = nrm * soften_px * inv_viewport_size;
+    return (c0 +
+            t_scene.SampleLevel(s_linear, saturate(uv0 - sm), 0.0f) +
+            t_scene.SampleLevel(s_linear, saturate(uv0 + sm), 0.0f)) * (1.0f / 3.0f);
 }
 
 float InterleavedGradientNoise(float2 px) {
     float3 magic = float3(0.06711056f, 0.00583715f, 52.9829189f);
     return frac(magic.z * frac(dot(px, magic.xy))) - 0.5f;
-}
-
-float3 ApplyVibrancy(float3 rgb, float sat_boost) {
-    float luma = dot(rgb, float3(0.2126f, 0.7152f, 0.0722f));
-    return saturate(lerp(luma.xxx, rgb, sat_boost));
 }
 
 float3 SrgbToScRgbIfNeeded(float3 srgb) {
@@ -125,7 +180,6 @@ float3 SrgbToScRgbIfNeeded(float3 srgb) {
 float4 PSMain(VSOut inp) : SV_Target {
     SdfPrimitiveGpu p = b_prims[inp.inst_id];
 
-    // Optional scissor clip rect
     if (p.clip_rect.z > p.clip_rect.x && p.clip_rect.w > p.clip_rect.y) {
         if (inp.px_pos.x < p.clip_rect.x || inp.px_pos.x > p.clip_rect.z ||
             inp.px_pos.y < p.clip_rect.y || inp.px_pos.y > p.clip_rect.w) {
@@ -133,14 +187,7 @@ float4 PSMain(VSOut inp) : SV_Target {
         }
     }
 
-    float2 half_size = p.rect.zw * 0.5f;
-    float2 center = p.rect.xy + half_size;
-    float2 local_p = inp.px_pos - center;
-
-    float3 sdf_n = SdfSquircleAndNormal(local_p, half_size, p.params0.x, p.params0.y);
-    float d = sdf_n.x;
-    float2 nrm = sdf_n.yz;
-
+    float d = SdfScene(inp.px_pos, p);
     float fill_cov = saturate(0.5f - d);
     float border_w = max(p.params0.z, 0.0f);
     float shadow_sigma = max(p.params0.w, 0.0f);
@@ -150,70 +197,178 @@ float4 PSMain(VSOut inp) : SV_Target {
     float4 fill_col = UnpackArgb8(p.colors.x);
     float4 border_col = UnpackArgb8(p.colors.y);
 
-    // Hollow outer shadow strictly outside shape (d > 0) so it never bleeds into translucent interior.
+    float2 half_size = p.rect.zw * 0.5f;
+    float2 center = p.rect.xy + half_size;
+
+    // Downward-offset hollow outer shadow strictly below/outside shape (zero top dark fog).
     float outer_shadow_a = 0.0f;
     if (d > 0.0f && shadow_sigma > 0.25f && shadow_alpha > 0.001f) {
-        float x = d / shadow_sigma;
-        outer_shadow_a = shadow_alpha * exp(-0.5f * x * x) * (1.0f - fill_cov);
+        float sh_off_y = max(shadow_sigma * 0.55f, 3.5f * dpi_scale);
+        float d_sh = SdfScene(inp.px_pos - float2(0.0f, sh_off_y), p);
+        float dist = max(d_sh, 0.0f) / shadow_sigma;
+        float bottom_mask = smoothstep(-0.35f, 0.25f, (inp.px_pos.y - center.y) / max(half_size.y, 1.0f));
+        outer_shadow_a = shadow_alpha * exp(-dist * (0.95f + 0.35f * dist)) * bottom_mask * (1.0f - fill_cov);
+    }
+
+    // Subtle 1px outer contour for crisp glass silhouette on pure white backdrops.
+    float outer_contour_a = 0.0f;
+    if (glass_strength > 0.001f && d > -0.25f && d < 1.15f) {
+        float fill_luma_c = dot(fill_col.rgb, float3(0.2126f, 0.7152f, 0.0722f));
+        float contour_w = (fill_luma_c >= 0.50f) ? 0.16f : 0.11f;
+        float band = saturate(1.0f - abs(d - 0.30f) / 0.85f);
+        outer_contour_a = band * contour_w * glass_strength * (1.0f - fill_cov);
     }
 
     float3 body_rgb = fill_col.rgb;
     float  body_a   = fill_col.a;
 
     if (glass_strength > 0.001f && fill_cov > 0.001f) {
-        float2 uv = inp.px_pos * inv_viewport_size;
         float min_half = max(min(half_size.x, half_size.y), 1.0f);
-        float bevel_w = max(0.28f * min_half, 4.0f * dpi_scale);
-        float t = saturate(-d / bevel_w);
-        float s = pow(1.0f - t, 2.5f);
+        // Clamp refraction band to <= 65% of half-height so center icon zone stays distortion-free.
+        float default_edge = clamp(min_half * 0.60f, 4.0f * dpi_scale, 14.0f * dpi_scale);
+        float edge_w = (p.params3.y > 0.5f)
+                           ? clamp(p.params3.y, 3.0f * dpi_scale, min_half * 0.65f)
+                           : default_edge;
 
-        float3 bg_rgb;
-        if (t < 0.999f) {
-            float refr_px = p.params1.z * glass_strength;
-            float disp_px = p.params1.w * glass_strength;
-            float2 base_off = -nrm * refr_px * inv_viewport_size * s;
-            if (disp_px > 0.05f) {
-                float2 d_off = -nrm * disp_px * inv_viewport_size * s;
-                float r = t_bg_blur.Sample(s_linear, saturate(uv + base_off + d_off)).r;
-                float g = t_bg_blur.Sample(s_linear, saturate(uv + base_off)).g;
-                float b = t_bg_blur.Sample(s_linear, saturate(uv + base_off - d_off)).b;
-                bg_rgb = float3(r, g, b);
+        float depth = max(-d, 0.0f);
+        float t = saturate(1.0f - depth / edge_w); // 1 at rim, 0 at inner edge of bevel
+
+        // Wide-step central difference normal + medial-axis seam suppression (axisFade).
+        float eps = clamp(edge_w * 0.22f, 1.0f, 8.0f);
+        float2 g = float2(
+            SdfScene(inp.px_pos + float2(eps, 0.0f), p) - SdfScene(inp.px_pos - float2(eps, 0.0f), p),
+            SdfScene(inp.px_pos + float2(0.0f, eps), p) - SdfScene(inp.px_pos - float2(0.0f, eps), p));
+        float g_len = length(g);
+        float2 nrm = g / max(g_len, 1e-5f);
+        float axis_fade = smoothstep(0.15f, 0.80f, g_len / (2.0f * eps));
+
+        // Atrium spherical lens cross-section: zero shift in center (t == 0), crisp bend at rim.
+        float profile = 1.0f - sqrt(saturate(1.0f - t * t));
+        float shift = max(p.params1.z, 0.0f) * profile * smoothstep(0.0f, 1.25f, depth) * axis_fade;
+        float2 off_px = -nrm * shift;
+
+        // Optional press ripple (Atrium model): radial refractive wave + gentle inner dent.
+        float ripple_ring = 0.0f;
+        float ripple_str = saturate(p.params3.w);
+        if (ripple_str > 0.001f) {
+            float2 r_center = float2(asfloat(p.colors.z), asfloat(p.colors.w));
+            float2 dv = inp.px_pos - r_center;
+            float dl = length(dv);
+            float r_rad = max(p.params3.z, 1.0f);
+            float rw = max(r_rad * 0.30f, 5.0f * dpi_scale);
+            float rx = (dl - r_rad) / rw;
+            ripple_ring = exp(-rx * rx) * ripple_str;
+            float2 rdir = (dl > 1e-3f) ? (dv / dl) : float2(0.0f, 0.0f);
+            off_px += rdir * ripple_ring * (4.0f * dpi_scale + max(p.params1.z, 0.0f) * 0.25f);
+            off_px -= dv * 0.045f * ripple_str * saturate(1.0f - dl / r_rad);
+        }
+
+        // Center zone (t <= 0.001 and no ripple): single sample, zero chromatic dispersion.
+        float disp_frac = clamp(p.params1.w, 0.0f, 0.14f);
+        float d_shift = disp_frac * shift * t;
+        float blur_mix = saturate(p.params3.x);
+        float eff_blur_mix = blur_mix * (1.0f - 0.65f * t * t);
+        float rim_soft = (t > 0.01f) ? (0.85f * dpi_scale * profile) : 0.0f;
+
+        float4 sharp_s;
+        if (d_shift > 0.15f) {
+            float4 s_g = SampleSharpRimSoft(inp.px_pos + off_px, nrm, rim_soft);
+            float  s_r = SampleSharpRimSoft(inp.px_pos + off_px * (1.0f + disp_frac), nrm, rim_soft).r;
+            float  s_b = SampleSharpRimSoft(inp.px_pos + off_px * (1.0f - disp_frac), nrm, rim_soft).b;
+            sharp_s = float4(s_r, s_g.g, s_b, s_g.a);
+        } else {
+            sharp_s = SampleSharpRimSoft(inp.px_pos + off_px, nrm, rim_soft);
+        }
+
+        float4 bg_sample = sharp_s;
+        if (eff_blur_mix > 0.005f) {
+            float4 blur_s = t_bg_wide.SampleLevel(s_linear, saturate((inp.px_pos + off_px) * inv_viewport_size), 0.0f);
+            bg_sample = lerp(sharp_s, blur_s, eff_blur_mix);
+        }
+
+        // Transparent/Mica canvas protection: never treat RGBA(0,0,0,0) as opaque solid black!
+        float bg_a = saturate(bg_sample.a);
+        float3 bg_rgb = (bg_a > 0.01f) ? saturate(bg_sample.rgb / max(bg_a, 0.01f)) : float3(0.0f, 0.0f, 0.0f);
+
+        // Vibrancy boost (Atrium): keeps refracted photography crystal clear and rich.
+        float bg_luma = dot(bg_rgb, float3(0.2126f, 0.7152f, 0.0722f));
+        bg_rgb = saturate(lerp(bg_luma.xxx, bg_rgb, 1.18f) * 1.04f);
+
+        // Symmetric Dark/Light theme optical adaptation via 3-point container LumaGrid average:
+        // - Dark theme (fill_luma < 0.50): dark/mid-gray untouched crystal; bright/white smoothly smoked to ~0.63
+        //   (applied to both outer capsule and LiquidDroplet so droplets never appear as bleached white patches).
+        // - Light theme (fill_luma >= 0.50): bright/white untouched crystal; dark/black smoothly lifted to ~0.72
+        //   so deep charcoal #14171C icons always achieve >= 5.5:1 WCAG contrast on pure black photos.
+        float fill_luma = dot(fill_col.rgb, float3(0.2126f, 0.7152f, 0.0722f));
+        bool is_dark_glass = (fill_luma < 0.50f);
+        bool is_droplet = (p.params3.x < 0.12f);
+
+        float cy_uv = saturate((p.rect.y + p.rect.w * 0.5f) * inv_viewport_size.y);
+        float u0 = saturate((p.rect.x + p.rect.z * 0.20f) * inv_viewport_size.x);
+        float u1 = saturate((p.rect.x + p.rect.z * 0.50f) * inv_viewport_size.x);
+        float u2 = saturate((p.rect.x + p.rect.z * 0.80f) * inv_viewport_size.x);
+        float2 la = (t_luma_grid.SampleLevel(s_linear, float2(u0, cy_uv), 0.0f) +
+                     t_luma_grid.SampleLevel(s_linear, float2(u1, cy_uv), 0.0f) +
+                     t_luma_grid.SampleLevel(s_linear, float2(u2, cy_uv), 0.0f)) * (1.0f / 3.0f);
+
+        float spec_boost = 1.0f;
+        if (is_dark_glass) {
+            float bright_t = smoothstep(0.52f, 0.98f, la.x) * smoothstep(0.45f, 0.85f, la.y);
+            bg_rgb *= lerp(1.0f, 0.63f, bright_t);
+            if (is_droplet) {
+                bg_rgb = saturate(bg_rgb + 0.085f);
+                spec_boost = 1.0f + 0.25f * bright_t;
             } else {
-                bg_rgb = t_bg_blur.Sample(s_linear, saturate(uv + base_off)).rgb;
+                spec_boost = 1.0f + 0.35f * bright_t;
             }
         } else {
-            // Flat interior: single sample for zero text ghosting and minimum bandwidth.
-            bg_rgb = t_bg_blur.Sample(s_linear, saturate(uv)).rgb;
+            float dark_t = (1.0f - smoothstep(0.05f, 0.45f, la.x)) * smoothstep(0.35f, 0.80f, la.y);
+            bg_rgb = lerp(bg_rgb, float3(0.84f, 0.86f, 0.90f), 0.78f * dark_t);
+            if (is_droplet) {
+                bg_rgb = saturate(bg_rgb + lerp(-0.035f, 0.06f, dark_t));
+            }
         }
 
-        // Photo luminance-adaptive vibrancy (1.35x) + subtle dark/bright balance via 1/32 LumaGridTex.
-        float local_luma = t_luma_grid.Sample(s_linear, saturate(uv));
-        bg_rgb = ApplyVibrancy(bg_rgb, 1.35f);
-        float adapt_lift = lerp(0.06f, -0.05f, local_luma);
-        bg_rgb = saturate(bg_rgb + adapt_lift);
+        // Light, crystal-clear tint (zero 0.76 opaque black smoke).
+        float tint_mix = fill_col.a;
+        float3 opaque_rgb = lerp(bg_rgb, fill_col.rgb, tint_mix);
 
-        // Blend tint over refracted backdrop.
-        float tint_a = fill_col.a;
-        body_rgb = lerp(bg_rgb, fill_col.rgb, tint_a);
+        // 3-layer physical optical specular (rimLine + bevelGlow/Fresnel + topSheen).
+        float spec_alpha = p.params2.x * glass_strength * spec_boost;
+        float3 spec_add = float3(0.0f, 0.0f, 0.0f);
+        if (spec_alpha > 0.001f) {
+            float2 light_dir = normalize(float2(-0.55f, -0.83f));
+            float lit = saturate(dot(nrm, light_dir));
+            float back = saturate(dot(nrm, -light_dir));
 
-        // Directional Fresnel rim specular highlight (top-left light source).
-        float spec_alpha = p.params2.x * glass_strength;
-        if (spec_alpha > 0.001f && t < 0.999f) {
-            float2 light_dir = normalize(float2(-0.6f, -0.8f));
-            float dir_factor = 0.55f + 0.45f * saturate(dot(nrm, light_dir));
-            float fresnel = pow(1.0f - t, 3.0f) * dir_factor;
-            body_rgb = saturate(body_rgb + fresnel * spec_alpha);
+            float rim_line = (1.0f - smoothstep(0.0f, 1.6f * dpi_scale, depth)) * axis_fade;
+            float glow_t = saturate(1.0f - depth / max(edge_w * 1.35f, 1.0f));
+            float bevel_glow = glow_t * glow_t * axis_fade;
+            float sheen = saturate(1.0f - (inp.px_pos.y - p.rect.y) / max(p.rect.w, 1.0f));
+
+            float hi = rim_line * (0.24f + 0.76f * lit + 0.36f * back)
+                     + bevel_glow * (0.10f + 0.22f * lit + 0.08f * back)
+                     + sheen * sheen * 0.045f;
+            spec_add = (hi * spec_alpha).xxx;
+        }
+        if (ripple_ring > 0.001f) {
+            spec_add += (ripple_ring * 0.10f * (0.4f + spec_alpha)).xxx;
         }
 
-        // Subtle procedural micro-grain to eliminate 8-bit banding.
+        // Subtle IGN micro-grain to eliminate 8-bit banding.
         float noise_a = p.params2.y * glass_strength;
-        if (noise_a > 0.0001f) {
-            body_rgb = saturate(body_rgb + InterleavedGradientNoise(inp.px_pos) * noise_a);
-        }
-        body_a = 1.0f;
+        float grain = (noise_a > 0.0001f) ? (InterleavedGradientNoise(inp.px_pos) * noise_a) : 0.0f;
+
+        opaque_rgb = saturate(opaque_rgb + spec_add + grain);
+
+        // Blend gracefully when backdrop has partial/zero alpha (Win11 Mica / transparent overlay).
+        float3 self_rgb = saturate(fill_col.rgb + spec_add + grain);
+        float  self_a = saturate(tint_mix + dot(spec_add, float3(0.333f, 0.333f, 0.333f)) * 0.90f);
+        body_rgb = lerp(self_rgb, opaque_rgb, bg_a);
+        body_a = lerp(self_a, 1.0f, bg_a) * glass_strength;
     }
 
-    // Crisp analytic inner border
+    // Optional analytic inner hairline border (disabled for crystal glass when border_w == 0).
     if (border_w > 0.05f && border_col.a > 0.001f && fill_cov > 0.001f) {
         float inner_cov = saturate(0.5f - (d + border_w));
         float ring = saturate(fill_cov - inner_cov);
@@ -222,9 +377,10 @@ float4 PSMain(VSOut inp) : SV_Target {
         body_a = max(body_a, ba);
     }
 
-    // Composite premultiplied interior over hollow outer shadow.
+    // Composite premultiplied interior over hollow outer shadow + subtle outer contour.
     float3 out_premul_rgb = SrgbToScRgbIfNeeded(body_rgb) * (body_a * fill_cov);
     float  out_a = body_a * fill_cov;
-    out_a = out_a + outer_shadow_a * (1.0f - out_a);
+    float  outside_a = saturate(outer_shadow_a + outer_contour_a);
+    out_a = out_a + outside_a * (1.0f - out_a);
     return float4(out_premul_rgb, saturate(out_a));
 }
