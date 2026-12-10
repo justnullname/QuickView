@@ -100,7 +100,7 @@ TEST(PalAndRouterTests, CommandLineTokenizerAndGreedyReassembly) {
 TEST(PalAndRouterTests, PlatformMmfStreamAndCloudPlaceholderCheck) {
     const std::string tmp_dir = MakeUniqueTempDirUtf8("mmf");
     const std::string bin_path = tmp_dir + "\\sample.bin";
-    const std::string ini_path = tmp_dir + "\\QuickView.ini";
+    const std::string cfg_path = tmp_dir + "\\config.json";
 
     std::vector<uint8_t> payload(8192);
     for (size_t i = 0; i < payload.size(); ++i) {
@@ -108,14 +108,15 @@ TEST(PalAndRouterTests, PlatformMmfStreamAndCloudPlaceholderCheck) {
     }
     WriteBinaryFile(bin_path, payload.data(), payload.size());
 
-    const char ini_text[] = "[General]\nSingleInstance=0\n[View]\nZoomStep=1.25\n";
-    WriteBinaryFile(ini_path, ini_text, sizeof(ini_text) - 1);
+    const char cfg_json[] = R"({"schema_version":1,"general":{"single_instance":false},"controls":{"zoom_step":1.25}})";
+    WriteBinaryFile(cfg_path, cfg_json, sizeof(cfg_json) - 1);
 
-    std::vector<uint8_t> read_ini;
-    ASSERT_TRUE(qv::pal::ReadWholeFileBytes(ini_path, read_ini));
+    std::vector<uint8_t> read_cfg;
+    ASSERT_TRUE(qv::pal::ReadWholeFileBytes(cfg_path, read_cfg));
     qv::core::ConfigStore cfg;
-    ASSERT_TRUE(cfg.LoadFromIniBytes(read_ini));
+    ASSERT_TRUE(cfg.LoadFromJsonBytes(read_cfg));
     EXPECT_FALSE(cfg.Config().single_instance);
+    EXPECT_NEAR(cfg.Config().zoom_step, 1.25f, 1e-4f);
 
     auto pal = qv::pal::CreateWin32Platform();
     ASSERT_NE(pal, nullptr);

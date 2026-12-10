@@ -1,10 +1,35 @@
 #pragma once
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace qv::core {
+
+inline constexpr uint32_t kConfigSchemaVersion = 1u;
+inline constexpr uint8_t  kMaxOrderedItems = 32u;
+inline constexpr size_t   kToolbarModeCount = 8u;
+inline constexpr uint8_t  kMaxContextTopActions = 4u;
+
+// Domain bitmask for zero-allocation ConfigEpoch change notifications.
+enum ConfigDomain : uint32_t {
+    kDomNone      = 0u,
+    kDomGeneral   = 1u << 0,
+    kDomTheme     = 1u << 1,
+    kDomGlass     = 1u << 2,
+    kDomView      = 1u << 3,
+    kDomInfoPanel = 1u << 4,
+    kDomMinimap   = 1u << 5,
+    kDomGallery   = 1u << 6,
+    kDomControls  = 1u << 7,
+    kDomImage     = 1u << 8,
+    kDomPlugins   = 1u << 9,
+    kDomLocal     = 1u << 10,
+    kDomAll       = (1u << 11) - 1u
+};
+inline constexpr size_t kConfigDomainCount = 11u;
 
 struct WindowGeometry {
     int32_t x = 100;
@@ -12,71 +37,127 @@ struct WindowGeometry {
     int32_t width = 1280;
     int32_t height = 800;
     bool    maximized = false;
+    bool    fullscreen = false;
+
+    bool operator==(const WindowGeometry&) const noexcept = default;
+};
+
+// Pure C++23 DOD ordered item list for customizable Toolbar and ContextMenu layouts.
+struct OrderedItemList {
+    uint8_t  order[kMaxOrderedItems]{};
+    uint8_t  count = 0;
+    uint64_t hidden_mask = 0;
+
+    bool IsHidden(uint8_t id) const noexcept {
+        return id < 64u && ((hidden_mask & (1ULL << id)) != 0u);
+    }
+    uint8_t VisibleCount() const noexcept;
+    void    NormalizePartition() noexcept;
+    bool    operator==(const OrderedItemList& o) const noexcept;
+};
+
+struct ToolbarLayoutConfig {
+    std::array<OrderedItemList, kToolbarModeCount> modes{};
+    bool operator==(const ToolbarLayoutConfig&) const noexcept = default;
+};
+
+struct ContextMenuLayoutConfig {
+    OrderedItemList items{};
+    uint8_t         top_count = kMaxContextTopActions;
+    bool operator==(const ContextMenuLayoutConfig&) const noexcept = default;
+};
+
+struct MouseGestureRule {
+    uint8_t mod1 = 0;
+    uint8_t mod2 = 0;
+    uint8_t trigger = 0;
+    int32_t action = 0;
+    bool operator==(const MouseGestureRule&) const noexcept = default;
+};
+
+struct HotkeyRule {
+    uint8_t  action = 0;
+    uint16_t vk = 0;
+    uint8_t  modifiers = 0; // bit0=Ctrl, bit1=Shift, bit2=Alt, bit3=Win
+    bool operator==(const HotkeyRule&) const noexcept = default;
 };
 
 struct AppConfig {
-    // Window geometry (machine/session-local, isolated on cross-form import)
-    WindowGeometry window_geometry{};
-    bool           geometry_dirty = false;
+    // Declarative scalar & string fields expanded from single-source schema.
+#define QV_CFG_BOOL(field, group, key, def_val, scope, domain)             bool field = (def_val);
+#define QV_CFG_INT(field, group, key, def_val, min_v, max_v, scope, domain)  int32_t field = (def_val);
+#define QV_CFG_UINT(field, group, key, def_val, min_v, max_v, scope, domain) uint32_t field = (def_val);
+#define QV_CFG_FLOAT(field, group, key, def_val, min_v, max_v, scope, domain) float field = (def_val);
+#define QV_CFG_STR(field, group, key, def_val, scope, domain)              std::string field = (def_val);
+#include "qv_core/config_fields.def"
+#undef QV_CFG_BOOL
+#undef QV_CFG_INT
+#undef QV_CFG_UINT
+#undef QV_CFG_FLOAT
+#undef QV_CFG_STR
 
-    // Runtime & install-form local fields (never overwritten on import)
-    std::string    last_open_dir_utf8{};
-    bool           portable_mode = false;
-    bool           msix_packaged = false;
+    // Runtime-only transition field kept for existing viewer_ui_bridge.cpp callers (not serialized).
+    float glass_blur_radius = 18.0f;
 
-    // Portable user preferences
-    bool           single_instance = true;
-    bool           always_on_top = false;
-    bool           glass_enabled = true;
-    bool           cms_enabled = true;
-    bool           hdr_enabled = true;
-    bool           auto_fit_window = true;
-    bool           wheel_zoom_mode = true;
-    bool           show_toolbar = true;
-    bool           show_filmstrip = false;
-    uint32_t       theme_mode = 0;      // 0=System, 1=Dark, 2=Light
-    uint32_t       bg_mode = 0;         // CanvasBgMode
-    uint32_t       bg_color_rgba8 = 0xFF141414u;
-    uint32_t       sort_mode = 0;
-    bool           sort_ascending = true;
-    float          zoom_step = 1.15f;
-    float          glass_blur_radius = 18.0f;
-    std::string    language_bcp47 = "auto";
+    // Structured sub-configurations.
+    WindowGeometry              window_geometry{};
+    bool                        geometry_dirty = false;
+    ToolbarLayoutConfig         toolbar_layouts{};
+    ContextMenuLayoutConfig     context_menu_layout{};
+    std::vector<MouseGestureRule> mouse_gestures{};
+    std::vector<HotkeyRule>     hotkey_rules{};
+    std::array<int32_t, 4>      gesture_wheel_actions4 = {0, 0, 0, 0};
+    std::array<int32_t, 8>      gesture_wheel_actions8 = {0, 0, 0, 0};
 };
 
 class ConfigStore {
 public:
-    ConfigStore() = default;
+    ConfigStore() noexcept;
 
-    // Single-pass linear INI parser supporting UTF-8 (with/without BOM) and UTF-16 LE BOM.
-    bool LoadFromIniBytes(std::span<const uint8_t> raw_bytes);
+    void ResetToDefaults() noexcept;
 
-    // Serialize current config to UTF-8 INI text.
-    std::string SerializeToIniUtf8() const;
+    // Enforces range clamps, MSIX/Portable invariants, and structured layout invariants.
+    void EnforceInvariants() noexcept;
 
-    // Contract 06#1: When saving non-geometry settings, read back disk geometry first
-    // so we never clobber another window/process's saved geometry unless geometry_dirty is true.
-    std::string SerializeMergedWithDiskIni(std::span<const uint8_t> disk_ini_bytes) const;
+    // JSON persistence (yyjson, schema_version = 1). Gracefully falls back on malformed JSON.
+    bool        LoadFromJsonBytes(std::span<const uint8_t> raw_bytes) noexcept;
+    std::string SerializeToJsonUtf8() const;
 
-    // Contract 06#2: Cross-form import isolation. Imports user preferences only;
-    // machine/install-local fields (window geometry, last_open_dir, portable/msix) are untouched.
-    bool ImportPortablePreferences(std::span<const uint8_t> imported_ini_bytes);
+    // Contract #1: When geometry_dirty == false, reads back disk local.window_geometry
+    // so non-geometry saves never clobber another window/closing window's geometry.
+    std::string SerializeMergedWithDiskJson(std::span<const uint8_t> disk_json_bytes) const;
 
-    // Contract 06#3: Benchmark mode strictly forbids writing config back to disk.
+    // Contract #2: Portable export/import strictly isolates Local fields & enforces MSIX/Portable invariants.
+    std::string ExportPortableJsonUtf8() const;
+    bool        ImportPortableJson(std::span<const uint8_t> imported_json_bytes) noexcept;
+
+    // Contract #3: Benchmark mode strictly forbids writing config back to disk.
     void SetBenchMode(bool enabled) noexcept { bench_mode_ = enabled; }
     bool IsBenchMode() const noexcept { return bench_mode_; }
     bool CanSaveToDisk() const noexcept { return !bench_mode_; }
 
-    AppConfig& Config() noexcept { return config_; }
+    // Monotonic epoch change notifications (zero std::function overhead).
+    uint64_t Epoch() const noexcept { return epoch_; }
+    uint32_t DomainEpoch(ConfigDomain domain) const noexcept;
+    void     CommitMutation(uint32_t domain_mask) noexcept;
+
+    template <typename Fn>
+    void Mutate(uint32_t domain_mask, Fn&& fn) noexcept {
+        fn(config_);
+        CommitMutation(domain_mask);
+    }
+
+    AppConfig&       Config() noexcept { return config_; }
     const AppConfig& Config() const noexcept { return config_; }
 
 private:
-    static void ApplyKeyValue(std::string_view section, std::string_view key,
-                              std::string_view value, bool allow_local_fields,
-                              AppConfig& out_cfg);
+    static void ClampScalarFields(AppConfig& cfg) noexcept;
+    static void ApplyDefaultsForStructuredFields(AppConfig& cfg) noexcept;
 
-    AppConfig config_{};
-    bool      bench_mode_ = false;
+    AppConfig                               config_{};
+    bool                                    bench_mode_ = false;
+    uint64_t                                epoch_ = 1u;
+    std::array<uint32_t, kConfigDomainCount> domain_epochs_{};
 };
 
 } // namespace qv::core

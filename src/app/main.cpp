@@ -68,16 +68,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     const std::vector<std::string> args = qv::pal::GetProcessCommandLineArgsUtf8();
     qv::app::ParseBenchCommandLine(t_main_qpc, args, *app.services.file_system, app.services.bench);
 
-    // 2. Load QuickView.ini via single ReadFile (< 0.3 ms).
+    // 2. Load config.json via single ReadFile (< 0.3 ms).
     const bool is_bench = (app.services.bench.mode != qv::app::BenchMode::None);
     app.services.config_store.SetBenchMode(is_bench);
 
     const std::string cfg_path = !app.services.bench.config_path_utf8.empty()
                                      ? app.services.bench.config_path_utf8
                                      : app.services.platform->ConfigPathUtf8();
-    std::vector<uint8_t> ini_bytes;
-    if (qv::pal::ReadWholeFileBytes(cfg_path, ini_bytes)) {
-        (void)app.services.config_store.LoadFromIniBytes(ini_bytes);
+    std::vector<uint8_t> cfg_bytes;
+    if (qv::pal::ReadWholeFileBytes(cfg_path, cfg_bytes)) {
+        (void)app.services.config_store.LoadFromJsonBytes(cfg_bytes);
     }
 
     // 3. Headless --bench-decode fast path (zero HWND / zero D3D11 / zero DComp).

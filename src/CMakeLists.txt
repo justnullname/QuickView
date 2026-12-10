@@ -111,12 +111,52 @@ function(qv7_link_asan_runtime target_name)
 endfunction()
 
 # ============================================================================
+# Minimal Third-Party C99 JSON Engine: qv_yyjson (PRIVATE to qv_core, -Oz)
+# ============================================================================
+add_library(qv_yyjson STATIC
+    "${CMAKE_SOURCE_DIR}/third_party/yyjson/yyjson.c"
+)
+set_target_properties(qv_yyjson PROPERTIES
+    C_STANDARD 99
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+)
+target_include_directories(qv_yyjson PUBLIC
+    "${CMAKE_SOURCE_DIR}/third_party/yyjson"
+)
+target_compile_definitions(qv_yyjson PUBLIC
+    YYJSON_DISABLE_UTILS=1
+    YYJSON_DISABLE_INCR_READER=1
+    YYJSON_DISABLE_FILE=1
+    YYJSON_DISABLE_FAST_FP_CONV=1
+)
+if(MSVC OR CMAKE_C_COMPILER_ID MATCHES "Clang")
+    target_compile_options(qv_yyjson PRIVATE /W0 /utf-8 /Gw /Gy /FIstdio.h /clang:-fno-ident)
+    if(ENABLE_ASAN)
+        target_compile_options(qv_yyjson PRIVATE -fsanitize=address /Oy- /Od)
+    elseif(ENABLE_LTO)
+        if(ENABLE_SECURITY_COOKIE)
+            set(_qv7_yy_gs "/GS")
+        else()
+            set(_qv7_yy_gs "/GS-")
+        endif()
+        target_compile_options(qv_yyjson PRIVATE
+            /clang:-Oz /Zc:inline ${_qv7_yy_gs} /Z7 /clang:-flto=full
+        )
+    endif()
+endif()
+if(WIN32 AND ADAPTIVE_MSVC_INCLUDE_PATHS)
+    target_include_directories(qv_yyjson SYSTEM PRIVATE ${ADAPTIVE_MSVC_INCLUDE_PATHS})
+endif()
+
+# ============================================================================
 # Layer 1: qv_core (Pure C++23, ZERO Windows/D3D/D2D dependencies)
 # ============================================================================
 add_library(qv_core STATIC
     core/src/str_util.cpp
     core/src/pixel_frame.cpp
     core/src/config_store.cpp
+    core/src/config_json.cpp
     core/src/command_bus.cpp
     core/src/memory_governor.cpp
     core/src/job_scheduler.cpp
@@ -132,6 +172,7 @@ add_library(qv_core STATIC
 target_include_directories(qv_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/core/include"
 )
+target_link_libraries(qv_core PRIVATE qv_yyjson)
 qv7_apply_common_flags(qv_core SIZE)
 
 # ============================================================================
@@ -375,6 +416,7 @@ qv7_apply_common_flags(qv_ui SIZE)
 # ============================================================================
 add_library(qv_pal_win32 STATIC
     pal_win32/src/win_utf8.cpp
+    pal_win32/src/win_atomic_io.cpp
     pal_win32/src/win_vmem.cpp
     pal_win32/src/win_platform.cpp
     pal_win32/src/win_dir_watcher.cpp

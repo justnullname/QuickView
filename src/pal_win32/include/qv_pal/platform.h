@@ -8,6 +8,7 @@
 #include "qv_rhi/sdf_ui.h"
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -223,8 +224,11 @@ void ResetHotVmemForTesting() noexcept;
 std::vector<std::string> ParseCommandLineUtf8(std::u16string_view raw_cmd_line);
 std::vector<std::string> GetProcessCommandLineArgsUtf8();
 
-// Single-ReadFile fast reader (< 0.3 ms for QuickView.ini) and system queries.
+// Single-ReadFile fast reader (< 0.3 ms for config.json), atomic replace writer, and path resolver.
 bool ReadWholeFileBytes(std::string_view path_utf8, std::vector<uint8_t>& out_bytes);
+bool WriteFileAtomic(std::string_view path_utf8, std::span<const uint8_t> bytes) noexcept;
+std::string ResolveConfigJsonPathUtf8(bool is_msix, std::string_view exe_dir_utf8,
+                                      bool* out_is_portable = nullptr);
 uint64_t SteadyClockMs() noexcept;
 HardwareMemoryInfo QueryHardwareMemory() noexcept;
 uint32_t QueryPrimaryMonitorWorkAreaPx(int32_t out_rect[4], float* out_dpi_scale = nullptr) noexcept;

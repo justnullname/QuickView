@@ -344,27 +344,7 @@ public:
             exe_dir_utf8_ = Utf16ToUtf8(full);
         }
 
-        if (!is_msix_ && !exe_dir_utf8_.empty()) {
-            const std::string local_ini = exe_dir_utf8_ + "\\QuickView.ini";
-            const std::u16string wini = Utf8ToUtf16(local_ini);
-            if (::GetFileAttributesW(reinterpret_cast<const wchar_t*>(wini.c_str())) !=
-                INVALID_FILE_ATTRIBUTES) {
-                is_portable_ = true;
-                config_path_utf8_ = local_ini;
-            }
-        }
-
-        if (config_path_utf8_.empty()) {
-            wchar_t appdata[MAX_PATH]{};
-            const DWORD alen = ::GetEnvironmentVariableW(L"LOCALAPPDATA", appdata, MAX_PATH);
-            if (alen > 0 && alen < MAX_PATH) {
-                std::string base = Utf16ToUtf8(
-                    std::u16string_view(reinterpret_cast<const char16_t*>(appdata), alen));
-                config_path_utf8_ = base + "\\QuickView\\QuickView.ini";
-            } else {
-                config_path_utf8_ = exe_dir_utf8_ + "\\QuickView.ini";
-            }
-        }
+        config_path_utf8_ = ResolveConfigJsonPathUtf8(is_msix_, exe_dir_utf8_, &is_portable_);
     }
 
     bool IsPackagedMsix() const noexcept override { return is_msix_; }
