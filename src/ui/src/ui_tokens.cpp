@@ -18,43 +18,91 @@ bool StartsWithIgnoreCase(std::string_view s, std::string_view prefix) noexcept 
     return true;
 }
 
-} // namespace
-
-bool IsCjkLocale(std::string_view locale_bcp47) noexcept {
-    return StartsWithIgnoreCase(locale_bcp47, "zh") ||
-           StartsWithIgnoreCase(locale_bcp47, "ja");
+bool EqualsIgnoreCase(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (ToLowerAscii(a[i]) != ToLowerAscii(b[i])) return false;
+    }
+    return true;
 }
 
-uint32_t ScaleColorAlpha(uint32_t argb8, float alpha_mul) noexcept {
-    const float m = std::clamp(alpha_mul, 0.0f, 1.0f);
-    const uint32_t a = (argb8 >> 24u) & 0xFFu;
-    const uint32_t na = static_cast<uint32_t>(std::lround(static_cast<float>(a) * m));
-    return (std::min(na, 255u) << 24u) | (argb8 & 0x00FFFFFFu);
+uint8_t Float01ToU8(float v) noexcept {
+    return static_cast<uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
 }
 
-UiTokens ResolveUiTokens(const qv::core::ThemePalette& palette,
-                         float dpi_scale,
-                         std::string_view locale_bcp47,
-                         bool glass_enabled,
-                         float surface_opacity_scale) noexcept {
-    UiTokens t{};
-    const float s = std::clamp(dpi_scale, 0.75f, 3.0f);
+uint32_t PackArgb8(uint8_t a, uint8_t r, uint8_t g, uint8_t b) noexcept {
+    return (static_cast<uint32_t>(a) << 24u) |
+           (static_cast<uint32_t>(r) << 16u) |
+           (static_cast<uint32_t>(g) << 8u) |
+           static_cast<uint32_t>(b);
+}
+
+uint32_t ApplyTintDensityAndCustomRgb(uint32_t base_argb8,
+                                      float density_mul,
+                                      bool use_custom_rgb,
+                                      float custom_r,
+                                      float custom_g,
+                                      float custom_b,
+                                      bool is_dark) noexcept {
+    const float base_a = static_cast<float>((base_argb8 >> 24u) & 0xFFu) / 255.0f;
+    const float new_a = std::clamp(base_a * density_mul, 0.06f, 0.92f);
+    if (!use_custom_rgb) {
+        return (static_cast<uint32_t>(Float01ToU8(new_a)) << 24u) | (base_argb8 & 0x00FFFFFFu);
+    }
+    // Keep custom tint within theme-appropriate luminance band so shader dark/light classification stays accurate.
+    const float cr = std::clamp(custom_r, 0.0f, 1.0f);
+    const float cg = std::clamp(custom_g, 0.0f, 1.0f);
+    const float cb = std::clamp(custom_b, 0.0f, 1.0f);
+    const float br = static_cast<float>((base_argb8 >> 16u) & 0xFFu) / 255.0f;
+    const float bg = static_cast<float>((base_argb8 >> 8u) & 0xFFu) / 255.0f;
+    const float bb = static_cast<float>(base_argb8 & 0xFFu) / 255.0f;
+    // Blend 65% custom hue with 35% theme base anchor so dark glass stays <0.50 luma and light stays >=0.50 luma.
+    float mr = br * 0.35f + cr * 0.65f;
+    float mg = bg * 0.35f + cg * 0.65f;
+    float mb = bb * 0.35f + cb * 0.65f;
+    const float luma = 0.2126f * mr + 0.7152f * mg + 0.0722f * mb;
+    if (is_dark && luma >= 0.45f) {
+        const float k = 0.42f / std::max(luma, 0.001f);
+        mr *= k; mg *= k; mb *= k;
+    } else if (!is_dark && luma < 0.55f) {
+        const float lift = (0.58f - luma) / std::max(1.0f - luma, 0.001f);
+        mr += (1.0f - mr) * lift;
+        mg += (1.0f - mg) * lift;
+        mb += (1.0f - mb) * lift;
+    }
+    return PackArgb8(Float01ToU8(new_a), Float01ToU8(mr), Float01ToU8(mg), Float01ToU8(mb));
+}
+
+void PopulateTokensFromPalette(UiTokens& t,
+                               const qv::core::ThemePalette& palette,
+                               float raw_dpi_scale,
+                               float ui_scale_mul,
+                               Language resolved_lang,
+                               std::string_view locale_bcp47,
+                               bool glass_enabled,
+                               bool rounded_corners,
+                               float surface_opacity_scale) noexcept {
+    t.raw_dpi_scale = std::clamp(raw_dpi_scale, 0.75f, 3.0f);
+    t.ui_scale_mul = std::clamp(ui_scale_mul, 0.75f, 2.5f);
+    const float s = std::clamp(t.raw_dpi_scale * t.ui_scale_mul, 0.75f, 3.0f);
     t.dpi_scale = s;
     t.is_dark = palette.is_dark;
     t.glass_enabled = glass_enabled;
+    t.rounded_corners = rounded_corners;
     t.surface_opacity_scale = std::clamp(surface_opacity_scale, 0.0f, 1.0f);
+    t.resolved_language = resolved_lang;
     t.locale_bcp47 = locale_bcp47.empty() ? "en-us" : locale_bcp47;
-    t.is_cjk_locale = IsCjkLocale(t.locale_bcp47);
+    t.is_cjk_locale = IsCjkLanguage(resolved_lang) || IsCjkLocale(t.locale_bcp47);
 
     t.space_xs = DpToPx(4.0f, s);
     t.space_sm = DpToPx(8.0f, s);
     t.space_md = DpToPx(12.0f, s);
     t.space_lg = DpToPx(16.0f, s);
 
-    t.radius_sm = DpToPx(6.0f, s);
-    t.radius_md = DpToPx(10.0f, s);
-    t.radius_lg = DpToPx(14.0f, s);
-    t.radius_pill = 999.0f * s;
+    t.radius_sm = rounded_corners ? DpToPx(6.0f, s) : 0.0f;
+    t.radius_md = rounded_corners ? DpToPx(10.0f, s) : 0.0f;
+    t.radius_lg = rounded_corners ? DpToPx(14.0f, s) : 0.0f;
+    t.radius_pill = rounded_corners ? (999.0f * s) : 0.0f;
 
     const float cjk_bump = t.is_cjk_locale ? 1.0f : 0.0f;
     t.font_caption_dip = 11.0f + cjk_bump;
@@ -77,27 +125,29 @@ UiTokens ResolveUiTokens(const qv::core::ThemePalette& palette,
 
     if (palette.is_dark) {
         t.bg_normal = 0x00000000u;
-        t.bg_hover = 0x1AFFFFFFu;  // v6 blueprint: 10% white hover highlight (no glass-on-glass)
+        t.bg_hover = 0x1AFFFFFFu;  // 10% white hover highlight (no glass-on-glass)
         t.bg_active = 0x2EFFFFFFu; // 18% white pressed highlight
         t.bg_disabled = 0x0FFFFFFFu;
         t.divider = 0x2EFFFFFFu;
         t.border_subtle = palette.border_subtle;
         t.border_strong = 0x52FFFFFFu;
-        t.capsule_tint = glass_enabled ? 0x2E1C1F26u : 0xE81C1E24u; // ~18% crystal tint (no heavy dark smoke)
-        t.frosted_tint = glass_enabled ? 0x6B181B22u : 0xF01C1E24u; // 42% vibrant liquid-glass tint / 94% solid
+        t.capsule_tint = glass_enabled ? 0x2E1C1F26u : 0xF21C1E24u;
+        t.frosted_tint = glass_enabled ? 0x6B181B22u : 0xF51C1E24u;
+        t.docked_edge_tint = glass_enabled ? 0x6B181B22u : 0xF5181B22u;
         t.solid_utility_fill = 0xCC101216u;
         t.subcard_fill = 0x1EFFFFFFu;
     } else {
         t.bg_normal = 0x00000000u;
-        t.bg_hover = 0x0D000000u;  // v6 blueprint: 5% black hover highlight (no glass-on-glass)
+        t.bg_hover = 0x0D000000u;  // 5% black hover highlight (no glass-on-glass)
         t.bg_active = 0x1A000000u; // 10% black pressed highlight
         t.bg_disabled = 0x0A000000u;
         t.divider = 0x24000000u;
         t.border_subtle = palette.border_subtle;
         t.border_strong = 0x3D000000u;
-        t.capsule_tint = glass_enabled ? 0x36F4F7FCu : 0xEBEEF1F6u; // ~21% crystal tint
-        t.frosted_tint = glass_enabled ? 0x7DF4F6FAu : 0xF2F4F6FAu; // 49% vibrant liquid-glass tint / 95% solid
-        t.solid_utility_fill = 0xCC101216u; // Utility diagnostic card stays dark high-contrast
+        t.capsule_tint = glass_enabled ? 0x36F4F7FCu : 0xF5EEF1F6u;
+        t.frosted_tint = glass_enabled ? 0x7DF4F6FAu : 0xF7F4F6FAu;
+        t.docked_edge_tint = glass_enabled ? 0x7DF4F6FAu : 0xF7F4F6FAu;
+        t.solid_utility_fill = 0xCC101216u;
         t.subcard_fill = 0x14000000u;
     }
 
@@ -111,6 +161,135 @@ UiTokens ResolveUiTokens(const qv::core::ThemePalette& palette,
 
     t.specular_alpha = palette.glass_specular_alpha;
     t.noise_alpha = 0.010f;
+}
+
+} // namespace
+
+bool IsCjkLocale(std::string_view locale_bcp47) noexcept {
+    return StartsWithIgnoreCase(locale_bcp47, "zh") ||
+           StartsWithIgnoreCase(locale_bcp47, "ja");
+}
+
+float ResolveUiScalePresetMultiplier(int32_t preset) noexcept {
+    static constexpr float kScaleTable[12] = {
+        1.00f, // 0 = Auto (follows OS DPI)
+        0.75f, // 1 = 75%
+        0.80f, // 2 = 80%
+        0.90f, // 3 = 90%
+        1.00f, // 4 = 100%
+        1.10f, // 5 = 110%
+        1.25f, // 6 = 125%
+        1.50f, // 7 = 150%
+        1.75f, // 8 = 175%
+        2.00f, // 9 = 200%
+        2.25f, // 10 = 225%
+        2.50f  // 11 = 250%
+    };
+    const int32_t idx = std::clamp(preset, 0, 11);
+    return kScaleTable[idx];
+}
+
+uint32_t ScaleColorAlpha(uint32_t argb8, float alpha_mul) noexcept {
+    const float m = std::clamp(alpha_mul, 0.0f, 1.0f);
+    const uint32_t a = (argb8 >> 24u) & 0xFFu;
+    const uint32_t na = static_cast<uint32_t>(std::lround(static_cast<float>(a) * m));
+    return (std::min(na, 255u) << 24u) | (argb8 & 0x00FFFFFFu);
+}
+
+UiTokens BuildUiTokens(const qv::core::AppConfig& cfg,
+                       const qv::core::SystemThemeSnapshot& sys,
+                       float dpi_scale,
+                       std::string_view system_locale_bcp47,
+                       float surface_opacity_scale,
+                       const qv::core::ThemeMode* theme_override,
+                       qv::core::ThemePalette* out_palette) noexcept {
+    qv::core::SystemThemeSnapshot eff_sys = sys;
+    if (cfg.accent_mode == 1) {
+        eff_sys.accent_argb8 = PackArgb8(
+            255u,
+            Float01ToU8(cfg.theme_custom_accent_r),
+            Float01ToU8(cfg.theme_custom_accent_g),
+            Float01ToU8(cfg.theme_custom_accent_b));
+    }
+
+    const qv::core::ThemeMode mode =
+        theme_override ? *theme_override
+                       : static_cast<qv::core::ThemeMode>(std::min<uint32_t>(cfg.theme_mode, 2u));
+    const qv::core::ThemePalette palette = qv::core::ResolveThemePalette(mode, eff_sys);
+    if (out_palette) {
+        *out_palette = palette;
+    }
+
+    const bool is_auto_lang = cfg.language_bcp47.empty() || EqualsIgnoreCase(cfg.language_bcp47, "auto");
+    const std::string_view raw_lang = is_auto_lang ? system_locale_bcp47 : std::string_view(cfg.language_bcp47);
+    const Language resolved_lang = ResolveAutoLanguage(raw_lang);
+    const std::string_view resolved_bcp47 = LanguageBcp47(resolved_lang);
+
+    UiTokens t{};
+    const float scale_mul = ResolveUiScalePresetMultiplier(cfg.ui_scale_preset);
+    PopulateTokensFromPalette(t, palette, dpi_scale, scale_mul, resolved_lang, resolved_bcp47,
+                              cfg.glass_enabled, cfg.rounded_corners, surface_opacity_scale);
+
+    t.icon_stroke_weight = (cfg.theme_icon_stroke_weight == 1) ? 0.85f : 1.0f;
+    t.glass_preset = std::clamp(cfg.glass_preset, 0, 2);
+    t.glass_animations = cfg.glass_animations;
+    t.glass_show_borders = cfg.glass_show_borders;
+    t.glass_ambient_dimmer = cfg.glass_ambient_dimmer;
+
+    if (t.glass_preset == 1) {
+        // Preset 1 = Frosted: restrained refraction/dispersion, richer frost blur & denser tint.
+        t.glass_refraction_mul = 0.55f;
+        t.glass_dispersion_mul = 0.25f;
+        t.glass_frost_mul = 1.65f;
+        t.glass_tint_density_mul = 1.35f;
+        t.glass_specular_mul = 0.72f;
+        t.glass_shadow_mul = 0.85f;
+        t.glass_blur_radius_px = 26.0f;
+    } else if (t.glass_preset == 2) {
+        // Preset 2 = Custom: linear multipliers driven directly by AppConfig glass.* fields.
+        t.glass_refraction_mul = std::clamp(cfg.glass_refraction, 0.0f, 1.5f);
+        t.glass_dispersion_mul = std::clamp(cfg.glass_dispersion / 0.25f, 0.0f, 4.0f);
+        t.glass_frost_mul = std::clamp(cfg.glass_frost, 0.0f, 2.0f);
+        t.glass_tint_density_mul = std::clamp(cfg.glass_tint_density, 0.2f, 1.8f);
+        t.glass_specular_mul = std::clamp(cfg.glass_specular, 0.0f, 2.0f);
+        t.glass_shadow_mul = std::clamp(cfg.glass_shadow, 0.0f, 2.0f);
+        t.glass_blur_radius_px = std::clamp(18.0f * t.glass_frost_mul, 6.0f, 44.0f);
+    } else {
+        // Preset 0 = Crystal: calibrated v7 crystal liquid glass baseline.
+        t.glass_refraction_mul = 1.0f;
+        t.glass_dispersion_mul = 1.0f;
+        t.glass_frost_mul = 1.0f;
+        t.glass_tint_density_mul = 1.0f;
+        t.glass_specular_mul = 1.0f;
+        t.glass_shadow_mul = 1.0f;
+        t.glass_blur_radius_px = 18.0f;
+    }
+
+    if (t.glass_enabled) {
+        const bool custom_tint = (cfg.glass_tint_mode == 1);
+        t.capsule_tint = ApplyTintDensityAndCustomRgb(
+            t.capsule_tint, t.glass_tint_density_mul, custom_tint,
+            cfg.glass_custom_tint_r, cfg.glass_custom_tint_g, cfg.glass_custom_tint_b, t.is_dark);
+        t.frosted_tint = ApplyTintDensityAndCustomRgb(
+            t.frosted_tint, t.glass_tint_density_mul, custom_tint,
+            cfg.glass_custom_tint_r, cfg.glass_custom_tint_g, cfg.glass_custom_tint_b, t.is_dark);
+        t.docked_edge_tint = ApplyTintDensityAndCustomRgb(
+            t.docked_edge_tint, t.glass_tint_density_mul, custom_tint,
+            cfg.glass_custom_tint_r, cfg.glass_custom_tint_g, cfg.glass_custom_tint_b, t.is_dark);
+    }
+
+    return t;
+}
+
+UiTokens ResolveUiTokens(const qv::core::ThemePalette& palette,
+                         float dpi_scale,
+                         std::string_view locale_bcp47,
+                         bool glass_enabled,
+                         float surface_opacity_scale) noexcept {
+    UiTokens t{};
+    const Language lang = ResolveAutoLanguage(locale_bcp47);
+    PopulateTokensFromPalette(t, palette, dpi_scale, 1.0f, lang, locale_bcp47,
+                              glass_enabled, true, surface_opacity_scale);
     return t;
 }
 
@@ -120,79 +299,92 @@ qv::rhi::SdfPrimitive UiTokens::BuildSurfacePrimitive(SurfaceVariant variant,
                                                       float opacity) const noexcept {
     qv::rhi::SdfPrimitive p{};
     rect_px.ToArray(p.rect);
+    p.ambient_dimmer = glass_ambient_dimmer;
     const float op = std::clamp(opacity * surface_opacity_scale, 0.0f, 1.0f);
     const float max_r = std::min(rect_px.w, rect_px.h) * 0.5f;
+    const float spec_border_k = glass_show_borders ? 1.0f : 0.45f;
+
+    auto resolve_radius = [&](float default_r) noexcept -> float {
+        if (!rounded_corners) return 0.0f;
+        return (corner_radius_px >= 0.0f) ? std::min(corner_radius_px, max_r) : std::min(default_r, max_r);
+    };
 
     switch (variant) {
         case SurfaceVariant::ClearCapsule: {
-            // Crystal-clear stadium capsule with G3 continuous corners and clamped bevel refraction.
-            p.corner_radius = (corner_radius_px >= 0.0f) ? std::min(corner_radius_px, max_r) : max_r;
-            p.squircle_n = 4.0f; // Enables Atrium G3 continuous corner profile
-            // Single-channel linear opacity: keep base tint alpha when glass is active; glass_strength scales alpha linearly.
+            p.corner_radius = resolve_radius(max_r);
+            p.squircle_n = 4.0f;
             p.fill_rgba8 = glass_enabled ? capsule_tint : ScaleColorAlpha(capsule_tint, op);
-            p.border_rgba8 = glass_enabled ? 0u : ScaleColorAlpha(border_subtle, op);
-            p.border_width = glass_enabled ? 0.0f : std::max(1.0f, 1.0f * dpi_scale);
-            // Tight downward-only hollow outer shadow (zero top fog bleed)
+            p.border_rgba8 = (glass_enabled || !glass_show_borders) ? 0u : ScaleColorAlpha(border_subtle, op);
+            p.border_width = (glass_enabled || !glass_show_borders) ? 0.0f : std::max(1.0f, 1.0f * dpi_scale);
             p.shadow_sigma = 5.5f * dpi_scale;
-            p.shadow_alpha = (is_dark ? 0.24f : 0.13f) * op;
+            p.shadow_alpha = std::clamp((is_dark ? 0.24f : 0.13f) * glass_shadow_mul * op, 0.0f, 0.85f);
             if (glass_enabled) {
                 p.glass_strength = op;
-                p.blur_mix = 0.25f;                  // Low blur for crystal-clear translucency
-                p.edge_width_px = 8.5f * dpi_scale;  // Tightened bevel keeps center 23dp icon band streak-free
-                p.refraction_px = 13.0f * dpi_scale; // Crisp rim spherical lens bend
-                p.dispersion_px = 0.08f;             // Restrained rim-only chromatic dispersion
-                p.specular_alpha = (is_dark ? 0.42f : 0.50f) * op;
+                p.blur_mix = std::clamp(0.25f * glass_frost_mul, 0.0f, 0.95f);
+                p.edge_width_px = 8.5f * dpi_scale;
+                p.refraction_px = 13.0f * dpi_scale * glass_refraction_mul;
+                p.dispersion_px = std::clamp(0.08f * glass_dispersion_mul, 0.0f, 0.14f);
+                p.specular_alpha = std::clamp((is_dark ? 0.42f : 0.50f) * glass_specular_mul * spec_border_k * op, 0.0f, 1.0f);
                 p.noise_alpha = 0.006f * op;
             } else {
                 p.glass_strength = 0.0f;
+                p.blur_mix = 0.0f;
             }
             break;
         }
         case SurfaceVariant::FrostedPanel: {
-            p.corner_radius = (corner_radius_px >= 0.0f) ? std::min(corner_radius_px, max_r) : radius_lg;
+            p.corner_radius = resolve_radius(radius_lg);
             p.squircle_n = 4.0f;
             p.fill_rgba8 = glass_enabled ? frosted_tint : ScaleColorAlpha(frosted_tint, op);
-            p.border_rgba8 = glass_enabled ? 0u : ScaleColorAlpha(border_subtle, op);
-            p.border_width = glass_enabled ? 0.0f : std::max(1.0f, 1.0f * dpi_scale);
-            // Edge-flush panels (corner_radius == 0, e.g. Filmstrip/FullGrid) drop outer shadow cleanly;
-            // floating liquid-glass panels use a restrained downward soft shadow.
-            const bool is_edge_flush = (p.corner_radius <= 0.5f);
+            p.border_rgba8 = (glass_enabled || !glass_show_borders) ? 0u : ScaleColorAlpha(border_subtle, op);
+            p.border_width = (glass_enabled || !glass_show_borders) ? 0.0f : std::max(1.0f, 1.0f * dpi_scale);
+            const bool is_edge_flush = (p.corner_radius <= 0.5f && corner_radius_px >= 0.0f && corner_radius_px <= 0.5f);
             if (is_edge_flush) {
                 p.shadow_sigma = 0.0f;
                 p.shadow_alpha = 0.0f;
             } else {
                 p.shadow_sigma = 4.5f * dpi_scale;
-                p.shadow_alpha = (is_dark ? 0.16f : 0.09f) * op;
+                p.shadow_alpha = std::clamp((is_dark ? 0.16f : 0.09f) * glass_shadow_mul * op, 0.0f, 0.85f);
             }
             if (glass_enabled) {
                 p.glass_strength = op;
-                if (is_edge_flush) {
-                    // Top filmstrip / full-bleed liquid glass: vibrant translucent layer with crisp bottom bevel rim.
-                    p.blur_mix = 0.48f;
-                    p.edge_width_px = 9.0f * dpi_scale;
-                    p.refraction_px = 7.5f * dpi_scale;
-                    p.dispersion_px = 0.04f;
-                    p.specular_alpha = (is_dark ? 0.36f : 0.42f) * op;
-                    p.noise_alpha = 0.007f * op;
-                } else {
-                    // Floating FrostedPanel (InfoPanel etc.): matches bottom liquid glass toolbar optical language.
-                    p.blur_mix = 0.56f;
-                    p.edge_width_px = 10.0f * dpi_scale;
-                    p.refraction_px = 11.0f * dpi_scale;
-                    p.dispersion_px = 0.06f;
-                    p.specular_alpha = (is_dark ? 0.44f : 0.52f) * op;
-                    p.noise_alpha = 0.008f * op;
-                }
+                p.blur_mix = std::clamp((is_edge_flush ? 0.48f : 0.56f) * glass_frost_mul, 0.0f, 0.98f);
+                p.edge_width_px = (is_edge_flush ? 9.0f : 10.0f) * dpi_scale;
+                p.refraction_px = (is_edge_flush ? 7.5f : 11.0f) * dpi_scale * glass_refraction_mul;
+                p.dispersion_px = std::clamp((is_edge_flush ? 0.04f : 0.06f) * glass_dispersion_mul, 0.0f, 0.14f);
+                p.specular_alpha = std::clamp((is_dark ? 0.44f : 0.52f) * glass_specular_mul * spec_border_k * op, 0.0f, 1.0f);
+                p.noise_alpha = 0.008f * op;
             } else {
                 p.glass_strength = 0.0f;
+                p.blur_mix = 0.0f;
+            }
+            break;
+        }
+        case SurfaceVariant::DockedEdgeBar: {
+            p.corner_radius = 0.0f;
+            p.squircle_n = 2.0f;
+            p.fill_rgba8 = glass_enabled ? docked_edge_tint : ScaleColorAlpha(docked_edge_tint, op);
+            p.border_rgba8 = 0u;
+            p.border_width = 0.0f;
+            p.shadow_sigma = 0.0f;
+            p.shadow_alpha = 0.0f;
+            if (glass_enabled) {
+                p.glass_strength = op;
+                p.blur_mix = std::clamp(0.48f * glass_frost_mul, 0.0f, 0.98f);
+                p.edge_width_px = 9.0f * dpi_scale;
+                p.refraction_px = 7.5f * dpi_scale * glass_refraction_mul;
+                p.dispersion_px = std::clamp(0.04f * glass_dispersion_mul, 0.0f, 0.14f);
+                p.specular_alpha = std::clamp((is_dark ? 0.36f : 0.42f) * glass_specular_mul * spec_border_k * op, 0.0f, 1.0f);
+                p.noise_alpha = 0.007f * op;
+            } else {
+                p.glass_strength = 0.0f;
+                p.blur_mix = 0.0f;
             }
             break;
         }
         case SurfaceVariant::LiquidDroplet: {
-            // Interactive hover/active liquid lens droplet (shares SceneTex/BgBlurTex, zero extra backdrop copy).
-            p.corner_radius = (corner_radius_px >= 0.0f) ? std::min(corner_radius_px, max_r) : max_r;
+            p.corner_radius = resolve_radius(max_r);
             p.squircle_n = 4.0f;
-            // Theme-matched ultra-low-alpha base tint so shader classifies dark vs light droplet accurately.
             const uint32_t drop_tint = is_dark ? 0x101C1F26u : 0x16F4F7FCu;
             p.fill_rgba8 = glass_enabled ? drop_tint : ScaleColorAlpha(bg_hover, op);
             p.border_rgba8 = 0u;
@@ -201,43 +393,46 @@ qv::rhi::SdfPrimitive UiTokens::BuildSurfacePrimitive(SurfaceVariant variant,
             p.shadow_alpha = 0.0f;
             if (glass_enabled) {
                 p.glass_strength = op;
-                p.blur_mix = 0.04f;                  // Ultra-clear crystal lens
+                p.blur_mix = std::clamp(0.04f * glass_frost_mul, 0.0f, 0.35f);
                 p.edge_width_px = 7.0f * dpi_scale;
-                p.refraction_px = 9.0f * dpi_scale;  // Tactile magnifying droplet rim
-                p.dispersion_px = 0.06f;
-                p.specular_alpha = (is_dark ? 0.48f : 0.54f) * op;
+                p.refraction_px = 9.0f * dpi_scale * glass_refraction_mul;
+                p.dispersion_px = std::clamp(0.06f * glass_dispersion_mul, 0.0f, 0.14f);
+                p.specular_alpha = std::clamp((is_dark ? 0.48f : 0.54f) * glass_specular_mul * op, 0.0f, 1.0f);
                 p.noise_alpha = 0.003f * op;
             } else {
                 p.glass_strength = 0.0f;
-                p.fill_rgba8 = ScaleColorAlpha(bg_hover, op);
+                p.blur_mix = 0.0f;
             }
             break;
         }
         case SurfaceVariant::SolidUtility: {
-            p.corner_radius = (corner_radius_px >= 0.0f) ? std::min(corner_radius_px, max_r) : DpToPx(6.0f, dpi_scale);
+            p.corner_radius = resolve_radius(DpToPx(6.0f, dpi_scale));
             p.squircle_n = 2.0f;
             p.fill_rgba8 = ScaleColorAlpha(solid_utility_fill, op);
-            p.border_rgba8 = ScaleColorAlpha(border_subtle, op);
-            p.border_width = std::max(1.0f, 1.0f * dpi_scale);
+            p.border_rgba8 = glass_show_borders ? ScaleColorAlpha(border_subtle, op) : 0u;
+            p.border_width = glass_show_borders ? std::max(1.0f, 1.0f * dpi_scale) : 0.0f;
             p.glass_strength = 0.0f;
+            p.blur_mix = 0.0f;
             break;
         }
         case SurfaceVariant::MicaHost: {
-            p.corner_radius = (corner_radius_px >= 0.0f) ? std::min(corner_radius_px, max_r) : radius_md;
+            p.corner_radius = resolve_radius(radius_md);
             p.squircle_n = 2.0f;
-            p.fill_rgba8 = 0x00000000u; // Zero tint so Win11 system Mica shines through
-            p.border_rgba8 = ScaleColorAlpha(border_subtle, op);
-            p.border_width = std::max(1.0f, 1.0f * dpi_scale);
+            p.fill_rgba8 = 0x00000000u;
+            p.border_rgba8 = glass_show_borders ? ScaleColorAlpha(border_subtle, op) : 0u;
+            p.border_width = glass_show_borders ? std::max(1.0f, 1.0f * dpi_scale) : 0.0f;
             p.glass_strength = 0.0f;
+            p.blur_mix = 0.0f;
             break;
         }
         case SurfaceVariant::SubCard: {
-            p.corner_radius = (corner_radius_px >= 0.0f) ? std::min(corner_radius_px, max_r) : radius_sm;
+            p.corner_radius = resolve_radius(radius_sm);
             p.squircle_n = 2.0f;
             p.fill_rgba8 = ScaleColorAlpha(subcard_fill, op);
-            p.border_rgba8 = ScaleColorAlpha(border_subtle, 0.5f * op);
-            p.border_width = 1.0f;
+            p.border_rgba8 = glass_show_borders ? ScaleColorAlpha(border_subtle, 0.5f * op) : 0u;
+            p.border_width = glass_show_borders ? 1.0f : 0.0f;
             p.glass_strength = 0.0f;
+            p.blur_mix = 0.0f;
             break;
         }
     }

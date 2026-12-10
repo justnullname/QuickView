@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include "qv_core/config_store.h"
 #include "qv_pal/platform.h"
+#include "viewer_config_bridge.h"
 #include <windows.h>
 #include <cmath>
 #include <cstdint>
@@ -409,6 +410,94 @@ TEST(ConfigStoreTests, PalWriteFileAtomicAndConfigPathResolution) {
         qv::pal::ResolveConfigJsonPathUtf8(true, tmp_dir, &is_portable_msix);
     EXPECT_FALSE(is_portable_msix);
     EXPECT_NE(resolved_msix, portable_cfg);
+
+    RemoveTempDirRecursive(tmp_dir);
+}
+
+TEST(ConfigStoreTests, ViewerConfigBridgeHotReloadDebounceAndShutdownFlush) {
+    const std::string tmp_dir = MakeUniqueTempDirUtf8("cfg_bridge");
+    const std::string cfg_path = tmp_dir + "\\config.json";
+
+    // Pre-seed disk config with another window's saved geometry (Contract #1 preservation test).
+    {
+        qv::core::ConfigStore seed;
+        seed.Mutate(qv::core::kDomLocal, [](qv::core::AppConfig& c) {
+            c.window_geometry = {320, 180, 1440, 900, false, false};
+            c.geometry_dirty = true;
+        });
+        const std::string j = seed.SerializeToJsonUtf8();
+        ASSERT_TRUE(qv::pal::WriteFileAtomic(cfg_path, AsBytes(j)));
+    }
+
+    qv::core::ConfigStore store;
+    qv::core::SystemThemeSnapshot sys{};
+    sys.system_is_dark = true;
+
+    qv::app::ViewerConfigBridge bridge;
+    bridge.Initialize(store, nullptr, nullptr, cfg_path, 1.0f,
+                      true, qv::core::ThemeMode::Light, 1.0f, "ja-JP", &sys);
+    EXPECT_FALSE(bridge.Palette().is_dark);
+    EXPECT_TRUE(bridge.Tokens().is_cjk_locale);
+    EXPECT_FLOAT_EQ(bridge.Tokens().font_body_dip, 13.0f);
+
+    // Rapid mutations within 500ms debounce window coalesce into a single atomic disk write.
+    store.Mutate(qv::core::kDomGlass, [](qv::core::AppConfig& c) { c.glass_preset = 1; });
+    const auto r1 = bridge.SyncHotUpdates(1000u, 1.0f, false, &sys);
+    EXPECT_TRUE(r1.tokens_changed);
+    EXPECT_TRUE(r1.save_scheduled);
+    EXPECT_EQ(bridge.Tokens().glass_preset, 1);
+    EXPECT_FALSE(bridge.PollDebouncedSave(1400u, false));
+
+    store.Mutate(qv::core::kDomGlass, [](qv::core::AppConfig& c) { c.glass_preset = 2; c.glass_shadow = 0.6f; });
+    (void)bridge.SyncHotUpdates(1300u, 1.0f, false, &sys);
+    EXPECT_FALSE(bridge.PollDebouncedSave(1700u, false));
+    EXPECT_TRUE(bridge.PollDebouncedSave(1850u, false));
+    EXPECT_EQ(bridge.SaveCountForTesting(), 1u);
+
+    // Contract #1: disk geometry (320, 180, 1440, 900) preserved despite non-geometry save.
+    std::vector<uint8_t> raw;
+    ASSERT_TRUE(qv::pal::ReadWholeFileBytes(cfg_path, raw));
+    qv::core::ConfigStore reloaded;
+    ASSERT_TRUE(reloaded.LoadFromJsonBytes(raw));
+    EXPECT_EQ(reloaded.Config().glass_preset, 2);
+    EXPECT_NEAR(reloaded.Config().glass_shadow, 0.6f, 0.001f);
+    EXPECT_EQ(reloaded.Config().window_geometry.x, 320);
+    EXPECT_EQ(reloaded.Config().window_geometry.width, 1440);
+
+    // Mutate again without waiting 500ms, then flush synchronously on shutdown.
+    store.Mutate(qv::core::kDomGlass, [](qv::core::AppConfig& c) { c.glass_enabled = false; });
+    EXPECT_TRUE(bridge.FlushOnShutdown(nullptr));
+    EXPECT_EQ(bridge.SaveCountForTesting(), 2u);
+
+    raw.clear();
+    ASSERT_TRUE(qv::pal::ReadWholeFileBytes(cfg_path, raw));
+    qv::core::ConfigStore final_cfg;
+    ASSERT_TRUE(final_cfg.LoadFromJsonBytes(raw));
+    EXPECT_FALSE(final_cfg.Config().glass_enabled);
+
+    RemoveTempDirRecursive(tmp_dir);
+}
+
+TEST(ConfigStoreTests, ViewerConfigBridgeBenchModeNeverWritesDisk) {
+    const std::string tmp_dir = MakeUniqueTempDirUtf8("cfg_bench");
+    const std::string cfg_path = tmp_dir + "\\bench_config.json";
+
+    qv::core::ConfigStore store;
+    store.SetBenchMode(true);
+    qv::core::SystemThemeSnapshot sys{};
+    qv::app::ViewerConfigBridge bridge;
+    bridge.Initialize(store, nullptr, nullptr, cfg_path, 1.0f, false, qv::core::ThemeMode::System, 1.0f, "en-US", &sys);
+
+    store.Mutate(qv::core::kDomGlass, [](qv::core::AppConfig& c) { c.glass_enabled = false; });
+    const auto r = bridge.SyncHotUpdates(1000u, 1.0f, false, &sys);
+    EXPECT_TRUE(r.tokens_changed);
+    EXPECT_FALSE(r.save_scheduled);
+    EXPECT_FALSE(bridge.PollDebouncedSave(2000u, false));
+    EXPECT_FALSE(bridge.FlushOnShutdown(nullptr));
+    EXPECT_EQ(bridge.SaveCountForTesting(), 0u);
+
+    std::vector<uint8_t> raw;
+    EXPECT_FALSE(qv::pal::ReadWholeFileBytes(cfg_path, raw));
 
     RemoveTempDirRecursive(tmp_dir);
 }

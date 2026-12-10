@@ -1,6 +1,8 @@
 #pragma once
+#include "qv_core/config_store.h"
 #include "qv_core/theme_system.h"
 #include "qv_rhi/sdf_ui.h"
+#include "qv_ui/i18n_strings.h"
 #include "qv_ui/ui_layout.h"
 #include <cstdint>
 #include <string_view>
@@ -8,20 +10,26 @@
 namespace qv::ui {
 
 enum class SurfaceVariant : uint8_t {
-    ClearCapsule  = 0, // Crystal-clear liquid glass: G3 corners, low blur (0.25), clamped bevel refraction
-    FrostedPanel  = 1, // 12-16dp frosted panel: high blur (0.85), weak bevel, steady readability
-    SolidUtility  = 2, // glass_strength=0, pure translucent dark utility card (F12 HUD)
+    ClearCapsule  = 0, // Crystal-clear liquid glass: G3 corners, low blur, clamped bevel refraction
+    FrostedPanel  = 1, // Floating frosted panel: medium-high blur, soft downward shadow
+    SolidUtility  = 2, // glass_strength=0, pure translucent dark utility card (F12 HUD / Tooltip)
     MicaHost      = 3, // zero internal blur/fill, lets Win11 system Mica shine through
-    SubCard       = 4, // nested subtle container inside FrostedPanel / SolidUtility
-    LiquidDroplet = 5  // Interactive hover/active liquid lens droplet (shares SceneTex, C3 smin fusion)
+    SubCard       = 4, // nested subtle container inside FrostedPanel / DockedEdgeBar / SolidUtility
+    LiquidDroplet = 5, // Interactive hover liquid lens droplet (shares SceneTex, zero idle cost)
+    DockedEdgeBar = 6  // Edge-flush docked glass bar (Filmstrip / FullGrid): zero shadow, crisp edge bevel
 };
 
 struct UiTokens {
     float            dpi_scale = 1.0f;
+    float            raw_dpi_scale = 1.0f;
+    float            ui_scale_mul = 1.0f;
     bool             is_dark = true;
     bool             glass_enabled = true;
+    bool             rounded_corners = true;
     bool             is_cjk_locale = false;
+    Language         resolved_language = Language::EnUs;
     std::string_view locale_bcp47 = "en-us";
+    float            icon_stroke_weight = 1.0f;
 
     // Spacing scale in physical pixels (4 / 8 / 12 / 16 dp)
     float space_xs = 4.0f;
@@ -66,10 +74,11 @@ struct UiTokens {
 
     // Underlying surface optical base colors (single-channel opacity driven via surface_opacity_scale)
     float    surface_opacity_scale = 1.0f;
-    uint32_t capsule_tint = 0x42202228u;
-    uint32_t frosted_tint = 0xAD1E2026u; // ~68% tint
+    uint32_t capsule_tint = 0x2E1C1F26u;
+    uint32_t frosted_tint = 0x6B181B22u;
+    uint32_t docked_edge_tint = 0x6B181B22u;
     uint32_t solid_utility_fill = 0xCC101216u;
-    uint32_t subcard_fill = 0x22FFFFFFu;
+    uint32_t subcard_fill = 0x1EFFFFFFu;
     uint32_t secondary_fill = 0xB022262Eu;
     uint32_t secondary_hover = 0xCC303540u;
     uint32_t secondary_active = 0xCC256428u;
@@ -78,7 +87,20 @@ struct UiTokens {
     uint32_t secondary_active_fg = 0xFFE8F5E9u;
     uint32_t secondary_fg = 0xFFD8DEE9u;
     float    specular_alpha = 0.22f;
-    float    noise_alpha = 0.012f;
+    float    noise_alpha = 0.010f;
+
+    // Config-driven Liquid Glass optical engine multipliers (0=Crystal, 1=Frosted, 2=Custom)
+    int32_t  glass_preset = 0;
+    bool     glass_animations = true;
+    bool     glass_show_borders = true;
+    bool     glass_ambient_dimmer = true;
+    float    glass_refraction_mul = 1.0f;
+    float    glass_dispersion_mul = 1.0f;
+    float    glass_frost_mul = 1.0f;
+    float    glass_tint_density_mul = 1.0f;
+    float    glass_specular_mul = 1.0f;
+    float    glass_shadow_mul = 1.0f;
+    float    glass_blur_radius_px = 18.0f;
 
     qv::rhi::SdfPrimitive BuildSurfacePrimitive(
         SurfaceVariant variant,
@@ -90,10 +112,22 @@ struct UiTokens {
 // Detects zh-* or ja-* locales for CJK +1dp typography compensation.
 bool IsCjkLocale(std::string_view locale_bcp47) noexcept;
 
+// Maps general.ui_scale_preset (0..11) to a UI scale multiplier (0 = Auto -> 1.0f).
+float ResolveUiScalePresetMultiplier(int32_t preset) noexcept;
+
 // Scales the alpha channel of an 0xAARRGGBB color by [0, 1].
 uint32_t ScaleColorAlpha(uint32_t argb8, float alpha_mul) noexcept;
 
-// Resolves complete UiTokens from ThemePalette + DPI + locale + glass setting.
+// Builds complete ThemePalette + UiTokens directly from AppConfig + OS theme snapshot + DPI + system locale.
+UiTokens BuildUiTokens(const qv::core::AppConfig& cfg,
+                       const qv::core::SystemThemeSnapshot& sys,
+                       float dpi_scale,
+                       std::string_view system_locale_bcp47 = "en-us",
+                       float surface_opacity_scale = 1.0f,
+                       const qv::core::ThemeMode* theme_override = nullptr,
+                       qv::core::ThemePalette* out_palette = nullptr) noexcept;
+
+// Legacy convenience overload resolving UiTokens from pre-resolved ThemePalette + DPI + locale + glass flag.
 UiTokens ResolveUiTokens(const qv::core::ThemePalette& palette,
                          float dpi_scale,
                          std::string_view locale_bcp47 = "en-us",

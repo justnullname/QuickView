@@ -9,8 +9,10 @@ bool RenderSdfUiOffscreenWarpForTesting(uint32_t width,
                                         std::span<const SdfPrimitive> prims,
                                         float dpi_scale,
                                         bool blur_enabled,
-                                        std::vector<uint8_t>& out_rgba8) {
+                                        std::vector<uint8_t>& out_rgba8,
+                                        bool* out_blur_ran) {
     out_rgba8.clear();
+    if (out_blur_ran) *out_blur_ran = false;
     if (width == 0 || height == 0 || !bg_rgba8) return false;
 
     const auto& api = detail::GetRhiDynamicApi();
@@ -57,6 +59,7 @@ bool RenderSdfUiOffscreenWarpForTesting(uint32_t width,
 
     batcher.ExecutePasses(dev.Get(), ctx.Get(), rt_tex.Get(), rtv.Get(),
                           width, height, false, 1u, nullptr);
+    if (out_blur_ran) *out_blur_ran = batcher.LastBlurRan();
 
     D3D11_TEXTURE2D_DESC sd = td;
     sd.Usage = D3D11_USAGE_STAGING;

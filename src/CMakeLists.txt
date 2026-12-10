@@ -479,6 +479,7 @@ add_executable(QuickView7 WIN32
     app/viewer_gallery_bridge.cpp
     app/viewer_info_meta.cpp
     app/viewer_thumb_cache.cpp
+    app/viewer_config_bridge.cpp
     app/viewer_ui_bridge.cpp
     app/bench_hooks.cpp
     app/res/QuickView7.rc
@@ -555,10 +556,13 @@ if(TARGET GTest::gtest_main)
         tests_v7/WebViewSvgPolicyTests.cpp
         tests_v7/SharpnessMtfTests.cpp
         tests_v7/SdfAtlasTests.cpp
+        tests_v7/GlassEngineTests.cpp
         tests_v7/ThemeSystemTests.cpp
         tests_v7/UiLayoutAndPolicyTests.cpp
         tests_v7/MetadataAndI18nTests.cpp
+        app/viewer_config_bridge.cpp
     )
+    target_include_directories(QuickView7Tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app")
     target_link_libraries(QuickView7Tests PRIVATE
         qv_core
         qv_codecs

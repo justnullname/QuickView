@@ -122,6 +122,16 @@ public:
     // Returns true if any UI element will emit primitives/text this frame.
     bool HasVisibleUi(const UiPanelsContext* panels = nullptr, float dpi_scale = 1.0f) const noexcept;
 
+    // Emits all visible UI layers using pre-resolved config-driven UiTokens.
+    void EmitWithTokens(qv::rhi::ISdfUiBatcher& batcher,
+                        const UiTokens& tokens,
+                        float viewport_w_px,
+                        float viewport_h_px,
+                        const ToolbarRuntimeState& tb_state,
+                        const qv::core::CommandBus* cmd_bus,
+                        const DebugHudSnapshot* hud_snap,
+                        const UiPanelsContext* panels = nullptr) noexcept;
+
     // Emits all visible UI layers in strict z-order; emits 0 primitives when everything is hidden.
     void Emit(qv::rhi::ISdfUiBatcher& batcher,
               const qv::core::ThemePalette& palette,

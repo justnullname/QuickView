@@ -133,15 +133,13 @@ void ConfigStore::EnforceInvariants() noexcept {
 uint32_t ConfigStore::DomainEpoch(ConfigDomain domain) const noexcept {
     const uint32_t mask = static_cast<uint32_t>(domain);
     if (mask == 0u) return 0u;
-    uint32_t max_ep = 0u;
+    uint32_t sum_ep = 0u;
     for (size_t i = 0; i < kConfigDomainCount; ++i) {
         if ((mask & (1u << i)) != 0u) {
-            if (domain_epochs_[i] > max_ep) {
-                max_ep = domain_epochs_[i];
-            }
+            sum_ep += domain_epochs_[i];
         }
     }
-    return max_ep;
+    return sum_ep;
 }
 
 void ConfigStore::CommitMutation(uint32_t domain_mask) noexcept {

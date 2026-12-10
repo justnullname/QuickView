@@ -357,8 +357,8 @@ void GalleryView::EmitFullGrid(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& 
     grid_max_scroll_y_ = std::max(0.0f, gm.content_h - gm.grid_rect.h);
     grid_scroll_y_ = std::clamp(grid_scroll_y_, 0.0f, grid_max_scroll_y_);
 
-    // Single full-viewport FrostedPanel backdrop.
-    widgets::DrawSurface(batcher, tokens, SurfaceVariant::FrostedPanel, Rect{0.0f, 0.0f, vp_w, vp_h}, 0.0f, 1.0f);
+    // Single full-viewport DockedEdgeBar backdrop.
+    widgets::DrawSurface(batcher, tokens, SurfaceVariant::DockedEdgeBar, Rect{0.0f, 0.0f, vp_w, vp_h}, 0.0f, 1.0f);
 
     if (count > 0u) {
         const float sy = gm.cell_h + gm.gap_px;

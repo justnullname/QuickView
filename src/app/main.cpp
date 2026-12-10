@@ -75,6 +75,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     const std::string cfg_path = !app.services.bench.config_path_utf8.empty()
                                      ? app.services.bench.config_path_utf8
                                      : app.services.platform->ConfigPathUtf8();
+    app.services.config_path_utf8 = cfg_path;
     std::vector<uint8_t> cfg_bytes;
     if (qv::pal::ReadWholeFileBytes(cfg_path, cfg_bytes)) {
         (void)app.services.config_store.LoadFromJsonBytes(cfg_bytes);

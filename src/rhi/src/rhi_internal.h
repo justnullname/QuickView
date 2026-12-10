@@ -422,6 +422,7 @@ public:
     void SetGlyphRasterizer(IGlyphRasterizer* rasterizer) noexcept { rasterizer_ = rasterizer; }
     void ResetFrame() noexcept;
     void InvalidateBlurSnapshot() noexcept { blur_snapshot_valid_ = false; }
+    bool LastBlurRan() const noexcept { return last_blur_ran_; }
 
     void SetGlassBlurEnabled(bool enabled, float blur_radius_px) noexcept override;
     void SetDpiScale(float dpi_scale) noexcept override { dpi_scale_ = (dpi_scale > 0.25f) ? dpi_scale : 1.0f; }
@@ -514,6 +515,7 @@ private:
     uint32_t                      active_glass_count_ = 0u;
     uint64_t                      last_blurred_epoch_ = 0u;
     bool                          blur_snapshot_valid_ = false;
+    bool                          last_blur_ran_ = false;
     uint32_t                      blur_vp_w_ = 0u;
     uint32_t                      blur_vp_h_ = 0u;
     DXGI_FORMAT                   blur_scene_fmt_ = DXGI_FORMAT_UNKNOWN;

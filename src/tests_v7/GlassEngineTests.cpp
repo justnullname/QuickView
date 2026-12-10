@@ -1,0 +1,380 @@
+#include "qv_core/command_bus.h"
+#include "qv_core/config_store.h"
+#include "qv_rhi/sdf_ui.h"
+#include "qv_ui/toolbar_view.h"
+#include "qv_ui/ui_tokens.h"
+#include <gtest/gtest.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <vector>
+
+namespace {
+
+TEST(GlassEngineTests, BuildUiTokensDrivesPresetsScaleRoundedCornersAndCjk) {
+    qv::core::AppConfig cfg{};
+    qv::core::SystemThemeSnapshot sys{};
+    sys.system_is_dark = true;
+    sys.accent_argb8 = 0xFF0078D4u;
+
+    // 1) Crystal preset (0) + auto language resolved to zh-cn (+1dp CJK bump) + 125% UI scale preset (6).
+    cfg.glass_preset = 0;
+    cfg.language_bcp47 = "auto";
+    cfg.ui_scale_preset = 6; // 1.25x
+    cfg.rounded_corners = true;
+    const auto tok_crystal = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "zh-CN");
+    EXPECT_TRUE(tok_crystal.is_dark);
+    EXPECT_TRUE(tok_crystal.is_cjk_locale);
+    EXPECT_EQ(tok_crystal.resolved_language, qv::ui::Language::ZhCn);
+    EXPECT_FLOAT_EQ(tok_crystal.font_body_dip, 13.0f);
+    EXPECT_NEAR(tok_crystal.dpi_scale, 1.25f, 0.001f);
+
+    const qv::ui::Rect r{10.0f, 10.0f, 200.0f, 40.0f};
+    const auto p_crystal = tok_crystal.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, r);
+    const auto p_dock = tok_crystal.BuildSurfacePrimitive(qv::ui::SurfaceVariant::DockedEdgeBar, r);
+    EXPECT_FLOAT_EQ(p_dock.corner_radius, 0.0f);
+    EXPECT_FLOAT_EQ(p_dock.shadow_alpha, 0.0f);
+    EXPECT_GT(p_dock.glass_strength, 0.9f);
+
+    // 2) Frosted preset (1): stronger blur, weaker refraction & dispersion.
+    cfg.glass_preset = 1;
+    cfg.ui_scale_preset = 0;
+    const auto tok_frosted = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-US");
+    EXPECT_FALSE(tok_frosted.is_cjk_locale);
+    EXPECT_FLOAT_EQ(tok_frosted.font_body_dip, 12.0f);
+    const auto p_frosted = tok_frosted.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, r);
+    EXPECT_GT(p_frosted.blur_mix, p_crystal.blur_mix);
+    EXPECT_LT(p_frosted.refraction_px, p_crystal.refraction_px);
+    EXPECT_LT(p_frosted.dispersion_px, p_crystal.dispersion_px);
+    EXPECT_GT(tok_frosted.glass_blur_radius_px, tok_crystal.glass_blur_radius_px);
+
+    // 3) Custom preset (2) + rounded_corners=false + custom accent + icon_stroke_weight=Fine.
+    cfg.glass_preset = 2;
+    cfg.glass_refraction = 0.5f;
+    cfg.glass_shadow = 1.6f;
+    cfg.rounded_corners = false;
+    cfg.accent_mode = 1;
+    cfg.theme_custom_accent_r = 0.95f;
+    cfg.theme_custom_accent_g = 0.25f;
+    cfg.theme_custom_accent_b = 0.35f;
+    cfg.theme_icon_stroke_weight = 1;
+    const auto tok_custom = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-US");
+    EXPECT_FLOAT_EQ(tok_custom.radius_lg, 0.0f);
+    EXPECT_LT(tok_custom.icon_stroke_weight, 1.0f);
+    EXPECT_NE(tok_custom.accent, tok_crystal.accent);
+    const auto p_custom = tok_custom.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, r);
+    EXPECT_FLOAT_EQ(p_custom.corner_radius, 0.0f);
+    EXPECT_GT(p_custom.shadow_alpha, p_crystal.shadow_alpha);
+}
+
+TEST(GlassEngineTests, WarpWhiteBackdropAttenuatesOuterShadowAndHonorsShadowMultiplier) {
+    constexpr uint32_t kW = 256u;
+    constexpr uint32_t kH = 128u;
+    std::vector<uint8_t> white_bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+    std::vector<uint8_t> mid_bg(static_cast<size_t>(kW) * kH * 4u, 110u);
+    for (size_t i = 3; i < mid_bg.size(); i += 4) mid_bg[i] = 255u;
+
+    qv::core::AppConfig cfg{};
+    cfg.glass_enabled = true;
+    cfg.glass_preset = 2;
+    cfg.glass_shadow = 1.0f;
+    qv::core::SystemThemeSnapshot sys{};
+    sys.system_is_dark = true;
+
+    const auto tok_1x = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-US");
+    cfg.glass_shadow = 0.25f;
+    const auto tok_low = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-US");
+
+    const qv::ui::Rect cap_r{40.0f, 32.0f, 176.0f, 40.0f};
+    const auto p_1x = tok_1x.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, cap_r);
+    const auto p_low = tok_low.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, cap_r);
+
+    std::vector<uint8_t> out_white, out_mid, out_white_low;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, white_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_1x, 1u), 1.0f, true, out_white));
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, mid_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_1x, 1u), 1.0f, true, out_mid));
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, white_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_low, 1u), 1.0f, true, out_white_low));
+
+    // Measure shadow darkness fraction (1 - out/bg) 5px below the capsule bottom edge (y = 77, x = 128).
+    const size_t sh_idx = (77u * kW + 128u) * 4u;
+    const float dark_frac_white = (255.0f - static_cast<float>(out_white[sh_idx + 1])) / 255.0f;
+    const float dark_frac_mid = (110.0f - static_cast<float>(out_mid[sh_idx + 1])) / 110.0f;
+    const float dark_frac_white_low = (255.0f - static_cast<float>(out_white_low[sh_idx + 1])) / 255.0f;
+
+    EXPECT_GT(dark_frac_mid, 0.08f);
+    // White backdrop must attenuate outer shadow strength by ~35% compared to dark/mid backdrop.
+    EXPECT_LT(dark_frac_white, dark_frac_mid * 0.80f);
+    // Lower glass.shadow config multiplier linearly reduces shadow further.
+    EXPECT_LT(dark_frac_white_low, dark_frac_white * 0.55f);
+}
+
+TEST(GlassEngineTests, WarpGlassDisabledSkipsKawaseBlurAndOutputsPureSolid) {
+    constexpr uint32_t kW = 256u;
+    constexpr uint32_t kH = 128u;
+    // Alternating red/blue stripe backdrop that would leak through any translucency/refraction.
+    std::vector<uint8_t> stripe_bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+    for (uint32_t y = 0; y < kH; ++y) {
+        for (uint32_t x = 0; x < kW; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * kW + x) * 4u;
+            const bool left = (x < kW / 2u);
+            stripe_bg[idx + 0] = left ? 240u : 20u;
+            stripe_bg[idx + 1] = 30u;
+            stripe_bg[idx + 2] = left ? 20u : 240u;
+            stripe_bg[idx + 3] = 255u;
+        }
+    }
+
+    qv::core::AppConfig cfg{};
+    cfg.glass_enabled = false;
+    qv::core::SystemThemeSnapshot sys{};
+    sys.system_is_dark = true;
+    const auto tok = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-US");
+    const qv::ui::Rect cap_r{40.0f, 36.0f, 176.0f, 56.0f};
+    const auto prim = tok.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, cap_r);
+    EXPECT_FLOAT_EQ(prim.glass_strength, 0.0f);
+
+    bool blur_ran = true;
+    std::vector<uint8_t> out;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, stripe_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&prim, 1u),
+        1.0f, tok.glass_enabled, out, &blur_ran));
+
+    // Kawase Blur pass must be strictly skipped (blur_ms == 0.000ms).
+    EXPECT_FALSE(blur_ran);
+
+    // Output interior must be clean solid surface (near-identical across red and blue backdrop halves).
+    const size_t left_pt = (64u * kW + 90u) * 4u;
+    const size_t right_pt = (64u * kW + 166u) * 4u;
+    EXPECT_LT(std::abs(int(out[left_pt + 0]) - int(out[right_pt + 0])), 18);
+    EXPECT_LT(std::abs(int(out[left_pt + 2]) - int(out[right_pt + 2])), 18);
+}
+
+TEST(GlassEngineTests, WarpSmallControlClampsBevelRefractionPreservingCenter) {
+    constexpr uint32_t kW = 160u;
+    constexpr uint32_t kH = 96u;
+    // Sharp vertical color edge right beside center so unclamped refraction would distort center pixels.
+    std::vector<uint8_t> bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+    for (uint32_t y = 0; y < kH; ++y) {
+        for (uint32_t x = 0; x < kW; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * kW + x) * 4u;
+            const bool top_half = (y < 44u);
+            bg[idx + 0] = top_half ? 250u : 20u;
+            bg[idx + 1] = top_half ? 20u : 240u;
+            bg[idx + 2] = 30u;
+            bg[idx + 3] = 255u;
+        }
+    }
+
+    qv::core::AppConfig cfg{};
+    cfg.glass_enabled = true;
+    qv::core::SystemThemeSnapshot sys{};
+    sys.system_is_dark = true;
+    const auto tok = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-US");
+
+    // Tiny 18px-tall pill (min_half = 9px); force oversized edge_width=20px & refraction=24px.
+    // Shader geometry clamp (edge_width <= min_half * 0.45 = 4.05px) must keep center row distortion-free!
+    const qv::ui::Rect tiny_r{30.0f, 39.0f, 100.0f, 18.0f};
+    auto p_refr = tok.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, tiny_r);
+    p_refr.edge_width_px = 20.0f;
+    p_refr.refraction_px = 24.0f;
+    p_refr.noise_alpha = 0.0f;
+    p_refr.specular_alpha = 0.0f;
+
+    auto p_flat = p_refr;
+    p_flat.refraction_px = 0.0f;
+
+    std::vector<uint8_t> out_refr, out_flat;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_refr, 1u), 1.0f, true, out_refr));
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_flat, 1u), 1.0f, true, out_flat));
+
+    // Center pixels (y = 48, x = 60..100, depth = 9px > 4.05px clamped edge_width): strictly zero refraction distortion!
+    int max_center_diff = 0;
+    for (uint32_t x = 60u; x < 100u; ++x) {
+        const size_t idx = (48u * kW + x) * 4u;
+        for (int c = 0; c < 3; ++c) {
+            max_center_diff = std::max(max_center_diff, std::abs(int(out_refr[idx + c]) - int(out_flat[idx + c])));
+        }
+    }
+    EXPECT_EQ(max_center_diff, 0);
+}
+
+TEST(GlassEngineTests, WarpSplitBlackWhiteBackdropLocalGlobalLumaBlendKeepsBothSidesReadable) {
+    constexpr uint32_t kW = 256u;
+    constexpr uint32_t kH = 128u;
+    // Left half pure black, right half pure white -> container avg = 0.50;
+    // 50% container + 50% local LumaGrid gives left ~0.25 and right ~0.75.
+    std::vector<uint8_t> split_bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+    for (uint32_t y = 0; y < kH; ++y) {
+        for (uint32_t x = 0; x < kW; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * kW + x) * 4u;
+            const uint8_t v = (x < kW / 2u) ? 0u : 255u;
+            split_bg[idx + 0] = v; split_bg[idx + 1] = v; split_bg[idx + 2] = v; split_bg[idx + 3] = 255u;
+        }
+    }
+
+    qv::core::AppConfig cfg{};
+    cfg.glass_enabled = true;
+    qv::core::SystemThemeSnapshot sys{};
+    const qv::ui::Rect cap_r{24.0f, 44.0f, 208.0f, 40.0f};
+
+    // Dark theme: right white side must be noticeably smoked (< 205) instead of blinding raw white (~240),
+    // while left black side stays rich dark (< 70).
+    sys.system_is_dark = true;
+    const auto tok_dark = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-US");
+    const auto p_dark = tok_dark.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, cap_r);
+    std::vector<uint8_t> out_dark;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, split_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_dark, 1u), 1.0f, true, out_dark));
+    const size_t left_pt = (64u * kW + 64u) * 4u;
+    const size_t right_pt = (64u * kW + 192u) * 4u;
+    EXPECT_LT(out_dark[left_pt + 1], 70u);
+    EXPECT_LT(out_dark[right_pt + 1], 205u);
+    EXPECT_GT(out_dark[right_pt + 1], 115u);
+
+    // Light theme: left black side must be noticeably lifted (> 100) for dark-ink readability,
+    // while right white side remains crisp bright (> 225).
+    sys.system_is_dark = false;
+    cfg.theme_mode = 2u; // Light
+    const auto tok_light = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-US");
+    const auto p_light = tok_light.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, cap_r);
+    std::vector<uint8_t> out_light;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, split_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_light, 1u), 1.0f, true, out_light));
+    EXPECT_GT(out_light[left_pt + 1], 100u);
+    EXPECT_GT(out_light[right_pt + 1], 225u);
+}
+
+TEST(GlassEngineTests, ToolbarLiquidDropletIsPureHoverWithoutToggleFighting) {
+    class CountingBatcher final : public qv::rhi::ISdfUiBatcher {
+    public:
+        void SetGlassBlurEnabled(bool, float) noexcept override {}
+        void SetDpiScale(float) noexcept override {}
+        void PushPrimitive(const qv::rhi::SdfPrimitive& p) override { prims.push_back(p); }
+        void PushGlyphQuad(const qv::rhi::GlyphQuad&) override {}
+        void PushTextRun(std::string_view, float, float, float, float, uint32_t, std::string_view, bool) override {}
+        bool RegisterVectorIcon(const qv::rhi::IconPathDesc&) override { return true; }
+        bool PushVectorIcon(std::string_view, float, float, float, uint32_t) override { return true; }
+        uint32_t ActiveGlassCount() const noexcept override { return 0; }
+        uint32_t ActivePrimitiveCount() const noexcept override { return static_cast<uint32_t>(prims.size()); }
+        uint32_t ActiveGlyphCount() const noexcept override { return 0; }
+        void FlushUiPasses(void*) override {}
+        std::vector<qv::rhi::SdfPrimitive> prims;
+    };
+
+    auto cmd_bus = qv::core::CreateCommandBus();
+    qv::core::CommandDesc d1{};
+    d1.id = 1u; d1.key = "view.zoom_100"; d1.required_mask = qv::core::WHEN_NONE;
+    d1.query_badge = [](void*, uint32_t) { return qv::core::CommandBadge{0u, false, true}; };
+    (void)cmd_bus->RegisterCommand(d1);
+
+    qv::ui::ToolbarView tb;
+    qv::ui::ToolbarRuntimeState st{};
+    st.pinned = true; // Both Pin AND 1:1 are checked simultaneously!
+    st.ui_animations_enabled = false;
+    tb.ForceShowNow();
+
+    qv::core::AppConfig cfg{};
+    cfg.glass_enabled = true;
+    qv::core::SystemThemeSnapshot sys{};
+    const auto tok = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-US");
+
+    // 1) Idle (no hover): 1 main ClearCapsule + resting lightweight plinths for each active toggle (0 LiquidDroplets).
+    CountingBatcher b_idle;
+    (void)tb.Update(100u, 1280.0f, 800.0f, 1.0f, st, cmd_bus.get());
+    tb.Emit(b_idle, tok, 1280.0f, 800.0f, st, cmd_bus.get());
+    ASSERT_GE(b_idle.prims.size(), 3u);
+    EXPECT_GT(b_idle.prims[0].glass_strength, 0.5f); // Main ClearCapsule
+    for (size_t i = 1; i < b_idle.prims.size(); ++i) {
+        EXPECT_FLOAT_EQ(b_idle.prims[i].glass_strength, 0.0f); // Resting plinth: zero glass-on-glass
+        EXPECT_GT(b_idle.prims[i].border_width, 0.5f);
+        EXPECT_GT(b_idle.prims[i].fill_rgba8 >> 24u, 0u);
+    }
+
+    // 2) Hover over a button adjacent to an active toggle: emits 1 pure-hover LiquidDroplet fused via C3 smin.
+    qv::ui::Rect cap{}, scrub{}, pill{}, speed{};
+    std::vector<qv::ui::ToolbarResolvedSlot> slots;
+    ASSERT_TRUE(tb.ComputeLayout(1280.0f, 800.0f, 1.0f, st, cmd_bus.get(), cap, scrub, pill, speed, slots));
+    ASSERT_FALSE(slots.empty());
+    size_t hover_idx = 0u;
+    for (size_t i = 0; i < slots.size(); ++i) {
+        if (!slots[i].checked &&
+            ((i > 0 && slots[i - 1].checked) || (i + 1 < slots.size() && slots[i + 1].checked))) {
+            hover_idx = i;
+            break;
+        }
+    }
+    (void)tb.OnPointerMove(slots[hover_idx].rect_px.CenterX(), slots[hover_idx].rect_px.CenterY(),
+                           116u, 1280.0f, 800.0f, 1.0f, st, cmd_bus.get());
+    CountingBatcher b_hover;
+    tb.Emit(b_hover, tok, 1280.0f, 800.0f, st, cmd_bus.get());
+    ASSERT_EQ(b_hover.prims.size(), b_idle.prims.size() + 1u);
+    const auto& droplet = b_hover.prims.back();
+    EXPECT_GT(droplet.glass_strength, 0.5f);
+    EXPECT_GT(droplet.smin_k, 1.0f);
+    EXPECT_GT(droplet.partner_rect[2], 10.0f);
+}
+
+TEST(GlassEngineTests, WarpHorizontalTopEdgeRefractsVerticalWhiteLineLaterallyWhileCenterStaysFlat) {
+    constexpr uint32_t kW = 256u;
+    constexpr uint32_t kH = 128u;
+    // Pure dark backdrop with a crisp 2px vertical white line at x = 80..81 crossing the capsule's top straight edge.
+    std::vector<uint8_t> bg(static_cast<size_t>(kW) * kH * 4u, 0u);
+    for (uint32_t y = 0; y < kH; ++y) {
+        for (uint32_t x = 0; x < kW; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * kW + x) * 4u;
+            const uint8_t v = (x == 80u || x == 81u) ? 255u : 10u;
+            bg[idx + 0] = v; bg[idx + 1] = v; bg[idx + 2] = v; bg[idx + 3] = 255u;
+        }
+    }
+
+    qv::core::AppConfig cfg{};
+    cfg.glass_enabled = true;
+    qv::core::SystemThemeSnapshot sys{};
+    sys.system_is_dark = true;
+    const auto tok = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-US");
+
+    // Wide ClearCapsule (x=28..228, y=40..88, h=48 -> half_size=(100,24), edge_w ~ 10px).
+    // At x = 80 (left of center x=128), top horizontal straight edge is at y = 40..48; center flat zone is at y = 64.
+    const qv::ui::Rect cap_r{28.0f, 40.0f, 200.0f, 48.0f};
+    auto p_refr = tok.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, cap_r);
+    p_refr.blur_mix = 0.0f;
+    p_refr.specular_alpha = 0.0f;
+    p_refr.noise_alpha = 0.0f;
+    p_refr.dispersion_px = 0.0f;
+
+    auto p_flat = p_refr;
+    p_flat.refraction_px = 0.0f;
+
+    std::vector<uint8_t> out_refr, out_flat;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_refr, 1u), 1.0f, true, out_refr));
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_flat, 1u), 1.0f, true, out_flat));
+
+    auto find_peak_x = [&](const std::vector<uint8_t>& img, uint32_t y) -> int {
+        int best_x = -1;
+        int best_v = -1;
+        for (uint32_t x = 64u; x <= 96u; ++x) {
+            const int v = int(img[(static_cast<size_t>(y) * kW + x) * 4u + 1]);
+            if (v > best_v) { best_v = v; best_x = static_cast<int>(x); }
+        }
+        return best_x;
+    };
+
+    // 1) In the top horizontal straight bevel band (y = 43, depth = 3px < edge_w), the vertical white line MUST shift laterally!
+    const int rim_peak_flat = find_peak_x(out_flat, 43u);
+    const int rim_peak_refr = find_peak_x(out_refr, 43u);
+    EXPECT_GE(std::abs(rim_peak_refr - rim_peak_flat), 2);
+
+    // 2) In the center flat zone (y = 64, depth = 24px > edge_w, t == 0), the line MUST remain unshifted (0 distortion)!
+    const int ctr_peak_flat = find_peak_x(out_flat, 64u);
+    const int ctr_peak_refr = find_peak_x(out_refr, 64u);
+    EXPECT_EQ(ctr_peak_refr, ctr_peak_flat);
+}
+
+} // namespace

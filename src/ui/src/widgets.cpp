@@ -87,12 +87,14 @@ void DrawButton(qv::rhi::ISdfUiBatcher& batcher,
             if (!opts.disabled) {
                 if (opts.active) {
                     if (tokens.glass_enabled) {
-                        // Active surface is rendered by LiquidDroplet; use high-contrast vibrant accent ink.
+                        // Persistent toggle states use high-contrast accent ink without fighting over LiquidDroplet.
                         bg = tokens.bg_normal;
-                        fg = tokens.is_dark ? 0xFF4CD4FFu : 0xFF005FB8u;
+                        fg = tokens.accent;
                     } else {
-                        bg = opts.hovered ? ScaleColorAlpha(tokens.accent, 0.32f)
-                                          : ScaleColorAlpha(tokens.accent, 0.24f);
+                        bg = opts.hovered ? ScaleColorAlpha(tokens.accent, 0.30f)
+                                          : ScaleColorAlpha(tokens.accent, 0.22f);
+                        border = ScaleColorAlpha(tokens.accent, 0.45f);
+                        border_w = 1.0f;
                         fg = tokens.accent;
                     }
                 } else if (opts.pressed) {
@@ -109,10 +111,12 @@ void DrawButton(qv::rhi::ISdfUiBatcher& batcher,
                 if (opts.active) {
                     if (tokens.glass_enabled) {
                         bg = tokens.bg_normal;
-                        fg = tokens.is_dark ? 0xFF4CD4FFu : 0xFF005FB8u;
+                        fg = tokens.accent;
                     } else {
-                        bg = opts.hovered ? ScaleColorAlpha(tokens.accent, 0.32f)
-                                          : ScaleColorAlpha(tokens.accent, 0.24f);
+                        bg = opts.hovered ? ScaleColorAlpha(tokens.accent, 0.30f)
+                                          : ScaleColorAlpha(tokens.accent, 0.22f);
+                        border = ScaleColorAlpha(tokens.accent, 0.45f);
+                        border_w = 1.0f;
                         fg = tokens.accent;
                     }
                 } else if (opts.pressed) {

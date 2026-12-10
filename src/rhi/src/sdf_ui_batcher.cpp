@@ -364,6 +364,7 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
     bool blur_ran = false;
     bool blur_reused = false;
     ExecuteKawasePassIfNeeded(device, ctx, back_buf, vp_w, vp_h, canvas_epoch, blur_ran, blur_reused);
+    last_blur_ran_ = blur_ran;
     if (timer) timer->MarkBlurEnd(ctx, blur_ran, blur_reused);
 
     ctx->OMSetRenderTargets(1, &back_rtv, nullptr);
@@ -390,7 +391,8 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
                 const auto& p = prims_[i];
                 dst[i].rect[0] = p.rect[0]; dst[i].rect[1] = p.rect[1];
                 dst[i].rect[2] = p.rect[2]; dst[i].rect[3] = p.rect[3];
-                dst[i].params0[0] = p.corner_radius; dst[i].params0[1] = p.squircle_n;
+                dst[i].params0[0] = p.corner_radius;
+                dst[i].params0[1] = p.ambient_dimmer ? std::fabs(p.squircle_n) : -std::fabs(p.squircle_n);
                 dst[i].params0[2] = p.border_width;  dst[i].params0[3] = p.shadow_sigma;
                 dst[i].params1[0] = p.shadow_alpha;
                 dst[i].params1[1] = glass_ready ? p.glass_strength : 0.0f;

@@ -1,5 +1,6 @@
 #include "viewer_ui_bridge.h"
 #include "viewer_color_bridge.h"
+#include "viewer_config_bridge.h"
 #include "viewer_gallery_bridge.h"
 #include "viewer_media_bridge.h"
 #include "viewer_session.h"
@@ -77,11 +78,11 @@ ViewerUiBridge* FindBridge(void* session_ctx) noexcept {
 } // namespace
 
 ViewerUiBridge::ViewerUiBridge()
-    : gallery_bridge_(std::make_unique<ViewerGalleryBridge>()) {
+    : config_bridge_(std::make_unique<ViewerConfigBridge>()),
+      gallery_bridge_(std::make_unique<ViewerGalleryBridge>()) {
+    config_bridge_->LoadRuntimeEnvOverrides();
     std::string val;
-    if (ReadEnvUtf8(L"QV7_HUD_OPEN", val) && val == "1") {
-        ui_root_.Hud().SetVisible(true);
-    }
+    if (ReadEnvUtf8(L"QV7_HUD_OPEN", val) && val == "1") ui_root_.Hud().SetVisible(true);
     if ((ReadEnvUtf8(L"QV7_TOOLBAR_PIN", val) && val == "1") ||
         (ReadEnvUtf8(L"QV7_GLASS_DEMO", val) && val == "1") ||
         gallery_bridge_->IsAllOpenDemoActive()) {
@@ -92,37 +93,15 @@ ViewerUiBridge::ViewerUiBridge()
         ui_root_.Osd().SetPersistentTask(env_osd_text_, 0.65f);
     }
     if (ReadEnvUtf8(L"QV7_BACKDROP", val)) {
-        if (val == "mica") {
-            env_backdrop_override_ = qv::pal::BackdropStyle::Mica;
-            has_env_backdrop_ = true;
-        } else if (val == "mica_alt") {
-            env_backdrop_override_ = qv::pal::BackdropStyle::MicaAlt;
-            has_env_backdrop_ = true;
-        } else if (val == "acrylic") {
-            env_backdrop_override_ = qv::pal::BackdropStyle::Acrylic;
-            has_env_backdrop_ = true;
-        }
-    }
-    if (ReadEnvUtf8(L"QV7_GLASS_OPACITY", val)) {
-        char* endp = nullptr;
-        const float parsed = std::strtof(val.c_str(), &endp);
-        if (endp && endp != val.c_str()) {
-            env_glass_opacity_ = std::clamp(parsed, 0.0f, 1.0f);
-        }
-    }
-    if (ReadEnvUtf8(L"QV7_THEME", val)) {
-        if (val == "light" || val == "Light" || val == "LIGHT") {
-            env_theme_override_ = qv::core::ThemeMode::Light;
-            has_env_theme_ = true;
-        } else if (val == "dark" || val == "Dark" || val == "DARK") {
-            env_theme_override_ = qv::core::ThemeMode::Dark;
-            has_env_theme_ = true;
-        }
+        if (val == "mica") { env_backdrop_override_ = qv::pal::BackdropStyle::Mica; has_env_backdrop_ = true; }
+        else if (val == "mica_alt") { env_backdrop_override_ = qv::pal::BackdropStyle::MicaAlt; has_env_backdrop_ = true; }
+        else if (val == "acrylic") { env_backdrop_override_ = qv::pal::BackdropStyle::Acrylic; has_env_backdrop_ = true; }
     }
     (void)ReadEnvUtf8(L"QV7_TELEMETRY_OUT", telemetry_out_path_);
 }
 
 ViewerUiBridge::~ViewerUiBridge() {
+    if (config_bridge_) (void)config_bridge_->FlushOnShutdown(nullptr);
     if (providers_.services && providers_.services->rhi) {
         WriteTelemetryIfRequested(providers_.services->rhi->GetLastGpuFrameTimings());
     }
@@ -133,13 +112,23 @@ void ViewerUiBridge::WrapWindowCallbacks(qv::pal::WindowCallbacks& io_cb) noexce
     orig_cb_ctx_ = io_cb.user_ctx;
     orig_on_input_ = io_cb.on_input;
     orig_on_timer_ = io_cb.on_timer;
+    orig_on_close_requested_ = io_cb.on_close_requested;
     io_cb.on_input = &ViewerUiBridge::OnInputThunk;
     io_cb.on_timer = &ViewerUiBridge::OnTimerThunk;
     io_cb.on_theme_changed = &ViewerUiBridge::OnThemeChangedThunk;
+    io_cb.on_close_requested = &ViewerUiBridge::OnCloseRequestedThunk;
 }
 
 void ViewerUiBridge::AttachProviders(const UiTelemetryProviders& providers) noexcept {
     providers_ = providers;
+    if (config_bridge_ && providers_.services) {
+        const float dpi = providers_.window ? providers_.window->DpiScale() : 1.0f;
+        config_bridge_->Initialize(
+            providers_.services->config_store, providers_.services->platform.get(),
+            providers_.services->scheduler.get(), providers_.services->config_path_utf8,
+            dpi, false, qv::core::ThemeMode::System, -1.0f);
+        palette_ = config_bridge_->Palette();
+    }
     if (orig_cb_ctx_) {
         RegisterBinding(orig_cb_ctx_, this);
         if (auto* session = static_cast<ViewerSession*>(orig_cb_ctx_)) {
@@ -169,10 +158,10 @@ void ViewerUiBridge::OnGpuReady() noexcept {
     rhi.SetGlyphRasterizer(&providers_.services->platform->GlyphRasterizer());
     rhi.SetUiOverlayCallback(&ViewerUiBridge::OnUiOverlayThunk, this);
     if (auto* batcher = rhi.UiBatcher()) {
-        const auto& cfg = providers_.services->config_store.Config();
-        batcher->SetGlassBlurEnabled(cfg.glass_enabled, cfg.glass_blur_radius);
+        const auto& tok = config_bridge_->Tokens();
+        batcher->SetGlassBlurEnabled(tok.glass_enabled, tok.glass_blur_radius_px);
         if (providers_.window) {
-            batcher->SetDpiScale(providers_.window->DpiScale());
+            batcher->SetDpiScale(tok.dpi_scale);
         }
         (void)qv::ui::RegisterBuiltInIcons(*batcher);
     }
@@ -192,14 +181,17 @@ void ViewerUiBridge::OnActiveCodecChanged(std::string_view loader_name) noexcept
 }
 
 void ViewerUiBridge::RefreshSystemTheme() noexcept {
-    if (!providers_.services || !providers_.window) return;
-    const auto sys = qv::pal::QueryWin32SystemTheme();
-    const auto mode = has_env_theme_
-                          ? env_theme_override_
-                          : static_cast<qv::core::ThemeMode>(
-                                std::min<uint32_t>(providers_.services->config_store.Config().theme_mode, 2u));
-    palette_ = qv::core::ResolveThemePalette(mode, sys);
+    if (!providers_.services || !providers_.window || !config_bridge_) return;
+    const float dpi = providers_.window->DpiScale();
+    (void)config_bridge_->SyncHotUpdates(qv::pal::SteadyClockMs(), dpi, true);
+    palette_ = config_bridge_->Palette();
     providers_.window->ApplyThemeChrome(palette_.is_dark, palette_.window_border);
+    if (providers_.services->rhi) {
+        if (auto* batcher = providers_.services->rhi->UiBatcher()) {
+            const auto& tok = config_bridge_->Tokens();
+            batcher->SetGlassBlurEnabled(tok.glass_enabled, tok.glass_blur_radius_px);
+        }
+    }
 }
 
 void ViewerUiBridge::DetachFromRhi() noexcept {
@@ -246,26 +238,19 @@ bool ViewerUiBridge::ToggleAnimPlaying() noexcept {
     return anim_playing_;
 }
 
-void ViewerUiBridge::OnInputThunk(void* ctx, const qv::core::InputEvent& ev) {
-    if (auto* self = FindBridge(ctx)) self->HandleInput(ev);
-}
-
-void ViewerUiBridge::OnTimerThunk(void* ctx, uint32_t timer_id) {
-    if (auto* self = FindBridge(ctx)) self->HandleTimer(timer_id);
-}
-
+void ViewerUiBridge::OnInputThunk(void* ctx, const qv::core::InputEvent& ev) { if (auto* s = FindBridge(ctx)) s->HandleInput(ev); }
+void ViewerUiBridge::OnTimerThunk(void* ctx, uint32_t id) { if (auto* s = FindBridge(ctx)) s->HandleTimer(id); }
 void ViewerUiBridge::OnThemeChangedThunk(void* ctx, void*) {
-    if (auto* self = FindBridge(ctx)) {
-        self->RefreshSystemTheme();
-        if (self->providers_.request_redraw) self->providers_.request_redraw(self->providers_.redraw_ctx);
-    }
+    if (auto* s = FindBridge(ctx)) { s->RefreshSystemTheme(); if (s->providers_.request_redraw) s->providers_.request_redraw(s->providers_.redraw_ctx); }
 }
-
-void ViewerUiBridge::OnUiOverlayThunk(void* ctx, void* native_hwnd, qv::rhi::ISdfUiBatcher& batcher) {
-    if (auto* self = static_cast<ViewerUiBridge*>(ctx)) {
-        self->EmitUiOverlay(native_hwnd, batcher);
+bool ViewerUiBridge::OnCloseRequestedThunk(void* ctx, void* hwnd) {
+    if (auto* s = FindBridge(ctx)) {
+        if (s->config_bridge_) (void)s->config_bridge_->FlushOnShutdown(s->providers_.window);
+        if (s->orig_on_close_requested_) return s->orig_on_close_requested_(s->orig_cb_ctx_, hwnd);
     }
+    return true;
 }
+void ViewerUiBridge::OnUiOverlayThunk(void* ctx, void* hwnd, qv::rhi::ISdfUiBatcher& b) { if (auto* s = static_cast<ViewerUiBridge*>(ctx)) s->EmitUiOverlay(hwnd, b); }
 
 void ViewerUiBridge::SyncUiAnimTimer(bool need_ticks) noexcept {
     if (!providers_.window) return;
@@ -279,6 +264,13 @@ void ViewerUiBridge::SyncUiAnimTimer(bool need_ticks) noexcept {
 }
 
 void ViewerUiBridge::HandleTimer(uint32_t timer_id) noexcept {
+    if (timer_id == kTimerConfigSave) {
+        if (config_bridge_) (void)config_bridge_->PollDebouncedSave(qv::pal::SteadyClockMs(), true);
+        if (providers_.window && (!config_bridge_ || !config_bridge_->HasPendingSave())) {
+            providers_.window->KillTimerId(kTimerConfigSave);
+        }
+        return;
+    }
     if (timer_id == kTimerUiAnim) {
         if (!providers_.window) return;
         auto* session = static_cast<ViewerSession*>(orig_cb_ctx_);
@@ -460,8 +452,26 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
 
     uint32_t cw = 0, ch = 0;
     providers_.window->GetClientSizePx(cw, ch);
-    const float dpi = providers_.window->DpiScale();
+    const float raw_dpi = providers_.window->DpiScale();
+    if (config_bridge_) {
+        const auto hot = config_bridge_->SyncHotUpdates(now_ms, raw_dpi, false);
+        if (hot.tokens_changed) {
+            palette_ = config_bridge_->Palette();
+            if (hot.theme_changed) {
+                providers_.window->ApplyThemeChrome(palette_.is_dark, palette_.window_border);
+            }
+        }
+        if (hot.save_scheduled) {
+            providers_.window->SetTimerMs(kTimerConfigSave, static_cast<uint32_t>(ViewerConfigBridge::kSaveDebounceMs));
+        }
+        if (config_bridge_->HasPendingSave()) {
+            (void)config_bridge_->PollDebouncedSave(now_ms, true);
+        }
+    }
+    const auto& tokens = config_bridge_->Tokens();
+    const float dpi = tokens.dpi_scale;
     batcher.SetDpiScale(dpi);
+    batcher.SetGlassBlurEnabled(tokens.glass_enabled, tokens.glass_blur_radius_px);
 
     qv::ui::ToolbarRuntimeState tb_state{};
     const qv::core::CommandBus* cmd_bus = nullptr;
@@ -519,10 +529,8 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
         snap_ptr = &snap;
     }
 
-    const auto& cfg = providers_.services->config_store.Config();
-    ui_root_.Emit(batcher, palette_, static_cast<float>(cw), static_cast<float>(ch), dpi,
-                  cfg.language_bcp47, cfg.glass_enabled, tb_state, cmd_bus, snap_ptr,
-                  env_glass_opacity_, panels_ptr);
+    ui_root_.EmitWithTokens(batcher, tokens, static_cast<float>(cw), static_cast<float>(ch),
+                            tb_state, cmd_bus, snap_ptr, panels_ptr);
     if (gallery_bridge_ && gallery_bridge_->HasActiveThumbWork()) SyncUiAnimTimer(true);
 }
 

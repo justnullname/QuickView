@@ -307,8 +307,8 @@ void GalleryView::EmitFilmstrip(qv::rhi::ISdfUiBatcher& batcher, const UiTokens&
     film_max_scroll_x_ = std::max(0.0f, total_w - vp_w);
     film_scroll_x_ = std::clamp(film_scroll_x_, 0.0f, film_max_scroll_x_);
 
-    // Single edge-flush FrostedPanel surface (zero outer bottom shadow) + hairline bottom divider.
-    widgets::DrawSurface(batcher, tokens, SurfaceVariant::FrostedPanel, fm.strip_rect, 0.0f, 1.0f);
+    // Single edge-flush DockedEdgeBar surface (zero outer bottom shadow) + hairline bottom divider.
+    widgets::DrawSurface(batcher, tokens, SurfaceVariant::DockedEdgeBar, fm.strip_rect, 0.0f, 1.0f);
     widgets::DrawDivider(batcher, tokens, Rect{0.0f, fm.strip_h_px - 1.0f, vp_w, 1.0f}, false, 0.85f);
 
     if (count > 0u) {

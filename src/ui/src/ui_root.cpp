@@ -325,28 +325,22 @@ bool UiRoot::HasVisibleUi(const UiPanelsContext* panels, float dpi_scale) const 
     return false;
 }
 
-void UiRoot::Emit(qv::rhi::ISdfUiBatcher& batcher,
-                  const qv::core::ThemePalette& palette,
-                  float viewport_w_px,
-                  float viewport_h_px,
-                  float dpi_scale,
-                  std::string_view locale_bcp47,
-                  bool glass_enabled,
-                  const ToolbarRuntimeState& tb_state,
-                  const qv::core::CommandBus* cmd_bus,
-                  const DebugHudSnapshot* hud_snap,
-                  float surface_opacity_scale,
-                  const UiPanelsContext* panels) noexcept {
-    if (!HasVisibleUi(panels, dpi_scale) || viewport_w_px <= 1.0f || viewport_h_px <= 1.0f) {
+void UiRoot::EmitWithTokens(qv::rhi::ISdfUiBatcher& batcher,
+                            const UiTokens& tokens,
+                            float viewport_w_px,
+                            float viewport_h_px,
+                            const ToolbarRuntimeState& tb_state,
+                            const qv::core::CommandBus* cmd_bus,
+                            const DebugHudSnapshot* hud_snap,
+                            const UiPanelsContext* panels) noexcept {
+    if (!HasVisibleUi(panels, tokens.dpi_scale) || viewport_w_px <= 1.0f || viewport_h_px <= 1.0f) {
         return; // Strictly 0 primitives / 0.00 ms GPU cost when hidden!
     }
 
-    const UiTokens tokens = ResolveUiTokens(
-        palette, dpi_scale, locale_bcp47, glass_enabled, surface_opacity_scale);
     ToolbarRuntimeState st = tb_state;
     if (exclusive_overlay_open_ || gallery_.IsFullGrid()) st.exclusive_overlay_open = true;
 
-    const float top_inset = ComputeTopInsetPx(viewport_w_px, viewport_h_px, dpi_scale, panels);
+    const float top_inset = ComputeTopInsetPx(viewport_w_px, viewport_h_px, tokens.dpi_scale, panels);
 
     // Z-order 1: Gallery / Filmstrip
     if (gallery_.IsVisible() && panels && panels->gallery) {
@@ -380,7 +374,7 @@ void UiRoot::Emit(qv::rhi::ISdfUiBatcher& batcher,
 
     // Z-order 6: F12 SolidUtility diagnostic HUD
     if (debug_hud_.IsVisible() && hud_snap) {
-        debug_hud_.Emit(batcher, viewport_w_px, viewport_h_px, dpi_scale, *hud_snap);
+        debug_hud_.Emit(batcher, viewport_w_px, viewport_h_px, tokens.dpi_scale, *hud_snap);
     }
 
     // Z-order 7: Hover tooltip above all controls (with vertical OSD avoidance)
@@ -398,6 +392,26 @@ void UiRoot::Emit(qv::rhi::ISdfUiBatcher& batcher,
         const Rect* avoid = osd_rect.Empty() ? nullptr : &osd_rect;
         widgets::DrawTooltip(batcher, tokens, anchor, vp, tip, tip_alpha, avoid);
     }
+}
+
+void UiRoot::Emit(qv::rhi::ISdfUiBatcher& batcher,
+                  const qv::core::ThemePalette& palette,
+                  float viewport_w_px,
+                  float viewport_h_px,
+                  float dpi_scale,
+                  std::string_view locale_bcp47,
+                  bool glass_enabled,
+                  const ToolbarRuntimeState& tb_state,
+                  const qv::core::CommandBus* cmd_bus,
+                  const DebugHudSnapshot* hud_snap,
+                  float surface_opacity_scale,
+                  const UiPanelsContext* panels) noexcept {
+    if (!HasVisibleUi(panels, dpi_scale) || viewport_w_px <= 1.0f || viewport_h_px <= 1.0f) {
+        return;
+    }
+    const UiTokens tokens = ResolveUiTokens(
+        palette, dpi_scale, locale_bcp47, glass_enabled, surface_opacity_scale);
+    EmitWithTokens(batcher, tokens, viewport_w_px, viewport_h_px, tb_state, cmd_bus, hud_snap, panels);
 }
 
 } // namespace qv::ui

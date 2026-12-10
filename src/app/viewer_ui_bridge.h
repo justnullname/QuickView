@@ -13,6 +13,7 @@ namespace qv::app {
 
 struct AppServices;
 class ViewerColorBridge;
+class ViewerConfigBridge;
 class ViewerTitanBridge;
 class ViewerMediaBridge;
 class ViewerGalleryBridge;
@@ -33,6 +34,7 @@ struct UiTelemetryProviders {
 class ViewerUiBridge {
 public:
     static constexpr uint32_t kTimerUiAnim = 120u;
+    static constexpr uint32_t kTimerConfigSave = 121u;
 
     ViewerUiBridge();
     ~ViewerUiBridge();
@@ -70,6 +72,7 @@ private:
     static void OnInputThunk(void* ctx, const qv::core::InputEvent& ev);
     static void OnTimerThunk(void* ctx, uint32_t timer_id);
     static void OnThemeChangedThunk(void* ctx, void* native_hwnd);
+    static bool OnCloseRequestedThunk(void* ctx, void* native_hwnd);
     static void OnUiOverlayThunk(void* ctx, void* native_hwnd, qv::rhi::ISdfUiBatcher& batcher);
 
     void HandleInput(const qv::core::InputEvent& ev) noexcept;
@@ -80,6 +83,7 @@ private:
     void WriteTelemetryIfRequested(const qv::rhi::GpuFrameTimings& t) noexcept;
 
     qv::ui::UiRoot                        ui_root_{};
+    std::unique_ptr<ViewerConfigBridge>   config_bridge_;
     std::unique_ptr<ViewerGalleryBridge>  gallery_bridge_;
     qv::core::ThemePalette                palette_{};
     UiTelemetryProviders     providers_{};
@@ -87,6 +91,7 @@ private:
     void*                    orig_cb_ctx_ = nullptr;
     void (*orig_on_input_)(void*, const qv::core::InputEvent&) = nullptr;
     void (*orig_on_timer_)(void*, uint32_t) = nullptr;
+    bool (*orig_on_close_requested_)(void*, void*) = nullptr;
 
     std::string              active_codec_name_ = "N/A";
     uint64_t                 last_frame_ms_ = 0;
@@ -100,9 +105,6 @@ private:
     float                    last_observed_scale_ = -1.0f;
     qv::pal::BackdropStyle   env_backdrop_override_ = qv::pal::BackdropStyle::Opaque;
     bool                     has_env_backdrop_ = false;
-    qv::core::ThemeMode      env_theme_override_ = qv::core::ThemeMode::System;
-    bool                     has_env_theme_ = false;
-    float                    env_glass_opacity_ = 1.0f;
     std::string              env_osd_text_;
     std::string              telemetry_out_path_;
 };

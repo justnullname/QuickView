@@ -27,7 +27,8 @@ enum ConfigDomain : uint32_t {
     kDomImage     = 1u << 8,
     kDomPlugins   = 1u << 9,
     kDomLocal     = 1u << 10,
-    kDomAll       = (1u << 11) - 1u
+    kDomAll       = (1u << 11) - 1u,
+    kDomUiTokens  = kDomTheme | kDomGlass
 };
 inline constexpr size_t kConfigDomainCount = 11u;
 

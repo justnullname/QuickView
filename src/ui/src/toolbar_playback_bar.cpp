@@ -216,59 +216,72 @@ bool ToolbarView::StepLiquidDroplet(float dt_sec, float dpi_scale, bool anim_ena
 void ToolbarView::EmitLiquidDroplet(qv::rhi::ISdfUiBatcher& batcher,
                                     const UiTokens& tokens) noexcept {
     if (slots_.empty() || opacity_ <= 0.005f) return;
+
     const float s = tokens.dpi_scale;
-
-    int32_t active_idx = -1;
-    for (size_t i = 0; i < slots_.size(); ++i) {
-        if (slots_[i].checked) {
-            active_idx = static_cast<int32_t>(i);
-            break;
-        }
-    }
-
-    const bool show_hover = (lens_initialized_ && lens_alpha_ > 0.01f);
-    if (!show_hover && active_idx < 0) return; // Zero extra cost when idle!
-
-    // Horizontal elliptical droplet capsule: 38dp wide x 30dp tall (15dp radius),
-    // leaving 5dp top/bottom breathing room and 7dp left/right clearance from the 40dp outer rim.
+    // Horizontal elliptical pill geometry: 38dp wide x 30dp tall (15dp radius),
+    // leaving 5dp top/bottom breathing room inside the 40dp outer toolbar capsule.
     const float drop_h = std::max(DpToPx(24.0f, s), capsule_rect_.h - DpToPx(10.0f, s));
     const float drop_y = capsule_rect_.y + (capsule_rect_.h - drop_h) * 0.5f;
     const float min_drop_w = DpToPx(38.0f, s);
+    const float border_px = std::max(1.0f, std::floor(s + 0.5f));
 
-    Rect active_rect{};
-    if (active_idx >= 0) {
-        const auto& ar = slots_[static_cast<size_t>(active_idx)].rect_px;
-        const float aw = std::max(min_drop_w, ar.w + DpToPx(4.0f, s));
-        active_rect = Rect{ar.CenterX() - aw * 0.5f, drop_y, aw, drop_h};
-    }
+    // 1) Persistent resting lightweight capsule plinths for active toggle buttons (Pin, Info, Gallery, 1:1...).
+    // Uses pure lightweight translucent fill + hairline accent contour (zero glass-on-glass).
+    const float fill_a = tokens.is_dark ? 0.22f : 0.16f;
+    const float edge_a = tokens.is_dark ? 0.52f : 0.42f;
+    const uint32_t active_fill = ScaleColorAlpha(tokens.accent, fill_a * opacity_);
+    const uint32_t active_border = ScaleColorAlpha(tokens.accent, edge_a * opacity_);
 
-    if (show_hover) {
-        // Subtle velocity stretch along horizontal motion + modest tactile press swell.
-        const float stretch = std::min(std::fabs(lens_vx_) * 0.010f, DpToPx(8.0f, s));
-        const float press_swell = (pressed_slot_ >= 0 && pressed_slot_ == hovered_slot_) ? DpToPx(1.0f, s) : 0.0f;
-        const float w = std::max(min_drop_w, lens_w_ + DpToPx(4.0f, s)) + stretch + press_swell * 2.0f;
-        const float h = drop_h + press_swell;
-        const Rect hover_rect{
-            lens_cx_ - w * 0.5f,
-            drop_y - press_swell * 0.5f,
-            w,
-            h
-        };
-        const float op = opacity_ * lens_alpha_;
-        if (active_idx >= 0 && active_idx != hovered_slot_) {
-            // Single LiquidDroplet primitive fuses hover & active droplets via C3 smooth-min!
-            widgets::DrawSurface(batcher, tokens, SurfaceVariant::LiquidDroplet,
-                                 hover_rect, hover_rect.h * 0.5f, op,
-                                 &active_rect, active_rect.h * 0.5f,
-                                 DpToPx(12.0f, s));
-        } else {
-            widgets::DrawSurface(batcher, tokens, SurfaceVariant::LiquidDroplet,
-                                 hover_rect, hover_rect.h * 0.5f, op);
+    Rect active_rects[16]{};
+    size_t active_count = 0u;
+    for (const auto& sl : slots_) {
+        if (!sl.checked || !sl.enabled) continue;
+        const float aw = std::max(min_drop_w, sl.rect_px.w + DpToPx(4.0f, s));
+        const Rect ar{sl.rect_px.CenterX() - aw * 0.5f, drop_y, aw, drop_h};
+        qv::rhi::SdfPrimitive plinth{};
+        ar.ToArray(plinth.rect);
+        plinth.corner_radius = ar.h * 0.5f;
+        plinth.squircle_n = 2.0f;
+        plinth.fill_rgba8 = active_fill;
+        plinth.border_rgba8 = active_border;
+        plinth.border_width = border_px;
+        plinth.glass_strength = 0.0f;
+        batcher.PushPrimitive(plinth);
+        if (active_count < 16u) {
+            active_rects[active_count++] = ar;
         }
-    } else if (active_idx >= 0) {
-        widgets::DrawSurface(batcher, tokens, SurfaceVariant::LiquidDroplet,
-                             active_rect, active_rect.h * 0.5f, opacity_ * 0.85f);
     }
+
+    // 2) Pure hover liquid droplet lens (spring inertia + press swell + C3 smin fusion with nearby active plinth).
+    const bool show_hover = (lens_initialized_ && lens_alpha_ > 0.01f);
+    if (!show_hover) return;
+
+    const float stretch = std::min(std::fabs(lens_vx_) * 0.010f, DpToPx(8.0f, s));
+    const float press_swell = (pressed_slot_ >= 0 && pressed_slot_ == hovered_slot_) ? DpToPx(1.0f, s) : 0.0f;
+    const float w = std::max(min_drop_w, lens_w_ + DpToPx(4.0f, s)) + stretch + press_swell * 2.0f;
+    const float h = drop_h + press_swell;
+    const Rect hover_rect{
+        lens_cx_ - w * 0.5f,
+        drop_y - press_swell * 0.5f,
+        w,
+        h
+    };
+
+    const Rect* partner = nullptr;
+    float smin_k = 0.0f;
+    float best_dist = 1e9f;
+    for (size_t i = 0; i < active_count; ++i) {
+        const float dist = std::fabs(hover_rect.CenterX() - active_rects[i].CenterX());
+        const float fuse_reach = (hover_rect.w + active_rects[i].w) * 0.5f + DpToPx(22.0f, s);
+        if (dist > DpToPx(2.0f, s) && dist <= fuse_reach && dist < best_dist) {
+            best_dist = dist;
+            partner = &active_rects[i];
+            smin_k = DpToPx(12.0f, s);
+        }
+    }
+    widgets::DrawSurface(batcher, tokens, SurfaceVariant::LiquidDroplet,
+                         hover_rect, hover_rect.h * 0.5f, opacity_ * lens_alpha_,
+                         partner, partner ? (partner->h * 0.5f) : -1.0f, smin_k);
 }
 
 } // namespace qv::ui

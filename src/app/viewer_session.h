@@ -32,6 +32,7 @@ struct AppServices {
     std::unique_ptr<qv::codecs::CodecRegistry>      codecs;
     std::unique_ptr<qv::rhi::IRhiDevice>            rhi;
     qv::core::ConfigStore                           config_store;
+    std::string                                     config_path_utf8;
     BenchContext                                    bench;
     void (*on_last_window_closed)(void* ctx) = nullptr;
     void*                                           app_ctx = nullptr;

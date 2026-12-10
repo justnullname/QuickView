@@ -32,6 +32,7 @@ struct SdfPrimitive {
     float    partner_rect[4] = {};
     float    partner_corner_radius = 0.0f;
     float    smin_k = 0.0f;
+    bool     ambient_dimmer = true;
 };
 
 struct GlyphKey {
@@ -203,7 +204,8 @@ bool RenderSdfUiOffscreenWarpForTesting(uint32_t width,
                                         std::span<const SdfPrimitive> prims,
                                         float dpi_scale,
                                         bool blur_enabled,
-                                        std::vector<uint8_t>& out_rgba8);
+                                        std::vector<uint8_t>& out_rgba8,
+                                        bool* out_blur_ran = nullptr);
 
 // Extended WARP renderer that also draws a centered vector icon with adaptive luma over prims[0].
 bool RenderSdfUiWithIconOffscreenWarpForTesting(uint32_t width,
