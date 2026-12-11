@@ -8,10 +8,11 @@
 
 namespace qv::core {
 
-inline constexpr uint32_t kConfigSchemaVersion = 1u;
-inline constexpr uint8_t  kMaxOrderedItems = 32u;
-inline constexpr size_t   kToolbarModeCount = 8u;
+inline constexpr uint32_t kConfigSchemaVersion  = 1u;
+inline constexpr size_t   kMaxOrderedCommands   = 128u;
+inline constexpr size_t   kToolbarModeCount     = 8u;
 inline constexpr uint8_t  kMaxContextTopActions = 4u;
+inline constexpr std::string_view kSeparatorCommandId = "core.toolbar.separator";
 
 // Domain bitmask for zero-allocation ConfigEpoch change notifications.
 enum ConfigDomain : uint32_t {
@@ -44,43 +45,40 @@ struct WindowGeometry {
     bool operator==(const WindowGeometry&) const noexcept = default;
 };
 
-// Pure C++23 DOD ordered item list for customizable Toolbar and ContextMenu layouts.
-struct OrderedItemList {
-    uint8_t  order[kMaxOrderedItems]{};
-    uint8_t  count = 0;
-    uint64_t hidden_mask = 0;
+// String-keyed ordered command list for customizable Toolbar and ContextMenu layouts.
+struct OrderedCommandList {
+    std::vector<std::string> order{};  // Canonical "core.*" / "ext.<plugin_id>.*" / separator
+    std::vector<std::string> hidden{}; // Canonical IDs hidden by user (no 64-item ceiling)
 
-    bool IsHidden(uint8_t id) const noexcept {
-        return id < 64u && ((hidden_mask & (1ULL << id)) != 0u);
-    }
-    uint8_t VisibleCount() const noexcept;
-    void    NormalizePartition() noexcept;
-    bool    operator==(const OrderedItemList& o) const noexcept;
+    bool   IsHidden(std::string_view cmd_id) const noexcept;
+    size_t VisibleCount() const noexcept;
+    void   NormalizePartition() noexcept; // Deduplicates (exempting separator), partitions visible before hidden
+    bool   operator==(const OrderedCommandList&) const noexcept = default;
 };
 
 struct ToolbarLayoutConfig {
-    std::array<OrderedItemList, kToolbarModeCount> modes{};
+    std::array<OrderedCommandList, kToolbarModeCount> modes{};
     bool operator==(const ToolbarLayoutConfig&) const noexcept = default;
 };
 
 struct ContextMenuLayoutConfig {
-    OrderedItemList items{};
-    uint8_t         top_count = kMaxContextTopActions;
+    OrderedCommandList items{};
+    uint8_t            top_count = kMaxContextTopActions;
     bool operator==(const ContextMenuLayoutConfig&) const noexcept = default;
 };
 
 struct MouseGestureRule {
-    uint8_t mod1 = 0;
-    uint8_t mod2 = 0;
-    uint8_t trigger = 0;
-    int32_t action = 0;
+    uint8_t     mod1 = 0;
+    uint8_t     mod2 = 0;
+    uint8_t     trigger = 0;
+    std::string action_id{}; // Canonical "core.*" or "ext.<plugin_id>.*"
     bool operator==(const MouseGestureRule&) const noexcept = default;
 };
 
 struct HotkeyRule {
-    uint8_t  action = 0;
-    uint16_t vk = 0;
-    uint8_t  modifiers = 0; // bit0=Ctrl, bit1=Shift, bit2=Alt, bit3=Win
+    std::string action_id{}; // Canonical "core.*" or "ext.<plugin_id>.*"
+    uint16_t    vk = 0;
+    uint8_t     modifiers = 0; // bit0=Ctrl, bit1=Shift, bit2=Alt, bit3=Win
     bool operator==(const HotkeyRule&) const noexcept = default;
 };
 
@@ -102,14 +100,14 @@ struct AppConfig {
     float glass_blur_radius = 18.0f;
 
     // Structured sub-configurations.
-    WindowGeometry              window_geometry{};
-    bool                        geometry_dirty = false;
-    ToolbarLayoutConfig         toolbar_layouts{};
-    ContextMenuLayoutConfig     context_menu_layout{};
+    WindowGeometry                window_geometry{};
+    bool                          geometry_dirty = false;
+    ToolbarLayoutConfig           toolbar_layouts{};
+    ContextMenuLayoutConfig       context_menu_layout{};
     std::vector<MouseGestureRule> mouse_gestures{};
-    std::vector<HotkeyRule>     hotkey_rules{};
-    std::array<int32_t, 4>      gesture_wheel_actions4 = {0, 0, 0, 0};
-    std::array<int32_t, 8>      gesture_wheel_actions8 = {0, 0, 0, 0};
+    std::vector<HotkeyRule>       hotkey_rules{};
+    std::array<std::string, 4>    gesture_wheel_actions4{};
+    std::array<std::string, 8>    gesture_wheel_actions8{};
 };
 
 class ConfigStore {
@@ -121,7 +119,7 @@ public:
     // Enforces range clamps, MSIX/Portable invariants, and structured layout invariants.
     void EnforceInvariants() noexcept;
 
-    // JSON persistence (yyjson, schema_version = 1). Gracefully falls back on malformed JSON.
+    // JSON persistence (yyjson, schema_version = 1). Dual-reads legacy ints & canonical strings.
     bool        LoadFromJsonBytes(std::span<const uint8_t> raw_bytes) noexcept;
     std::string SerializeToJsonUtf8() const;
 
@@ -156,9 +154,9 @@ private:
     static void ClampScalarFields(AppConfig& cfg) noexcept;
     static void ApplyDefaultsForStructuredFields(AppConfig& cfg) noexcept;
 
-    AppConfig                               config_{};
-    bool                                    bench_mode_ = false;
-    uint64_t                                epoch_ = 1u;
+    AppConfig                                config_{};
+    bool                                     bench_mode_ = false;
+    uint64_t                                 epoch_ = 1u;
     std::array<uint32_t, kConfigDomainCount> domain_epochs_{};
 };
 

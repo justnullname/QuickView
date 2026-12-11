@@ -86,13 +86,101 @@ TEST(CommandBusTests, InternalStringOwnershipSurvivesTransientBuffersAndRescan) 
 
     const auto* found = bus->FindById(first_id);
     ASSERT_NE(found, nullptr);
-    EXPECT_EQ(found->key, "plugin.com.demo.tool.run");
+    EXPECT_EQ(found->key, "core.plugin.com.demo.tool.run");
     EXPECT_EQ(found->title_i18n_key, "Run Demo Plugin Tool With A Long Heap String");
     EXPECT_EQ(found->icon_id, "plugin.com.demo.icon.svg");
 
     EXPECT_TRUE(bus->UnregisterByPrefix("plugin.com.demo."));
     EXPECT_EQ(bus->FindByKey("plugin.com.demo.tool.run"), nullptr);
     EXPECT_EQ(bus->AllCommands().size(), 64u);
+}
+
+TEST(CommandBusTests, DenseSlotIndexingResolveAliasesLegacyBridgeAndTombstoneStability) {
+    auto bus = qv::core::CreateCommandBus();
+    const uint64_t rev0 = bus->Revision();
+
+    InvokeCounter nav_next_cnt{};
+    InvokeCounter nav_prev_cnt{};
+    InvokeCounter zoom_cnt{};
+    InvokeCounter exit_cnt{};
+    InvokeCounter ext_cnt{};
+
+    auto reg = [&](qv::core::CommandId legacy_id, std::string_view key, InvokeCounter* cnt) {
+        qv::core::CommandDesc d{};
+        d.id = legacy_id;
+        d.key = key;
+        d.invoke = &OnTestInvoke;
+        d.user_ctx = cnt;
+        return bus->RegisterCommand(d);
+    };
+
+    const auto id_zoom = reg(1002u, "view.smart_zoom", &zoom_cnt);
+    const auto id_next = reg(1003u, "nav.next", &nav_next_cnt);
+    const auto id_prev = reg(1004u, "nav.prev", &nav_prev_cnt);
+    const auto id_exit = reg(2016u, "sys.exit", &exit_cnt);
+    const auto id_ext  = reg(0u, "ext.ocr.capture", &ext_cnt);
+
+    EXPECT_GT(bus->Revision(), rev0);
+    // Dense IDs carry non-zero generation in high 16 bits and 1-based slot index in low 16 bits.
+    EXPECT_NE(id_zoom >> 16, 0u);
+    EXPECT_EQ(id_zoom & 0xFFFFu, 1u);
+    EXPECT_EQ(id_next & 0xFFFFu, 2u);
+    EXPECT_EQ(id_prev & 0xFFFFu, 3u);
+    EXPECT_EQ(id_exit & 0xFFFFu, 4u);
+    EXPECT_EQ(id_ext & 0xFFFFu, 5u);
+
+    // ResolveId works for both canonical "core.*" and unprefixed aliases, plus "ext.*".
+    EXPECT_EQ(bus->ResolveId("core.nav.next"), id_next);
+    EXPECT_EQ(bus->ResolveId("nav.next"), id_next);
+    EXPECT_EQ(bus->ResolveId("core.view.smart_zoom"), id_zoom);
+    EXPECT_EQ(bus->ResolveId("view.smart_zoom"), id_zoom);
+    EXPECT_EQ(bus->ResolveId("ext.ocr.capture"), id_ext);
+    EXPECT_EQ(bus->ResolveId("ocr.capture"), qv::core::kInvalidCommandId);
+
+    // Frozen callers passing legacy sparse IDs 1002/1003/1004/2016 dispatch transparently.
+    qv::core::CommandContext ctx{};
+    EXPECT_TRUE(bus->Dispatch(1002u, ctx));
+    EXPECT_TRUE(bus->Dispatch(1003u, ctx));
+    EXPECT_TRUE(bus->Dispatch(1004u, ctx));
+    EXPECT_TRUE(bus->Dispatch(2016u, ctx));
+    EXPECT_EQ(zoom_cnt.calls, 1);
+    EXPECT_EQ(nav_next_cnt.calls, 1);
+    EXPECT_EQ(nav_prev_cnt.calls, 1);
+    EXPECT_EQ(exit_cnt.calls, 1);
+
+    // Unregistering a plugin tombstones its slot without shifting surviving slots.
+    const uint64_t rev_before_unreg = bus->Revision();
+    EXPECT_TRUE(bus->UnregisterByPrefix("ext.ocr."));
+    EXPECT_GT(bus->Revision(), rev_before_unreg);
+    EXPECT_EQ(bus->ResolveId("ext.ocr.capture"), qv::core::kInvalidCommandId);
+    EXPECT_FALSE(bus->Dispatch(id_ext, ctx));
+
+    // Surviving IDs keep exact same slot indices and remain dispatchable.
+    EXPECT_EQ(bus->ResolveId("core.sys.exit"), id_exit);
+    EXPECT_TRUE(bus->Dispatch(id_exit, ctx));
+    EXPECT_EQ(exit_cnt.calls, 2);
+
+    // Re-registering reuses the freed slot with an incremented generation (ABA safe).
+    const auto id_ext2 = reg(0u, "ext.ocr.capture", &ext_cnt);
+    EXPECT_EQ(id_ext2 & 0xFFFFu, id_ext & 0xFFFFu);
+    EXPECT_NE(id_ext2 >> 16, id_ext >> 16);
+    EXPECT_FALSE(bus->Dispatch(id_ext, ctx)); // Stale handle rejected!
+    EXPECT_TRUE(bus->Dispatch(id_ext2, ctx));
+    EXPECT_EQ(ext_cnt.calls, 1);
+
+    // In-place update preserves slot ID and updates descriptor safely.
+    const auto id_next_updated = reg(1003u, "core.nav.next", &nav_next_cnt);
+    EXPECT_EQ(id_next_updated, id_next);
+    EXPECT_TRUE(bus->Dispatch(1003u, ctx));
+    EXPECT_EQ(nav_next_cnt.calls, 2);
+
+    // ForEachCommand visits all live commands with zero tombstones.
+    size_t visited = 0u;
+    bus->ForEachCommand([](void* u, const qv::core::CommandDesc&) {
+        ++(*static_cast<size_t*>(u));
+    }, &visited);
+    EXPECT_EQ(visited, bus->AllCommands().size());
+    EXPECT_EQ(visited, 5u);
 }
 
 TEST(CommandBusTests, BadgeQueryAndCountClamping) {

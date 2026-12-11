@@ -194,29 +194,32 @@ TEST(ConfigStoreTests, FullJsonRoundTripIncludingStructuredConfigs) {
         c.geometry_dirty = true;
 
         auto& m0 = c.toolbar_layouts.modes[0];
-        m0.count = 4;
-        m0.order[0] = 3;
-        m0.order[1] = 1;
-        m0.order[2] = 5;
-        m0.order[3] = 2;
-        m0.hidden_mask = (1ULL << 1); // NormalizePartition moves hidden ID 1 to tail
+        m0.order = {
+            "core.transform.rotate_right",
+            "core.nav.next",
+            "core.toolbar.separator",
+            "core.view.zoom_100",
+            "ext.ocr.capture"
+        };
+        m0.hidden = {"core.nav.next"}; // NormalizePartition moves hidden ID to tail
 
         c.context_menu_layout.top_count = 3;
-        c.context_menu_layout.items.count = 3;
-        c.context_menu_layout.items.order[0] = 7;
-        c.context_menu_layout.items.order[1] = 2;
-        c.context_menu_layout.items.order[2] = 9;
-        c.context_menu_layout.items.hidden_mask = (1ULL << 2);
+        c.context_menu_layout.items.order = {"core.view.gallery", "core.transform.rotate_left", "core.view.minimap"};
+        c.context_menu_layout.items.hidden = {"core.transform.rotate_left"};
 
-        c.mouse_gestures = {{1, 0, 2, 14}, {2, 1, 3, 27}};
-        c.hotkey_rules = {{5, 0x46u, 1u}, {12, 0x20u, 0u}};
-        c.gesture_wheel_actions4 = {1, 2, 3, 4};
-        c.gesture_wheel_actions8 = {10, 11, 12, 13, 14, 15, 16, 17};
+        c.mouse_gestures = {{1, 0, 2, "core.view.smart_zoom"}, {2, 1, 3, "ext.ocr.capture"}};
+        c.hotkey_rules = {{"core.view.fit", 0x46u, 1u}, {"core.nav.next", 0x20u, 0u}};
+        c.gesture_wheel_actions4 = {"core.nav.prev", "core.nav.next", "core.view.zoom_100", "core.view.fit"};
+        c.gesture_wheel_actions8 = {
+            "core.nav.prev", "core.nav.next", "core.view.zoom_100", "core.view.fit",
+            "core.transform.rotate_left", "core.transform.rotate_right", "core.view.info", "ext.ocr.capture"
+        };
     });
 
     const std::string json = src.SerializeToJsonUtf8();
     ASSERT_FALSE(json.empty());
     EXPECT_NE(json.find("\"schema_version\": 1"), std::string::npos);
+    EXPECT_NE(json.find("\"ext.ocr.capture\""), std::string::npos);
 
     qv::core::ConfigStore dst;
     ASSERT_TRUE(dst.LoadFromJsonBytes(AsBytes(json)));
@@ -251,8 +254,83 @@ TEST(ConfigStoreTests, FullJsonRoundTripIncludingStructuredConfigs) {
     EXPECT_EQ(b.hotkey_rules, a.hotkey_rules);
     EXPECT_EQ(b.gesture_wheel_actions4, a.gesture_wheel_actions4);
     EXPECT_EQ(b.gesture_wheel_actions8, a.gesture_wheel_actions8);
-    // Verify NormalizePartition moved hidden ID 1 to the end of mode 0.
-    EXPECT_EQ(b.toolbar_layouts.modes[0].order[3], 1u);
+    // Verify NormalizePartition moved hidden "core.nav.next" to the end of mode 0.
+    ASSERT_EQ(b.toolbar_layouts.modes[0].order.size(), 5u);
+    EXPECT_EQ(b.toolbar_layouts.modes[0].order[4], "core.nav.next");
+}
+
+TEST(ConfigStoreTests, DualReadMigratesLegacyIntegerJsonAndPreservesSeparators) {
+    const std::string legacy_json = R"({
+        "schema_version": 1,
+        "layouts": {
+            "toolbar_modes": [
+                { "order": [254, 5, 254, 254, 8, 254, 10, 254], "hidden_mask": 256 },
+                { "order": [0, 2, 6], "hidden_mask": 1 }
+            ],
+            "context_menu": { "order": [7, 2, 9], "hidden_mask": 4, "top_count": 3 }
+        },
+        "input": {
+            "mouse_gestures": [
+                { "mod1": 1, "mod2": 0, "trigger": 2, "action": 1002 },
+                { "mod1": 0, "mod2": 0, "trigger": 3, "action": 2016 }
+            ],
+            "hotkey_rules": [
+                { "action": 1003, "vk": 39, "modifiers": 0 },
+                { "action": 1004, "vk": 37, "modifiers": 0 }
+            ],
+            "gesture_wheel_4": [1004, 1003, 1002, 0],
+            "gesture_wheel_8": [1004, 1003, 1002, 2016, 2104, 2105, 0, 0]
+        }
+    })";
+
+    qv::core::ConfigStore store;
+    ASSERT_TRUE(store.LoadFromJsonBytes(AsBytes(legacy_json)));
+    const auto& c = store.Config();
+
+    // Mode 0: leading/consecutive/trailing separators collapsed, hidden bit 8 (view.info) moved to tail.
+    const auto& m0 = c.toolbar_layouts.modes[0];
+    ASSERT_EQ(m0.order.size(), 4u);
+    EXPECT_EQ(m0.order[0], "core.view.zoom_100");
+    EXPECT_EQ(m0.order[1], "core.toolbar.separator");
+    EXPECT_EQ(m0.order[2], "core.toolbar.pin");
+    EXPECT_EQ(m0.order[3], "core.view.info");
+    EXPECT_TRUE(m0.IsHidden("core.view.info"));
+
+    // Mode 1: animated indices mapped and hidden bit 0 (nav.prev) partitioned to tail.
+    const auto& m1 = c.toolbar_layouts.modes[1];
+    ASSERT_EQ(m1.order.size(), 3u);
+    EXPECT_EQ(m1.order[0], "core.anim.toggle_play");
+    EXPECT_EQ(m1.order[1], "core.toolbar.pin");
+    EXPECT_EQ(m1.order[2], "core.nav.prev");
+
+    // Multiple non-consecutive separators are preserved (exempt from deduplication).
+    qv::core::OrderedCommandList multi_sep{};
+    multi_sep.order = {
+        "core.toolbar.separator", "core.nav.prev", "core.toolbar.separator",
+        "core.toolbar.separator", "core.view.zoom_100", "core.toolbar.separator",
+        "core.toolbar.pin", "core.toolbar.separator"
+    };
+    multi_sep.NormalizePartition();
+    ASSERT_EQ(multi_sep.order.size(), 5u);
+    EXPECT_EQ(multi_sep.order[1], "core.toolbar.separator");
+    EXPECT_EQ(multi_sep.order[3], "core.toolbar.separator");
+
+    // Legacy integer actions migrated to canonical "core.*" strings.
+    ASSERT_EQ(c.mouse_gestures.size(), 2u);
+    EXPECT_EQ(c.mouse_gestures[0].action_id, "core.view.smart_zoom");
+    EXPECT_EQ(c.mouse_gestures[1].action_id, "core.sys.exit");
+    ASSERT_EQ(c.hotkey_rules.size(), 2u);
+    EXPECT_EQ(c.hotkey_rules[0].action_id, "core.nav.next");
+    EXPECT_EQ(c.hotkey_rules[1].action_id, "core.nav.prev");
+    EXPECT_EQ(c.gesture_wheel_actions4[0], "core.nav.prev");
+    EXPECT_EQ(c.gesture_wheel_actions4[3], "");
+    EXPECT_EQ(c.gesture_wheel_actions8[4], "core.view.zoom_100");
+
+    // Re-serializing writes canonical strings under schema_version = 1 (no hidden_mask).
+    const std::string saved = store.SerializeToJsonUtf8();
+    EXPECT_NE(saved.find("\"schema_version\": 1"), std::string::npos);
+    EXPECT_NE(saved.find("\"core.view.smart_zoom\""), std::string::npos);
+    EXPECT_EQ(saved.find("\"hidden_mask\""), std::string::npos);
 }
 
 TEST(ConfigStoreTests, MalformedJsonGracefullyFallsBackToDefaults) {
