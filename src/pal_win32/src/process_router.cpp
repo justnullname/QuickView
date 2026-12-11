@@ -215,7 +215,6 @@ public:
     void Shutdown() noexcept override {
         stop_requested_.store(true, std::memory_order_release);
         if (stop_event_) ::SetEvent(stop_event_);
-        if (connect_event_) ::SetEvent(connect_event_);
         if (server_thread_.joinable()) {
             server_thread_.join();
         }
@@ -293,8 +292,15 @@ private:
                 HANDLE waits[2] = {stop_event_, connect_event_};
                 if (::WaitForMultipleObjects(2, waits, FALSE, 1500) == WAIT_OBJECT_0 + 1) {
                     rd = ::GetOverlappedResult(hp, &rov, &got, FALSE);
+                    if (!rd && ::GetLastError() == ERROR_IO_INCOMPLETE) {
+                        ::CancelIoEx(hp, &rov);
+                        DWORD dummy = 0;
+                        (void)::GetOverlappedResult(hp, &rov, &dummy, TRUE);
+                    }
                 } else {
                     ::CancelIoEx(hp, &rov);
+                    DWORD dummy = 0;
+                    (void)::GetOverlappedResult(hp, &rov, &dummy, TRUE);
                 }
             }
             ::DisconnectNamedPipe(hp);

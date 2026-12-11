@@ -124,14 +124,14 @@ private:
             HANDLE handles[2] = {stop_event_, io_event_};
             const DWORD wait_rc = ::WaitForMultipleObjects(2, handles, FALSE, timeout_ms);
             if (wait_rc == WAIT_OBJECT_0) {
-                ::CancelIoEx(dir_handle_, &ov);
-                DWORD transferred = 0;
-                (void)::GetOverlappedResult(dir_handle_, &ov, &transferred, TRUE);
                 break;
             }
             if (wait_rc == WAIT_OBJECT_0 + 1) {
                 DWORD transferred = 0;
                 const BOOL got = ::GetOverlappedResult(dir_handle_, &ov, &transferred, FALSE);
+                if (!got && ::GetLastError() == ERROR_IO_INCOMPLETE) {
+                    continue;
+                }
                 io_armed = false;
                 if (got && transferred > 0) {
                     const uint64_t now = SteadyClockMs();
@@ -150,6 +150,13 @@ private:
                     callback_(user_ctx_);
                 }
             }
+        }
+
+        if (io_armed) {
+            ::CancelIoEx(dir_handle_, &ov);
+            DWORD transferred = 0;
+            (void)::GetOverlappedResult(dir_handle_, &ov, &transferred, TRUE);
+            io_armed = false;
         }
     }
 
