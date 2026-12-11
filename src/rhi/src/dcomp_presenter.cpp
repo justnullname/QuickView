@@ -3,6 +3,33 @@
 
 namespace qv::rhi::detail {
 
+const RhiDynamicApi& GetRhiDynamicApi() noexcept {
+    static RhiDynamicApi s_api{};
+    static std::once_flag s_once;
+    std::call_once(s_once, []() {
+        HMODULE dxgi = ::LoadLibraryExW(L"dxgi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        HMODULE d3d11 = ::LoadLibraryExW(L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        HMODULE dcomp = ::LoadLibraryExW(L"dcomp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (dxgi) {
+            s_api.CreateDxgiFactory1 = reinterpret_cast<RhiDynamicApi::PFN_CreateDXGIFactory1>(
+                reinterpret_cast<void*>(::GetProcAddress(dxgi, "CreateDXGIFactory1")));
+        }
+        if (d3d11) {
+            s_api.CreateD3D11Device = reinterpret_cast<RhiDynamicApi::PFN_D3D11CreateDevice>(
+                reinterpret_cast<void*>(::GetProcAddress(d3d11, "D3D11CreateDevice")));
+        }
+        if (dcomp) {
+            s_api.CreateDCompDevice2 = reinterpret_cast<RhiDynamicApi::PFN_DCompositionCreateDevice2>(
+                reinterpret_cast<void*>(::GetProcAddress(dcomp, "DCompositionCreateDevice2")));
+            s_api.CreateDCompDevice = reinterpret_cast<RhiDynamicApi::PFN_DCompositionCreateDevice>(
+                reinterpret_cast<void*>(::GetProcAddress(dcomp, "DCompositionCreateDevice")));
+        }
+        s_api.loaded = (s_api.CreateDxgiFactory1 && s_api.CreateD3D11Device &&
+                        (s_api.CreateDCompDevice2 || s_api.CreateDCompDevice));
+    });
+    return s_api;
+}
+
 DCompPresenter::~DCompPresenter() {
     for (auto& s : slots_) {
         DestroyFrame0Gdi(s);
@@ -435,6 +462,32 @@ bool DCompPresenter::GetSwapChainInfo(HWND hwnd, uint32_t& out_w, uint32_t& out_
     out_h = slot->sc_h;
     out_hdr = slot->hdr_scrgb;
     return true;
+}
+
+void DCompPresenter::RemoveWindow(IDCompositionDevice* dcomp_dev, ID3D11DeviceContext* ctx,
+                                  HWND hwnd) noexcept {
+    if (!hwnd) return;
+    auto it = std::find_if(slots_.begin(), slots_.end(),
+                           [hwnd](const WindowSlot& s) { return s.hwnd == hwnd; });
+    if (it == slots_.end()) return;
+
+    if (ctx) {
+        ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    }
+    DestroyFrame0Gdi(*it);
+    if (it->dcomp_target) {
+        (void)it->dcomp_target->SetRoot(nullptr);
+    }
+    if (it->swapchain_visual) {
+        (void)it->swapchain_visual->SetContent(nullptr);
+    }
+    slots_.erase(it);
+    if (ctx) {
+        ctx->Flush();
+    }
+    if (dcomp_dev) {
+        (void)dcomp_dev->Commit();
+    }
 }
 
 void DCompPresenter::ResetGpuResources() noexcept {

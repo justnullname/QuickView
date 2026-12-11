@@ -83,6 +83,10 @@ ViewerSession::~ViewerSession() {
     }
     primary_tex_ = qv::rhi::kInvalidTexture;
     svg_roi_tex_ = qv::rhi::kInvalidTexture;
+    if (native_hwnd_ && services_.rhi) {
+        services_.rhi->OnWindowDestroyed(native_hwnd_);
+    }
+    native_hwnd_ = nullptr;
 }
 
 void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_utf8, bool allow_yuv) {

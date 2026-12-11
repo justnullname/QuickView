@@ -156,6 +156,8 @@ public:
     // Services WM_PAINT: blits cached Frame 0 before takeover; scrubs GDI redirection surface
     // to 0x00000000 after takeover when transparent/Mica mode is active.
     virtual void OnWindowPaint(void* native_hwnd) noexcept = 0;
+    // Releases all per-window GPU, DirectComposition, and Frame-0 GDI resources for a closed HWND.
+    virtual void OnWindowDestroyed(void* native_hwnd) noexcept = 0;
 
     // Async GPU readiness & zero-flicker atomic DComp takeover.
     virtual bool BeginAsyncInit(void* native_hwnd, bool prefer_low_power_gpu) = 0;

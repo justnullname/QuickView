@@ -3,37 +3,6 @@
 
 namespace qv::rhi {
 
-namespace detail {
-
-const RhiDynamicApi& GetRhiDynamicApi() noexcept {
-    static RhiDynamicApi s_api{};
-    static std::once_flag s_once;
-    std::call_once(s_once, []() {
-        HMODULE dxgi = ::LoadLibraryExW(L"dxgi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        HMODULE d3d11 = ::LoadLibraryExW(L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        HMODULE dcomp = ::LoadLibraryExW(L"dcomp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (dxgi) {
-            s_api.CreateDxgiFactory1 = reinterpret_cast<RhiDynamicApi::PFN_CreateDXGIFactory1>(
-                reinterpret_cast<void*>(::GetProcAddress(dxgi, "CreateDXGIFactory1")));
-        }
-        if (d3d11) {
-            s_api.CreateD3D11Device = reinterpret_cast<RhiDynamicApi::PFN_D3D11CreateDevice>(
-                reinterpret_cast<void*>(::GetProcAddress(d3d11, "D3D11CreateDevice")));
-        }
-        if (dcomp) {
-            s_api.CreateDCompDevice2 = reinterpret_cast<RhiDynamicApi::PFN_DCompositionCreateDevice2>(
-                reinterpret_cast<void*>(::GetProcAddress(dcomp, "DCompositionCreateDevice2")));
-            s_api.CreateDCompDevice = reinterpret_cast<RhiDynamicApi::PFN_DCompositionCreateDevice>(
-                reinterpret_cast<void*>(::GetProcAddress(dcomp, "DCompositionCreateDevice")));
-        }
-        s_api.loaded = (s_api.CreateDxgiFactory1 && s_api.CreateD3D11Device &&
-                        (s_api.CreateDCompDevice2 || s_api.CreateDCompDevice));
-    });
-    return s_api;
-}
-
-} // namespace detail
-
 namespace {
 
 constexpr UINT kWmAppGpuReady = WM_APP + 1u;
@@ -58,6 +27,15 @@ public:
     void OnWindowPaint(void* native_hwnd) noexcept override {
         std::lock_guard<std::mutex> lk(mtx_);
         presenter_.OnWindowPaint(static_cast<HWND>(native_hwnd));
+    }
+
+    void OnWindowDestroyed(void* native_hwnd) noexcept override {
+        if (!native_hwnd) return;
+        HWND hwnd = static_cast<HWND>(native_hwnd);
+        HWND expected = hwnd;
+        (void)notify_hwnd_.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+        std::lock_guard<std::mutex> lk(mtx_);
+        presenter_.RemoveWindow(dcomp_device_.Get(), context_.Get(), hwnd);
     }
 
     bool BeginAsyncInit(void* native_hwnd, bool prefer_low_power_gpu) override {

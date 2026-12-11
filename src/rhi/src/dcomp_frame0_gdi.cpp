@@ -68,8 +68,13 @@ uint32_t SampleBgraBilinear(const uint8_t* base, uint32_t w, uint32_t h, uint32_
 } // namespace
 
 void DCompPresenter::DestroyFrame0Gdi(WindowSlot& slot) noexcept {
+    if (slot.f0_mem_dc && slot.f0_old_bmp) {
+        ::SelectObject(slot.f0_mem_dc, slot.f0_old_bmp);
+        slot.f0_old_bmp = nullptr;
+    }
     if (slot.f0_dib) { ::DeleteObject(slot.f0_dib); slot.f0_dib = nullptr; }
     if (slot.f0_mem_dc) { ::DeleteDC(slot.f0_mem_dc); slot.f0_mem_dc = nullptr; }
+    slot.f0_old_bmp = nullptr;
     slot.f0_bits = nullptr;
     slot.f0_w = 0;
     slot.f0_h = 0;
@@ -92,6 +97,10 @@ bool DCompPresenter::PrepareFrame0Dib(const Frame0BlitDesc& desc) noexcept {
         DestroyFrame0Gdi(*slot);
         HDC wnd_dc = ::GetDC(hwnd);
         slot->f0_mem_dc = ::CreateCompatibleDC(wnd_dc);
+        if (!slot->f0_mem_dc) {
+            if (wnd_dc) ::ReleaseDC(hwnd, wnd_dc);
+            return false;
+        }
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         bmi.bmiHeader.biWidth = static_cast<LONG>(cw);
@@ -101,9 +110,14 @@ bool DCompPresenter::PrepareFrame0Dib(const Frame0BlitDesc& desc) noexcept {
         bmi.bmiHeader.biCompression = BI_RGB;
         void* bits = nullptr;
         slot->f0_dib = ::CreateDIBSection(slot->f0_mem_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-        ::ReleaseDC(hwnd, wnd_dc);
+        if (wnd_dc) ::ReleaseDC(hwnd, wnd_dc);
         if (!slot->f0_dib || !bits) { DestroyFrame0Gdi(*slot); return false; }
-        ::SelectObject(slot->f0_mem_dc, slot->f0_dib);
+        slot->f0_old_bmp = ::SelectObject(slot->f0_mem_dc, slot->f0_dib);
+        if (!slot->f0_old_bmp || slot->f0_old_bmp == HGDI_ERROR) {
+            slot->f0_old_bmp = nullptr;
+            DestroyFrame0Gdi(*slot);
+            return false;
+        }
         slot->f0_bits = static_cast<uint32_t*>(bits);
         slot->f0_w = cw;
         slot->f0_h = ch;

@@ -384,4 +384,156 @@ TEST(RhiTakeoverTests, NonNoRedirectionTransparentAndMicaGreenScreenPassthrough)
     ::DestroyWindow(green_hwnd);
 }
 
+TEST(RhiTakeoverTests, Frame0GdiNoHandleLeakAcrossResizesAndTakeover) {
+    auto rhi = qv::rhi::CreateD3D11RhiDevice(nullptr);
+    ASSERT_NE(rhi, nullptr);
+
+    qv::pal::WindowCallbacks cb{};
+    cb.user_ctx = rhi.get();
+    cb.on_paint = [](void* ctx, void* native_hwnd) {
+        static_cast<qv::rhi::IRhiDevice*>(ctx)->OnWindowPaint(native_hwnd);
+    };
+
+    auto run_cycle = [&](int cycle_idx) {
+        qv::pal::WindowCreateDesc wdesc{};
+        wdesc.title_utf8 = "QV7_GdiLeakTest";
+        wdesc.x = 60 + (cycle_idx % 4) * 10;
+        wdesc.y = 60 + (cycle_idx % 4) * 10;
+        wdesc.width = 160;
+        wdesc.height = 120;
+
+        auto wnd = qv::pal::CreateWin32Window(wdesc, cb);
+        ASSERT_NE(wnd, nullptr);
+        HWND hwnd = static_cast<HWND>(wnd->NativeHandle());
+        ASSERT_NE(hwnd, nullptr);
+
+        if (!rhi->IsGpuReady()) {
+            ASSERT_TRUE(rhi->BeginAsyncInit(hwnd, true));
+            for (int i = 0; i < 300 && !rhi->IsGpuReady(); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            ASSERT_TRUE(rhi->IsGpuReady());
+        }
+
+        const int sizes[4][2] = {{160, 120}, {240, 180}, {320, 200}, {180, 140}};
+        for (const auto& sz : sizes) {
+            wnd->SetWindowRectPx(wdesc.x, wdesc.y, sz[0], sz[1], false);
+            qv::rhi::Frame0BlitDesc f0{};
+            f0.native_hwnd = hwnd;
+            f0.bg_mode = qv::rhi::CanvasBgMode::DarkSolid;
+            f0.bg_rgba8 = 0xFF141414u;
+            ASSERT_TRUE(rhi->PresentFrame0Gdi(f0));
+        }
+
+        rhi->BeginFrame(hwnd, 0xFF141414u);
+        rhi->EndFrameAndPresent(hwnd, false);
+        ASSERT_TRUE(rhi->CommitAtomicTakeover(hwnd));
+        EXPECT_TRUE(rhi->IsTakeoverCommitted(hwnd));
+
+        wnd.reset();
+        rhi->OnWindowDestroyed(hwnd);
+        EXPECT_FALSE(rhi->IsTakeoverCommitted(hwnd));
+        PumpPendingMessages();
+    };
+
+    // Warm up one-time process/DComp GDI allocations before sampling baseline.
+    run_cycle(0);
+    const DWORD baseline_gdi = ::GetGuiResources(::GetCurrentProcess(), GR_GDIOBJECTS);
+    ASSERT_GT(baseline_gdi, 0u);
+
+    for (int i = 1; i <= 16; ++i) {
+        run_cycle(i);
+    }
+
+    const DWORD after_gdi = ::GetGuiResources(::GetCurrentProcess(), GR_GDIOBJECTS);
+    EXPECT_LE(after_gdi, baseline_gdi);
+}
+
+TEST(RhiTakeoverTests, MultiWindowTakeoverAndOnWindowDestroyedCleanup) {
+    auto rhi = qv::rhi::CreateD3D11RhiDevice(nullptr);
+    ASSERT_NE(rhi, nullptr);
+
+    // Null HWND teardown must be a safe no-op.
+    rhi->OnWindowDestroyed(nullptr);
+
+    qv::pal::WindowCallbacks cb{};
+    cb.user_ctx = rhi.get();
+    cb.on_paint = [](void* ctx, void* native_hwnd) {
+        static_cast<qv::rhi::IRhiDevice*>(ctx)->OnWindowPaint(native_hwnd);
+    };
+
+    qv::pal::WindowCreateDesc d1{};
+    d1.title_utf8 = "QV7_MultiWin1";
+    d1.x = 80;
+    d1.y = 80;
+    d1.width = 200;
+    d1.height = 160;
+    auto wnd1 = qv::pal::CreateWin32Window(d1, cb);
+    ASSERT_NE(wnd1, nullptr);
+    HWND hwnd1 = static_cast<HWND>(wnd1->NativeHandle());
+    ASSERT_NE(hwnd1, nullptr);
+
+    qv::pal::WindowCreateDesc d2 = d1;
+    d2.title_utf8 = "QV7_MultiWin2";
+    d2.x = 300;
+    auto wnd2 = qv::pal::CreateWin32Window(d2, cb);
+    ASSERT_NE(wnd2, nullptr);
+    HWND hwnd2 = static_cast<HWND>(wnd2->NativeHandle());
+    ASSERT_NE(hwnd2, nullptr);
+
+    ASSERT_TRUE(rhi->BeginAsyncInit(hwnd1, true));
+    for (int i = 0; i < 300 && !rhi->IsGpuReady(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    ASSERT_TRUE(rhi->IsGpuReady());
+
+    auto present_and_takeover = [&](HWND h) {
+        qv::rhi::Frame0BlitDesc f0{};
+        f0.native_hwnd = h;
+        f0.bg_mode = qv::rhi::CanvasBgMode::DarkSolid;
+        f0.bg_rgba8 = 0xFF141414u;
+        ASSERT_TRUE(rhi->PresentFrame0Gdi(f0));
+        rhi->BeginFrame(h, 0xFF141414u);
+        rhi->EndFrameAndPresent(h, false);
+        ASSERT_TRUE(rhi->CommitAtomicTakeover(h));
+        EXPECT_TRUE(rhi->IsTakeoverCommitted(h));
+    };
+
+    present_and_takeover(hwnd1);
+    present_and_takeover(hwnd2);
+
+    // Destroy secondary window and verify double OnWindowDestroyed is a safe no-op.
+    wnd2.reset();
+    rhi->OnWindowDestroyed(hwnd2);
+    rhi->OnWindowDestroyed(hwnd2);
+    EXPECT_FALSE(rhi->IsTakeoverCommitted(hwnd2));
+
+    // Pre-takeover (Frame-0 only) window must also tear down cleanly without GPU/DComp resources.
+    qv::pal::WindowCreateDesc d3 = d1;
+    d3.title_utf8 = "QV7_MultiWin3_Frame0Only";
+    d3.x = 520;
+    auto wnd3 = qv::pal::CreateWin32Window(d3, cb);
+    ASSERT_NE(wnd3, nullptr);
+    HWND hwnd3 = static_cast<HWND>(wnd3->NativeHandle());
+    ASSERT_NE(hwnd3, nullptr);
+    qv::rhi::Frame0BlitDesc f0_only{};
+    f0_only.native_hwnd = hwnd3;
+    f0_only.bg_mode = qv::rhi::CanvasBgMode::DarkSolid;
+    f0_only.bg_rgba8 = 0xFF141414u;
+    ASSERT_TRUE(rhi->PresentFrame0Gdi(f0_only));
+    EXPECT_FALSE(rhi->IsTakeoverCommitted(hwnd3));
+    wnd3.reset();
+    rhi->OnWindowDestroyed(hwnd3);
+    EXPECT_FALSE(rhi->IsTakeoverCommitted(hwnd3));
+
+    // Remaining primary window must continue rendering normally.
+    EXPECT_TRUE(rhi->IsTakeoverCommitted(hwnd1));
+    rhi->BeginFrame(hwnd1, 0xFF141414u);
+    rhi->EndFrameAndPresent(hwnd1, false);
+
+    wnd1.reset();
+    rhi->OnWindowDestroyed(hwnd1);
+    EXPECT_FALSE(rhi->IsTakeoverCommitted(hwnd1));
+}
+
 } // namespace

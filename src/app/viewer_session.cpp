@@ -52,6 +52,7 @@ bool ViewerSession::CreateAndBoot(const qv::pal::WindowCreateDesc& wdesc,
     if (ui_bridge_) ui_bridge_->WrapWindowCallbacks(cb);
     window_ = qv::pal::CreateWin32Window(wdesc, cb);
     if (!window_) return false;
+    native_hwnd_ = window_->NativeHandle();
     alive_ = true;
     if (ui_bridge_) {
         UiTelemetryProviders tp{&services_, window_.get(), color_bridge_.get(), titan_bridge_.get(), media_bridge_.get(),
