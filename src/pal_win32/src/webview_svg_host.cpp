@@ -27,6 +27,15 @@ using Microsoft::WRL::RuntimeClass;
 using Microsoft::WRL::RuntimeClassFlags;
 using Microsoft::WRL::ClassicCom;
 
+void CloseCompositionController(ICoreWebView2CompositionController* comp) noexcept {
+    if (!comp) return;
+    (void)comp->put_RootVisualTarget(nullptr);
+    ComPtr<ICoreWebView2Controller> ctrl;
+    if (SUCCEEDED(comp->QueryInterface(IID_PPV_ARGS(&ctrl))) && ctrl) {
+        (void)ctrl->Close();
+    }
+}
+
 void EnsureStaComInitialized() noexcept {
     using PFN_CoInitializeEx = HRESULT(WINAPI*)(LPVOID, DWORD);
     static std::once_flag s_once;
@@ -318,8 +327,11 @@ public:
         ++active_gen_;
         alive_->store(false, std::memory_order_release);
         alive_ = std::make_shared<std::atomic<bool>>(true);
-        if (comp_controller_) (void)comp_controller_->put_RootVisualTarget(nullptr);
-        if (controller_) (void)controller_->Close();
+        if (comp_controller_) {
+            CloseCompositionController(comp_controller_.Get());
+        } else if (controller_) {
+            (void)controller_->Close();
+        }
         webview_.Reset();
         controller3_.Reset();
         controller2_.Reset();
@@ -393,7 +405,10 @@ private:
                         hwnd_,
                         Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
                             [this, alive](HRESULT cr, ICoreWebView2CompositionController* comp) -> HRESULT {
-                                if (!alive->load(std::memory_order_acquire)) return S_OK;
+                                if (!alive->load(std::memory_order_acquire)) {
+                                    CloseCompositionController(comp);
+                                    return S_OK;
+                                }
                                 initializing_ = false;
                                 if (FAILED(cr) || !comp) {
                                     if (active_ && on_failed_) on_failed_(cb_ctx_, active_gen_);

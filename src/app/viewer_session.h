@@ -143,6 +143,7 @@ private:
 
     AppServices&                                services_;
     std::unique_ptr<qv::pal::IWindow>           window_;
+    void*                                       native_hwnd_ = nullptr;
     std::unique_ptr<qv::core::CommandBus>       cmd_bus_;
     std::unique_ptr<qv::core::InputArbiter>     input_arbiter_;
     std::unique_ptr<qv::core::FileNavigator>    navigator_;

@@ -247,6 +247,7 @@ public:
     ID3D11Texture2D* GetBackBufferTex(HWND hwnd) const noexcept;
     ID3D11RenderTargetView* GetRtv(HWND hwnd) const noexcept;
     bool GetSwapChainInfo(HWND hwnd, uint32_t& out_w, uint32_t& out_h, bool& out_hdr) const noexcept;
+    void RemoveWindow(IDCompositionDevice* dcomp_dev, ID3D11DeviceContext* ctx, HWND hwnd) noexcept;
     void ResetGpuResources() noexcept;
 
 private:
@@ -254,6 +255,7 @@ private:
         HWND                           hwnd = nullptr;
         HDC                            f0_mem_dc = nullptr;
         HBITMAP                        f0_dib = nullptr;
+        HGDIOBJ                        f0_old_bmp = nullptr;
         uint32_t*                      f0_bits = nullptr;
         uint32_t                       f0_w = 0;
         uint32_t                       f0_h = 0;
