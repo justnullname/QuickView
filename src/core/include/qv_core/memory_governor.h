@@ -22,13 +22,22 @@ struct DomainBudget {
 
 using EvictCallbackFn = size_t (*)(void* owner_ctx, size_t bytes_needed);
 using PressureTrimFn = void (*)(void* owner_ctx) noexcept;
+using EvictorHandle = uint64_t;
+inline constexpr EvictorHandle kInvalidEvictorHandle = 0;
 
 class MemoryBudgetGovernor {
 public:
     virtual ~MemoryBudgetGovernor() = default;
     virtual void ConfigureForHardware(uint64_t total_ram_bytes, uint64_t dedicated_vram_bytes) noexcept = 0;
     virtual void UpdateGpuVramBudget(uint64_t dedicated_vram_bytes, uint64_t shared_sys_bytes) noexcept = 0;
+    // Legacy single-slot registration API retained for source compatibility; passing fn == nullptr
+    // drains active callbacks and unregisters matching legacy slot(s) for the domain.
     virtual void RegisterEvictor(BudgetDomain domain, EvictCallbackFn fn, void* owner_ctx) noexcept = 0;
+    // Handle-based multi-evictor registration per BudgetDomain.
+    // Deadlock invariant: callers must never hold their own cache mutex when calling UnregisterEvictor(),
+    // and EvictCallbackFn implementations must never call UnregisterEvictor().
+    virtual EvictorHandle RegisterEvictorHandle(BudgetDomain domain, EvictCallbackFn fn, void* owner_ctx) noexcept = 0;
+    virtual void UnregisterEvictor(EvictorHandle handle) noexcept = 0;
     // Optional OS-level pressure trimmer (e.g. Win32 hot virtual-memory slots) invoked on eviction & standby.
     virtual void RegisterPressureTrimmer(PressureTrimFn fn, void* owner_ctx) noexcept = 0;
     // Requests budget; triggers synchronous eviction down to 85% watermark if exceeded.

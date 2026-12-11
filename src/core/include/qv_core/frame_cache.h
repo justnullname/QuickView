@@ -26,9 +26,9 @@ public:
     // IMPORTANT: Never holds internal mutex while calling MemoryBudgetGovernor::TryAcquire().
     virtual bool Insert(int64_t nav_index, uint64_t key_hash, PixelFrame&& frame) noexcept = 0;
 
-    // Finds cached entry and updates its LRU recency. Returns nullptr on miss.
-    // Pointer remains valid only while caller synchronizes against mutations on the owning thread.
-    virtual const PixelFrame* Find(uint64_t key_hash) noexcept = 0;
+    // Finds cached entry and updates its LRU recency. Returns empty shared_ptr on miss.
+    // Returned shared handle keeps the PixelFrame alive across concurrent cache mutations/evictions.
+    virtual std::shared_ptr<const PixelFrame> Find(uint64_t key_hash) noexcept = 0;
 
     virtual bool Contains(uint64_t key_hash) const noexcept = 0;
     virtual bool Remove(uint64_t key_hash) noexcept = 0;
