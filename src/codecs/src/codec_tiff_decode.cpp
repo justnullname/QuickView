@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -11,7 +12,9 @@ namespace qv::codecs::internal {
 
 namespace {
 
+constexpr uint64_t kMaxOutBytes = 512ull * 1024ull * 1024ull;
 constexpr uint64_t kMaxUnitUncompBytes = 256ull * 1024ull * 1024ull;
+constexpr uint64_t kMaxWorkerScratchTotalBytes = 256ull * 1024ull * 1024ull;
 constexpr uint64_t kGiantStripThumbCapBytes = 64ull * 1024ull * 1024ull;
 constexpr uint64_t kParallelMinBytes = 1024ull * 1024ull; // 1 MiB threshold for multi-threaded strips/tiles
 constexpr size_t   kParallelMinUnits = 8u;
@@ -26,6 +29,10 @@ bool DecompressUnit(uint16_t comp, const uint8_t* src, size_t src_len, uint8_t* 
     if (comp == 5u) return TiffDecompressLzw(src, src_len, dst, dst_len);
     if (comp == 32773u) return TiffDecompressPackBits(src, src_len, dst, dst_len);
     if (comp == 8u || comp == 32946u) {
+        if (src_len > static_cast<size_t>(std::numeric_limits<uLong>::max()) ||
+            dst_len > static_cast<size_t>(std::numeric_limits<uLongf>::max())) {
+            return false;
+        }
         uLongf out_sz = static_cast<uLongf>(dst_len);
         return uncompress(dst, &out_sz, src, static_cast<uLong>(src_len)) == Z_OK;
     }
@@ -45,6 +52,12 @@ uint32_t ComputeWorkerThreads(size_t unit_count, uint64_t total_uncomp_bytes) no
     return std::min<uint32_t>(cap, static_cast<uint32_t>(unit_count));
 }
 
+uint32_t ClampWorkersByScratch(uint32_t workers, uint64_t per_worker_scratch_bytes) noexcept {
+    if (workers <= 1u || per_worker_scratch_bytes == 0u) return workers;
+    const uint64_t max_workers = std::max<uint64_t>(1ull, kMaxWorkerScratchTotalBytes / per_worker_scratch_bytes);
+    return static_cast<uint32_t>(std::min<uint64_t>(workers, max_workers));
+}
+
 DecodeError ErrorCodeFromInt(int code) noexcept {
     if (code == 1) return DecodeError::Cancelled;
     if (code == 2) return DecodeError::BudgetExceeded;
@@ -57,11 +70,21 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeTiffBox(
     std::span<const uint8_t> data, bool le, const TiffIfd& ifd,
     uint32_t src_x, uint32_t src_y, uint32_t src_w, uint32_t src_h,
     uint32_t dst_w, uint32_t dst_h, const bool* cancel_flag, bool is_thumb) {
-    const uint32_t dst_stride = dst_w * 4u;
-    const uint64_t out_bytes = static_cast<uint64_t>(dst_stride) * dst_h;
-    if (out_bytes == 0u || out_bytes > 512ull * 1024ull * 1024ull) {
+    if (ifd.width == 0u || ifd.height == 0u || src_w == 0u || src_h == 0u) {
+        return std::unexpected(DecodeError::CorruptData);
+    }
+    if (ifd.width > kMaxTiffEdge || ifd.height > kMaxTiffEdge) {
         return std::unexpected(DecodeError::BudgetExceeded);
     }
+    if (dst_w == 0u || dst_h == 0u) {
+        return std::unexpected(DecodeError::BudgetExceeded);
+    }
+    const uint64_t dst_stride64 = static_cast<uint64_t>(dst_w) * 4ull;
+    if (dst_stride64 > kMaxOutBytes / static_cast<uint64_t>(dst_h)) {
+        return std::unexpected(DecodeError::BudgetExceeded);
+    }
+    const uint32_t dst_stride = static_cast<uint32_t>(dst_stride64);
+    const uint64_t out_bytes = dst_stride64 * static_cast<uint64_t>(dst_h);
     uint8_t* out_mem = qv::core::AllocFrameBytes(static_cast<size_t>(out_bytes));
     if (!out_mem) return std::unexpected(DecodeError::OutOfMemory);
     std::memset(out_mem, 0, static_cast<size_t>(out_bytes));
@@ -96,18 +119,27 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeTiffBox(
     };
 
     if (!is_tiled) {
+        const uint32_t rows_per_strip = (ifd.rows_per_strip > 0u) ? ifd.rows_per_strip : ifd.height;
         const size_t strip_row_bytes = static_cast<size_t>(ifd.width) * src_px_bytes;
-        const size_t s0 = src_y / ifd.rows_per_strip;
-        const size_t s1 = std::min(ifd.offsets.size(), static_cast<size_t>((src_y + src_h - 1u) / ifd.rows_per_strip) + 1u);
+        const size_t s0 = src_y / rows_per_strip;
+        const size_t s1 = std::min(ifd.offsets.size(),
+                                   static_cast<size_t>((static_cast<uint64_t>(src_y) + src_h - 1ull) / rows_per_strip) + 1u);
         const size_t strip_count = (s1 > s0) ? (s1 - s0) : 0u;
         const uint64_t total_est_bytes = static_cast<uint64_t>(src_h) * strip_row_bytes;
-        const uint32_t workers = (exact_1to1 && ifd.compression != 1u)
-                                     ? ComputeWorkerThreads(strip_count, total_est_bytes)
-                                     : 1u;
+        const uint64_t strip_cap = (is_thumb && rows_per_strip > 64u && (ifd.compression == 5u || ifd.compression == 32773u))
+                                       ? kGiantStripThumbCapBytes : kMaxUnitUncompBytes;
+        uint32_t workers = (exact_1to1 && ifd.compression != 1u)
+                               ? ComputeWorkerThreads(strip_count, total_est_bytes)
+                               : 1u;
+        if (workers > 1u) {
+            const uint64_t max_strip_rows = std::min<uint64_t>(rows_per_strip, ifd.height);
+            const uint64_t est_unit_bytes = std::min<uint64_t>(strip_cap, max_strip_rows * static_cast<uint64_t>(strip_row_bytes));
+            const uint64_t per_worker_scratch = est_unit_bytes + static_cast<uint64_t>(ifd.width) * 4ull;
+            workers = ClampWorkersByScratch(workers, per_worker_scratch);
+        }
 
         if (workers > 1u) {
-            const uint64_t cap = (is_thumb && ifd.rows_per_strip > 64u && (ifd.compression == 5u || ifd.compression == 32773u))
-                                     ? kGiantStripThumbCapBytes : kMaxUnitUncompBytes;
+            const uint64_t cap = strip_cap;
             std::atomic<size_t> next_s{s0};
             std::atomic<int> err_code{0};
 
@@ -117,7 +149,7 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeTiffBox(
                 const size_t chunk = (strip_count >= 256u) ? 16u : 4u;
                 for (;;) {
                     if (err_code.load(std::memory_order_acquire) != 0) return;
-                    if (cancel_flag && *cancel_flag) {
+                    if (IsTiffCancelled(cancel_flag)) {
                         int z = 0; err_code.compare_exchange_strong(z, 1, std::memory_order_acq_rel);
                         return;
                     }
@@ -126,13 +158,13 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeTiffBox(
                     const size_t end = std::min(s1, start + chunk);
                     for (size_t s = start; s < end; ++s) {
                         if (err_code.load(std::memory_order_relaxed) != 0) return;
-                        if (cancel_flag && *cancel_flag) {
+                        if (IsTiffCancelled(cancel_flag)) {
                             int z = 0; err_code.compare_exchange_strong(z, 1, std::memory_order_acq_rel);
                             return;
                         }
-                        const uint32_t y0 = static_cast<uint32_t>(s) * ifd.rows_per_strip;
+                        const uint32_t y0 = static_cast<uint32_t>(s) * rows_per_strip;
                         if (y0 >= ifd.height) continue;
-                        const uint32_t rows = std::min(ifd.rows_per_strip, ifd.height - y0);
+                        const uint32_t rows = std::min(rows_per_strip, ifd.height - y0);
                         const uint64_t need = static_cast<uint64_t>(rows) * strip_row_bytes;
                         const uint64_t off = ifd.offsets[s], cnt = ifd.byte_counts[s];
                         if (off > data.size() || data.size() - off < cnt) {
@@ -178,10 +210,10 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeTiffBox(
         } else {
             std::vector<uint8_t> unit_buf, row_bgra(static_cast<size_t>(ifd.width) * 4u), stream_row_buf;
             for (size_t s = s0; s < s1; ++s) {
-                if (cancel_flag && *cancel_flag) { qv::core::FreeFrameBytes(nullptr, out_mem); return std::unexpected(DecodeError::Cancelled); }
-                const uint32_t y0 = static_cast<uint32_t>(s) * ifd.rows_per_strip;
+                if (IsTiffCancelled(cancel_flag)) { qv::core::FreeFrameBytes(nullptr, out_mem); return std::unexpected(DecodeError::Cancelled); }
+                const uint32_t y0 = static_cast<uint32_t>(s) * rows_per_strip;
                 if (y0 >= ifd.height) break;
-                const uint32_t rows = std::min(ifd.rows_per_strip, ifd.height - y0);
+                const uint32_t rows = std::min(rows_per_strip, ifd.height - y0);
                 const uint64_t need = static_cast<uint64_t>(rows) * strip_row_bytes;
                 const uint64_t off = ifd.offsets[s], cnt = ifd.byte_counts[s];
                 if (off > data.size() || data.size() - off < cnt) { qv::core::FreeFrameBytes(nullptr, out_mem); return std::unexpected(DecodeError::CorruptData); }
@@ -207,23 +239,38 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeTiffBox(
                     stream_row_buf.resize(strip_row_bytes);
                     uint64_t in_pos = 0;
                     for (uint32_t r = 0; r < rows; ++r) {
-                        if (cancel_flag && *cancel_flag) { qv::core::FreeFrameBytes(nullptr, out_mem); return std::unexpected(DecodeError::Cancelled); }
+                        if (IsTiffCancelled(cancel_flag)) { qv::core::FreeFrameBytes(nullptr, out_mem); return std::unexpected(DecodeError::Cancelled); }
                         size_t filled = 0;
                         while (filled < strip_row_bytes) {
+                            if (IsTiffCancelled(cancel_flag)) { qv::core::FreeFrameBytes(nullptr, out_mem); return std::unexpected(DecodeError::Cancelled); }
                             if (zs.avail_in == 0u && in_pos < cnt) {
                                 const uint64_t chunk = std::min<uint64_t>(cnt - in_pos, 1024ull * 1024ull);
                                 zs.next_in = const_cast<Bytef*>(data.data() + static_cast<size_t>(off + in_pos));
                                 zs.avail_in = static_cast<uInt>(chunk);
                                 in_pos += chunk;
                             }
+                            const uInt prev_avail_in = zs.avail_in;
+                            const size_t prev_filled = filled;
                             zs.next_out = stream_row_buf.data() + filled;
                             zs.avail_out = static_cast<uInt>(strip_row_bytes - filled);
                             const int rc = inflate(&zs, Z_NO_FLUSH);
                             filled = strip_row_bytes - zs.avail_out;
-                            if (rc == Z_STREAM_END) break;
-                            if (rc != Z_OK && rc != Z_BUF_ERROR) { qv::core::FreeFrameBytes(nullptr, out_mem); return std::unexpected(DecodeError::CorruptData); }
+                            if (rc == Z_STREAM_END) {
+                                if (filled < strip_row_bytes) {
+                                    qv::core::FreeFrameBytes(nullptr, out_mem);
+                                    return std::unexpected(DecodeError::CorruptData);
+                                }
+                                break;
+                            }
+                            if (rc != Z_OK) {
+                                qv::core::FreeFrameBytes(nullptr, out_mem);
+                                return std::unexpected(DecodeError::CorruptData);
+                            }
+                            if (zs.avail_in == prev_avail_in && filled == prev_filled) {
+                                qv::core::FreeFrameBytes(nullptr, out_mem);
+                                return std::unexpected(DecodeError::CorruptData);
+                            }
                         }
-                        if (filled < strip_row_bytes) break;
                         const uint32_t gy = y0 + r;
                         if (gy < src_y || gy >= src_y + src_h) continue;
                         if (!exact_1to1 && r > 0u && ((static_cast<uint64_t>(gy - src_y) * dst_h) / src_h ==
@@ -235,8 +282,7 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeTiffBox(
                     continue;
                 }
 
-                const uint64_t cap = (is_thumb && ifd.rows_per_strip > 64u && (ifd.compression == 5u || ifd.compression == 32773u))
-                                         ? kGiantStripThumbCapBytes : kMaxUnitUncompBytes;
+                const uint64_t cap = strip_cap;
                 if (need > cap) { qv::core::FreeFrameBytes(nullptr, out_mem); return std::unexpected(DecodeError::BudgetExceeded); }
                 unit_buf.resize(static_cast<size_t>(need));
                 if (!DecompressUnit(ifd.compression, data.data() + static_cast<size_t>(off), static_cast<size_t>(cnt), unit_buf.data(), unit_buf.size())) {
@@ -255,15 +301,31 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeTiffBox(
             }
         }
     } else {
-        const uint32_t tiles_x = (ifd.width + ifd.tile_w - 1u) / ifd.tile_w;
-        const size_t tile_row_bytes = static_cast<size_t>(ifd.tile_w) * src_px_bytes;
-        const uint64_t tile_bytes = static_cast<uint64_t>(tile_row_bytes) * ifd.tile_h;
-        if (tile_bytes > kMaxUnitUncompBytes) { qv::core::FreeFrameBytes(nullptr, out_mem); return std::unexpected(DecodeError::BudgetExceeded); }
-        const uint32_t tx0 = src_x / ifd.tile_w, tx1 = (src_x + src_w - 1u) / ifd.tile_w;
-        const uint32_t ty0 = src_y / ifd.tile_h, ty1 = (src_y + src_h - 1u) / ifd.tile_h;
+        if (ifd.tile_w > kMaxTiffEdge || ifd.tile_h > kMaxTiffEdge) {
+            qv::core::FreeFrameBytes(nullptr, out_mem);
+            return std::unexpected(DecodeError::BudgetExceeded);
+        }
+        const uint64_t tile_row_bytes64 = static_cast<uint64_t>(ifd.tile_w) * static_cast<uint64_t>(src_px_bytes);
+        if (tile_row_bytes64 == 0u || static_cast<uint64_t>(ifd.tile_h) > kMaxUnitUncompBytes / tile_row_bytes64) {
+            qv::core::FreeFrameBytes(nullptr, out_mem);
+            return std::unexpected(DecodeError::BudgetExceeded);
+        }
+        const size_t tile_row_bytes = static_cast<size_t>(tile_row_bytes64);
+        const uint64_t tile_bytes = tile_row_bytes64 * static_cast<uint64_t>(ifd.tile_h);
+        const uint64_t tiles_x = (static_cast<uint64_t>(ifd.width) + static_cast<uint64_t>(ifd.tile_w) - 1ull) /
+                                 static_cast<uint64_t>(ifd.tile_w);
+        const uint32_t tx0 = src_x / ifd.tile_w;
+        const uint32_t tx1 = static_cast<uint32_t>((static_cast<uint64_t>(src_x) + static_cast<uint64_t>(src_w) - 1ull) / ifd.tile_w);
+        const uint32_t ty0 = src_y / ifd.tile_h;
+        const uint32_t ty1 = static_cast<uint32_t>((static_cast<uint64_t>(src_y) + static_cast<uint64_t>(src_h) - 1ull) / ifd.tile_h);
         const uint32_t nx = tx1 - tx0 + 1u, ny = ty1 - ty0 + 1u;
         const size_t tile_count = static_cast<size_t>(nx) * ny;
-        const uint32_t workers = exact_1to1 ? ComputeWorkerThreads(tile_count, tile_count * tile_bytes) : 1u;
+        const uint64_t total_tile_bytes = (tile_bytes > 0u && tile_count > std::numeric_limits<uint64_t>::max() / tile_bytes)
+                                              ? std::numeric_limits<uint64_t>::max()
+                                              : (static_cast<uint64_t>(tile_count) * tile_bytes);
+        uint32_t workers = exact_1to1 ? ComputeWorkerThreads(tile_count, total_tile_bytes) : 1u;
+        const uint64_t per_worker_scratch = tile_bytes + static_cast<uint64_t>(ifd.tile_w) * 4ull;
+        workers = ClampWorkersByScratch(workers, per_worker_scratch);
 
         std::atomic<size_t> next_ti{0};
         std::atomic<int> err_code{0};
@@ -272,7 +334,7 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeTiffBox(
             std::vector<uint8_t> row_bgra(static_cast<size_t>(ifd.tile_w) * 4u);
             for (;;) {
                 if (err_code.load(std::memory_order_acquire) != 0) return;
-                if (cancel_flag && *cancel_flag) {
+                if (IsTiffCancelled(cancel_flag)) {
                     int z = 0; err_code.compare_exchange_strong(z, 1, std::memory_order_acq_rel);
                     return;
                 }
@@ -280,8 +342,9 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeTiffBox(
                 if (idx >= tile_count) return;
                 const uint32_t tx_i = tx0 + static_cast<uint32_t>(idx % nx);
                 const uint32_t ty_i = ty0 + static_cast<uint32_t>(idx / nx);
-                const size_t t = static_cast<size_t>(ty_i) * tiles_x + tx_i;
-                if (t >= ifd.offsets.size()) continue;
+                const uint64_t t64 = static_cast<uint64_t>(ty_i) * tiles_x + static_cast<uint64_t>(tx_i);
+                if (t64 >= ifd.offsets.size()) continue;
+                const size_t t = static_cast<size_t>(t64);
                 const uint32_t tx = tx_i * ifd.tile_w, ty = ty_i * ifd.tile_h;
                 const uint64_t off = ifd.offsets[t], cnt = ifd.byte_counts[t];
                 if (off > data.size() || data.size() - off < cnt) {

@@ -1,11 +1,18 @@
 #pragma once
 #include "qv_codecs/decoder.h"
+#include <atomic>
 #include <cstdint>
 #include <expected>
 #include <span>
 #include <vector>
 
 namespace qv::codecs::internal {
+
+inline constexpr uint32_t kMaxTiffEdge = 262144u;
+
+inline bool IsTiffCancelled(const bool* flag) noexcept {
+    return flag && std::atomic_ref<bool>(*const_cast<bool*>(flag)).load(std::memory_order_acquire);
+}
 
 struct TiffIfd {
     uint32_t width = 0;
