@@ -14,13 +14,15 @@ public:
     explicit CpuFrameCacheImpl(MemoryBudgetGovernor* governor)
         : governor_(governor) {
         if (governor_) {
-            governor_->RegisterEvictor(BudgetDomain::CpuFrameCache, &EvictThunk, this);
+            evictor_handle_ = governor_->RegisterEvictorHandle(
+                BudgetDomain::CpuFrameCache, &EvictThunk, this);
         }
     }
 
     ~CpuFrameCacheImpl() override {
-        if (governor_) {
-            governor_->RegisterEvictor(BudgetDomain::CpuFrameCache, nullptr, nullptr);
+        if (governor_ && evictor_handle_ != kInvalidEvictorHandle) {
+            governor_->UnregisterEvictor(evictor_handle_);
+            evictor_handle_ = kInvalidEvictorHandle;
         }
         Clear();
     }
@@ -65,8 +67,10 @@ public:
             }
         }
 
+        auto frame_ptr = std::make_shared<PixelFrame>(std::move(frame));
+
         // Insert under lock; if replacing an existing entry with the same key, release old outside lock.
-        PixelFrame replaced_frame;
+        std::shared_ptr<PixelFrame> replaced_frame;
         size_t replaced_bytes = 0;
         {
             std::lock_guard<std::mutex> lock(mu_);
@@ -78,7 +82,7 @@ public:
                     e.nav_index = nav_index;
                     e.bytes = new_bytes;
                     e.last_access = stamp;
-                    e.frame = std::move(frame);
+                    e.frame = std::move(frame_ptr);
                     total_bytes_ = total_bytes_ - replaced_bytes + new_bytes;
                     break;
                 }
@@ -89,15 +93,15 @@ public:
                 entry.key_hash = key_hash;
                 entry.bytes = new_bytes;
                 entry.last_access = stamp;
-                entry.frame = std::move(frame);
+                entry.frame = std::move(frame_ptr);
                 entries_.push_back(std::move(entry));
                 total_bytes_ += new_bytes;
             }
         }
 
-        // Destroy replaced frame and return its budget outside lock.
+        // Release replaced handle and return its budget outside lock.
         if (replaced_bytes > 0) {
-            replaced_frame.Release();
+            replaced_frame.reset();
             if (governor_) {
                 governor_->Release(BudgetDomain::CpuFrameCache, replaced_bytes);
             }
@@ -105,15 +109,15 @@ public:
         return true;
     }
 
-    const PixelFrame* Find(uint64_t key_hash) noexcept override {
+    std::shared_ptr<const PixelFrame> Find(uint64_t key_hash) noexcept override {
         std::lock_guard<std::mutex> lock(mu_);
         for (auto& e : entries_) {
             if (e.key_hash == key_hash) {
                 e.last_access = ++access_seq_;
-                return &e.frame;
+                return e.frame;
             }
         }
-        return nullptr;
+        return {};
     }
 
     bool Contains(uint64_t key_hash) const noexcept override {
@@ -125,7 +129,7 @@ public:
     }
 
     bool Remove(uint64_t key_hash) noexcept override {
-        PixelFrame removed_frame;
+        std::shared_ptr<PixelFrame> removed_frame;
         size_t removed_bytes = 0;
         {
             std::lock_guard<std::mutex> lock(mu_);
@@ -140,7 +144,7 @@ public:
             }
         }
         if (removed_bytes > 0) {
-            removed_frame.Release();
+            removed_frame.reset();
             if (governor_) {
                 governor_->Release(BudgetDomain::CpuFrameCache, removed_bytes);
             }
@@ -151,7 +155,7 @@ public:
 
     size_t EvictFarFrom(int64_t current_index, int64_t max_distance) noexcept override {
         const int64_t safe_dist = std::max<int64_t>(max_distance, 1);
-        std::vector<PixelFrame> to_free;
+        std::vector<std::shared_ptr<PixelFrame>> to_free;
         size_t freed_bytes = 0;
 
         {
@@ -182,7 +186,7 @@ public:
     }
 
     void Clear() noexcept override {
-        std::vector<PixelFrame> to_free;
+        std::vector<std::shared_ptr<PixelFrame>> to_free;
         size_t freed_bytes = 0;
         {
             std::lock_guard<std::mutex> lock(mu_);
@@ -212,11 +216,11 @@ public:
 
 private:
     struct Entry {
-        int64_t    nav_index = 0;
-        uint64_t   key_hash = 0;
-        size_t     bytes = 0;
-        uint64_t   last_access = 0;
-        PixelFrame frame;
+        int64_t                     nav_index = 0;
+        uint64_t                    key_hash = 0;
+        size_t                      bytes = 0;
+        uint64_t                    last_access = 0;
+        std::shared_ptr<PixelFrame> frame;
     };
 
     bool IsInVolatileRangeLocked(const PixelFrame& frame) const noexcept {
@@ -239,7 +243,7 @@ private:
     size_t EvictForBudget(size_t bytes_needed) noexcept {
         if (bytes_needed == 0) return 0;
 
-        std::vector<PixelFrame> to_free;
+        std::vector<std::shared_ptr<PixelFrame>> to_free;
         size_t freed_bytes = 0;
 
         {
@@ -266,7 +270,7 @@ private:
             total_bytes_ = (freed_bytes >= total_bytes_) ? 0 : (total_bytes_ - freed_bytes);
         }
 
-        // Release pixel buffers and return budget outside lock.
+        // Release shared handles and return budget outside lock.
         to_free.clear();
         if (freed_bytes > 0 && governor_) {
             governor_->Release(BudgetDomain::CpuFrameCache, freed_bytes);
@@ -275,6 +279,7 @@ private:
     }
 
     MemoryBudgetGovernor* governor_ = nullptr;
+    EvictorHandle         evictor_handle_ = kInvalidEvictorHandle;
     mutable std::mutex    mu_;
     std::vector<Entry>    entries_;
     size_t                total_bytes_ = 0;

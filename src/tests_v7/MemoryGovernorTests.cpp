@@ -1,3 +1,4 @@
+#include "qv_core/frame_cache.h"
 #include "qv_core/memory_governor.h"
 #include "qv_pal/platform.h"
 #include <gtest/gtest.h>
@@ -5,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -375,6 +377,178 @@ TEST(MemoryGovernorTests, TeardownCancelAndDrainPreventsSessionUafAndFallbackRac
 
     const auto stats = sched->GetStats();
     EXPECT_GT(stats.dropped_stale_jobs, 0u);
+}
+
+void FreeGovTestBuf(void* ctx, void* ptr) {
+    (void)ctx;
+    std::free(ptr);
+}
+
+qv::core::PixelFrame MakeGovTestFrame(size_t bytes) {
+    qv::core::PixelFrame f{};
+    f.width = 64;
+    f.height = 64;
+    f.format = qv::core::PixelFormat::BGRA8;
+    f.planes[0].ptr = static_cast<uint8_t*>(std::malloc(bytes));
+    f.planes[0].width = 64;
+    f.planes[0].height = 64;
+    f.planes[0].stride = 256;
+    f.free_fn = &FreeGovTestBuf;
+    f.total_cpu_bytes = bytes;
+    return f;
+}
+
+TEST(MemoryGovernorTests, MultiWindowFrameCachesEvictRoundRobinWithoutClobbering) {
+    auto gov = qv::core::CreateMemoryBudgetGovernor();
+    gov->ConfigureForHardware(8ull * kGiB, 2ull * kGiB); // CpuFrameCache cap = 128 MiB
+
+    auto cache1 = qv::core::CreateCpuFrameCache(gov.get());
+    auto cache2 = qv::core::CreateCpuFrameCache(gov.get());
+    cache1->SetCurrentIndex(100);
+    cache2->SetCurrentIndex(100);
+
+    // Populate 60 MiB in cache1 (3 x 20 MiB) and 60 MiB in cache2 (3 x 20 MiB) -> 120 MiB total.
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(cache1->Insert(i, static_cast<uint64_t>(10 + i), MakeGovTestFrame(20ull * kMiB)));
+        ASSERT_TRUE(cache2->Insert(i, static_cast<uint64_t>(20 + i), MakeGovTestFrame(20ull * kMiB)));
+    }
+    EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::CpuFrameCache).current_bytes, 120ull * kMiB);
+
+    // Insert 20 MiB into cache2 -> exceeds 128 MiB -> evicts down to <= 85% (108.8 MiB).
+    // Round-robin starts at cache1 first (freeing 40 MiB), so cache2 is not clobbered.
+    ASSERT_TRUE(cache2->Insert(3, 23, MakeGovTestFrame(20ull * kMiB)));
+    EXPECT_LE(gov->GetStats(qv::core::BudgetDomain::CpuFrameCache).current_bytes,
+              (128ull * kMiB * 85ull) / 100ull);
+    EXPECT_LT(cache1->CurrentBytes(), 60ull * kMiB);
+
+    // Destroy cache1; cache2 must still be registered and evict cleanly under subsequent pressure.
+    cache1.reset();
+    ASSERT_TRUE(cache2->Insert(4, 24, MakeGovTestFrame(20ull * kMiB)));
+    ASSERT_TRUE(cache2->Insert(5, 25, MakeGovTestFrame(20ull * kMiB)));
+    ASSERT_TRUE(cache2->Insert(6, 26, MakeGovTestFrame(20ull * kMiB)));
+    EXPECT_LE(gov->GetStats(qv::core::BudgetDomain::CpuFrameCache).current_bytes, 128ull * kMiB);
+    EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::CpuFrameCache).current_bytes, cache2->CurrentBytes());
+}
+
+TEST(MemoryGovernorTests, LegacyRegisterEvictorNullDrainsWithoutClobberingHandleEvictors) {
+    auto gov = qv::core::CreateMemoryBudgetGovernor();
+    gov->ConfigureForHardware(8ull * kGiB, 2ull * kGiB); // CpuTilePool cap = 128 MiB
+
+    MockCacheOwner handle_owner{gov.get(), qv::core::BudgetDomain::CpuTilePool, {}, 0};
+    MockCacheOwner legacy_owner{gov.get(), qv::core::BudgetDomain::CpuTilePool, {}, 0};
+
+    const auto h = gov->RegisterEvictorHandle(qv::core::BudgetDomain::CpuTilePool, &MockEvict, &handle_owner);
+    ASSERT_NE(h, qv::core::kInvalidEvictorHandle);
+    gov->RegisterEvictor(qv::core::BudgetDomain::CpuTilePool, &MockEvict, &legacy_owner);
+
+    // Unregister legacy slot (exact call pattern of frozen ~MipPyramidImpl).
+    gov->RegisterEvictor(qv::core::BudgetDomain::CpuTilePool, nullptr, nullptr);
+
+    // Fill 120 MiB attributed to handle_owner, then acquire 20 MiB to trigger eviction.
+    for (int i = 0; i < 6; ++i) {
+        ASSERT_TRUE(gov->TryAcquire(qv::core::BudgetDomain::CpuTilePool, 20ull * kMiB));
+        handle_owner.entries.push_back(20ull * kMiB);
+    }
+    ASSERT_TRUE(gov->TryAcquire(qv::core::BudgetDomain::CpuTilePool, 20ull * kMiB));
+    EXPECT_GE(handle_owner.evict_calls, 1);
+    EXPECT_EQ(legacy_owner.evict_calls, 0);
+
+    gov->UnregisterEvictor(h);
+}
+
+TEST(MemoryGovernorTests, UnregisterDrainBarrierBlocksUntilActiveCallbackCompletesAndSurvivesTeardownRace) {
+    auto gov = qv::core::CreateMemoryBudgetGovernor();
+    gov->ConfigureForHardware(8ull * kGiB, 2ull * kGiB); // CpuFrameCache cap = 128 MiB
+
+    // 1. Deterministic drain-barrier check: UnregisterEvictor must block until in-flight callback exits.
+    struct BlockingEvictor {
+        qv::core::MemoryBudgetGovernor* gov = nullptr;
+        std::mutex                      mu;
+        std::condition_variable         cv;
+        bool                            entered = false;
+        bool                            release = false;
+        std::atomic<bool>               exited{false};
+        uint64_t                        sentinel = 0xDEADBEEFCAFEBABEull;
+    };
+    auto* blk = new BlockingEvictor();
+    blk->gov = gov.get();
+    const auto handle = gov->RegisterEvictorHandle(
+        qv::core::BudgetDomain::CpuFrameCache,
+        [](void* ctx, size_t bytes_needed) -> size_t {
+            auto* b = static_cast<BlockingEvictor*>(ctx);
+            {
+                std::lock_guard<std::mutex> lk(b->mu);
+                b->entered = true;
+            }
+            b->cv.notify_all();
+            {
+                std::unique_lock<std::mutex> lk(b->mu);
+                b->cv.wait(lk, [&]() { return b->release; });
+            }
+            EXPECT_EQ(b->sentinel, 0xDEADBEEFCAFEBABEull);
+            b->gov->Release(qv::core::BudgetDomain::CpuFrameCache, bytes_needed);
+            b->exited.store(true, std::memory_order_release);
+            return bytes_needed;
+        },
+        blk);
+
+    ASSERT_TRUE(gov->TryAcquire(qv::core::BudgetDomain::CpuFrameCache, 120ull * kMiB));
+
+    std::thread acquirer([&]() {
+        (void)gov->TryAcquire(qv::core::BudgetDomain::CpuFrameCache, 20ull * kMiB);
+    });
+
+    {
+        std::unique_lock<std::mutex> lk(blk->mu);
+        ASSERT_TRUE(blk->cv.wait_for(lk, std::chrono::seconds(2), [&]() { return blk->entered; }));
+    }
+
+    std::atomic<bool> unregistered{false};
+    std::thread unreg([&]() {
+        gov->UnregisterEvictor(handle);
+        unregistered.store(true, std::memory_order_release);
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    EXPECT_FALSE(unregistered.load(std::memory_order_acquire));
+
+    {
+        std::lock_guard<std::mutex> lk(blk->mu);
+        blk->release = true;
+    }
+    blk->cv.notify_all();
+
+    unreg.join();
+    EXPECT_TRUE(blk->exited.load(std::memory_order_acquire));
+    // Safe to delete immediately after UnregisterEvictor() returns (zero ASan UAF).
+    delete blk;
+    acquirer.join();
+    gov->Release(qv::core::BudgetDomain::CpuFrameCache, 128ull * kMiB);
+
+    // 2. Concurrent TryAcquire() + TrimAllForStandby() racing ~CpuFrameCacheImpl() teardown.
+    std::atomic<bool> stop{false};
+    std::thread churner([&]() {
+        while (!stop.load(std::memory_order_acquire)) {
+            if (gov->TryAcquire(qv::core::BudgetDomain::CpuFrameCache, 32ull * kMiB)) {
+                gov->Release(qv::core::BudgetDomain::CpuFrameCache, 32ull * kMiB);
+            }
+            gov->TrimAllForStandby();
+        }
+    });
+
+    for (int round = 0; round < 64; ++round) {
+        auto cache = qv::core::CreateCpuFrameCache(gov.get());
+        cache->SetCurrentIndex(100);
+        for (int i = 0; i < 4; ++i) {
+            (void)cache->Insert(i, static_cast<uint64_t>(round * 10 + i), MakeGovTestFrame(24ull * kMiB));
+        }
+        // Destroy cache while churner concurrently drives TryAcquire() and TrimAllForStandby().
+        cache.reset();
+    }
+
+    stop.store(true, std::memory_order_release);
+    churner.join();
+    EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::CpuFrameCache).current_bytes, 0u);
 }
 
 } // namespace

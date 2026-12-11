@@ -2,8 +2,11 @@
 #include "qv_core/frame_cache.h"
 #include "qv_core/memory_governor.h"
 #include <gtest/gtest.h>
+#include <atomic>
 #include <cstdlib>
+#include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -249,6 +252,78 @@ TEST(NavigatorAndCacheTests, FrameCacheSyncEviction85PercentAndProtectionZone) {
     EXPECT_FALSE(cache->Contains(100));
     EXPECT_FALSE(cache->Contains(101));
 
+    cache->Clear();
+    EXPECT_EQ(gov->GetStats(BudgetDomain::CpuFrameCache).current_bytes, 0u);
+}
+
+TEST(NavigatorAndCacheTests, FrameCacheSharedHandleSurvivesConcurrentInsertAndEviction) {
+    auto gov = CreateMemoryBudgetGovernor();
+    gov->ConfigureForHardware(8ull * kGiB, 2ull * kGiB); // CpuFrameCache cap = 128 MiB
+    auto cache = CreateCpuFrameCache(gov.get());
+    cache->SetCurrentIndex(0);
+
+    // Verify a held shared_ptr<const PixelFrame> stays valid even after Clear().
+    {
+        auto frame = MakeOwnedFrame(32, 32, 4096);
+        std::memset(frame.planes[0].ptr, 0x5A, 4096);
+        ASSERT_TRUE(cache->Insert(0, 42, std::move(frame)));
+
+        std::shared_ptr<const PixelFrame> held = cache->Find(42);
+        ASSERT_NE(held, nullptr);
+        cache->Clear();
+        EXPECT_FALSE(cache->Contains(42));
+        EXPECT_EQ(held->planes[0].ptr[0], 0x5Au);
+        EXPECT_EQ(held->planes[0].ptr[4095], 0x5Au);
+    }
+
+    // Concurrent readers holding Find() handles while background writers churn Insert/Evict/Remove.
+    std::atomic<bool> stop{false};
+    std::atomic<uint64_t> verified_reads{0};
+    constexpr size_t kFrameBytes = 16ull * kMiB; // 8 frames = 128 MiB -> forces frequent EvictForBudget
+
+    std::thread writer([&]() {
+        for (int iter = 0; iter < 80; ++iter) {
+            const int64_t nav_idx = iter % 12;
+            const uint64_t key = static_cast<uint64_t>(1000 + (iter % 12));
+            const uint8_t tag = static_cast<uint8_t>((iter % 251) + 1);
+            auto f = MakeOwnedFrame(64, 64, kFrameBytes);
+            std::memset(f.planes[0].ptr, tag, 4096);
+            f.planes[0].ptr[kFrameBytes - 1] = tag;
+            (void)cache->Insert(nav_idx, key, std::move(f));
+            if ((iter % 7) == 0) {
+                cache->SetCurrentIndex(nav_idx);
+                (void)cache->EvictFarFrom(nav_idx, 1);
+            }
+            if ((iter % 11) == 0) {
+                (void)cache->Remove(static_cast<uint64_t>(1000 + ((iter + 3) % 12)));
+            }
+        }
+        stop.store(true, std::memory_order_release);
+    });
+
+    std::vector<std::thread> readers;
+    for (int r = 0; r < 2; ++r) {
+        readers.emplace_back([&, r]() {
+            int spin = 0;
+            while (!stop.load(std::memory_order_acquire)) {
+                const uint64_t key = static_cast<uint64_t>(1000 + ((spin + r * 5) % 12));
+                if (auto handle = cache->Find(key)) {
+                    ASSERT_TRUE(handle->IsValid());
+                    const uint8_t first = handle->planes[0].ptr[0];
+                    EXPECT_NE(first, 0u);
+                    EXPECT_EQ(handle->planes[0].ptr[4095], first);
+                    EXPECT_EQ(handle->planes[0].ptr[handle->total_cpu_bytes - 1], first);
+                    verified_reads.fetch_add(1, std::memory_order_relaxed);
+                }
+                ++spin;
+            }
+        });
+    }
+
+    writer.join();
+    for (auto& t : readers) t.join();
+
+    EXPECT_GT(verified_reads.load(), 0u);
     cache->Clear();
     EXPECT_EQ(gov->GetStats(BudgetDomain::CpuFrameCache).current_bytes, 0u);
 }

@@ -1,7 +1,9 @@
 #include "qv_core/memory_governor.h"
 #include <algorithm>
 #include <array>
+#include <condition_variable>
 #include <mutex>
+#include <vector>
 
 namespace qv::core {
 
@@ -63,8 +65,39 @@ public:
     void RegisterEvictor(BudgetDomain domain, EvictCallbackFn fn, void* owner_ctx) noexcept override {
         const size_t idx = static_cast<size_t>(domain);
         if (idx >= static_cast<size_t>(BudgetDomain::Count)) return;
+        std::unique_lock<std::mutex> lock(mu_);
+        if (fn == nullptr) {
+            DrainAndRemoveLegacyLocked(lock, idx, owner_ctx);
+            return;
+        }
+        DrainAndRemoveLegacyLocked(lock, idx, nullptr);
+        const EvictorHandle id = next_handle_id_++;
+        evictors_[idx].push_back(EvictorSlot{id, fn, owner_ctx, 0u, false, true});
+    }
+
+    EvictorHandle RegisterEvictorHandle(BudgetDomain domain, EvictCallbackFn fn, void* owner_ctx) noexcept override {
+        const size_t idx = static_cast<size_t>(domain);
+        if (idx >= static_cast<size_t>(BudgetDomain::Count) || fn == nullptr) {
+            return kInvalidEvictorHandle;
+        }
         std::lock_guard<std::mutex> lock(mu_);
-        evictors_[idx] = EvictorEntry{fn, owner_ctx};
+        const EvictorHandle id = next_handle_id_++;
+        evictors_[idx].push_back(EvictorSlot{id, fn, owner_ctx, 0u, false, false});
+        return id;
+    }
+
+    void UnregisterEvictor(EvictorHandle handle) noexcept override {
+        if (handle == kInvalidEvictorHandle) return;
+        std::unique_lock<std::mutex> lock(mu_);
+        size_t domain_idx = static_cast<size_t>(BudgetDomain::Count);
+        for (size_t d = 0; d < evictors_.size(); ++d) {
+            if (FindSlotLocked(d, handle) != nullptr) {
+                domain_idx = d;
+                break;
+            }
+        }
+        if (domain_idx >= evictors_.size()) return;
+        DrainAndEraseHandleLocked(lock, domain_idx, handle);
     }
 
     void RegisterPressureTrimmer(PressureTrimFn fn, void* owner_ctx) noexcept override {
@@ -77,13 +110,8 @@ public:
         const size_t idx = static_cast<size_t>(domain);
         if (idx >= static_cast<size_t>(BudgetDomain::Count)) return false;
 
-        EvictorEntry evictor{};
-        PressureTrimFn trimmer_fn = nullptr;
-        void* trimmer_ctx = nullptr;
-        size_t bytes_to_evict = 0;
-
+        std::unique_lock<std::mutex> lock(mu_);
         {
-            std::lock_guard<std::mutex> lock(mu_);
             DomainBudget& b = domains_[idx];
             if (bytes > b.hard_cap_bytes) {
                 return false;
@@ -95,30 +123,85 @@ public:
                 }
                 return true;
             }
-            // Exceeds hard cap: compute eviction target down to 85% watermark.
+        }
+
+        const PressureTrimFn trimmer_fn = trimmer_fn_;
+        void* const trimmer_ctx = trimmer_ctx_;
+
+        // Exceeds hard cap: invoke registered evictors in round-robin order outside mu_
+        // until the 85% target watermark is satisfied or all evictors return zero bytes.
+        size_t consecutive_zero = 0;
+        size_t iterations = 0;
+        for (;;) {
+            const DomainBudget& b = domains_[idx];
             const size_t target_watermark = (b.hard_cap_bytes * 85ull) / 100ull;
             const size_t desired_after_acquire = std::min(target_watermark, b.hard_cap_bytes);
             const size_t max_remaining_before = (desired_after_acquire > bytes)
                                                     ? (desired_after_acquire - bytes)
                                                     : 0;
-            if (b.current_bytes > max_remaining_before) {
-                bytes_to_evict = b.current_bytes - max_remaining_before;
+            if (b.current_bytes <= max_remaining_before) {
+                break;
             }
-            evictor = evictors_[idx];
-            trimmer_fn = trimmer_fn_;
-            trimmer_ctx = trimmer_ctx_;
+            const size_t bytes_to_evict = b.current_bytes - max_remaining_before;
+
+            auto& slots = evictors_[idx];
+            const size_t count = slots.size();
+            size_t eligible_count = 0;
+            for (const auto& s : slots) {
+                if (!s.removing && s.fn != nullptr) {
+                    ++eligible_count;
+                }
+            }
+            if (eligible_count == 0 || consecutive_zero >= eligible_count) {
+                break;
+            }
+            const size_t max_iterations = std::max<size_t>(64u, eligible_count * 4u);
+            if (iterations >= max_iterations) {
+                break;
+            }
+
+            const size_t start = rr_cursor_[idx] % count;
+            EvictorSlot* chosen = nullptr;
+            size_t chosen_idx = 0;
+            for (size_t offset = 0; offset < count; ++offset) {
+                const size_t pos = (start + offset) % count;
+                if (!slots[pos].removing && slots[pos].fn != nullptr) {
+                    chosen = &slots[pos];
+                    chosen_idx = pos;
+                    break;
+                }
+            }
+            if (!chosen) {
+                break;
+            }
+
+            rr_cursor_[idx] = (chosen_idx + 1u) % count;
+            chosen->active_calls += 1u;
+            const EvictorHandle chosen_id = chosen->id;
+            const EvictCallbackFn chosen_fn = chosen->fn;
+            void* const chosen_ctx = chosen->owner_ctx;
+
+            // Invoke evictor outside mu_ to prevent deadlocks when evictor calls Release().
+            lock.unlock();
+            const size_t evicted = chosen_fn(chosen_ctx, bytes_to_evict);
+            lock.lock();
+
+            // Re-locate slot by stable handle ID after re-acquiring mu_.
+            DecrementActiveCallLocked(idx, chosen_id);
+            ++iterations;
+            if (evicted == 0) {
+                ++consecutive_zero;
+            } else {
+                consecutive_zero = 0;
+            }
         }
 
-        // Invoke evictor & OS trimmer outside lock to prevent deadlocks when evictor calls Release().
-        if (evictor.fn && bytes_to_evict > 0) {
-            const size_t evicted = evictor.fn(evictor.owner_ctx, bytes_to_evict);
-            (void)evicted;
-        }
         if (trimmer_fn) {
+            lock.unlock();
             trimmer_fn(trimmer_ctx);
+            lock.lock();
         }
 
-        std::lock_guard<std::mutex> lock(mu_);
         DomainBudget& b = domains_[idx];
         if (b.current_bytes + bytes <= b.hard_cap_bytes) {
             b.current_bytes += bytes;
@@ -139,24 +222,39 @@ public:
     }
 
     void TrimAllForStandby() noexcept override {
-        std::array<EvictorEntry, static_cast<size_t>(BudgetDomain::Count)> snapshot_evictors{};
-        std::array<size_t, static_cast<size_t>(BudgetDomain::Count)> snapshot_bytes{};
+        struct SnapshotCall {
+            size_t          domain_idx = 0;
+            EvictorHandle   id = kInvalidEvictorHandle;
+            EvictCallbackFn fn = nullptr;
+            void*           owner_ctx = nullptr;
+            size_t          bytes_to_trim = 0;
+        };
+
+        std::vector<SnapshotCall> calls;
         PressureTrimFn trimmer_fn = nullptr;
         void* trimmer_ctx = nullptr;
         {
             std::lock_guard<std::mutex> lock(mu_);
-            snapshot_evictors = evictors_;
-            for (size_t i = 0; i < snapshot_bytes.size(); ++i) {
-                snapshot_bytes[i] = domains_[i].current_bytes;
+            for (size_t d = 0; d < evictors_.size(); ++d) {
+                const size_t cur_bytes = domains_[d].current_bytes;
+                if (cur_bytes == 0) continue;
+                for (auto& slot : evictors_[d]) {
+                    if (!slot.removing && slot.fn != nullptr) {
+                        slot.active_calls += 1u;
+                        calls.push_back(SnapshotCall{d, slot.id, slot.fn, slot.owner_ctx, cur_bytes});
+                    }
+                }
             }
             trimmer_fn = trimmer_fn_;
             trimmer_ctx = trimmer_ctx_;
         }
-        for (size_t i = 0; i < snapshot_evictors.size(); ++i) {
-            if (snapshot_evictors[i].fn && snapshot_bytes[i] > 0) {
-                snapshot_evictors[i].fn(snapshot_evictors[i].owner_ctx, snapshot_bytes[i]);
-            }
+
+        for (const auto& c : calls) {
+            c.fn(c.owner_ctx, c.bytes_to_trim);
+            std::lock_guard<std::mutex> lock(mu_);
+            DecrementActiveCallLocked(c.domain_idx, c.id);
         }
+
         if (trimmer_fn) {
             trimmer_fn(trimmer_ctx);
         }
@@ -170,16 +268,82 @@ public:
     }
 
 private:
-    struct EvictorEntry {
+    struct EvictorSlot {
+        EvictorHandle   id = kInvalidEvictorHandle;
         EvictCallbackFn fn = nullptr;
         void*           owner_ctx = nullptr;
+        uint32_t        active_calls = 0;
+        bool            removing = false;
+        bool            is_legacy = false;
     };
 
-    mutable std::mutex                                              mu_;
-    std::array<DomainBudget, static_cast<size_t>(BudgetDomain::Count)> domains_{};
-    std::array<EvictorEntry, static_cast<size_t>(BudgetDomain::Count)> evictors_{};
-    PressureTrimFn                                                  trimmer_fn_ = nullptr;
-    void*                                                           trimmer_ctx_ = nullptr;
+    EvictorSlot* FindSlotLocked(size_t domain_idx, EvictorHandle handle) noexcept {
+        for (auto& slot : evictors_[domain_idx]) {
+            if (slot.id == handle) {
+                return &slot;
+            }
+        }
+        return nullptr;
+    }
+
+    void DecrementActiveCallLocked(size_t domain_idx, EvictorHandle handle) noexcept {
+        if (EvictorSlot* slot = FindSlotLocked(domain_idx, handle)) {
+            if (slot->active_calls > 0u) {
+                --slot->active_calls;
+            }
+            if (slot->active_calls == 0u && slot->removing) {
+                drain_cv_.notify_all();
+            }
+        }
+    }
+
+    void DrainAndEraseHandleLocked(std::unique_lock<std::mutex>& lock,
+                                   size_t domain_idx,
+                                   EvictorHandle handle) noexcept {
+        EvictorSlot* slot = FindSlotLocked(domain_idx, handle);
+        if (!slot) return;
+        slot->removing = true;
+        drain_cv_.wait(lock, [&]() {
+            EvictorSlot* cur = FindSlotLocked(domain_idx, handle);
+            return cur == nullptr || cur->active_calls == 0u;
+        });
+        auto& slots = evictors_[domain_idx];
+        for (size_t i = 0; i < slots.size(); ++i) {
+            if (slots[i].id == handle) {
+                slots.erase(slots.begin() + static_cast<ptrdiff_t>(i));
+                if (rr_cursor_[domain_idx] > i) {
+                    --rr_cursor_[domain_idx];
+                } else if (rr_cursor_[domain_idx] >= slots.size()) {
+                    rr_cursor_[domain_idx] = 0;
+                }
+                break;
+            }
+        }
+    }
+
+    void DrainAndRemoveLegacyLocked(std::unique_lock<std::mutex>& lock,
+                                    size_t domain_idx,
+                                    void* owner_ctx) noexcept {
+        std::vector<EvictorHandle> targets;
+        for (auto& slot : evictors_[domain_idx]) {
+            if (slot.is_legacy && (owner_ctx == nullptr || slot.owner_ctx == owner_ctx)) {
+                slot.removing = true;
+                targets.push_back(slot.id);
+            }
+        }
+        for (EvictorHandle h : targets) {
+            DrainAndEraseHandleLocked(lock, domain_idx, h);
+        }
+    }
+
+    mutable std::mutex                                                             mu_;
+    std::condition_variable                                                        drain_cv_;
+    EvictorHandle                                                                  next_handle_id_ = 1u;
+    std::array<DomainBudget, static_cast<size_t>(BudgetDomain::Count)>             domains_{};
+    std::array<std::vector<EvictorSlot>, static_cast<size_t>(BudgetDomain::Count)> evictors_{};
+    std::array<size_t, static_cast<size_t>(BudgetDomain::Count)>                   rr_cursor_{};
+    PressureTrimFn                                                                 trimmer_fn_ = nullptr;
+    void*                                                                          trimmer_ctx_ = nullptr;
 };
 
 } // namespace

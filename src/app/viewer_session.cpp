@@ -430,7 +430,7 @@ bool ViewerSession::NavigateStep(int32_t delta) {
     (void)frame_cache_->EvictFarFrom(idx, 1);
 
     const uint64_t kh = HashPath64(item->full_path_utf8);
-    if (const auto* cached = frame_cache_->Find(kh)) {
+    if (const auto cached = frame_cache_->Find(kh)) {
         ApplyFrameToViewAndPresent(*cached, item->full_path_utf8,
                                    !window_locked_ && !window_->IsFullscreen() && !window_->IsMaximized());
         ActivateMediaForPath(item->full_path_utf8, *cached);
