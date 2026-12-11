@@ -234,4 +234,109 @@ TEST(PalAndRouterTests, ProcessRouterLoopbackForwarding) {
     master->Shutdown();
 }
 
+TEST(PalAndRouterTests, DirWatcherStopDuringDebounceCallback) {
+    struct ScopedHandle {
+        HANDLE h = nullptr;
+        ~ScopedHandle() {
+            if (h && h != INVALID_HANDLE_VALUE) {
+                ::CloseHandle(h);
+            }
+        }
+    };
+
+    const std::string tmp_dir = MakeUniqueTempDirUtf8("watch_stop");
+    auto watcher = qv::pal::CreateWin32FileWatcher();
+    ASSERT_NE(watcher, nullptr);
+
+    ScopedHandle entered{::CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    ScopedHandle release{::CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    ASSERT_NE(entered.h, nullptr);
+    ASSERT_NE(release.h, nullptr);
+
+    struct CallbackSync {
+        HANDLE entered_event = nullptr;
+        HANDLE release_event = nullptr;
+        std::atomic<int> calls{0};
+    } sync{entered.h, release.h, {0}};
+
+    ASSERT_TRUE(watcher->WatchDirectory(
+        tmp_dir,
+        [](void* ctx) {
+            auto* st = static_cast<CallbackSync*>(ctx);
+            st->calls.fetch_add(1, std::memory_order_relaxed);
+            ::SetEvent(st->entered_event);
+            (void)::WaitForSingleObject(st->release_event, 500);
+        },
+        &sync));
+
+    // Brief yield so WorkerLoop arms the initial ReadDirectoryChangesW.
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    const uint8_t b = 0x5A;
+    WriteBinaryFile(tmp_dir + "\\trigger.jpg", &b, 1);
+
+    // Wait until WorkerLoop is actively executing the WAIT_TIMEOUT debounce callback
+    // while its stack-allocated OVERLAPPED and notify_buf remain armed.
+    ASSERT_EQ(::WaitForSingleObject(entered.h, 2000), WAIT_OBJECT_0);
+
+    // Invoke Stop() from another thread while the callback is active, and emit another
+    // directory change so the armed overlapped I/O must be cancelled and drained cleanly.
+    std::thread stopper([&watcher]() { watcher->Stop(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    WriteBinaryFile(tmp_dir + "\\during_stop.jpg", &b, 1);
+    ::SetEvent(release.h);
+    stopper.join();
+
+    EXPECT_EQ(sync.calls.load(std::memory_order_relaxed), 1);
+    RemoveTempDirFlat(tmp_dir);
+}
+
+TEST(PalAndRouterTests, ProcessRouterShutdownDuringStalledRead) {
+    char tag[64]{};
+    std::snprintf(tag, sizeof(tag), "QuickView7Stall_%lu_%llu",
+                  ::GetCurrentProcessId(),
+                  static_cast<unsigned long long>(::GetTickCount64()));
+
+    auto master = qv::pal::CreateWin32ProcessRouter(tag);
+    ASSERT_NE(master, nullptr);
+    EXPECT_EQ(master->TryRoute(true, "D:\\initial.jpg"), qv::pal::RouteOutcome::BecameMaster);
+
+    std::atomic<int> routed_count{0};
+    ASSERT_TRUE(master->StartMasterServer(
+        [](void* ctx, std::string_view /*path_utf8*/, uint64_t /*fg*/) {
+            static_cast<std::atomic<int>*>(ctx)->fetch_add(1, std::memory_order_relaxed);
+        },
+        &routed_count));
+
+    DWORD session_id = 0;
+    ::ProcessIdToSessionId(::GetCurrentProcessId(), &session_id);
+    char pipe_utf8[256]{};
+    std::snprintf(pipe_utf8, sizeof(pipe_utf8), "\\\\.\\pipe\\%s_Route_S%lu",
+                  tag, static_cast<unsigned long>(session_id));
+    const std::u16string wpipe = qv::pal::Utf8ToUtf16(pipe_utf8);
+
+    // Connect a silent client that never writes, parking ServerLoop inside overlapped ReadFile.
+    HANDLE client_pipe = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        client_pipe = ::CreateFileW(
+            reinterpret_cast<const wchar_t*>(wpipe.c_str()),
+            GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (client_pipe != INVALID_HANDLE_VALUE) {
+            break;
+        }
+        ::Sleep(5);
+    }
+    ASSERT_NE(client_pipe, INVALID_HANDLE_VALUE);
+
+    // Allow ServerLoop to accept the connection and issue the pending overlapped ReadFile.
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+
+    // Signal Shutdown() promptly rather than waiting for the 1500ms ReadFile timeout;
+    // ServerLoop must cancel and synchronously drain rov before unwinding stack buffers.
+    master->Shutdown();
+    ::CloseHandle(client_pipe);
+
+    EXPECT_EQ(routed_count.load(std::memory_order_relaxed), 0);
+}
+
 } // namespace
