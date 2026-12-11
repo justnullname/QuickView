@@ -2,6 +2,7 @@
 #include "codec_tiff_internal.h"
 #include "qv_codecs/decoder.h"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -9,10 +10,10 @@ namespace qv::codecs {
 
 namespace {
 
+using internal::kMaxTiffEdge;
 using internal::TiffIfd;
 
 constexpr uint32_t kMaxTiffPages = 4096u;
-constexpr uint32_t kMaxTiffEdge = 262144u;
 constexpr uint64_t kMaxMappedTiffBytes = 16384ull * 1024ull * 1024ull; // 16 GiB MMF ceiling for BigTIFF
 constexpr uint64_t kMaxHeapTiffBytes = 2048ull * 1024ull * 1024ull;
 
@@ -237,7 +238,7 @@ public:
 
     std::expected<qv::core::PixelFrame, DecodeError> Decode(
         qv::core::IByteSource& src, const DecodeRequest& req) override {
-        if (req.cancel_flag && *req.cancel_flag) return std::unexpected(DecodeError::Cancelled);
+        if (internal::IsTiffCancelled(req.cancel_flag)) return std::unexpected(DecodeError::Cancelled);
 
         std::span<const uint8_t> data;
         std::vector<uint8_t> owned;
@@ -302,7 +303,7 @@ public:
 
     std::expected<qv::core::PixelFrame, DecodeError> DecodeRegion(
         qv::core::IByteSource& src, const RegionRequest& req) override {
-        if (req.cancel_flag && *req.cancel_flag) return std::unexpected(DecodeError::Cancelled);
+        if (internal::IsTiffCancelled(req.cancel_flag)) return std::unexpected(DecodeError::Cancelled);
         if (req.dst_width == 0u || req.dst_height == 0u) return std::unexpected(DecodeError::CorruptData);
 
         std::span<const uint8_t> data;
@@ -319,7 +320,13 @@ public:
         const uint32_t pages = CountPagesLoopGuarded(rd, bigtiff, ifd0, req.page_index, &target_ifd);
         if (pages == 0u || target_ifd == 0u) return std::unexpected(DecodeError::CorruptData);
         TiffIfd ifd{};
-        if (!ParseIfd(rd, bigtiff, target_ifd, ifd) || ifd.offsets.empty() || ifd.offsets.size() != ifd.byte_counts.size()) {
+        if (!ParseIfd(rd, bigtiff, target_ifd, ifd)) {
+            return std::unexpected(DecodeError::CorruptData);
+        }
+        if (ifd.width > kMaxTiffEdge || ifd.height > kMaxTiffEdge) {
+            return std::unexpected(DecodeError::BudgetExceeded);
+        }
+        if (ifd.offsets.empty() || ifd.offsets.size() != ifd.byte_counts.size()) {
             return std::unexpected(DecodeError::CorruptData);
         }
         const bool ok_comp = (ifd.compression == 1u || ifd.compression == 5u ||
@@ -330,14 +337,21 @@ public:
             return std::unexpected(DecodeError::Declined);
         }
 
-        const float l = std::clamp(req.norm_rect[0], 0.0f, 1.0f);
-        const float t = std::clamp(req.norm_rect[1], 0.0f, 1.0f);
-        const float r = std::clamp(req.norm_rect[2], l, 1.0f);
-        const float b = std::clamp(req.norm_rect[3], t, 1.0f);
-        const uint32_t rx = std::min<uint32_t>(ifd.width - 1u, static_cast<uint32_t>(l * ifd.width));
-        const uint32_t ry = std::min<uint32_t>(ifd.height - 1u, static_cast<uint32_t>(t * ifd.height));
-        const uint32_t rx1 = std::max<uint32_t>(rx + 1u, std::min<uint32_t>(ifd.width, static_cast<uint32_t>(r * ifd.width + 0.999f)));
-        const uint32_t ry1 = std::max<uint32_t>(ry + 1u, std::min<uint32_t>(ifd.height, static_cast<uint32_t>(b * ifd.height + 0.999f)));
+        auto sanitize_coord = [](float v, double fallback) noexcept -> double {
+            const double d = static_cast<double>(v);
+            if (!std::isfinite(d)) return fallback;
+            return std::clamp(d, 0.0, 1.0);
+        };
+        const double l = sanitize_coord(req.norm_rect[0], 0.0);
+        const double t = sanitize_coord(req.norm_rect[1], 0.0);
+        const double r = std::clamp(sanitize_coord(req.norm_rect[2], 1.0), l, 1.0);
+        const double b = std::clamp(sanitize_coord(req.norm_rect[3], 1.0), t, 1.0);
+        const double w_d = static_cast<double>(ifd.width);
+        const double h_d = static_cast<double>(ifd.height);
+        const uint32_t rx = std::min<uint32_t>(ifd.width - 1u, static_cast<uint32_t>(l * w_d));
+        const uint32_t ry = std::min<uint32_t>(ifd.height - 1u, static_cast<uint32_t>(t * h_d));
+        const uint32_t rx1 = std::max<uint32_t>(rx + 1u, std::min<uint32_t>(ifd.width, static_cast<uint32_t>(r * w_d + 0.999)));
+        const uint32_t ry1 = std::max<uint32_t>(ry + 1u, std::min<uint32_t>(ifd.height, static_cast<uint32_t>(b * h_d + 0.999)));
         return internal::DecodeTiffBox(data, le, ifd, rx, ry, rx1 - rx, ry1 - ry, req.dst_width, req.dst_height,
                                        req.cancel_flag, false);
     }

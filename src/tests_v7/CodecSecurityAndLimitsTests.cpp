@@ -3,13 +3,17 @@
 #include "qv_codecs/preview_extractor.h"
 #include "qv_core/byte_source.h"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <limits>
 #include <string>
+#include <thread>
 #include <vector>
+#include <zlib.h>
 
 namespace {
 
@@ -95,6 +99,64 @@ std::vector<uint8_t> MakeSyntheticTiff(uint32_t w, uint32_t h, uint16_t photomet
         if (corrupt_icc) icc[36] = 'X'; // Break 'acsp' signature
         t.insert(t.end(), icc.begin(), icc.end());
     }
+    return t;
+}
+
+std::vector<uint8_t> MakeSyntheticTiledTiff(uint32_t w, uint32_t h, uint32_t tile_w, uint32_t tile_h,
+                                            uint16_t spp, uint16_t predictor, uint32_t tile_bytes_len = 16u) {
+    std::vector<uint8_t> t;
+    t.push_back('I'); t.push_back('I');
+    PushU16LE(t, 42u);
+    PushU32LE(t, 8u);
+
+    const uint16_t num_entries = 11u;
+    PushU16LE(t, num_entries);
+    const uint32_t pixel_off = 8u + 2u + static_cast<uint32_t>(num_entries) * 12u + 4u;
+
+    auto add_entry = [&](uint16_t tag, uint16_t type, uint32_t cnt, uint32_t val) {
+        PushU16LE(t, tag); PushU16LE(t, type); PushU32LE(t, cnt); PushU32LE(t, val);
+    };
+    add_entry(256u, 4u, 1u, w);
+    add_entry(257u, 4u, 1u, h);
+    add_entry(258u, 3u, 1u, 8u);
+    add_entry(259u, 3u, 1u, 1u); // Uncompressed
+    add_entry(262u, 3u, 1u, 2u); // RGB
+    add_entry(277u, 3u, 1u, spp);
+    add_entry(317u, 3u, 1u, predictor);
+    add_entry(322u, 4u, 1u, tile_w);
+    add_entry(323u, 4u, 1u, tile_h);
+    add_entry(324u, 4u, 1u, pixel_off);
+    add_entry(325u, 4u, 1u, tile_bytes_len);
+    PushU32LE(t, 0u);
+    t.resize(pixel_off + tile_bytes_len, 0x22u);
+    return t;
+}
+
+std::vector<uint8_t> MakeSyntheticDeflateTiff(uint32_t w, uint32_t h, uint16_t spp,
+                                              const std::vector<uint8_t>& strip_data) {
+    std::vector<uint8_t> t;
+    t.push_back('I'); t.push_back('I');
+    PushU16LE(t, 42u);
+    PushU32LE(t, 8u);
+
+    const uint16_t num_entries = 9u;
+    PushU16LE(t, num_entries);
+    const uint32_t strip_off = 8u + 2u + static_cast<uint32_t>(num_entries) * 12u + 4u;
+
+    auto add_entry = [&](uint16_t tag, uint16_t type, uint32_t cnt, uint32_t val) {
+        PushU16LE(t, tag); PushU16LE(t, type); PushU32LE(t, cnt); PushU32LE(t, val);
+    };
+    add_entry(256u, 4u, 1u, w);
+    add_entry(257u, 4u, 1u, h);
+    add_entry(258u, 3u, 1u, 8u);
+    add_entry(259u, 3u, 1u, 8u); // Deflate
+    add_entry(262u, 3u, 1u, 2u); // RGB
+    add_entry(273u, 4u, 1u, strip_off);
+    add_entry(277u, 3u, 1u, spp);
+    add_entry(278u, 4u, 1u, h);  // RowsPerStrip = full height
+    add_entry(279u, 4u, 1u, static_cast<uint32_t>(strip_data.size()));
+    PushU32LE(t, 0u);
+    t.insert(t.end(), strip_data.begin(), strip_data.end());
     return t;
 }
 
@@ -224,6 +286,139 @@ TEST(CodecSecurityAndLimitsTests, TiffCycleIfdBigTiffAndCmykIccDiscard) {
         auto r2 = dec->Decode(src_bad, {});
         ASSERT_TRUE(r2.has_value());
         EXPECT_EQ(r2->color.icc_size, 0u);
+    }
+}
+
+TEST(CodecSecurityAndLimitsTests, TiffBoundsTileOverflowAndStreamingDeflateHardening) {
+    auto dec = qv::codecs::CreateTiffDecoder();
+
+    // 1. Tile dimension overflow (tile_w * spp * tile_h wraps mod 2^64 to 0) rejected before allocation.
+    {
+        auto bad_tile = MakeSyntheticTiledTiff(16u, 16u, 0x40000000u, 0x80000000u, 4u, 2u);
+        MemByteSource src(bad_tile);
+        auto res = dec->Decode(src, {});
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error(), qv::codecs::DecodeError::BudgetExceeded);
+    }
+
+    // 2. DecodeRegion guards dst_width >= 0x40000000 (32-bit stride wrap), huge IFD edge, and non-finite norm_rect.
+    {
+        auto valid_tiff = MakeSyntheticTiff(4u, 4u, 2u, 3u, false, false, false);
+        MemByteSource src(valid_tiff);
+
+        qv::codecs::RegionRequest wrap_zero{};
+        wrap_zero.dst_width = 0x40000000u;
+        wrap_zero.dst_height = 1u;
+        auto r1 = dec->DecodeRegion(src, wrap_zero);
+        ASSERT_FALSE(r1.has_value());
+        EXPECT_EQ(r1.error(), qv::codecs::DecodeError::BudgetExceeded);
+
+        qv::codecs::RegionRequest wrap_small{};
+        wrap_small.dst_width = 0x40000001u;
+        wrap_small.dst_height = 1u;
+        auto r2 = dec->DecodeRegion(src, wrap_small);
+        ASSERT_FALSE(r2.has_value());
+        EXPECT_EQ(r2.error(), qv::codecs::DecodeError::BudgetExceeded);
+
+        qv::codecs::RegionRequest nan_rect{};
+        nan_rect.norm_rect[0] = std::numeric_limits<float>::quiet_NaN();
+        nan_rect.norm_rect[1] = -std::numeric_limits<float>::infinity();
+        nan_rect.norm_rect[2] = std::numeric_limits<float>::infinity();
+        nan_rect.norm_rect[3] = std::numeric_limits<float>::quiet_NaN();
+        nan_rect.dst_width = 2u;
+        nan_rect.dst_height = 2u;
+        auto r3 = dec->DecodeRegion(src, nan_rect);
+        ASSERT_TRUE(r3.has_value());
+        EXPECT_EQ(r3->width, 2u);
+        EXPECT_EQ(r3->height, 2u);
+    }
+    {
+        auto giant_ifd = MakeSyntheticTiff(0xFFFFFFFFu, 4u, 2u, 3u, false, false, false);
+        MemByteSource src(giant_ifd);
+        qv::codecs::RegionRequest req{};
+        req.dst_width = 4u;
+        req.dst_height = 4u;
+        auto res = dec->DecodeRegion(src, req);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error(), qv::codecs::DecodeError::BudgetExceeded);
+    }
+
+    // 3. Truncated giant Deflate strips (>256 MiB uncompressed) return CorruptData without hanging.
+    {
+        // 16384 x 6000 x 3 = ~281 MiB > kMaxUnitUncompBytes (enters streaming Deflate path).
+        // Truncated zlib stored block triggers Z_BUF_ERROR.
+        const std::vector<uint8_t> trunc_z = {0x78u, 0x9Cu, 0x01u, 0x04u, 0x00u, 0xFBu, 0xFFu, 0x11u};
+        auto tiff = MakeSyntheticDeflateTiff(16384u, 6000u, 3u, trunc_z);
+        MemByteSource src(tiff);
+        qv::codecs::DecodeRequest req{};
+        req.target_max_edge = 64u;
+        auto res = dec->Decode(src, req);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error(), qv::codecs::DecodeError::CorruptData);
+    }
+    {
+        // Valid zlib stream ending mid-row (Z_STREAM_END before filled == strip_row_bytes) returns CorruptData.
+        const std::vector<uint8_t> raw(16u, 0x5Au);
+        uLongf comp_len = compressBound(static_cast<uLong>(raw.size()));
+        std::vector<uint8_t> short_z(static_cast<size_t>(comp_len));
+        ASSERT_EQ(compress2(short_z.data(), &comp_len, raw.data(), static_cast<uLong>(raw.size()), Z_BEST_SPEED), Z_OK);
+        short_z.resize(static_cast<size_t>(comp_len));
+
+        auto tiff = MakeSyntheticDeflateTiff(16384u, 6000u, 3u, short_z);
+        MemByteSource src(tiff);
+        qv::codecs::DecodeRequest req{};
+        req.target_max_edge = 64u;
+        auto res = dec->Decode(src, req);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error(), qv::codecs::DecodeError::CorruptData);
+    }
+
+    // 4. Cancellation during streaming Deflate terminates promptly with DecodeError::Cancelled.
+    {
+        constexpr uint32_t kW = 16384u;
+        constexpr uint32_t kH = 6000u;
+        constexpr uint64_t kTotalBytes = static_cast<uint64_t>(kW) * kH * 3ull;
+        std::vector<uint8_t> zero_chunk(1024u * 1024u, 0u);
+        std::vector<uint8_t> comp;
+        comp.reserve(512u * 1024u);
+
+        z_stream zs{};
+        ASSERT_EQ(deflateInit(&zs, Z_BEST_SPEED), Z_OK);
+        uint64_t remaining = kTotalBytes;
+        std::vector<uint8_t> out_buf(64u * 1024u);
+        while (remaining > 0u) {
+            const size_t n = static_cast<size_t>(std::min<uint64_t>(remaining, zero_chunk.size()));
+            zs.next_in = zero_chunk.data();
+            zs.avail_in = static_cast<uInt>(n);
+            const int flush = (remaining == n) ? Z_FINISH : Z_NO_FLUSH;
+            int rc = Z_OK;
+            do {
+                zs.next_out = out_buf.data();
+                zs.avail_out = static_cast<uInt>(out_buf.size());
+                rc = deflate(&zs, flush);
+                ASSERT_TRUE(rc == Z_OK || rc == Z_STREAM_END);
+                const size_t produced = out_buf.size() - zs.avail_out;
+                comp.insert(comp.end(), out_buf.data(), out_buf.data() + produced);
+            } while (zs.avail_out == 0u);
+            remaining -= n;
+        }
+        deflateEnd(&zs);
+
+        auto tiff = MakeSyntheticDeflateTiff(kW, kH, 3u, comp);
+        MemByteSource src(tiff);
+        bool cancel_flag = false;
+        qv::codecs::DecodeRequest req{};
+        req.target_max_edge = 64u;
+        req.cancel_flag = &cancel_flag;
+
+        std::thread canceller([&]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            std::atomic_ref<bool>(cancel_flag).store(true, std::memory_order_release);
+        });
+        auto res = dec->Decode(src, req);
+        canceller.join();
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error(), qv::codecs::DecodeError::Cancelled);
     }
 }
 
