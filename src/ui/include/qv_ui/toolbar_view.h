@@ -18,18 +18,19 @@ enum class ToolbarMode : uint8_t {
     Animated = 1
 };
 
-struct ToolbarItemConfig {
-    std::string command_key;
-    std::string icon_id;
-    std::string label;       // Optional pill text (e.g. speed "1.0x")
-    std::string tooltip;
-    bool        visible = true;
-    bool        required = false; // Cannot be hidden by user customization or narrow-window culling
-    uint8_t     priority = 50;    // Higher stays longer when narrowing window (culled right-to-left)
-    bool        is_separator = false;
-};
+inline constexpr std::string_view kToolbarSeparatorCommandKey = qv::core::kSeparatorCommandId;
 
-inline constexpr uint8_t kToolbarSeparatorItemId = 254u;
+struct ToolbarItemConfig {
+    std::string                 command_key; // Canonical "core.*" or "ext.<plugin_id>.*"
+    std::string                 icon_id;
+    std::string                 label;       // Optional pill text (e.g. speed "1.0x")
+    std::string                 tooltip;
+    bool                        visible = true;
+    bool                        required = false; // Cannot be hidden by user customization or narrow-window culling
+    uint8_t                     priority = 50;    // Higher stays longer when narrowing window (culled right-to-left)
+    bool                        is_separator = false;
+    mutable qv::core::CommandId cached_cmd_id = qv::core::kInvalidCommandId;
+};
 
 // Resolves localized UTF-8 tooltip text for built-in toolbar command keys using i18n_strings.
 std::string_view ResolveToolbarTooltip(Language lang,
@@ -57,18 +58,24 @@ public:
     // Registers or appends a plugin-contributed toolbar item (M4 extensibility).
     bool AppendItem(ToolbarMode mode, ToolbarItemConfig item);
 
+    // Syncs cached_cmd_id via cmd_bus->ResolveId() only when cmd_bus or Revision() changes.
+    void SyncCommandIds(const qv::core::CommandBus* cmd_bus) const noexcept;
+
 private:
     void InitDefaults();
     static void ApplyOrderedListToMode(const std::vector<ToolbarItemConfig>& defaults,
-                                       const qv::core::OrderedItemList& list,
+                                       const std::vector<ToolbarItemConfig>& plugin_items,
+                                       const qv::core::OrderedCommandList& list,
                                        std::vector<ToolbarItemConfig>& out_items);
 
-    std::vector<ToolbarItemConfig> standard_defaults_;
-    std::vector<ToolbarItemConfig> animated_defaults_;
-    std::vector<ToolbarItemConfig> standard_items_;
-    std::vector<ToolbarItemConfig> animated_items_;
-    std::vector<ToolbarItemConfig> plugin_standard_items_;
-    std::vector<ToolbarItemConfig> plugin_animated_items_;
+    std::vector<ToolbarItemConfig>      standard_defaults_;
+    std::vector<ToolbarItemConfig>      animated_defaults_;
+    std::vector<ToolbarItemConfig>      standard_items_;
+    std::vector<ToolbarItemConfig>      animated_items_;
+    std::vector<ToolbarItemConfig>      plugin_standard_items_;
+    std::vector<ToolbarItemConfig>      plugin_animated_items_;
+    mutable const qv::core::CommandBus* last_cmd_bus_ = nullptr;
+    mutable uint64_t                    last_cmd_bus_revision_ = 0u;
 };
 
 struct ToolbarRuntimeState {
@@ -87,8 +94,9 @@ struct ToolbarRuntimeState {
 };
 
 struct ToolbarResolvedSlot {
-    size_t          config_index = 0;
-    std::string_view command_key{};
+    size_t              config_index = 0;
+    qv::core::CommandId resolved_cmd_id = qv::core::kInvalidCommandId; // Cached O(1) dense slot
+    std::string_view    command_key{};
     std::string_view icon_id{};
     std::string_view label{};
     std::string_view tooltip{};

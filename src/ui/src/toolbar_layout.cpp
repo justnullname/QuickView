@@ -3,129 +3,158 @@
 
 namespace qv::ui {
 
+namespace {
+
+std::string_view StripCorePrefix(std::string_view key) noexcept {
+    return key.starts_with(qv::core::kCoreCommandPrefix)
+               ? key.substr(qv::core::kCoreCommandPrefix.size())
+               : key;
+}
+
+bool CommandKeysMatch(std::string_view a, std::string_view b) noexcept {
+    if (a == b) return true;
+    return !a.starts_with(qv::core::kExtCommandPrefix) &&
+           !b.starts_with(qv::core::kExtCommandPrefix) &&
+           StripCorePrefix(a) == StripCorePrefix(b);
+}
+
+bool IsHiddenInList(const qv::core::OrderedCommandList& list, std::string_view key) noexcept {
+    if (list.IsHidden(key)) return true;
+    for (const auto& h : list.hidden) if (CommandKeysMatch(h, key)) return true;
+    return false;
+}
+
+} // namespace
+
 std::string_view ResolveToolbarTooltip(Language lang,
                                        std::string_view command_key,
                                        bool pinned,
                                        bool anim_playing,
                                        std::string_view fallback) noexcept {
-    if (command_key == "nav.prev")               return GetString(lang, StringId::Toolbar_Tooltip_Prev);
-    if (command_key == "nav.next")               return GetString(lang, StringId::Toolbar_Tooltip_Next);
-    if (command_key == "transform.rotate_left")  return GetString(lang, StringId::Toolbar_Tooltip_RotateL);
-    if (command_key == "transform.rotate_right") return GetString(lang, StringId::Toolbar_Tooltip_RotateR);
-    if (command_key == "transform.flip_h")       return GetString(lang, StringId::Toolbar_Tooltip_FlipH);
-    if (command_key == "view.zoom_100")          return GetString(lang, StringId::Context_ActualSize);
-    if (command_key == "view.fit")               return GetString(lang, StringId::Context_FitWindow);
-    if (command_key == "view.gallery")           return GetString(lang, StringId::Toolbar_Tooltip_Gallery);
-    if (command_key == "view.info")              return GetString(lang, StringId::Toolbar_Tooltip_Info);
-    if (command_key == "view.minimap")           return GetString(lang, StringId::Settings_Label_ShowNavigator);
-    if (command_key == "toolbar.pin") {
-        return GetString(lang, pinned ? StringId::Toolbar_Tooltip_Unpin : StringId::Toolbar_Tooltip_Pin);
-    }
-    if (command_key == "anim.toggle_play") {
-        return GetString(lang, anim_playing ? StringId::Toolbar_Tooltip_AnimPause : StringId::Toolbar_Tooltip_AnimPlay);
-    }
-    if (command_key == "anim.step_prev")         return GetString(lang, StringId::Toolbar_Tooltip_AnimPrev);
-    if (command_key == "anim.step_next")         return GetString(lang, StringId::Toolbar_Tooltip_AnimNext);
-    if (command_key == "anim.speed_toggle")      return GetString(lang, StringId::Toolbar_Tooltip_AnimSpeed);
+    const std::string_view k = StripCorePrefix(command_key);
+    if (k == "nav.prev")               return GetString(lang, StringId::Toolbar_Tooltip_Prev);
+    if (k == "nav.next")               return GetString(lang, StringId::Toolbar_Tooltip_Next);
+    if (k == "transform.rotate_left")  return GetString(lang, StringId::Toolbar_Tooltip_RotateL);
+    if (k == "transform.rotate_right") return GetString(lang, StringId::Toolbar_Tooltip_RotateR);
+    if (k == "transform.flip_h")       return GetString(lang, StringId::Toolbar_Tooltip_FlipH);
+    if (k == "view.zoom_100")          return GetString(lang, StringId::Context_ActualSize);
+    if (k == "view.fit")               return GetString(lang, StringId::Context_FitWindow);
+    if (k == "view.gallery")           return GetString(lang, StringId::Toolbar_Tooltip_Gallery);
+    if (k == "view.info")              return GetString(lang, StringId::Toolbar_Tooltip_Info);
+    if (k == "view.minimap")           return GetString(lang, StringId::Settings_Label_ShowNavigator);
+    if (k == "toolbar.pin")            return GetString(lang, pinned ? StringId::Toolbar_Tooltip_Unpin : StringId::Toolbar_Tooltip_Pin);
+    if (k == "anim.toggle_play")       return GetString(lang, anim_playing ? StringId::Toolbar_Tooltip_AnimPause : StringId::Toolbar_Tooltip_AnimPlay);
+    if (k == "anim.step_prev")         return GetString(lang, StringId::Toolbar_Tooltip_AnimPrev);
+    if (k == "anim.step_next")         return GetString(lang, StringId::Toolbar_Tooltip_AnimNext);
+    if (k == "anim.speed_toggle")      return GetString(lang, StringId::Toolbar_Tooltip_AnimSpeed);
     return fallback;
 }
 
-ToolbarLayoutConfig::ToolbarLayoutConfig() {
-    InitDefaults();
-}
+ToolbarLayoutConfig::ToolbarLayoutConfig() { InitDefaults(); }
 
 void ToolbarLayoutConfig::InitDefaults() {
     standard_defaults_ = {
-        {"nav.prev",               "nav.prev",               "", "", true, true,  100, false},
-        {"nav.next",               "nav.next",               "", "", true, true,  100, false},
-        {"transform.rotate_left",  "transform.rotate_left",  "", "", true, false, 80,  false},
-        {"transform.rotate_right", "transform.rotate_right", "", "", true, false, 80,  false},
-        {"transform.flip_h",       "transform.flip_h",       "", "", true, false, 70,  false},
-        {"view.zoom_100",          "view.zoom_100",          "", "", true, false, 85,  false},
-        {"view.fit",               "view.fit",               "", "", true, false, 85,  false},
-        {"view.gallery",           "view.gallery",           "", "", true, false, 45,  false},
-        {"view.info",              "view.info",              "", "", true, false, 55,  false},
-        {"view.minimap",           "view.minimap",           "", "", true, false, 40,  false},
-        {"toolbar.pin",            "view.pin",               "", "", true, true,  95,  false},
+        {"core.nav.prev",               "nav.prev",               "", "", true, true,  100, false},
+        {"core.nav.next",               "nav.next",               "", "", true, true,  100, false},
+        {"core.transform.rotate_left",  "transform.rotate_left",  "", "", true, false, 80,  false},
+        {"core.transform.rotate_right", "transform.rotate_right", "", "", true, false, 80,  false},
+        {"core.transform.flip_h",       "transform.flip_h",       "", "", true, false, 70,  false},
+        {"core.view.zoom_100",          "view.zoom_100",          "", "", true, false, 85,  false},
+        {"core.view.fit",               "view.fit",               "", "", true, false, 85,  false},
+        {"core.view.gallery",           "view.gallery",           "", "", true, false, 45,  false},
+        {"core.view.info",              "view.info",              "", "", true, false, 55,  false},
+        {"core.view.minimap",           "view.minimap",           "", "", true, false, 40,  false},
+        {"core.toolbar.pin",            "view.pin",               "", "", true, true,  95,  false},
     };
-
     animated_defaults_ = {
-        {"nav.prev",         "nav.prev",        "",     "", true, false, 60,  false},
-        {"anim.step_prev",   "anim.step_prev",  "",     "", true, false, 80,  false},
-        {"anim.toggle_play", "anim.pause",      "",     "", true, true,  100, false},
-        {"anim.step_next",   "anim.step_next",  "",     "", true, false, 80,  false},
-        {"anim.speed_toggle","anim.speed",      "1.0x", "", true, false, 75,  false},
-        {"nav.next",         "nav.next",        "",     "", true, false, 60,  false},
-        {"toolbar.pin",      "view.pin",        "",     "", true, true,  95,  false},
+        {"core.nav.prev",         "nav.prev",        "",     "", true, false, 60,  false},
+        {"core.anim.step_prev",   "anim.step_prev",  "",     "", true, false, 80,  false},
+        {"core.anim.toggle_play", "anim.pause",      "",     "", true, true,  100, false},
+        {"core.anim.step_next",   "anim.step_next",  "",     "", true, false, 80,  false},
+        {"core.anim.speed_toggle","anim.speed",      "1.0x", "", true, false, 75,  false},
+        {"core.nav.next",         "nav.next",        "",     "", true, false, 60,  false},
+        {"core.toolbar.pin",      "view.pin",        "",     "", true, true,  95,  false},
     };
-
     standard_items_ = standard_defaults_;
     animated_items_ = animated_defaults_;
+    last_cmd_bus_ = nullptr;
+    last_cmd_bus_revision_ = 0u;
 }
 
 void ToolbarLayoutConfig::ApplyOrderedListToMode(const std::vector<ToolbarItemConfig>& defaults,
-                                                 const qv::core::OrderedItemList& list,
+                                                 const std::vector<ToolbarItemConfig>& plugin_items,
+                                                 const qv::core::OrderedCommandList& list,
                                                  std::vector<ToolbarItemConfig>& out_items) {
-    if (list.count == 0u) {
-        out_items = defaults;
+    // Merge built-in defaults and plugin items into one key-indexed pool.
+    std::vector<ToolbarItemConfig> pool;
+    pool.reserve(defaults.size() + plugin_items.size());
+    for (const auto& d : defaults) pool.push_back(d);
+    for (const auto& p : plugin_items) {
+        bool dup = false;
+        for (const auto& ex : pool) {
+            if (CommandKeysMatch(ex.command_key, p.command_key)) { dup = true; break; }
+        }
+        if (!dup) pool.push_back(p);
+    }
+
+    if (list.order.empty()) {
+        for (auto& item : pool) {
+            if (IsHiddenInList(list, item.command_key) && !item.required) item.visible = false;
+        }
+        out_items = std::move(pool);
         return;
     }
 
     std::vector<ToolbarItemConfig> rebuilt;
-    rebuilt.reserve(defaults.size() + 4u);
-    std::vector<uint8_t> placed(defaults.size(), 0u);
-    const uint8_t n = std::min<uint8_t>(list.count, qv::core::kMaxOrderedItems);
+    rebuilt.reserve(pool.size() + 4u);
+    std::vector<uint8_t> placed(pool.size(), 0u);
+    const size_t n = (std::min)(list.order.size(), qv::core::kMaxOrderedCommands);
 
-    for (uint8_t i = 0u; i < n; ++i) {
-        const uint8_t id = list.order[i];
-        if (id == kToolbarSeparatorItemId) {
+    for (size_t i = 0u; i < n; ++i) {
+        const std::string_view cmd_key = list.order[i];
+        if (CommandKeysMatch(cmd_key, kToolbarSeparatorCommandKey)) {
             if (!rebuilt.empty() && !rebuilt.back().is_separator) {
                 ToolbarItemConfig sep{};
-                sep.command_key = "toolbar.separator";
+                sep.command_key = std::string(kToolbarSeparatorCommandKey);
                 sep.visible = true;
-                sep.required = false;
                 sep.priority = 30;
                 sep.is_separator = true;
                 rebuilt.push_back(std::move(sep));
             }
             continue;
         }
-        if (id >= defaults.size() || placed[id] != 0u) continue;
-        placed[id] = 1u;
-        ToolbarItemConfig item = defaults[id];
-        if (list.IsHidden(id) && !item.required) {
+        size_t found_idx = pool.size();
+        for (size_t j = 0u; j < pool.size(); ++j) {
+            if (CommandKeysMatch(pool[j].command_key, cmd_key)) { found_idx = j; break; }
+        }
+        if (found_idx >= pool.size() || placed[found_idx] != 0u) continue;
+        placed[found_idx] = 1u;
+        ToolbarItemConfig item = pool[found_idx];
+        if ((IsHiddenInList(list, cmd_key) || IsHiddenInList(list, item.command_key)) && !item.required) {
             item.visible = false;
         }
         rebuilt.push_back(std::move(item));
     }
 
-    // Ensure all required items remain present even if omitted from a custom list.
-    for (size_t id = 0u; id < defaults.size(); ++id) {
-        if (placed[id] == 0u && defaults[id].required) {
-            rebuilt.push_back(defaults[id]);
-        }
+    // Ensure all required items remain present, and append newly added unplaced plugin items.
+    for (size_t j = 0u; j < pool.size(); ++j) {
+        if (placed[j] != 0u) continue;
+        const bool is_plugin = (j >= defaults.size());
+        if (!pool[j].required && !is_plugin) continue;
+        ToolbarItemConfig item = pool[j];
+        if (is_plugin && IsHiddenInList(list, item.command_key) && !item.required) item.visible = false;
+        rebuilt.push_back(std::move(item));
     }
 
-    // Trim trailing separator if any.
-    while (!rebuilt.empty() && rebuilt.back().is_separator) {
-        rebuilt.pop_back();
-    }
-    if (!rebuilt.empty()) {
-        out_items = std::move(rebuilt);
-    } else {
-        out_items = defaults;
-    }
+    while (!rebuilt.empty() && rebuilt.back().is_separator) rebuilt.pop_back();
+    out_items = !rebuilt.empty() ? std::move(rebuilt) : std::move(pool);
 }
 
 void ToolbarLayoutConfig::ApplyConfigLayout(const qv::core::ToolbarLayoutConfig& cfg_layouts) {
-    ApplyOrderedListToMode(standard_defaults_, cfg_layouts.modes[0], standard_items_);
-    ApplyOrderedListToMode(animated_defaults_, cfg_layouts.modes[1], animated_items_);
-    for (const auto& p : plugin_standard_items_) {
-        standard_items_.push_back(p);
-    }
-    for (const auto& p : plugin_animated_items_) {
-        animated_items_.push_back(p);
-    }
+    ApplyOrderedListToMode(standard_defaults_, plugin_standard_items_, cfg_layouts.modes[0], standard_items_);
+    ApplyOrderedListToMode(animated_defaults_, plugin_animated_items_, cfg_layouts.modes[1], animated_items_);
+    last_cmd_bus_ = nullptr;
+    last_cmd_bus_revision_ = 0u;
 }
 
 const std::vector<ToolbarItemConfig>& ToolbarLayoutConfig::Items(ToolbarMode mode) const noexcept {
@@ -137,12 +166,9 @@ std::vector<ToolbarItemConfig>& ToolbarLayoutConfig::MutableItems(ToolbarMode mo
 }
 
 bool ToolbarLayoutConfig::SetItemVisible(ToolbarMode mode, std::string_view command_key, bool visible) noexcept {
-    auto& items = MutableItems(mode);
-    for (auto& it : items) {
-        if (it.command_key == command_key) {
-            if (!visible && it.required) {
-                return false; // Required buttons cannot be hidden
-            }
+    for (auto& it : MutableItems(mode)) {
+        if (CommandKeysMatch(it.command_key, command_key)) {
+            if (!visible && it.required) return false;
             it.visible = visible;
             return true;
         }
@@ -164,12 +190,37 @@ bool ToolbarLayoutConfig::AppendItem(ToolbarMode mode, ToolbarItemConfig item) {
     if (item.command_key.empty()) return false;
     auto& items = MutableItems(mode);
     for (const auto& existing : items) {
-        if (existing.command_key == item.command_key) return false;
+        if (CommandKeysMatch(existing.command_key, item.command_key)) return false;
     }
+    item.cached_cmd_id = qv::core::kInvalidCommandId;
     auto& plugins = (mode == ToolbarMode::Animated) ? plugin_animated_items_ : plugin_standard_items_;
     plugins.push_back(item);
     items.push_back(std::move(item));
+    last_cmd_bus_ = nullptr;
+    last_cmd_bus_revision_ = 0u;
     return true;
+}
+
+void ToolbarLayoutConfig::SyncCommandIds(const qv::core::CommandBus* cmd_bus) const noexcept {
+    if (!cmd_bus) {
+        if (last_cmd_bus_ != nullptr || last_cmd_bus_revision_ != 0u) {
+            for (const auto& it : standard_items_) it.cached_cmd_id = qv::core::kInvalidCommandId;
+            for (const auto& it : animated_items_) it.cached_cmd_id = qv::core::kInvalidCommandId;
+            last_cmd_bus_ = nullptr;
+            last_cmd_bus_revision_ = 0u;
+        }
+        return;
+    }
+    const uint64_t rev = cmd_bus->Revision();
+    if (cmd_bus == last_cmd_bus_ && rev == last_cmd_bus_revision_) return;
+    for (const auto& it : standard_items_) {
+        it.cached_cmd_id = it.is_separator ? qv::core::kInvalidCommandId : cmd_bus->ResolveId(it.command_key);
+    }
+    for (const auto& it : animated_items_) {
+        it.cached_cmd_id = it.is_separator ? qv::core::kInvalidCommandId : cmd_bus->ResolveId(it.command_key);
+    }
+    last_cmd_bus_ = cmd_bus;
+    last_cmd_bus_revision_ = rev;
 }
 
 } // namespace qv::ui

@@ -1,6 +1,8 @@
+#include "qv_core/command_bus.h"
 #include "qv_core/config_store.h"
 #include "yyjson.h"
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 namespace qv::core {
@@ -8,6 +10,79 @@ namespace qv::core {
 namespace {
 
 enum class FieldScope : uint8_t { Portable = 0, Local = 1 };
+
+std::string NormalizeCommandKey(std::string_view raw) {
+    while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t')) raw.remove_prefix(1u);
+    while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t')) raw.remove_suffix(1u);
+    if (raw.empty()) return {};
+    if (raw.starts_with(kCoreCommandPrefix) || raw.starts_with(kExtCommandPrefix)) {
+        return std::string(raw);
+    }
+    std::string out;
+    out.reserve(kCoreCommandPrefix.size() + raw.size());
+    out.append(kCoreCommandPrefix);
+    out.append(raw);
+    return out;
+}
+
+std::string_view LegacyToolbarIndexToKey(size_t mode_idx, uint8_t legacy_id) noexcept {
+    if (legacy_id == 254u) return kSeparatorCommandId;
+    static constexpr std::string_view kMode0Keys[] = {
+        "core.nav.prev", "core.nav.next", "core.transform.rotate_left",
+        "core.transform.rotate_right", "core.transform.flip_h", "core.view.zoom_100",
+        "core.view.fit", "core.view.gallery", "core.view.info",
+        "core.view.minimap", "core.toolbar.pin"
+    };
+    static constexpr std::string_view kMode1Keys[] = {
+        "core.nav.prev", "core.anim.step_prev", "core.anim.toggle_play",
+        "core.anim.step_next", "core.anim.speed_toggle", "core.nav.next", "core.toolbar.pin"
+    };
+    if (mode_idx == 1u) {
+        return (legacy_id < std::size(kMode1Keys)) ? kMode1Keys[legacy_id] : std::string_view{};
+    }
+    if (mode_idx == 0u) {
+        return (legacy_id < std::size(kMode0Keys)) ? kMode0Keys[legacy_id] : std::string_view{};
+    }
+    return {};
+}
+
+std::string_view LegacyActionIntToKey(int32_t legacy_action) noexcept {
+    switch (legacy_action) {
+        case 0:    return {};
+        case 1002: return "core.view.smart_zoom";
+        case 1003: return "core.nav.next";
+        case 1004: return "core.nav.prev";
+        case 2016: return "core.sys.exit";
+        case 2101: return "core.transform.rotate_left";
+        case 2102: return "core.transform.rotate_right";
+        case 2103: return "core.transform.flip_h";
+        case 2104: return "core.view.zoom_100";
+        case 2105: return "core.view.fit";
+        case 2106: return "core.view.gallery";
+        case 2107: return "core.view.info";
+        case 2108: return "core.view.minimap";
+        case 2109: return "core.toolbar.pin";
+        case 2110: return "core.anim.toggle_play";
+        case 2111: return "core.anim.step_prev";
+        case 2112: return "core.anim.step_next";
+        case 2113: return "core.anim.speed_toggle";
+        default:   return {};
+    }
+}
+
+void ReadActionField(yyjson_val* val, std::string& out) {
+    out.clear();
+    if (!val) return;
+    if (yyjson_is_str(val)) {
+        out = NormalizeCommandKey(std::string_view(yyjson_get_str(val), yyjson_get_len(val)));
+    } else if (yyjson_is_uint(val)) {
+        const auto mapped = LegacyActionIntToKey(static_cast<int32_t>(yyjson_get_uint(val)));
+        if (!mapped.empty()) out.assign(mapped);
+    } else if (yyjson_is_sint(val)) {
+        const auto mapped = LegacyActionIntToKey(static_cast<int32_t>(yyjson_get_sint(val)));
+        if (!mapped.empty()) out.assign(mapped);
+    }
+}
 
 yyjson_mut_val* EnsureGroupObj(yyjson_mut_doc* doc, yyjson_mut_val* root, const char* group) noexcept {
     yyjson_mut_val* obj = yyjson_mut_obj_get(root, group);
@@ -43,34 +118,68 @@ bool ReadWindowGeometry(yyjson_val* root, WindowGeometry& out) noexcept {
     return true;
 }
 
-yyjson_mut_val* WriteOrderedList(yyjson_mut_doc* doc, const OrderedItemList& list) noexcept {
+yyjson_mut_val* WriteOrderedList(yyjson_mut_doc* doc, const OrderedCommandList& list) noexcept {
     yyjson_mut_val* obj = yyjson_mut_obj(doc);
-    yyjson_mut_val* arr = yyjson_mut_arr(doc);
-    const uint8_t c = (std::min)(list.count, kMaxOrderedItems);
-    for (uint8_t i = 0; i < c; ++i) {
-        yyjson_mut_arr_add_uint(doc, arr, list.order[i]);
+    yyjson_mut_val* ord = yyjson_mut_arr(doc);
+    const size_t oc = (std::min)(list.order.size(), kMaxOrderedCommands);
+    for (size_t i = 0; i < oc; ++i) {
+        yyjson_mut_arr_add_strn(doc, ord, list.order[i].data(), list.order[i].size());
     }
-    yyjson_mut_obj_add_val(doc, obj, "order", arr);
-    yyjson_mut_obj_add_uint(doc, obj, "hidden_mask", list.hidden_mask);
+    yyjson_mut_obj_add_val(doc, obj, "order", ord);
+
+    yyjson_mut_val* hid = yyjson_mut_arr(doc);
+    const size_t hc = (std::min)(list.hidden.size(), kMaxOrderedCommands);
+    for (size_t i = 0; i < hc; ++i) {
+        yyjson_mut_arr_add_strn(doc, hid, list.hidden[i].data(), list.hidden[i].size());
+    }
+    yyjson_mut_obj_add_val(doc, obj, "hidden", hid);
     return obj;
 }
 
-void ReadOrderedList(yyjson_val* obj, OrderedItemList& out) noexcept {
+void ReadOrderedList(yyjson_val* obj, OrderedCommandList& out, size_t mode_idx) noexcept {
     if (!yyjson_is_obj(obj)) return;
-    out = OrderedItemList{};
+    out = OrderedCommandList{};
     if (yyjson_val* arr = yyjson_obj_get(obj, "order"); yyjson_is_arr(arr)) {
         size_t idx = 0, max = 0;
         yyjson_val* item = nullptr;
         yyjson_arr_foreach(arr, idx, max, item) {
-            if (out.count >= kMaxOrderedItems) break;
-            if (yyjson_is_uint(item)) {
+            if (out.order.size() >= kMaxOrderedCommands) break;
+            if (yyjson_is_str(item)) {
+                std::string k = NormalizeCommandKey(std::string_view(yyjson_get_str(item), yyjson_get_len(item)));
+                if (!k.empty()) out.order.push_back(std::move(k));
+            } else if (yyjson_is_uint(item)) {
                 const uint64_t val = yyjson_get_uint(item);
-                if (val <= 255u) out.order[out.count++] = static_cast<uint8_t>(val);
+                if (val <= 255u) {
+                    const auto mapped = LegacyToolbarIndexToKey(mode_idx, static_cast<uint8_t>(val));
+                    if (!mapped.empty()) out.order.emplace_back(mapped);
+                }
             }
         }
     }
-    if (yyjson_val* hm = yyjson_obj_get(obj, "hidden_mask"); yyjson_is_uint(hm)) {
-        out.hidden_mask = yyjson_get_uint(hm);
+    if (yyjson_val* hid = yyjson_obj_get(obj, "hidden"); yyjson_is_arr(hid)) {
+        size_t idx = 0, max = 0;
+        yyjson_val* item = nullptr;
+        yyjson_arr_foreach(hid, idx, max, item) {
+            if (out.hidden.size() >= kMaxOrderedCommands) break;
+            if (yyjson_is_str(item)) {
+                std::string k = NormalizeCommandKey(std::string_view(yyjson_get_str(item), yyjson_get_len(item)));
+                if (!k.empty()) out.hidden.push_back(std::move(k));
+            } else if (yyjson_is_uint(item)) {
+                const uint64_t val = yyjson_get_uint(item);
+                if (val <= 255u) {
+                    const auto mapped = LegacyToolbarIndexToKey(mode_idx, static_cast<uint8_t>(val));
+                    if (!mapped.empty()) out.hidden.emplace_back(mapped);
+                }
+            }
+        }
+    } else if (yyjson_val* hm = yyjson_obj_get(obj, "hidden_mask"); yyjson_is_uint(hm)) {
+        const uint64_t mask = yyjson_get_uint(hm);
+        for (uint8_t bit = 0u; bit < 64u; ++bit) {
+            if ((mask & (1ULL << bit)) != 0u) {
+                const auto mapped = LegacyToolbarIndexToKey(mode_idx, bit);
+                if (!mapped.empty()) out.hidden.emplace_back(mapped);
+            }
+        }
     }
     out.NormalizePartition();
 }
@@ -96,7 +205,7 @@ void WriteStructuredPortable(yyjson_mut_doc* doc, yyjson_mut_val* root, const Ap
         yyjson_mut_obj_add_uint(doc, ro, "mod1", r.mod1);
         yyjson_mut_obj_add_uint(doc, ro, "mod2", r.mod2);
         yyjson_mut_obj_add_uint(doc, ro, "trigger", r.trigger);
-        yyjson_mut_obj_add_int(doc, ro, "action", r.action);
+        yyjson_mut_obj_add_strn(doc, ro, "action", r.action_id.data(), r.action_id.size());
         yyjson_mut_arr_add_val(mg_arr, ro);
     }
     yyjson_mut_obj_add_val(doc, inp, "mouse_gestures", mg_arr);
@@ -104,7 +213,7 @@ void WriteStructuredPortable(yyjson_mut_doc* doc, yyjson_mut_val* root, const Ap
     yyjson_mut_val* hk_arr = yyjson_mut_arr(doc);
     for (const auto& r : cfg.hotkey_rules) {
         yyjson_mut_val* ro = yyjson_mut_obj(doc);
-        yyjson_mut_obj_add_uint(doc, ro, "action", r.action);
+        yyjson_mut_obj_add_strn(doc, ro, "action", r.action_id.data(), r.action_id.size());
         yyjson_mut_obj_add_uint(doc, ro, "vk", r.vk);
         yyjson_mut_obj_add_uint(doc, ro, "modifiers", r.modifiers);
         yyjson_mut_arr_add_val(hk_arr, ro);
@@ -112,11 +221,11 @@ void WriteStructuredPortable(yyjson_mut_doc* doc, yyjson_mut_val* root, const Ap
     yyjson_mut_obj_add_val(doc, inp, "hotkey_rules", hk_arr);
 
     yyjson_mut_val* gw4 = yyjson_mut_arr(doc);
-    for (int32_t v : cfg.gesture_wheel_actions4) yyjson_mut_arr_add_int(doc, gw4, v);
+    for (const auto& v : cfg.gesture_wheel_actions4) yyjson_mut_arr_add_strn(doc, gw4, v.data(), v.size());
     yyjson_mut_obj_add_val(doc, inp, "gesture_wheel_4", gw4);
 
     yyjson_mut_val* gw8 = yyjson_mut_arr(doc);
-    for (int32_t v : cfg.gesture_wheel_actions8) yyjson_mut_arr_add_int(doc, gw8, v);
+    for (const auto& v : cfg.gesture_wheel_actions8) yyjson_mut_arr_add_strn(doc, gw8, v.data(), v.size());
     yyjson_mut_obj_add_val(doc, inp, "gesture_wheel_8", gw8);
 }
 
@@ -127,11 +236,11 @@ void ReadStructuredPortable(yyjson_val* root, AppConfig& cfg) noexcept {
             yyjson_val* item = nullptr;
             yyjson_arr_foreach(tb, idx, max, item) {
                 if (idx >= kToolbarModeCount) break;
-                ReadOrderedList(item, cfg.toolbar_layouts.modes[idx]);
+                ReadOrderedList(item, cfg.toolbar_layouts.modes[idx], idx);
             }
         }
         if (yyjson_val* cm = yyjson_obj_get(layouts, "context_menu"); yyjson_is_obj(cm)) {
-            ReadOrderedList(cm, cfg.context_menu_layout.items);
+            ReadOrderedList(cm, cfg.context_menu_layout.items, 0u);
             if (yyjson_val* tc = yyjson_obj_get(cm, "top_count"); yyjson_is_uint(tc)) {
                 cfg.context_menu_layout.top_count = static_cast<uint8_t>((std::min<uint64_t>)(yyjson_get_uint(tc), kMaxContextTopActions));
             }
@@ -149,8 +258,8 @@ void ReadStructuredPortable(yyjson_val* root, AppConfig& cfg) noexcept {
                 if (yyjson_val* v = yyjson_obj_get(item, "mod1"); yyjson_is_uint(v)) r.mod1 = static_cast<uint8_t>(yyjson_get_uint(v));
                 if (yyjson_val* v = yyjson_obj_get(item, "mod2"); yyjson_is_uint(v)) r.mod2 = static_cast<uint8_t>(yyjson_get_uint(v));
                 if (yyjson_val* v = yyjson_obj_get(item, "trigger"); yyjson_is_uint(v)) r.trigger = static_cast<uint8_t>(yyjson_get_uint(v));
-                if (yyjson_val* v = yyjson_obj_get(item, "action"); yyjson_is_int(v)) r.action = static_cast<int32_t>(yyjson_get_sint(v));
-                cfg.mouse_gestures.push_back(r);
+                ReadActionField(yyjson_obj_get(item, "action"), r.action_id);
+                cfg.mouse_gestures.push_back(std::move(r));
             }
         }
         if (yyjson_val* hk = yyjson_obj_get(inp, "hotkey_rules"); yyjson_is_arr(hk)) {
@@ -160,10 +269,10 @@ void ReadStructuredPortable(yyjson_val* root, AppConfig& cfg) noexcept {
             yyjson_arr_foreach(hk, idx, max, item) {
                 if (!yyjson_is_obj(item) || cfg.hotkey_rules.size() >= 256u) continue;
                 HotkeyRule r{};
-                if (yyjson_val* v = yyjson_obj_get(item, "action"); yyjson_is_uint(v)) r.action = static_cast<uint8_t>(yyjson_get_uint(v));
+                ReadActionField(yyjson_obj_get(item, "action"), r.action_id);
                 if (yyjson_val* v = yyjson_obj_get(item, "vk"); yyjson_is_uint(v)) r.vk = static_cast<uint16_t>(yyjson_get_uint(v));
                 if (yyjson_val* v = yyjson_obj_get(item, "modifiers"); yyjson_is_uint(v)) r.modifiers = static_cast<uint8_t>(yyjson_get_uint(v));
-                cfg.hotkey_rules.push_back(r);
+                cfg.hotkey_rules.push_back(std::move(r));
             }
         }
         if (yyjson_val* gw4 = yyjson_obj_get(inp, "gesture_wheel_4"); yyjson_is_arr(gw4)) {
@@ -171,7 +280,7 @@ void ReadStructuredPortable(yyjson_val* root, AppConfig& cfg) noexcept {
             yyjson_val* item = nullptr;
             yyjson_arr_foreach(gw4, idx, max, item) {
                 if (idx >= 4u) break;
-                if (yyjson_is_int(item)) cfg.gesture_wheel_actions4[idx] = static_cast<int32_t>(yyjson_get_sint(item));
+                ReadActionField(item, cfg.gesture_wheel_actions4[idx]);
             }
         }
         if (yyjson_val* gw8 = yyjson_obj_get(inp, "gesture_wheel_8"); yyjson_is_arr(gw8)) {
@@ -179,7 +288,7 @@ void ReadStructuredPortable(yyjson_val* root, AppConfig& cfg) noexcept {
             yyjson_val* item = nullptr;
             yyjson_arr_foreach(gw8, idx, max, item) {
                 if (idx >= 8u) break;
-                if (yyjson_is_int(item)) cfg.gesture_wheel_actions8[idx] = static_cast<int32_t>(yyjson_get_sint(item));
+                ReadActionField(item, cfg.gesture_wheel_actions8[idx]);
             }
         }
     }

@@ -36,9 +36,9 @@ TEST(UiLayoutAndPolicyTests, NarrowWindowCullsNonRequiredRightToLeftThenHidesWho
     EXPECT_GE(mid_slots.size(), 3u);
     bool has_prev = false, has_next = false, has_pin = false;
     for (const auto& s : mid_slots) {
-        if (s.command_key == "nav.prev") has_prev = true;
-        if (s.command_key == "nav.next") has_next = true;
-        if (s.command_key == "toolbar.pin") has_pin = true;
+        if (s.command_key == "core.nav.prev") has_prev = true;
+        if (s.command_key == "core.nav.next") has_next = true;
+        if (s.command_key == "core.toolbar.pin") has_pin = true;
     }
     EXPECT_TRUE(has_prev);
     EXPECT_TRUE(has_next);
@@ -69,9 +69,9 @@ TEST(UiLayoutAndPolicyTests, ToolbarCustomizationOrderAndRequiredButtonProtectio
     ASSERT_TRUE(tb.ComputeLayout(1280.0f, 800.0f, 1.0f, st, nullptr, cap, scrub, fpill, spcap, slots));
 
     ASSERT_GE(slots.size(), 3u);
-    EXPECT_EQ(slots[2].command_key, "nav.prev");
+    EXPECT_EQ(slots[2].command_key, "core.nav.prev");
     for (const auto& s : slots) {
-        EXPECT_NE(s.command_key, "view.minimap");
+        EXPECT_NE(s.command_key, "core.view.minimap");
     }
 }
 
@@ -355,12 +355,13 @@ TEST(UiLayoutAndPolicyTests, ToolbarConfigLayoutAndOsdShowPolicy) {
     qv::core::ConfigStore store;
     store.Mutate(qv::core::kDomToolbar, [](qv::core::AppConfig& cfg) {
         auto& mode0 = cfg.toolbar_layouts.modes[0];
-        mode0.count = 4;
-        mode0.order[0] = 5;   // view.zoom_100
-        mode0.order[1] = 254; // separator
-        mode0.order[2] = 8;   // view.info
-        mode0.order[3] = 10;  // toolbar.pin
-        mode0.hidden_mask = (1ULL << 8); // hide view.info
+        mode0.order = {
+            "core.view.zoom_100",
+            std::string(qv::core::kSeparatorCommandId),
+            "core.view.info",
+            "core.toolbar.pin"
+        };
+        mode0.hidden = {"core.view.info"}; // hide view.info
         cfg.lock_bottom_toolbar = true;
         cfg.show_osd = false;
     });
@@ -369,12 +370,12 @@ TEST(UiLayoutAndPolicyTests, ToolbarConfigLayoutAndOsdShowPolicy) {
     tb.LayoutConfig().ApplyConfigLayout(store.Config().toolbar_layouts);
     const auto& items = tb.LayoutConfig().Items(qv::ui::ToolbarMode::Standard);
     ASSERT_GE(items.size(), 4u);
-    EXPECT_EQ(items[0].command_key, "view.zoom_100");
+    EXPECT_EQ(items[0].command_key, "core.view.zoom_100");
     EXPECT_TRUE(items[0].visible);
     EXPECT_TRUE(items[1].is_separator);
-    EXPECT_EQ(items[2].command_key, "toolbar.pin");
+    EXPECT_EQ(items[2].command_key, "core.toolbar.pin");
     EXPECT_TRUE(items[2].visible);
-    EXPECT_EQ(items[3].command_key, "view.info");
+    EXPECT_EQ(items[3].command_key, "core.view.info");
     EXPECT_FALSE(items[3].visible);
 
     qv::ui::HudOsd osd;
@@ -383,6 +384,82 @@ TEST(UiLayoutAndPolicyTests, ToolbarConfigLayoutAndOsdShowPolicy) {
     EXPECT_FALSE(osd.IsVisible());
     osd.ShowTransient("[Skipped: RAM Guard]", 1000u, 1500u, -1.0f, true);
     EXPECT_TRUE(osd.IsVisible());
+}
+
+TEST(UiLayoutAndPolicyTests, PluginToolbarItemReordersHidesAndDispatchesViaCachedCommandId) {
+    auto bus = qv::core::CreateCommandBus();
+    int plugin_invocations = 0;
+    qv::core::CommandDesc ext_desc{};
+    ext_desc.key = "ext.demo.action";
+    ext_desc.group = qv::core::CommandGroup::Plugin;
+    ext_desc.required_mask = qv::core::WHEN_HAS_IMAGE;
+    ext_desc.invoke = [](void* u, const qv::core::CommandContext&) {
+        ++(*static_cast<int*>(u));
+        return true;
+    };
+    ext_desc.user_ctx = &plugin_invocations;
+    const auto ext_id = bus->RegisterCommand(ext_desc);
+    ASSERT_NE(ext_id, qv::core::kInvalidCommandId);
+
+    qv::ui::ToolbarView tb;
+    qv::ui::ToolbarItemConfig plugin_item{};
+    plugin_item.command_key = "ext.demo.action";
+    plugin_item.icon_id = "view.info";
+    plugin_item.tooltip = "Demo Plugin";
+    plugin_item.visible = true;
+    plugin_item.required = false;
+    plugin_item.priority = 75;
+    ASSERT_TRUE(tb.LayoutConfig().AppendItem(qv::ui::ToolbarMode::Standard, plugin_item));
+
+    // Place plugin item natively at index 1 right next to core.view.zoom_100.
+    qv::core::ConfigStore store;
+    store.Mutate(qv::core::kDomToolbar, [](qv::core::AppConfig& cfg) {
+        auto& mode0 = cfg.toolbar_layouts.modes[0];
+        mode0.order = {
+            "core.view.zoom_100",
+            "ext.demo.action",
+            "core.nav.prev",
+            "core.nav.next",
+            "core.toolbar.pin"
+        };
+    });
+    tb.LayoutConfig().ApplyConfigLayout(store.Config().toolbar_layouts);
+    tb.ForceShowNow();
+
+    qv::ui::ToolbarRuntimeState st{};
+    st.mode = qv::ui::ToolbarMode::Standard;
+    st.active_when_mask = qv::core::WHEN_HAS_IMAGE;
+    st.pinned = true;
+    st.ui_animations_enabled = false;
+
+    qv::ui::Rect cap{}, scrub{}, fpill{}, spcap{};
+    std::vector<qv::ui::ToolbarResolvedSlot> slots;
+    ASSERT_TRUE(tb.ComputeLayout(1280.0f, 800.0f, 1.0f, st, bus.get(), cap, scrub, fpill, spcap, slots));
+    ASSERT_GE(slots.size(), 5u);
+    EXPECT_EQ(slots[0].command_key, "core.view.zoom_100");
+    EXPECT_EQ(slots[1].command_key, "ext.demo.action");
+    EXPECT_EQ(slots[1].resolved_cmd_id, ext_id);
+    EXPECT_TRUE(slots[1].enabled);
+
+    // Click plugin button -> dispatches via cached O(1) resolved_cmd_id.
+    qv::core::CommandContext cctx{0u, qv::core::WHEN_HAS_IMAGE, {}, {}};
+    const float cx = slots[1].rect_px.CenterX();
+    const float cy = slots[1].rect_px.CenterY();
+    (void)tb.OnPointerDown(cx, cy, 100u, 1280.0f, 800.0f, 1.0f, st, bus.get(), cctx);
+    const auto up = tb.OnPointerUp(cx, cy, 120u, 1280.0f, 800.0f, 1.0f, st, bus.get(), cctx);
+    EXPECT_TRUE(up.dispatched_command);
+    EXPECT_EQ(up.command_key, "ext.demo.action");
+    EXPECT_EQ(plugin_invocations, 1);
+
+    // Hide plugin button via ConfigStore layout -> excluded from rendered slots.
+    store.Mutate(qv::core::kDomToolbar, [](qv::core::AppConfig& cfg) {
+        cfg.toolbar_layouts.modes[0].hidden = {"ext.demo.action"};
+    });
+    tb.LayoutConfig().ApplyConfigLayout(store.Config().toolbar_layouts);
+    ASSERT_TRUE(tb.ComputeLayout(1280.0f, 800.0f, 1.0f, st, bus.get(), cap, scrub, fpill, spcap, slots));
+    for (const auto& s : slots) {
+        EXPECT_NE(s.command_key, "ext.demo.action");
+    }
 }
 
 TEST(UiLayoutAndPolicyTests, InfoPanelConfigFilteringGpsAndMultipage) {

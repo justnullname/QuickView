@@ -6,6 +6,16 @@
 
 namespace qv::ui {
 
+namespace {
+
+std::string_view StripCorePrefix(std::string_view key) noexcept {
+    return key.starts_with(qv::core::kCoreCommandPrefix)
+               ? key.substr(qv::core::kCoreCommandPrefix.size())
+               : key;
+}
+
+} // namespace
+
 bool ToolbarView::ComputeLayout(float viewport_w_px,
                                 float viewport_h_px,
                                 float dpi_scale,
@@ -35,6 +45,7 @@ bool ToolbarView::ComputeLayout(float viewport_w_px,
     const float max_bar_w = viewport_w_px - outer_margin * 2.0f;
     if (max_bar_w < btn_d + pad_x * 2.0f) return false;
 
+    config_.SyncCommandIds(cmd_bus);
     const auto& src = config_.Items(state.mode);
     struct Candidate {
         size_t   idx = 0;
@@ -53,7 +64,7 @@ bool ToolbarView::ComputeLayout(float viewport_w_px,
         const auto& it = src[i];
         if (!it.visible && !it.required) continue;
         // v6 rule: gallery button auto-hides when window w < 600dp or h < 450dp
-        if (it.command_key == "view.gallery" && (vp_w_dip < 600.0f || vp_h_dip < 450.0f)) {
+        if (StripCorePrefix(it.command_key) == "view.gallery" && (vp_w_dip < 600.0f || vp_h_dip < 450.0f)) {
             continue;
         }
         const bool is_pill = !it.is_separator && !it.label.empty();
@@ -105,6 +116,7 @@ bool ToolbarView::ComputeLayout(float viewport_w_px,
         const auto& cfg = src[c.idx];
         ToolbarResolvedSlot slot{};
         slot.config_index = c.idx;
+        slot.resolved_cmd_id = cfg.cached_cmd_id;
         slot.command_key = cfg.command_key;
         slot.icon_id = cfg.icon_id;
         slot.label = cfg.label;
@@ -122,23 +134,22 @@ bool ToolbarView::ComputeLayout(float viewport_w_px,
             continue;
         }
 
-        if (cfg.command_key == "anim.toggle_play") {
+        const std::string_view bare_key = StripCorePrefix(cfg.command_key);
+        if (bare_key == "anim.toggle_play") {
             slot.icon_id = state.anim_playing ? "anim.pause" : "anim.play";
             slot.checked = !state.anim_playing;
-        } else if (cfg.command_key == "toolbar.pin") {
+        } else if (bare_key == "toolbar.pin") {
             slot.checked = state.pinned;
-        } else if (cfg.command_key == "anim.speed_toggle") {
+        } else if (bare_key == "anim.speed_toggle") {
             slot.checked = speed_popup_open_;
         }
 
-        if (cmd_bus) {
-            if (const auto* desc = cmd_bus->FindByKey(cfg.command_key)) {
-                slot.enabled = cmd_bus->IsEnabled(desc->id, state.active_when_mask);
-                const auto badge = cmd_bus->QueryBadge(desc->id, state.active_when_mask);
-                slot.badge_count = badge.count;
-                slot.highlight = badge.highlight;
-                if (badge.checked) slot.checked = true;
-            }
+        if (cmd_bus && slot.resolved_cmd_id != qv::core::kInvalidCommandId) {
+            slot.enabled = cmd_bus->IsEnabled(slot.resolved_cmd_id, state.active_when_mask);
+            const auto badge = cmd_bus->QueryBadge(slot.resolved_cmd_id, state.active_when_mask);
+            slot.badge_count = badge.count;
+            slot.highlight = badge.highlight;
+            if (badge.checked) slot.checked = true;
         }
         out_slots.push_back(slot);
         cursor_x += c.w + gap;
@@ -400,11 +411,11 @@ ToolbarAction ToolbarView::OnPointerUp(float x_px, float y_px, uint64_t now_ms,
     if (slot.rect_px.Contains(x_px, y_px) && slot.enabled) {
         act.consumed = true;
         act.needs_redraw = true;
-        if (slot.command_key == "anim.speed_toggle") {
+        if (StripCorePrefix(slot.command_key) == "anim.speed_toggle") {
             speed_popup_open_ = !speed_popup_open_;
         }
-        if (cmd_bus) {
-            act.dispatched_command = cmd_bus->DispatchByKey(slot.command_key, cmd_ctx);
+        if (cmd_bus && slot.resolved_cmd_id != qv::core::kInvalidCommandId) {
+            act.dispatched_command = cmd_bus->Dispatch(slot.resolved_cmd_id, cmd_ctx);
         }
         act.command_key = slot.command_key;
     }
@@ -502,7 +513,7 @@ void ToolbarView::Emit(qv::rhi::ISdfUiBatcher& batcher,
         widgets::ButtonOpts b{};
         b.variant = sl.is_pill ? widgets::ButtonVariant::Pill : widgets::ButtonVariant::IconGhost;
         b.icon_id = sl.icon_id;
-        b.label = (sl.command_key == "anim.speed_toggle") ? std::string_view(speed_label) : sl.label;
+        b.label = (StripCorePrefix(sl.command_key) == "anim.speed_toggle") ? std::string_view(speed_label) : sl.label;
         // When liquid glass is enabled, hover/press surface feedback is rendered by the liquid droplet lens.
         b.hovered = !tokens.glass_enabled && (hovered_slot_ == static_cast<int32_t>(i));
         b.pressed = !tokens.glass_enabled && (pressed_slot_ == static_cast<int32_t>(i));

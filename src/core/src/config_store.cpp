@@ -1,48 +1,80 @@
 #include "qv_core/config_store.h"
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 
 namespace qv::core {
 
-uint8_t OrderedItemList::VisibleCount() const noexcept {
-    uint8_t n = 0;
-    const uint8_t c = (std::min)(count, kMaxOrderedItems);
-    for (uint8_t i = 0; i < c; ++i) {
-        if (!IsHidden(order[i])) {
+namespace {
+
+bool ContainsKey(const std::vector<std::string>& vec, std::string_view key) noexcept {
+    for (const auto& s : vec) {
+        if (s == key) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+bool OrderedCommandList::IsHidden(std::string_view cmd_id) const noexcept {
+    if (cmd_id.empty() || cmd_id == kSeparatorCommandId) return false;
+    return ContainsKey(hidden, cmd_id);
+}
+
+size_t OrderedCommandList::VisibleCount() const noexcept {
+    size_t n = 0u;
+    const size_t c = (std::min)(order.size(), kMaxOrderedCommands);
+    for (size_t i = 0u; i < c; ++i) {
+        if (!order[i].empty() && !IsHidden(order[i])) {
             ++n;
         }
     }
     return n;
 }
 
-void OrderedItemList::NormalizePartition() noexcept {
-    const uint8_t c = (std::min)(count, kMaxOrderedItems);
-    count = c;
-    uint8_t tmp[kMaxOrderedItems]{};
-    uint8_t out = 0;
-    for (uint8_t i = 0; i < c; ++i) {
-        if (!IsHidden(order[i])) {
-            tmp[out++] = order[i];
-        }
+void OrderedCommandList::NormalizePartition() noexcept {
+    // 1) Deduplicate hidden list and strip empty / separator entries.
+    std::vector<std::string> clean_hidden;
+    clean_hidden.reserve((std::min)(hidden.size(), kMaxOrderedCommands));
+    for (auto& h : hidden) {
+        if (clean_hidden.size() >= kMaxOrderedCommands) break;
+        if (h.empty() || h == kSeparatorCommandId || ContainsKey(clean_hidden, h)) continue;
+        clean_hidden.push_back(std::move(h));
     }
-    for (uint8_t i = 0; i < c; ++i) {
-        if (IsHidden(order[i])) {
-            tmp[out++] = order[i];
-        }
-    }
-    if (c > 0) {
-        std::memcpy(order, tmp, c);
-    }
-}
+    hidden = std::move(clean_hidden);
 
-bool OrderedItemList::operator==(const OrderedItemList& o) const noexcept {
-    if (count != o.count || hidden_mask != o.hidden_mask) return false;
-    const uint8_t c = (std::min)(count, kMaxOrderedItems);
-    for (uint8_t i = 0; i < c; ++i) {
-        if (order[i] != o.order[i]) return false;
+    // 2) Partition order into visible before hidden.
+    //    Deduplicate non-separator IDs; exempt kSeparatorCommandId from deduplication
+    //    while collapsing leading, consecutive, and trailing separators.
+    std::vector<std::string> visible;
+    std::vector<std::string> hidden_part;
+    visible.reserve((std::min)(order.size(), kMaxOrderedCommands));
+    hidden_part.reserve((std::min)(hidden.size(), kMaxOrderedCommands));
+
+    for (auto& id : order) {
+        if (visible.size() + hidden_part.size() >= kMaxOrderedCommands) break;
+        if (id.empty()) continue;
+        if (id == kSeparatorCommandId) {
+            if (!visible.empty() && visible.back() != kSeparatorCommandId) {
+                visible.push_back(std::move(id));
+            }
+            continue;
+        }
+        if (ContainsKey(visible, id) || ContainsKey(hidden_part, id)) continue;
+        if (IsHidden(id)) {
+            hidden_part.push_back(std::move(id));
+        } else {
+            visible.push_back(std::move(id));
+        }
     }
-    return true;
+
+    while (!visible.empty() && visible.back() == kSeparatorCommandId) {
+        visible.pop_back();
+    }
+
+    order.clear();
+    order.reserve(visible.size() + hidden_part.size());
+    for (auto& v : visible) order.push_back(std::move(v));
+    for (auto& h : hidden_part) order.push_back(std::move(h));
 }
 
 ConfigStore::ConfigStore() noexcept {
@@ -58,8 +90,8 @@ void ConfigStore::ApplyDefaultsForStructuredFields(AppConfig& cfg) noexcept {
     cfg.context_menu_layout = ContextMenuLayoutConfig{};
     cfg.mouse_gestures.clear();
     cfg.hotkey_rules.clear();
-    cfg.gesture_wheel_actions4 = {0, 0, 0, 0};
-    cfg.gesture_wheel_actions8 = {0, 0, 0, 0};
+    cfg.gesture_wheel_actions4 = {"", "", "", ""};
+    cfg.gesture_wheel_actions8 = {"", "", "", "", "", "", "", ""};
 }
 
 void ConfigStore::ResetToDefaults() noexcept {
