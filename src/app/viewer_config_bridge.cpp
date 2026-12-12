@@ -221,14 +221,15 @@ bool ViewerConfigBridge::PollDebouncedSave(uint64_t now_ms, bool allow_async) no
             delete static_cast<AsyncSaveJob*>(ctx);
         };
         jd.ctx = job;
-        if (!scheduler_->Submit(jd)) {
-            delete job;
+        if (scheduler_->Submit(jd)) {
+            ++save_count_;
+            return true;
         }
-        ++save_count_;
-        return true;
     }
 
+    if (!save_gate_) return false;
     std::lock_guard<std::mutex> lk(save_gate_->mtx);
+    if (save_gate_->closed) return false;
     if (PerformAtomicSave(snapshot, config_path_utf8_)) {
         ++save_count_;
         return true;

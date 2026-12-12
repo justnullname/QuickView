@@ -1,6 +1,16 @@
 #include <gtest/gtest.h>
+#include "qv_core/byte_source.h"
+#include "qv_core/pixel_frame.h"
+#include "qv_pal/platform.h"
 #include "qv_pal/webview_svg_host.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstring>
+#include <memory>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -98,6 +108,87 @@ TEST(WebViewSvgPolicyTests, HostDeactivateAndRetentionLifecycleIsSafe) {
     doc.intrinsic_h = 10.0f;
     EXPECT_FALSE(host->PresentSvg(nullptr, nullptr, doc, 1u, 800u, 600u, 16384u, nullptr, nullptr, nullptr));
     host->Shutdown();
+}
+
+TEST(PalFallbackTests, WicWorkerConcurrentShutdownDoesNotUseAfterFreeOrDeadlock) {
+    class SlowBmpByteSource final : public qv::core::IByteSource {
+    public:
+        SlowBmpByteSource(const std::vector<uint8_t>& bytes, uint32_t delay_us)
+            : data_(bytes), delay_us_(delay_us) {}
+        uint64_t Size() const noexcept override { return data_.size(); }
+        bool IsMapped() const noexcept override { return false; }
+        std::span<const uint8_t> MappedView() const noexcept override { return {}; }
+        size_t ReadAt(uint64_t offset, std::span<uint8_t> dst) noexcept override {
+            if (delay_us_ > 0u) {
+                std::this_thread::sleep_for(std::chrono::microseconds(delay_us_));
+            }
+            if (offset >= data_.size()) return 0u;
+            const size_t n = std::min(dst.size(), static_cast<size_t>(data_.size() - offset));
+            if (n > 0u) {
+                std::memcpy(dst.data(), data_.data() + offset, n);
+            }
+            return n;
+        }
+
+    private:
+        std::vector<uint8_t> data_;
+        uint32_t             delay_us_ = 0u;
+    };
+
+    std::vector<uint8_t> bmp(54 + 4 * 4 * 4, 0u);
+    bmp[0] = 'B'; bmp[1] = 'M';
+    const uint32_t fsize = static_cast<uint32_t>(bmp.size());
+    std::memcpy(bmp.data() + 2, &fsize, 4);
+    const uint32_t pix_off = 54u;
+    std::memcpy(bmp.data() + 10, &pix_off, 4);
+    const uint32_t hdr_sz = 40u;
+    std::memcpy(bmp.data() + 14, &hdr_sz, 4);
+    const int32_t w = 4, h = 4;
+    std::memcpy(bmp.data() + 18, &w, 4);
+    std::memcpy(bmp.data() + 22, &h, 4);
+    const uint16_t planes = 1, bpp = 32;
+    std::memcpy(bmp.data() + 26, &planes, 2);
+    std::memcpy(bmp.data() + 28, &bpp, 2);
+    for (size_t i = 54; i < bmp.size(); i += 4) {
+        bmp[i + 0] = 0x10; bmp[i + 1] = 0x80; bmp[i + 2] = 0xF0; bmp[i + 3] = 0xFF;
+    }
+
+    auto platform = qv::pal::CreateWin32Platform();
+    ASSERT_NE(platform, nullptr);
+    auto& fallback = platform->FallbackRasterizer();
+
+    std::atomic<bool> stop{false};
+    std::thread shutdown_thread([&]() {
+        while (!stop.load(std::memory_order_acquire)) {
+            {
+                auto transient = qv::pal::CreateWin32Platform();
+                (void)transient;
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+    });
+
+    for (int i = 0; i < 32; ++i) {
+        auto src = std::make_unique<SlowBmpByteSource>(bmp, 500u);
+        auto frame = std::make_unique<qv::core::PixelFrame>();
+        auto cancel = std::make_unique<bool>(false);
+        const bool ok = fallback.RasterizeWicFallback(*src, 0u, *frame, cancel.get());
+        if (ok) {
+            EXPECT_EQ(frame->width, 4u);
+            EXPECT_EQ(frame->height, 4u);
+        }
+    }
+
+    stop.store(true, std::memory_order_release);
+    shutdown_thread.join();
+
+    // Verify lazy restart and reuse after concurrent shutdown cycles.
+    SlowBmpByteSource final_src(bmp, 0u);
+    qv::core::PixelFrame final_frame{};
+    bool final_cancel = false;
+    ASSERT_TRUE(fallback.RasterizeWicFallback(final_src, 0u, final_frame, &final_cancel));
+    EXPECT_EQ(final_frame.width, 4u);
+    EXPECT_EQ(final_frame.height, 4u);
 }
 
 } // namespace

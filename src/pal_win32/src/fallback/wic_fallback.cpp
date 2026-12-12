@@ -45,7 +45,8 @@ const Ole32Api& GetOle32Api() noexcept {
 }
 
 bool IsCancelled(const bool* cancel_flag) noexcept {
-    return cancel_flag && std::atomic_ref<const bool>(*cancel_flag).load(std::memory_order_acquire);
+    return cancel_flag &&
+           std::atomic_ref<bool>(*const_cast<bool*>(cancel_flag)).load(std::memory_order_acquire);
 }
 
 // Pin Store HEIF/HEVC codec DLLs once loaded so RTWorkQ background threads never race LdrUnloadDll.
@@ -289,7 +290,7 @@ public:
         cv_req_.notify_one();
 
         std::unique_lock<std::mutex> lk(mtx_);
-        cv_done_.wait(lk, [this]() { return job_done_ || shutting_down_; });
+        cv_done_.wait(lk, [this]() { return job_done_; });
         return req_ok_;
     }
 
@@ -302,7 +303,6 @@ public:
             to_join = std::move(worker_);
         }
         cv_req_.notify_one();
-        cv_done_.notify_all();
         if (to_join.joinable()) {
             to_join.join();
         }
@@ -335,7 +335,20 @@ private:
             {
                 std::unique_lock<std::mutex> lk(mtx_);
                 cv_req_.wait(lk, [this]() { return has_job_ || shutting_down_; });
-                if (shutting_down_) break;
+                if (shutting_down_) {
+                    if (has_job_) {
+                        has_job_ = false;
+                        req_src_ = nullptr;
+                        req_max_edge_ = 0;
+                        req_cancel_ = nullptr;
+                        req_out_ = nullptr;
+                        req_ok_ = false;
+                        job_done_ = true;
+                        lk.unlock();
+                        cv_done_.notify_one();
+                    }
+                    break;
+                }
                 src = req_src_;
                 max_edge = req_max_edge_;
                 cancel = req_cancel_;
@@ -347,6 +360,10 @@ private:
                                 : false;
             {
                 std::lock_guard<std::mutex> lk(mtx_);
+                req_src_ = nullptr;
+                req_max_edge_ = 0;
+                req_cancel_ = nullptr;
+                req_out_ = nullptr;
                 req_ok_ = ok;
                 job_done_ = true;
             }
