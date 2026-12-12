@@ -429,8 +429,8 @@ public:
         covered_rect_count_ = 0u;
         last_blur_k_scale_ = 0.0f;
     }
-    bool LastBlurRan() const noexcept { return last_blur_ran_; }
-    bool LastBlurReused() const noexcept { return last_blur_reused_; }
+    bool LastBlurRan() const noexcept override { return last_blur_ran_; }
+    bool LastBlurReused() const noexcept override { return last_blur_reused_; }
 
     void SetGlassBlurEnabled(bool enabled, float blur_radius_px) noexcept override;
     void SetDpiScale(float dpi_scale) noexcept override {

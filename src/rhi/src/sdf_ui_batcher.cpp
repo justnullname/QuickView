@@ -388,7 +388,8 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
     su.is_hdr_scrgb = is_hdr_scrgb ? 1.0f : 0.0f;
     su.paper_white_scrgb = 1.0f;
 
-    const bool glass_ready = glass_blur_enabled_ && (active_glass_count_ > 0u) && blur_snapshot_valid_;
+    const bool snapshot_fresh = blur_snapshot_valid_ && (last_blurred_epoch_ == canvas_epoch);
+    const bool glass_ready = glass_blur_enabled_ && (active_glass_count_ > 0u) && snapshot_fresh;
     const bool prim_ready = has_prims && EnsurePrimBuffer(device, static_cast<uint32_t>(prims_.size()));
     if (prim_ready) {
         D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -428,7 +429,7 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
     gu.inv_viewport_size[1] = 1.0f / static_cast<float>(vp_h);
     gu.is_hdr_scrgb = is_hdr_scrgb ? 1.0f : 0.0f;
     gu.paper_white_scrgb = 1.0f;
-    gu.has_luma_grid = blur_snapshot_valid_ ? 1.0f : 0.0f;
+    gu.has_luma_grid = snapshot_fresh ? 1.0f : 0.0f;
     gu.inv_atlas_h = 1.0f / static_cast<float>(std::max<uint32_t>(1u, atlas_.GetStats().height));
 
     const bool quad_ready = has_quads && EnsureQuadBuffer(device, static_cast<uint32_t>(quads_.size()));
@@ -480,9 +481,9 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
         ID3D11ShaderResourceView* vs_srvs[1] = {prim_srv_.Get()};
         ID3D11ShaderResourceView* ps_srvs[4] = {
             prim_srv_.Get(),
-            blur_snapshot_valid_ ? up_levels_[0].srv.Get() : nullptr,
-            blur_snapshot_valid_ ? luma_grid_.srv.Get() : nullptr,
-            blur_snapshot_valid_ ? scene_srv_.Get() : nullptr
+            snapshot_fresh ? up_levels_[0].srv.Get() : nullptr,
+            snapshot_fresh ? luma_grid_.srv.Get() : nullptr,
+            snapshot_fresh ? scene_srv_.Get() : nullptr
         };
         ctx->VSSetShaderResources(0, 1, vs_srvs);
         ctx->PSSetShaderResources(0, 4, ps_srvs);
@@ -505,7 +506,7 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
         ID3D11ShaderResourceView* ps_srvs[3] = {
             nullptr,
             atlas_.Srv(),
-            blur_snapshot_valid_ ? luma_grid_.srv.Get() : nullptr
+            snapshot_fresh ? luma_grid_.srv.Get() : nullptr
         };
         ctx->VSSetShaderResources(0, 1, vs_srvs);
         ctx->PSSetShaderResources(0, 3, ps_srvs);

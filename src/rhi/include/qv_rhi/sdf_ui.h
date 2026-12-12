@@ -182,6 +182,8 @@ public:
     virtual uint32_t ActiveGlassCount() const noexcept = 0;
     virtual uint32_t ActivePrimitiveCount() const noexcept = 0;
     virtual uint32_t ActiveGlyphCount() const noexcept = 0;
+    virtual bool LastBlurRan() const noexcept { return false; }
+    virtual bool LastBlurReused() const noexcept { return false; }
     virtual void FlushUiPasses(void* native_hwnd) = 0;
 };
 

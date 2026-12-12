@@ -536,4 +536,63 @@ TEST(RhiTakeoverTests, MultiWindowTakeoverAndOnWindowDestroyedCleanup) {
     EXPECT_FALSE(rhi->IsTakeoverCommitted(hwnd1));
 }
 
+TEST(RhiTakeoverTests, WarpDpiChangeAndStaleLumaGridGating) {
+    constexpr uint32_t kW = 160u, kH = 120u;
+    std::vector<uint8_t> white_bg(kW * kH * 4u, 255u), gray_bg(kW * kH * 4u, 200u);
+    for (size_t i = 3u; i < gray_bg.size(); i += 4u) gray_bg[i] = 255u;
+    qv::rhi::SdfPrimitive glass{};
+    glass.rect[0] = 40.0f; glass.rect[1] = 30.0f; glass.rect[2] = 80.0f; glass.rect[3] = 40.0f;
+    glass.corner_radius = 8.0f; glass.fill_rgba8 = 0xFF303030u;
+    glass.shadow_sigma = 8.0f; glass.shadow_alpha = 0.85f; glass.glass_strength = 1.0f;
+    qv::rhi::SdfPrimitive non_glass = glass; non_glass.glass_strength = 0.0f;
+    const qv::rhi::SdfPrimitive gp[] = {glass}, np[] = {non_glass};
+    const qv::rhi::WarpSdfUiFrameSpec seq[] = {
+        {white_bg.data(), gp, 1u, 1.0f, true, 12.0f},  {white_bg.data(), gp, 1u, 1.5f, true, 12.0f},
+        {white_bg.data(), gp, 1u, 1.5f, true, 12.0f},  {gray_bg.data(),  np, 1u, 1.5f, true, 12.0f},
+        {gray_bg.data(),  np, 2u, 1.5f, true, 12.0f},  {gray_bg.data(),  gp, 2u, 1.5f, false, 12.0f},
+    };
+    std::vector<qv::rhi::WarpSdfUiFrameResult> res;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiSequenceOffscreenWarpForTesting(kW, kH, seq, res));
+    ASSERT_EQ(res.size(), 6u);
+    EXPECT_TRUE(res[0].blur_ran && !res[0].blur_reused && res[1].blur_ran && !res[1].blur_reused);
+    EXPECT_TRUE(!res[2].blur_ran && res[2].blur_reused && !res[5].blur_ran && !res[5].blur_reused);
+    EXPECT_LT(res[4].rgba8[(74u * kW + 80u) * 4u], res[3].rgba8[(74u * kW + 80u) * 4u]);
+}
+
+TEST(RhiTakeoverTests, ClearOnlyFramesAndTileMutationsBumpBlurEpoch) {
+    auto rhi = qv::rhi::CreateD3D11RhiDevice(nullptr); ASSERT_NE(rhi, nullptr);
+    qv::pal::WindowCreateDesc wd{}; wd.title_utf8 = "QV7_BlurEpochTest"; wd.x = 80; wd.y = 80; wd.width = 160; wd.height = 120;
+    auto wnd = qv::pal::CreateWin32Window(wd, qv::pal::WindowCallbacks{}); ASSERT_NE(wnd, nullptr);
+    HWND hwnd = static_cast<HWND>(wnd->NativeHandle()); ASSERT_TRUE(rhi->BeginAsyncInit(hwnd, true));
+    for (int i = 0; i < 300 && !rhi->IsGpuReady(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ASSERT_TRUE(rhi->IsGpuReady());
+    rhi->SetUiOverlayCallback([](void*, void*, qv::rhi::ISdfUiBatcher& b) {
+        qv::rhi::SdfPrimitive p{}; p.rect[0] = 20.0f; p.rect[1] = 20.0f; p.rect[2] = 80.0f; p.rect[3] = 40.0f;
+        p.fill_rgba8 = 0x40202020u; p.glass_strength = 1.0f;
+        b.SetGlassBlurEnabled(true, 12.0f); b.PushPrimitive(p);
+    }, nullptr);
+    qv::core::PixelFrame pf{}; pf.width = 4; pf.height = 4; pf.format = qv::core::PixelFormat::BGRA8; pf.free_fn = &FreeTestPixels;
+    pf.planes[0] = {static_cast<uint8_t*>(std::calloc(64, 1)), 4, 4, 16}; pf.total_cpu_bytes = 64;
+    const auto tex = rhi->UploadPixelFrame(pf, false); ASSERT_NE(tex, qv::rhi::kInvalidTexture);
+    qv::rhi::UberCanvasUniforms u{}; u.viewport_size[0] = 160.0f; u.viewport_size[1] = 120.0f; u.image_size[0] = 4.0f; u.image_size[1] = 4.0f;
+    auto draw = [&](bool raster) {
+        rhi->BeginFrame(hwnd, 0x00000000u);
+        if (raster) rhi->DrawCanvas(tex, qv::rhi::kInvalidTexture, qv::rhi::kInvalidTexture, nullptr, u);
+        rhi->EndFrameAndPresent(hwnd, false);
+    };
+    draw(true);  EXPECT_TRUE(rhi->UiBatcher()->LastBlurRan());
+    draw(true);  EXPECT_TRUE(rhi->UiBatcher()->LastBlurReused());
+    draw(false); EXPECT_TRUE(rhi->UiBatcher()->LastBlurRan());
+    draw(false); EXPECT_TRUE(rhi->UiBatcher()->LastBlurReused());
+    draw(true);  EXPECT_TRUE(rhi->UiBatcher()->LastBlurRan());
+    const auto slot = rhi->UploadTileToAtlas(pf, qv::core::TileKey{0, 0, 0}); ASSERT_TRUE(slot.valid);
+    draw(true); EXPECT_TRUE(rhi->UiBatcher()->LastBlurRan());
+    rhi->EvictTileSlot(qv::core::TileAtlasSlot{}); draw(true); EXPECT_TRUE(rhi->UiBatcher()->LastBlurReused());
+    rhi->EvictTileSlot(slot);                      draw(true); EXPECT_TRUE(rhi->UiBatcher()->LastBlurRan());
+    auto pyr = qv::core::CreateMipPyramid(); pyr->Reset(256, 256, 1u);
+    (void)rhi->UpdateTileIndirection(256, 256, 0, *pyr); draw(true); EXPECT_TRUE(rhi->UiBatcher()->LastBlurRan());
+    rhi->ReleaseTileAtlas();                             draw(true); EXPECT_TRUE(rhi->UiBatcher()->LastBlurRan());
+    rhi->ReleaseTexture(tex); wnd.reset(); rhi->OnWindowDestroyed(hwnd);
+}
+
 } // namespace

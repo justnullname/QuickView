@@ -167,6 +167,7 @@ public:
     void EvictTileSlot(qv::core::TileAtlasSlot slot) noexcept override {
         std::lock_guard<std::mutex> lk(mtx_);
         tile_atlas_.EvictSlot(slot);
+        if (slot.valid) ++canvas_content_epoch_;
     }
 
     TileIndirectionView UpdateTileIndirection(
@@ -174,8 +175,10 @@ public:
         const qv::core::MipPyramid& pyramid) override {
         if (!IsGpuReady()) return TileIndirectionView{};
         std::lock_guard<std::mutex> lk(mtx_);
-        return tile_atlas_.UpdateIndirection(
+        const auto view = tile_atlas_.UpdateIndirection(
             device_.Get(), context_.Get(), logical_w, logical_h, base_min_lod, pyramid);
+        if (view.indirection_lut_tex != kInvalidTexture) ++canvas_content_epoch_;
+        return view;
     }
 
     uint32_t TileAtlasCapacity() const noexcept override {
@@ -186,6 +189,7 @@ public:
     void ReleaseTileAtlas() noexcept override {
         std::lock_guard<std::mutex> lk(mtx_);
         tile_atlas_.ReleaseAll();
+        ++canvas_content_epoch_;
         if (context_) context_->Flush();
     }
 
@@ -198,6 +202,7 @@ public:
     void BeginFrame(void* native_hwnd, uint32_t clear_rgba8) override {
         if (!IsGpuReady() || !native_hwnd) return;
         std::lock_guard<std::mutex> lk(mtx_);
+        frame_drew_canvas_ = false;
         if (clear_rgba8 != last_clear_rgba8_) { last_clear_rgba8_ = clear_rgba8; ++canvas_content_epoch_; }
         HWND hwnd = static_cast<HWND>(native_hwnd);
         if (presenter_.BeginFrame(factory_.Get(), device_.Get(), context_.Get(), hwnd, clear_rgba8)) {
@@ -211,6 +216,7 @@ public:
                     const UberCanvasUniforms& u) override {
         if (!IsGpuReady()) return;
         std::lock_guard<std::mutex> lk(mtx_);
+        frame_drew_canvas_ = true;
         UberCanvasUniforms eff = u;
         if (debug_tile_borders_override_) {
             eff.flags |= UBER_FLAG_DEBUG_TILE_BORDERS;
@@ -245,6 +251,11 @@ public:
         }
         std::lock_guard<std::mutex> lk(mtx_);
         if (!IsGpuReady()) return;
+        if (!frame_drew_canvas_ && prev_frame_drew_canvas_) {
+            ++canvas_content_epoch_;
+            last_canvas_sig_ = 0u;
+        }
+        prev_frame_drew_canvas_ = frame_drew_canvas_;
         uint32_t sc_w = 0, sc_h = 0;
         bool sc_hdr = false;
         if (presenter_.GetSwapChainInfo(hwnd, sc_w, sc_h, sc_hdr)) {
@@ -384,6 +395,7 @@ private:
 
     void ShutdownGpuLocked() noexcept {
         gpu_ready_.store(false, std::memory_order_release);
+        frame_drew_canvas_ = false; prev_frame_drew_canvas_ = false; last_canvas_sig_ = 0u;
         gpu_timer_.Shutdown();
         ui_batcher_.Shutdown();
         tile_atlas_.ReleaseAll();
@@ -562,6 +574,8 @@ private:
     UiOverlayCallbackFn                  ui_overlay_cb_ = nullptr;
     void*                                ui_overlay_ctx_ = nullptr;
     bool                                 debug_tile_borders_override_ = false;
+    bool                                 frame_drew_canvas_ = false;
+    bool                                 prev_frame_drew_canvas_ = false;
     uint64_t                             canvas_content_epoch_ = 1u;
     uint64_t                             last_canvas_sig_ = 0u;
     uint32_t                             last_clear_rgba8_ = 0u;
