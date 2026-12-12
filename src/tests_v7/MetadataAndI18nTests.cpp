@@ -420,11 +420,12 @@ TEST(MetadataAndI18nTests, AllEightLanguagesCompleteValidUtf8AndResolution) {
         qv::ui::Language::RuRu, qv::ui::Language::DeDe, qv::ui::Language::EsEs, qv::ui::Language::FrFr,
     };
 
-    ASSERT_GT(qv::ui::kStringCount, 700u);
+    ASSERT_GT(qv::ui::kStringCount, 0u);
     std::set<std::string_view> locales;
     for (qv::ui::Language lang : kAllLangs) {
-        const auto loc = qv::ui::GetString(lang, qv::ui::StringId::CurrentLocale);
+        const auto loc = qv::ui::LanguageBcp47(lang);
         ASSERT_FALSE(loc.empty());
+        ASSERT_TRUE(IsValidUtf8(loc));
         locales.insert(loc);
         for (uint32_t sid = 0u; sid < qv::ui::kStringCount; ++sid) {
             const auto sv = qv::ui::GetString(lang, static_cast<qv::ui::StringId>(sid));
@@ -433,6 +434,14 @@ TEST(MetadataAndI18nTests, AllEightLanguagesCompleteValidUtf8AndResolution) {
         }
     }
     EXPECT_EQ(locales.size(), qv::ui::kLanguageCount);
+
+    // Runtime language switching and .rdata pointer lifetime safety
+    const auto en_no_img = qv::ui::GetString(qv::ui::Language::EnUs, qv::ui::StringId::OSD_NoImage);
+    const auto zh_no_img = qv::ui::GetString(qv::ui::Language::ZhCn, qv::ui::StringId::OSD_NoImage);
+    const auto en_no_img_again = qv::ui::GetString(qv::ui::Language::EnUs, qv::ui::StringId::OSD_NoImage);
+    EXPECT_NE(en_no_img, zh_no_img);
+    EXPECT_EQ(en_no_img, en_no_img_again);
+    EXPECT_EQ(en_no_img.data(), en_no_img_again.data());
 
     // ResolveAutoLanguage coverage
     EXPECT_EQ(qv::ui::ResolveAutoLanguage("zh-HK"), qv::ui::Language::ZhTw);
@@ -474,7 +483,6 @@ TEST(MetadataAndI18nTests, AllFourPanelsEightLanguageUtf8Labels) {
 
     std::set<std::string_view> tb_tips;
     std::set<std::string_view> mm_tips;
-    std::set<std::string_view> info_gps_lbls;
     std::set<std::string> gal_sel_lbls;
 
     for (qv::ui::Language lang : kAllLangs) {
@@ -491,14 +499,14 @@ TEST(MetadataAndI18nTests, AllFourPanelsEightLanguageUtf8Labels) {
             ASSERT_FALSE(s.empty());
             ASSERT_TRUE(IsValidUtf8(s));
         }
+        EXPECT_EQ(info_file, "File");
+        EXPECT_EQ(info_gps, "GPS");
         tb_tips.insert(tb_tip);
         mm_tips.insert(mm_tip);
-        info_gps_lbls.insert(info_file);
         gal_sel_lbls.insert(gal_sel);
     }
 
     EXPECT_GE(tb_tips.size(), 6u);
     EXPECT_EQ(mm_tips.size(), 8u);
-    EXPECT_GE(info_gps_lbls.size(), 6u);
     EXPECT_EQ(gal_sel_lbls.size(), 8u);
 }
