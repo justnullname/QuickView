@@ -1,6 +1,6 @@
-# QuickView v7.0 工程决策与不变量日志（M0 ~ M2-A）
+# QuickView v7.0 工程决策与不变量日志（M0 ~ M3-B2 / 持续更新）
 
-> 本文档记录 M0 ~ M2-A 阶段已落地并经测试验证的工程不变量。后续各里程碑与新会话必须严格遵守，禁止破坏以下约定。
+> 本文档记录 QuickView v7.0 各阶段已落地并经实测验证的工程不变量与产品架构共识。后续各里程碑与新会话必须严格遵守，禁止破坏以下约定。
 
 ## 1. 像素格式与 Alpha 语义
 - **直通非预乘 Alpha（Straight Alpha）**：v7 已彻底移除 Direct2D，所有 `qv_codecs` 的 `BGRA8` 解码输出（Wuffs / libwebp / TurboJPEG）统一输出直通非预乘像素（`ColorMeta::is_premultiplied = false`），并准确设置 `ColorMeta::has_alpha`。
@@ -64,3 +64,44 @@
 - **`LunaSVG 3.5` `SVGMaskElement::applyMask()` 高倍放大 OOM 防爆保护**：上游 `applyMask()` 分配 `Canvas::create(ctm.mapRect(bbox))` 时未与目标画布 extents 求交，50× 放大整图 `<mask>` 会分配 `25600×25600`（2.5 GB）触发 OOM 崩溃；`codec_svg.cpp` 在 `has_mask` 且等效整图超过 `3840px` 时自动走 `<= 3840px` 安全上限光栅裁剪，将峰值严格锁定在 `< 64 MiB`（非 `<mask>` 静态 SVG 保持无限倍 2D 仿射矩阵无损 ROI）。
 - **巨图流式单在飞防并发炸弹与 WIC HEIF 串行锁**：`viewer_titan_bridge.cpp` 对全流式巨图（如 377MP JXL）在视口停顿防抖后仅允许 1 个在飞可视区流式解码任务（新请求经 `cancel_flag` 立即取消旧任务）再一次性切片写入 `TileAtlas`；`wic_fallback.cpp` 加进程级互斥锁串行化 Windows HEIF Store 扩展解码防多线程重入死锁。
 - **M2 后端封箱实证基线（`docs/v7_plan/reports/v7_m2_baseline_report.md`）**：`Release-LTO` 精确体积 **`7.09 MiB`（`7,438,336 B`）**（静态链接 `WebView2LoaderStatic.lib` 经 `/DELAYLOAD` 隔离后仍死守 **3 个静态 DLL**：`KERNEL32.dll`、`USER32.dll`、`GDI32.dll`），`check_gates.py` 126 源文件 0 错误 0 警告，`Debug-ASan` 全量 **97/97 PASSED**；`jpeg_std` 冷启 Present `44.18 ms`（应用内附加耗时 `5.82 ms < 12 ms`），377MP `jxl_highres` 首帧 `488.33 ms` / PWS `75.6 MB`（内存降 20×），70 连翻 70/70 全通（Commit 中位 `16.37 ms`，Present 中位 `27.92 ms` / P95 `526.06 ms`，Steady Commit `380.02 MB` / 第 65~69 步稳态 `347 MB` 零爬升，Peak WS `557.68 MB`）。
+
+## 15. M2 深度收尾与运行时并发/HDR/SVG 不变量
+- **1 + N 线程泳道物理隔离**：`JobScheduler` 采用 1 条 Fast 交互专道 + `clamp(hw_cores - 1, 2, 8)` 条 Heavy 多核工作池；慢速/阻塞式 WIC 解码在 `wic_fallback.cpp` 内隔离串行，避免阻塞普通 JPEG/PNG 交互翻页。
+- **WIC 流式解码与 HDR 光度定标**：WIC 废除 HGlobal 拷贝，改为 `IWICStream::InitializeFromMemory` + 路径回退，扩展色域/高位深直出线性 `RGBA16F`；HDR 管线严格锁死 `203 nits` 参考白、真实像素峰值扫描（禁止硬编码 `1.0f` 占位符）、Rec.2020/P3 → 709 线性矩阵与防 ICC/CICP 双重变换，并通过离屏 D3D11 像素回读单测锁死色准。
+- **WebView2 DComp 原生三层视觉树与精准回收**：WebView2 升级为 `ICoreWebView2CompositionController`，维持 `backdrop_visual < webview_visual < swapchain_visual` 三层顺序，按 Track A（ROI）/ Track B（小 ViewBox 放大封顶）对齐坐标，并结合 `DirectoryHasOtherWebFiles()` 控制回收 TTL。
+
+## 16. M3-A ~ Step F3-B：GPU 液态玻璃、配置中枢、多容器元数据与 i18n 共识
+- **全新 v7 液态玻璃光学配置（彻底告别 v6 GeekGlass）**：删除旧版 `GlassBlurSigma / GlassTintAlpha / Glass*Opacity` 与 8 个 `Glass*Backup` 历史键，统一收敛为 v7 光学参数（`glass.enabled / preset / refraction / dispersion / frost / tint_density / specular / shadow / animations / show_borders / ambient_dimmer / tint_mode`）；落地纯白底阴影自动衰减、局部+全局 50/50 混合 Luma、小控件 `min(w, h)` 比例折射带钳位，以及 Toolbar 水滴纯 Hover 语义（持久状态走高亮图标，不抢水滴）。
+- **纯 `config.json` 配置中枢（放弃 `QuickView.ini` 迁移）**：以 `config_fields.def` 单源 X-Macro Schema + `qv_yyjson` 原子写盘（`.tmp` 替换，`schema_version = 1`）+ `ConfigEpoch` 按域零回调热更新驱动全仓配置；强制执行 3 条持久化契约（① 非几何写盘前先回读合并 `window_geometry` 防覆盖关窗坐标；② 导入配置隔离 `Local` 域且 MSIX 锁死便携/更新开关；③ `--bench-*` 期间完全短路写盘）。
+- **统一规范字符串命令 ID 与稠密带代 `CommandBus`**：`ConfigStore` 中的工具栏、右键菜单、快捷键与鼠标手势动作标识统一采用规范字符串命令 ID（内置 `core.*` / 插件 `ext.<plugin_id>.*`），运行时由 `CommandBus` 映射为稠密带代槽位句柄实现 `O(1)` 派发与防 ABA（兼容读取旧整型键并按规范字符串写回）。
+- **L0 / L1 / L2 元数据分层与容器跳块方向**：L0 极速预检（宽高/方向）与 L1 渲染副产物（`PixelFrame` 自带尺寸/方向/ICC/HDR/GainMap）专供看图热路径；L2 富元数据（完整 EXIF/GPS/JPEG 质量估算/ICC 文本名）已沉淀至 `qv_codecs`（覆盖 JPEG/PNG/WebP/TIFF/RAW/ISOBMFF），后续按需在后台车道异步触发并演进为基于 `IByteSource::ReadAt` 的 `O(1)` 跳块寻址（直跨 `IDAT`/`mdat`/大 XMP/深偏移 IFD）。
+- **InfoPanel 英文缩写与确定性 8 语种 i18n**：
+  - **InfoPanel 左侧属性标签严格对齐 v6 紧凑英文缩写**（避免德/俄/法语长词撑爆左列，仅外围提示、复制 OSD 和 Tooltip 使用 8 语种）；GPS 行置于直方图下方并支持点击跳转 Bing Maps。
+  - 8 语种译文资产统一由 `tools/v7_gates/gen_i18n_blobs.py` 确定性脚本维护，严禁手抄译文；持续裁剪未引用旧 v6 词条并采用单语言懒加载缓存回收 `.rdata` / `.bss`。
+
+## 17. UI 逐组件对齐、设置页重整与多页/文档原则
+- **先逐组件对齐 v6 再横向扩展**：在进入右键菜单与设置页前，先将已落地的核心组件（Toolbar/OSD、InfoPanel、Minimap、Gallery/Filmstrip 及全局 `UIScalePreset` 缩放链路）逐个对齐 v6 源码交互细节与视觉质感。
+- **多页与文档处理原则**：多页图像与文档容器**直接遵循 v6 既有成熟设计**（见 `docs/v6_audit/01~06.md`），仅在发现具体缺陷或更优改进方案时再行调整，不另造冲突交互模型。
+- **设置页 7 大心智分区与 8 语种实时搜索**：将 v6 的 10 个杂乱标签重整为 **7 大心智分区**（1. 常规与文件 / 2. 外观与玻璃 / 3. 浮层与画廊 / 4. 操控与快捷键 / 5. 图像与色彩 / 6. 插件与 AI / 7. 系统与关于），保留带微调/直输的滑块控件，采用声明式 `SettingControlDesc[]` 表驱动条件显隐、卡片分组、单行重置与 8 语种四通道实时搜索（当前语种标题+选项 / 分区名 / 英文原文+JSON 键名 / 轻量化拉丁+西里尔大小写折叠），总增量严控在 `70–100 KiB` 内。
+
+## 18. 插件生态演进、零认知臃肿与外置功能边界
+- **零认知臃肿铁律**：未安装对应插件时，该功能在磁盘、内存、后台进程、右键菜单和设置页中 **100% 隐身**；主程序只保留极致看图内核与轻量通用插座，持续严守 `< 8.50 MiB` 体积预算。
+- **不背 QVX v3.0 历史包袱，支持按需演进升级**：不必死守向后兼容旧版 QVX v3.0 二进制接口；若旧版 ABI 限制新架构表达力，允许直接演进新一代 QVX ABI，并在宿主检测到旧版插件时提示/引导自动更新对应插件。
+- **通用插件底座核心机制**：通过 `manifest.json` `contributes`（Toolbar 24×24 SVG、右键菜单分组、`bindable` 快捷键/手势、格式路由、L2 InfoPanel 扩展行）与统一命令/服务接口实现零改宿主扩展；冷启动采用「首帧后置扫描 + `plugins.cache` 乐观快照（0 `LoadLibrary`）」；高速官方解码器默认进程内零拷贝直通（含 NV12/P010），仅巨图/第三方/崩溃熔断走独立沙箱子进程（45s 空闲自毁回收内存）。
+- **重型新功能外置/插件化边界**：
+  - 视频预览与选区最清晰帧查找封装在 `media_ffmpeg` 插件内，主程序仅复用 NV12/P010 直通渲染与播放条扩展；
+  - 数据库图管、标签检索与地图相册基于 `QVX_IFACE_INDEXER`（SQLite WAL + 独立 `--indexer-worker`）演进，地图相册作为轻量 UI 插件挂载 WebView2；
+  - AI 时代 CLI / MCP 能力以轻量独立外置工具 `qv_mcp.exe`（stdio MCP 调无头 CLI / ProcessRouter IPC）形态交付，**0 字节侵入主程序**。
+
+## 19. 稳定性与渲染红队加固基线（2026-12 收敛至 `228ccef`）
+- **核心内存、I/O 与句柄生命周期加固**：
+  - `CpuFrameCache::Find()` 返回 `std::shared_ptr<const PixelFrame>` 彻底消除并发淘汰 UAF；`MemoryBudgetGovernor` 升级为句柄式多淘汰器 + `UnregisterEvictor()` 同步排空栅栏（旧 `RegisterEvictor` 保持源兼容以不触碰冻结文件 `mip_pyramid.cpp`）。
+  - `Win32DirWatcher` 与 `ProcessRouter` 退出前强制 `CancelIoEx` + `GetOverlappedResult(..., TRUE)` 同步排空在途异步 I/O，防止卸载栈帧后内核异步写回破坏栈内存。
+  - `IRhiDevice::OnWindowDestroyed()` 显式移除 DComp 视觉树并释放窗口槽；Frame-0 GDI 严格保存/恢复 `SelectObject` 旧位图防 `HBITMAP` 句柄泄漏；WebView2 异步初始化中断路径共用 `CloseCompositionController` 清理孤儿控制器。
+  - 编解码与解析器边界加固：TIFF 输出/分块防溢出、多线程草稿总上限 `256 MiB`、流式 Deflate 防挂死；修复 128B ICC `icc[128]` 越界读、RAR 64→32 位截断与 `solid_->unpack` 空解引用、BMP/ICO `INT32_MIN` 取反 UB 及 5 处无符号回绕。
+- **输入捕获、Kawase ROI 与画廊 VRAM 安全不变量**：
+  - `Win32Window` 先派发 `MouseUp` 再以栈上 RAII 守卫调用 `ReleaseCapture()`，且多键按住期间不提前释放捕获、`WM_CAPTURECHANGED` 忽略自发/同窗口重入消息，彻底修复点击/拖拽/双击/右键状态被提前清空。
+  - `SdfUiBatcher` / `kawase_blur_pass.cpp` 跟踪 `k_scale` 感知的纯净 `covered_rects_` 与逐级收缩 Mip Scissor（48px 强模糊零边缘漏黑）；同 `canvas_epoch` 下若新出现或滑入的玻璃面板落出已覆盖区域，执行**单次一键全屏晋升**（`blur_snapshot_full_viewport_ = true`），兼顾静态 OSD 0.00ms 复用与滑入面板零连续 Miss 风暴。
+  - 画廊缩略图对 PNG 启用流式降采样并对超大 BGRA8 帧在 Worker 线程安全 CPU 降采样（保留原始 `source_width/height`），缓存受 `96 项 / 32 MiB` 精确分格式 VRAM 硬顶约束且关闭画廊立即在 UI 线程释放并递增 `thumb_epoch_`；`TrySwapPrimaryTexture` 先上传后替换，首传失败清缩略图重试，再遇容量瓶颈且 Governor 数学确认释放旧主纹理可满足预算时才回退释放旧纹理重传，杜绝画廊爆显存永久黑屏与双巨图切换假失败。
+- **工程务实原则（防过度修复）**：优先投入真实崩溃/UAF、交互与视觉短板、性能与体积回血；拒绝脱离真实桌面看图场景的过度防御性编码，避免为极低概率死路平白引入代码复杂度、锁开销与二进制膨胀。
+- **当前实证基线（`v7-dev @ 228ccef`）**：`Debug-ASan` 全量 **197 / 197 PASSED**（30 测试套件），`check_gates.py` 208 源文件 **0 错误 0 警告**，PE 静态 IAT 稳守 **3 DLL**（`KERNEL32.dll`, `USER32.dll`, `GDI32.dll`），`Release-LTO` 体积 **`8,282,624 B`（`7.899 MiB`）**，距 `8.50 MiB` 红线仍余 `~615 KiB`，`gui_chaos_gate.py --seed 2026` 与全套 `bench/run_bench.py` 零性能退化通过。

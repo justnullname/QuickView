@@ -55,10 +55,10 @@ flowchart LR
 - **目标与范围**：在不动 `QuickView/` 任何一行代码的前提下，建立独立 `src/` 五层 CMake DAG（生成 `QuickView7` 与 `QuickView7Tests` 目标），并落地全自动静态与运行时门禁。
 - **核心交付物**：
   - `src/CMakeLists.txt`（严格层级隔离、`-fno-exceptions -fno-rtti`、`/W4 /WX -Wunused-*`、`/DELAYLOAD` 配置、`-O2`/`-Oz` 分层）。
-  - `src/core` 基座：`types.h`、`str_util`、`config_store`（单次 `ReadFile` 解析）、`command_bus`、`memory_governor`（含 Scratch Arena 硬退水）、`job_scheduler`（4 车道骨架）、`input_arbiter`、`supported_extensions`。
+  - `src/core` 基座：`types.h`、`str_util`、`config_store`（纯 `config.json` + `qv_yyjson` 原子写盘，放弃旧 INI 迁移）、`command_bus`（规范字符串命令 ID + 稠密带代槽位）、`memory_governor`（多淘汰器排空栅栏 + Scratch Arena 硬退水）、`job_scheduler`（1+N / 4 车道骨架）、`input_arbiter`、`supported_extensions`。
   - `tools/v7_gates/check_gates.py`：自动检测单 `.cpp <= 600/800` 行、禁用头文件/API、禁 `#include "QuickView/..."`、PE IAT 校验。
 - **必过 GTest + ASan/UBSan 用例**：
-  - `ConfigStoreTests`：单遍线性 INI 解析、UTF-16 BOM 兼容、几何回读不覆盖（`06#1`）、基准测试禁写回（`06#3`）、跨形态导入隔离（`06#2`）。
+  - `ConfigStoreTests`：纯 `config.json` 读写与规范字符串命令 ID 双读、几何回读不覆盖（`06#1`）、基准测试禁写回（`06#3`）、跨形态导入隔离（`06#2`）。
   - `CommandBusTests`：`WhenMask` 启用/禁用仲裁、角标裁剪 `>99 -> "99+"`。
   - `InputArbiterTests`：覆盖 `03#1~#9` 全部边界——350ms 浮层关闭防穿透、无焦点首点击禁翻页、0ms/220ms 单双击双轨与迟到双击拦截、4px/6DIP 右键菜单死区、边缘手势轮视觉钳位但真实按下原点判角、失焦原子复位、IME 组字态锁定 `Enter`/`Esc`、Alt 防系统菜单蜂鸣。
   - `MemoryGovernorTests`：超上限触发 85% 水位同步驱逐、Scratch Arena 超 64 MiB 触发 `MEM_DECOMMIT`。
@@ -112,7 +112,7 @@ flowchart LR
 - **核心交付物**：
   - `src/rhi`：`kawase_blur.hlsl`、`sdf_liquid_glass.hlsl`（Squircle 超椭圆、倒角折射、RGB 色散、菲涅尔高光、蓝噪声、空心阴影）、`glyph_icon_quad.hlsl`、`sdf_ui_batcher`、`glyph_icon_atlas`、`svg_path_rasterizer`。
   - `src/pal_win32`：`win_dwrite_rasterizer`（无 D2D `CreateAlphaTexture`）、`win_ime`（默认解绑、聚焦锚定、组字态渲染）。
-  - `src/ui`：`ui_root`、`toolbar_view`、`hud_osd`、`info_panel`、`compare_hud`、`minimap_view`、`gallery_view`（胶片条↔网格↔详情三态 + `FilmstripPolicy`）、`context_menu_view`（无边框弹出玻璃窗 + Win11 Mica 透传）、`settings_schema` + `settings_view`（10 分页声明式）、`modal_views`（F1 帮助 + 确认弹窗）、`gesture_wheel_view`、`widgets`、`theme_system`、8 语种 `i18n_strings`。
+  - `src/ui`：`ui_root`、`toolbar_view`、`hud_osd`、`info_panel`（左列紧凑英文缩写，GPS 位于直方图下方可跳转地图）、`compare_hud`、`minimap_view`、`gallery_view`（胶片条↔网格↔详情三态 + `FilmstripPolicy`）、`context_menu_view`（无边框弹出玻璃窗 + Win11 Mica 透传）、`settings_schema` + `settings_view`（重整为 7 大心智分区声明式 `SettingControlDesc[]` + 8 语种实时搜索）、`modal_views`（F1 帮助 + 确认弹窗）、`gesture_wheel_view`、`widgets`、`theme_system`、8 语种 `i18n_strings`。
 - **必过 GTest + ASan/UBSan 用例**：
   - `UiLayoutAndPolicyTests`：覆盖 `03#10~#14`——窄窗 `<360×280dp` 胶片条挂起与恢复、工具栏从右向左逐个剔除直至整条隐藏、设置页异步安全延迟重建无 UAF、8 语种字符串完整非空校验与 CJK +1dp 缩放规则。
   - `SdfAtlasTests`：GlyphAtlas 满载 LRU 淘汰防崩溃、24×24 SVG Path 解析与边界裁剪、Theme 明暗强调色对比度钳位。
@@ -123,11 +123,11 @@ flowchart LR
 
 ---
 
-### M4：QVX v3 底座与 `manifest.json` `contributes` —— 7 大插件零破坏接入（Week 10~11）
+### M4：QVX 新一代通用插件底座与 `manifest.json` `contributes` —— 7 大插件演进接入（Week 10~11）
 
-- **目标与范围**：移植 `PluginRegistry` + `PluginHost` + `PluginUpdater`，实现 `contributes` 自动向 `CommandBus`/Toolbar/菜单/快捷键注册，直接挂载现有全部 7 个 `.qvx` 插件与 3 个隔离子进程。
+- **目标与范围**：构建 `PluginRegistry` + `PluginHost` + `PluginUpdater`，实现 `contributes` 自动向 `CommandBus`/Toolbar/菜单/快捷键/InfoPanel 注册；不为旧版 QVX v3.0 历史包袱牺牲新架构表达力，检测到旧版插件时引导更新至新版 ABI，按需挂载 7 大插件与隔离子进程。
 - **核心交付物**：
-  - `src/core`：`plugin_registry`（冷启 0 `LoadLibrary`）、`plugin_host`（QVX v3.0~3.2 兼容 + 可选 v3.3 `execute_command`）、`plugin_updater`、`ocr_service`、`ai_action_service`。
+  - `src/core`：`plugin_registry`（首帧后置扫描 + `plugins.cache` 乐观快照，冷启 0 `LoadLibrary`）、`plugin_host`（clean-evolution QVX ABI + 旧版检测更新提示）、`plugin_updater`、`ocr_service`、`ai_action_service`。
   - `src/app`：`worker_decode`、`worker_thumb`、`worker_indexer` 入口。
   - `src/ui`：`tool_overlays`（OCR 划词/QR、AI `A` 键浮层）、并查集相似图分组画廊集成。
   - 7 大插件接入联调：`sr_ncnn_vulkan`、`ocr_ppocr_ncnn`、`indexer_similarity_ncnn`、`decoder_mupdf`、`media_ffmpeg`、`qv_shell_thumb`、`qv_quick_peek`。
@@ -143,7 +143,7 @@ flowchart LR
 
 ### M5：进阶工具集、MSIX 合规、全量 Release-LTO 收官与删旧切库（Week 12）
 
-- **目标与范围**：补齐对比模式、裁剪、无损旋转、异步导出、星标 XMP 侧车、打印预览、剪贴板、文件关联、自更新、ETW/Debug HUD；完成 MSIX 商店包打包验证；执行最终全量 `Release-LTO` 体积与性能回归；**正式删除 `QuickView/` 旧目录并将 `QuickView7` 切为主目标 `QuickView`**。
+- **目标与范围**：补齐对比模式、裁剪、无损旋转、异步导出、星标 XMP 侧车、打印预览、剪贴板、文件关联、自更新、ETW/Debug HUD；完成 MSIX 商店包打包验证（外置轻量化 `qv_mcp.exe` 独立提供 CLI/MCP 能力，0 字节侵入主程序）；执行最终全量 `Release-LTO` 体积与性能回归；**正式删除 `QuickView/` 旧目录并将 `QuickView7` 切为主目标 `QuickView`**。
 - **核心交付物**：
   - `src/core` & `src/codecs`：`compare_controller`、`lossless_transform`、`rating_store`、`rating_writer`、`image_exporter`。
   - `src/pal_win32`：`win_clipboard`（禁 `CF_DIBV5` + 3s 延迟渲染）、`win_print_service`、`win_file_assoc`、`win_updater`、`etw_log`。

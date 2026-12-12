@@ -33,7 +33,7 @@ Layer 1: qv_core (Pure C++23)       -> ZERO external / OS dependencies
 - **M3 DComp & DWrite Constraints**:
   - Maintain the 3-layer DComp hierarchy (`backdrop_visual` below `webview_visual`, `swapchain_visual` on top for M3 GPU UI).
   - Any M3 usage of `dwrite.dll` must remain `/DELAYLOAD` or dynamically loaded to preserve the 3-DLL static IAT.
-- **File Size & Frozen Files**:
+- **File Size & Frozen / Near-Cap Files**:
   - `.cpp` soft limit **`<= 600` lines**, hard limit **`<= 800` lines** (enforced by `check_gates.py`).
   - **5 Frozen Files (NO line additions allowed; extract new logic to sibling files)**:
     1. `src/app/viewer_session_input.cpp`
@@ -41,6 +41,7 @@ Layer 1: qv_core (Pure C++23)       -> ZERO external / OS dependencies
     3. `src/core/src/mip_pyramid.cpp`
     4. `src/codecs/src/codec_jpeg.cpp`
     5. `src/codecs/src/codec_png_fast.cpp`
+  - **Additional Near-Cap Production Files (`>= 580` lines — avoid feature accretion; extract helpers to sibling `.cpp` files)**: `simd_pixel_ops.cpp` (600), `archive_vfs.cpp` (597), `win_window.cpp` (596), `viewer_session.cpp` (596), `kawase_blur_pass.cpp` (585), `color_pipeline.cpp` (582).
 - **Memory Safety**:
   - Giant images (`>16384px` / `>100MP` / `>256 MiB`) must pass the 2.5 GiB physical RAM headroom guard (`CheckTitanMasterMemoryBudget`) + `ScopedSystemMemoryWatchdog`; when tripped, window title MUST explicitly display `[Skipped: RAM Guard]`.
   - Giant `.jxl` files stream via `ReadFile` (`use_mmap = false`) to avoid pinning multi-GB MMF working sets.
@@ -50,13 +51,18 @@ Layer 1: qv_core (Pure C++23)       -> ZERO external / OS dependencies
 2. **Mandatory Real GUI Acceptance**: Unit tests alone are NEVER sufficient to close a milestone or UI/rendering batch. Every milestone must launch real `Release-LTO` `QuickView7.exe` and pass automated real-window verification (`gui_chaos_gate.py --seed 2026`: cold start, Named Pipe warm start, cross-format hot-switch, 30ms/90ms mid-flight interrupts, `SendMessageTimeoutW < 150ms`, `PrintWindow` visual sanity, memory recession).
 3. **Data-Driven Performance**: Any change touching startup, decode, rendering, or binary size must be benchmarked against `bench/v7_golden_baseline.json` (and must not regress `bench/v6_baseline.json`).
 
-## 4B. UI Visual Inheritance & Anti-Cruft Iron Law (Win10 -> Win11 Principle)
+## 4B. UI Visual Inheritance, Product Consensus & Anti-Cruft Iron Law
 1. **Extract Blueprints Only, Never Port Legacy Implementations**: `QuickView/` is strictly read-only and serves ONLY as a geometry & interaction specification. The extraction whitelist is strictly limited to:
    - Original vector icon paths, stroke widths, and fill rules (`even-odd` / `D2D1_FILL_MODE_ALTERNATE`);
    - Control DP heights, full-pill corner radii (`height * 0.5f`), spacings, padding, and relative layouts;
    - Interaction hotzones, fade-in/out cadence, and mode catalogs.
-2. **Zero Tolerance Blacklist (Strictly Banned from v7)**: Never copy v6 multi-layer translucent backing films ("Material Booster Layer"), duplicate/multi-layer shadows, hardcoded local opacities bypassing unified config, `GeekGlass.cpp` legacy D2D optical hacks, or `switch-case` hardcoded button dispatch.
+2. **Zero Tolerance Blacklist (Strictly Banned from v7)**: Never copy v6 multi-layer translucent backing films ("Material Booster Layer"), duplicate/multi-layer shadows, hardcoded local opacities bypassing unified config, `GeekGlass.cpp` legacy D2D optical hacks, legacy `QuickView.ini` migration paths, or `switch-case` hardcoded button dispatch.
 3. **Single-Surface & Single-Opacity Lock**: Business views (`toolbar_view`, `hud_osd`, etc.) must NEVER assemble raw `SdfPrimitive` fill/shadow/blur parameters directly; every container must invoke `widgets::DrawSurface(SurfaceVariant)` **exactly once**, with opacity driven exclusively through the `UiTokens` single config channel (guaranteeing 100% linear opacity-slider response). Buttons inside glass containers must NEVER do "glass-on-glass" — only lightweight hover/press highlights.
+4. **Locked v7 Product & Architecture Decisions (See `docs/v7_plan/05_decisions_log.md`)**:
+   - **Zero Cognitive Bloat**: Uninstalled plugins remain 100% invisible across disk, memory, processes, context menus, and Settings; keep `Release-LTO` `QuickView7.exe` strictly `< 8.50 MiB`. Avoid over-engineering or speculative defensive code that adds binary bloat or runtime overhead for unrealistic edge paths.
+   - **Config & Command Backbone**: Pure `config.json` (`qv_yyjson`, `schema_version = 1`, no `QuickView.ini` migration), new `glass.*` optical fields (no legacy `GeekGlass` keys), and canonical string command IDs (`core.*` / `ext.<plugin_id>.*`) mapped to dense generational slots in `CommandBus`.
+   - **UI Parity & Localization**: Align existing core panels (Toolbar/OSD, InfoPanel, Minimap, Gallery/Filmstrip) to v6 interaction fidelity before expanding new panels; follow v6's established multi-page/document behavior unless a concrete bug or clear improvement warrants change. Keep **InfoPanel left-column attribute labels as compact v6 English abbreviations** (8-language i18n applies to outer prompts, copy OSDs, and tooltips); maintain i18n blobs strictly via deterministic Python scripts. Reorganize Settings into **7 mental-model sections** with declarative `SettingControlDesc[]` and 8-language live search.
+   - **Clean-Evolution Plugin ABI**: Do not carry legacy QVX v3.0 binary-compatibility constraints if they restrict clean v7 capabilities; evolve the ABI cleanly and prompt/update outdated plugins when detected. Keep heavy extensions (video preview, indexed gallery/map, external CLI/MCP bridge `qv_mcp.exe`) strictly decoupled outside the main executable.
 
 ## 5. Daily Build, ASan, Gate & Golden Ruler Commands
 
