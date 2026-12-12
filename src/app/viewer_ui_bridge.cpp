@@ -162,6 +162,18 @@ void ViewerUiBridge::OnActiveCodecChanged(std::string_view loader_name) noexcept
     }
 }
 
+float ViewerUiBridge::EffectiveUiScale() const noexcept {
+    const float raw_dpi = providers_.window ? providers_.window->DpiScale() : 1.0f;
+    if (providers_.services) {
+        return qv::ui::ResolveEffectiveUiScale(
+            raw_dpi, providers_.services->config_store.Config().ui_scale_preset);
+    }
+    if (config_bridge_) {
+        return config_bridge_->Tokens().dpi_scale;
+    }
+    return std::clamp(raw_dpi, 0.75f, 4.0f);
+}
+
 void ViewerUiBridge::RefreshSystemTheme() noexcept {
     if (!providers_.services || !providers_.window || !config_bridge_) return;
     const float dpi = providers_.window->DpiScale();
@@ -171,6 +183,7 @@ void ViewerUiBridge::RefreshSystemTheme() noexcept {
     if (providers_.services->rhi) {
         if (auto* batcher = providers_.services->rhi->UiBatcher()) {
             const auto& tok = config_bridge_->Tokens();
+            batcher->SetDpiScale(tok.dpi_scale);
             batcher->SetGlassBlurEnabled(tok.glass_enabled, tok.glass_blur_radius_px);
         }
     }
@@ -259,7 +272,7 @@ void ViewerUiBridge::HandleTimer(uint32_t timer_id) noexcept {
         if (!session) return;
         uint32_t cw = 0, ch = 0;
         providers_.window->GetClientSizePx(cw, ch);
-        const float dpi = providers_.window->DpiScale();
+        const float dpi = EffectiveUiScale();
         const auto tb_state = ViewerToolbarCommands::BuildRuntimeState(*session, *this);
         const auto panels = gallery_bridge_->PreparePanelsContext(*session, *this, true);
         const bool keep = ui_root_.Update(qv::pal::SteadyClockMs(),
@@ -323,9 +336,10 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
     if (providers_.window && session) {
         uint32_t cw = 0, ch = 0;
         providers_.window->GetClientSizePx(cw, ch);
-        const float dpi = providers_.window->DpiScale();
-        const float px = ev.x_dip * dpi;
-        const float py = ev.y_dip * dpi;
+        const float raw_dpi = providers_.window->DpiScale();
+        const float ui_scale = EffectiveUiScale();
+        const float px = ev.x_dip * raw_dpi;
+        const float py = ev.y_dip * raw_dpi;
         const auto tb_state = ViewerToolbarCommands::BuildRuntimeState(*session, *this);
         const auto panels = gallery_bridge_->PreparePanelsContext(*session, *this, false);
         qv::core::CommandContext cctx{0u, tb_state.active_when_mask, {}, {}};
@@ -336,7 +350,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
             SyncUiAnimTimer(true);
         } else if (ev.type == qv::core::InputEventType::MouseMove) {
             const auto res = ui_root_.HandlePointerMove(
-                px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), dpi,
+                px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale,
                 tb_state, session->cmd_bus_.get(), &panels, session->input_arbiter_.get());
             gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
             if (ui_root_.Toolbar().IsAnimating() || gallery_bridge_->HasPendingUploads()) SyncUiAnimTimer(true);
@@ -349,7 +363,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
             const bool shift = (ev.mods & qv::core::MOD_SHIFT) != 0;
             const bool dbl = (ev.type == qv::core::InputEventType::MouseDblClick);
             const auto res = ui_root_.HandlePointerDown(
-                px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), dpi,
+                px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale,
                 tb_state, session->cmd_bus_.get(), cctx, &panels, session->input_arbiter_.get(),
                 ctrl, shift, dbl);
             gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
@@ -369,7 +383,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
         } else if (ev.type == qv::core::InputEventType::MouseUp &&
                    ev.button == qv::core::MouseButton::Left) {
             const auto res = ui_root_.HandlePointerUp(
-                px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), dpi,
+                px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale,
                 tb_state, session->cmd_bus_.get(), cctx, &panels);
             gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
             if (ui_root_.Toolbar().IsAnimating()) SyncUiAnimTimer(true);
@@ -381,7 +395,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
             const float dy = (ev.type == qv::core::InputEventType::MouseWheel) ? ev.wheel_delta : 0.0f;
             const auto res = ui_root_.HandleWheel(
                 px, py, dx, dy, now_ms,
-                static_cast<float>(cw), static_cast<float>(ch), dpi, &panels);
+                static_cast<float>(cw), static_cast<float>(ch), ui_scale, &panels);
             gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
             if (res.needs_redraw && providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
             if (res.consumed) return;

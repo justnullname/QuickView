@@ -19,7 +19,7 @@ void ToolbarView::ComputePlaybackBarLayout(float viewport_w_px,
 
     if (state.mode != ToolbarMode::Animated || capsule_rect.Empty()) return;
 
-    const float s = std::clamp(dpi_scale, 0.75f, 3.0f);
+    const float s = std::clamp(dpi_scale, 0.75f, 4.0f);
 
     // v6 blueprint: progress bar sits flush on top edge of capsule (inset 20dp left/right),
     // with frame counter pill (20dp tall) centered 6dp above the bar.

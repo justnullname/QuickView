@@ -66,6 +66,7 @@ public:
     float AnimSpeed() const noexcept { return anim_speed_; }
 
     bool IsHudVisible() const noexcept { return ui_root_.Hud().IsVisible(); }
+    float EffectiveUiScale() const noexcept;
     const qv::core::ThemePalette& Palette() const noexcept { return palette_; }
     qv::ui::Language ActiveLanguage() const noexcept;
     const qv::core::AppConfig* ActiveConfig() const noexcept;

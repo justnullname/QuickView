@@ -106,7 +106,7 @@ void ViewerConfigBridge::Initialize(qv::core::ConfigStore& store,
 void ViewerConfigBridge::RebuildTokens(float dpi_scale,
                                        const qv::core::SystemThemeSnapshot& sys) noexcept {
     if (!store_) return;
-    last_dpi_scale_ = std::clamp(dpi_scale, 0.75f, 3.0f);
+    last_dpi_scale_ = std::clamp(dpi_scale, 0.75f, 4.0f);
     const qv::core::ThemeMode* override_ptr = has_env_theme_ ? &env_theme_override_ : nullptr;
     tokens_ = qv::ui::BuildUiTokens(
         store_->Config(), sys, last_dpi_scale_, system_locale_bcp47_,
@@ -121,7 +121,7 @@ ConfigHotSyncResult ViewerConfigBridge::SyncHotUpdates(
     ConfigHotSyncResult res{};
     if (!initialized_ || !store_) return res;
 
-    const float clamped_dpi = std::clamp(dpi_scale, 0.75f, 3.0f);
+    const float clamped_dpi = std::clamp(dpi_scale, 0.75f, 4.0f);
     const uint32_t ui_ep = store_->DomainEpoch(qv::core::kDomUiTokens);
     const bool dpi_changed = std::fabs(clamped_dpi - last_dpi_scale_) > 0.001f;
 
