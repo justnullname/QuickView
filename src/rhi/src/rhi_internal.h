@@ -127,20 +127,38 @@ public:
     ~TileAtlasPool();
 
     qv::core::TileAtlasSlot UploadTile(ID3D11Device* device, ID3D11DeviceContext* ctx,
-                                       const qv::core::PixelFrame& tile_frame, qv::core::TileKey key);
+                                       const qv::core::PixelFrame& tile_frame, qv::core::TileKey key,
+                                       uint64_t owner_id = 0);
     void EvictSlot(qv::core::TileAtlasSlot slot) noexcept;
     TileIndirectionView UpdateIndirection(ID3D11Device* device, ID3D11DeviceContext* ctx,
                                           uint32_t logical_w, uint32_t logical_h,
-                                          uint8_t base_min_lod, const qv::core::MipPyramid& pyramid);
+                                          uint8_t base_min_lod, const qv::core::MipPyramid& pyramid,
+                                          uint64_t owner_id = 0);
+    bool ReleaseIndirection(uint64_t owner_id) noexcept;
     ID3D11ShaderResourceView* AtlasSrv() const noexcept { return atlas_srv_.Get(); }
-    ID3D11ShaderResourceView* IndirectionSrv() const noexcept { return indir_srv_.Get(); }
+    ID3D11ShaderResourceView* IndirectionSrv(RhiTextureHandle handle) const noexcept;
     uint32_t Capacity() const noexcept;
     void ReleaseAll() noexcept;
 
 private:
+    struct IndirectionSlot {
+        uint64_t                         owner_id = 0;
+        RhiTextureHandle                 handle = kInvalidTexture;
+        ComRef<ID3D11Texture2D>          tex;
+        ComRef<ID3D11ShaderResourceView> srv;
+        uint32_t                         w = 0;
+        uint32_t                         h = 0;
+        uint16_t                         prev_nonempty_lod_mask = 0;
+        uint32_t                         resident_tile_count = 0;
+    };
+
     uint32_t ComputeTargetSlices() const noexcept;
     bool EnsureAtlasCreated(ID3D11Device* device) noexcept;
-    bool EnsureIndirectionCreated(ID3D11Device* device, uint32_t grid_w, uint32_t grid_h) noexcept;
+    IndirectionSlot* GetOrCreateIndirection(uint64_t owner_id);
+    IndirectionSlot* FindIndirectionByOwner(uint64_t owner_id) noexcept;
+    bool EnsureIndirectionCreated(IndirectionSlot& slot, ID3D11Device* device,
+                                  uint32_t grid_w, uint32_t grid_h) noexcept;
+    void ReleaseAtlasTextureOnly() noexcept;
 
     static constexpr uint32_t kAtlasTilesX = 4u;
     static constexpr uint32_t kAtlasTilesY = 4u;
@@ -150,20 +168,19 @@ private:
     static constexpr uint32_t kMaxPossibleSlots = kTilesPerSlice * kMaxAtlasSlices;
     static constexpr uint32_t kIndirLevels = 9u;
     static constexpr RhiTextureHandle kAtlasSyntheticHandle = 0x7000000000000001ull;
-    static constexpr RhiTextureHandle kIndirSyntheticHandle = 0x7000000000000002ull;
+    static constexpr RhiTextureHandle kIndirSyntheticHandleBase = 0x7000000000000002ull;
 
     qv::core::MemoryBudgetGovernor*   governor_ = nullptr;
     ComRef<ID3D11Texture2D>           atlas_tex_;
     ComRef<ID3D11ShaderResourceView>  atlas_srv_;
-    ComRef<ID3D11Texture2D>           indir_tex_;
-    ComRef<ID3D11ShaderResourceView>  indir_srv_;
-    uint32_t                          indir_w_ = 0;
-    uint32_t                          indir_h_ = 0;
     uint32_t                          active_slices_ = 0;
     uint32_t                          active_capacity_ = 0;
-    uint16_t                          prev_nonempty_lod_mask_ = 0;
+    uint32_t                          total_active_slots_ = 0;
     size_t                            atlas_vram_bytes_ = 0;
+    RhiTextureHandle                  next_indir_handle_ = kIndirSyntheticHandleBase;
     bool                              slot_used_[kMaxPossibleSlots]{};
+    uint64_t                          slot_owner_[kMaxPossibleSlots]{};
+    std::vector<IndirectionSlot>      indirections_;
     std::vector<TileIndirectionEntry> indir_cpu_buf_;
     std::vector<qv::core::ResidentTileSnapshot> snapshot_buf_;
 };
@@ -416,6 +433,105 @@ private:
     ComRef<ID3D11Buffer>       cb_;
 };
 
+class GpuReadyBroadcaster {
+public:
+    bool RegisterOrShouldPostNow(HWND hwnd, const std::atomic<bool>& gpu_ready) noexcept;
+    void RemoveWindow(HWND hwnd) noexcept;
+    void BroadcastReady(UINT msg_id) noexcept;
+
+private:
+    std::mutex        mtx_;
+    std::vector<HWND> pending_;
+};
+
+class RhiWindowStateTable {
+public:
+    using UiOverlayCallbackFn = IRhiDevice::UiOverlayCallbackFn;
+
+    void SetUiOverlayCallback(HWND hwnd, UiOverlayCallbackFn fn, void* ctx) noexcept;
+    void GetUiOverlayCallback(HWND hwnd, UiOverlayCallbackFn& out_fn, void*& out_ctx) const noexcept;
+    void OnBeginFrame(HWND hwnd, uint32_t clear_rgba8) noexcept;
+    void OnDrawCanvas(HWND hwnd, uint64_t canvas_sig) noexcept;
+    uint64_t FinalizeFrameAndGetEpoch(HWND hwnd) noexcept;
+    void BumpAllCanvasEpochs() noexcept;
+    void ResetCanvasTrackingForAll() noexcept;
+    void RemoveWindow(HWND hwnd) noexcept;
+
+    static uint64_t ComputeCanvasSignature(RhiTextureHandle p, RhiTextureHandle s, RhiTextureHandle l,
+                                           const TileIndirectionView* tv, const UberCanvasUniforms& u) noexcept;
+
+private:
+    struct WindowStateSlot {
+        HWND                hwnd = nullptr;
+        UiOverlayCallbackFn ui_overlay_cb = nullptr;
+        void*               ui_overlay_ctx = nullptr;
+        bool                frame_drew_canvas = false;
+        bool                prev_frame_drew_canvas = false;
+        uint64_t            canvas_content_epoch = 1u;
+        uint64_t            last_canvas_sig = 0u;
+        uint32_t            last_clear_rgba8 = 0u;
+    };
+
+    WindowStateSlot* GetOrCreateSlot(HWND hwnd) noexcept;
+    WindowStateSlot* FindSlot(HWND hwnd) noexcept;
+    const WindowStateSlot* FindSlot(HWND hwnd) const noexcept;
+
+    std::vector<WindowStateSlot> slots_;
+};
+
+struct BlurCoverageRect {
+    LONG x0 = 0;
+    LONG y0 = 0;
+    LONG x1 = 0;
+    LONG y1 = 0;
+};
+
+struct BlurPyramidLevel {
+    ComRef<ID3D11Texture2D>          tex;
+    ComRef<ID3D11RenderTargetView>   rtv;
+    ComRef<ID3D11ShaderResourceView> srv;
+    uint32_t                         w = 0;
+    uint32_t                         h = 0;
+};
+
+struct WindowBlurCache {
+    HWND                             hwnd = nullptr;
+    ComRef<ID3D11Texture2D>          scene_tex;
+    ComRef<ID3D11ShaderResourceView> scene_srv;
+    BlurPyramidLevel                 down_levels[3]{}; // 1/2, 1/4, 1/8
+    BlurPyramidLevel                 up_levels[1]{};   // 1/4 (BgBlurTex)
+    BlurPyramidLevel                 luma_grid{};      // 1/16 (RG8: luma, alpha)
+    uint32_t                         vp_w = 0u;
+    uint32_t                         vp_h = 0u;
+    DXGI_FORMAT                      scene_fmt = DXGI_FORMAT_UNKNOWN;
+    uint64_t                         last_blurred_epoch = 0u;
+    float                            last_blur_k_scale = 0.0f;
+    float                            last_blur_dpi_scale = 0.0f;
+    bool                             snapshot_valid = false;
+    bool                             snapshot_full_viewport = false;
+    BlurCoverageRect                 covered_rects[4]{};
+    uint32_t                         covered_rect_count = 0u;
+    uint32_t                         alloc_count = 0u;
+};
+
+class BlurPyramidCache {
+public:
+    WindowBlurCache* GetOrCreate(HWND hwnd) noexcept;
+    const WindowBlurCache* Find(HWND hwnd) const noexcept;
+    bool EnsurePyramid(WindowBlurCache& slot, ID3D11Device* device,
+                       uint32_t w, uint32_t h, DXGI_FORMAT scene_fmt) noexcept;
+    static void ReleaseSlotResources(WindowBlurCache& slot) noexcept;
+    static void InvalidateSlotSnapshot(WindowBlurCache& slot) noexcept;
+    void InvalidateAllSnapshots() noexcept;
+    void RemoveWindow(HWND hwnd) noexcept;
+    void ReleaseAll() noexcept;
+    uint32_t TotalAllocCount() const noexcept { return total_alloc_count_; }
+
+private:
+    std::vector<WindowBlurCache> slots_;
+    uint32_t                     total_alloc_count_ = 0u;
+};
+
 class SdfUiBatcher final : public ISdfUiBatcher {
 public:
     bool Initialize(ID3D11Device* device) noexcept;
@@ -423,22 +539,15 @@ public:
 
     void SetGlyphRasterizer(IGlyphRasterizer* rasterizer) noexcept { rasterizer_ = rasterizer; }
     void ResetFrame() noexcept;
-    void InvalidateBlurSnapshot() noexcept {
-        blur_snapshot_valid_ = false;
-        blur_snapshot_full_viewport_ = false;
-        covered_rect_count_ = 0u;
-        last_blur_k_scale_ = 0.0f;
-    }
+    void RemoveWindow(HWND hwnd) noexcept { blur_cache_.RemoveWindow(hwnd); }
+    void InvalidateBlurSnapshot() noexcept { blur_cache_.InvalidateAllSnapshots(); }
     bool LastBlurRan() const noexcept override { return last_blur_ran_; }
     bool LastBlurReused() const noexcept override { return last_blur_reused_; }
+    uint32_t BlurPyramidAllocCount() const noexcept override { return blur_cache_.TotalAllocCount(); }
 
     void SetGlassBlurEnabled(bool enabled, float blur_radius_px) noexcept override;
     void SetDpiScale(float dpi_scale) noexcept override {
-        const float clamped = (dpi_scale > 0.25f) ? dpi_scale : 1.0f;
-        if (clamped - dpi_scale_ > 1e-4f || dpi_scale_ - clamped > 1e-4f) {
-            InvalidateBlurSnapshot();
-        }
-        dpi_scale_ = clamped;
+        dpi_scale_ = (dpi_scale > 0.25f) ? dpi_scale : 1.0f;
     }
     void SetAdaptiveGlyphLuma(bool enabled, const float* container_rect_px = nullptr) noexcept override {
         adaptive_glyph_luma_ = enabled;
@@ -469,7 +578,8 @@ public:
     uint32_t ActiveGlyphCount() const noexcept override { return static_cast<uint32_t>(quads_.size()); }
     void FlushUiPasses(void* native_hwnd) override;
 
-    void ExecutePasses(ID3D11Device* device,
+    void ExecutePasses(HWND native_hwnd,
+                       ID3D11Device* device,
                        ID3D11DeviceContext* ctx,
                        ID3D11Texture2D* back_buf,
                        ID3D11RenderTargetView* back_rtv,
@@ -481,24 +591,15 @@ public:
                        const TexturePool* tex_pool = nullptr) noexcept;
 
 private:
-    struct PyramidLevel {
-        ComRef<ID3D11Texture2D>          tex;
-        ComRef<ID3D11RenderTargetView>   rtv;
-        ComRef<ID3D11ShaderResourceView> srv;
-        uint32_t                         w = 0;
-        uint32_t                         h = 0;
-    };
-
     bool InitializeKawaseShaders(ID3D11Device* device) noexcept;
-    bool EnsureBlurPyramid(ID3D11Device* device, uint32_t w, uint32_t h, DXGI_FORMAT scene_fmt) noexcept;
-    void ReleaseBlurPyramid() noexcept;
     void RunKawasePass(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps,
                        ID3D11ShaderResourceView* src_srv, uint32_t src_w, uint32_t src_h,
                        ID3D11RenderTargetView* dst_rtv, uint32_t dst_w, uint32_t dst_h,
                        float offset_px, bool is_first_pass,
                        const D3D11_RECT* scissor_rects = nullptr,
                        uint32_t scissor_count = 0u) noexcept;
-    void ExecuteKawasePassIfNeeded(ID3D11Device* device, ID3D11DeviceContext* ctx,
+    void ExecuteKawasePassIfNeeded(HWND native_hwnd,
+                                   ID3D11Device* device, ID3D11DeviceContext* ctx,
                                    ID3D11Texture2D* back_buf, uint32_t vp_w, uint32_t vp_h,
                                    uint64_t canvas_epoch, bool& out_blur_ran, bool& out_blur_reused) noexcept;
     bool EnsurePrimBuffer(ID3D11Device* device, uint32_t count) noexcept;
@@ -527,30 +628,15 @@ private:
     float                         blur_radius_px_ = 18.0f;
     float                         dpi_scale_ = 1.0f;
     uint32_t                      active_glass_count_ = 0u;
-    struct BlurCoverageRect {
-        LONG x0 = 0;
-        LONG y0 = 0;
-        LONG x1 = 0;
-        LONG y1 = 0;
-    };
-
-    uint64_t                      last_blurred_epoch_ = 0u;
-    float                         last_blur_k_scale_ = 0.0f;
-    bool                          blur_snapshot_valid_ = false;
-    bool                          blur_snapshot_full_viewport_ = false;
     bool                          last_blur_ran_ = false;
     bool                          last_blur_reused_ = false;
-    BlurCoverageRect              covered_rects_[4]{};
-    uint32_t                      covered_rect_count_ = 0u;
-    uint32_t                      blur_vp_w_ = 0u;
-    uint32_t                      blur_vp_h_ = 0u;
-    DXGI_FORMAT                   blur_scene_fmt_ = DXGI_FORMAT_UNKNOWN;
 
     std::vector<SdfPrimitive>     prims_;
     std::vector<UiTexturedQuad>   tex_quads_;
     std::vector<QueuedQuad>       quads_;
     std::vector<DrawOp>           draw_ops_;
     UiTexturedQuadPass            tex_pass_{};
+    BlurPyramidCache              blur_cache_{};
 
     ComRef<ID3D11VertexShader>    vs_kawase_;
     ComRef<ID3D11PixelShader>     ps_kawase_down_;
@@ -569,12 +655,6 @@ private:
     ComRef<ID3D11BlendState>      blend_premul_;
     ComRef<ID3D11RasterizerState> rast_no_cull_;
     ComRef<ID3D11RasterizerState> rast_scissor_;
-
-    ComRef<ID3D11Texture2D>          scene_tex_;
-    ComRef<ID3D11ShaderResourceView> scene_srv_;
-    PyramidLevel                     down_levels_[3]{}; // 1/2, 1/4, 1/8
-    PyramidLevel                     up_levels_[1]{};   // 1/4 (BgBlurTex)
-    PyramidLevel                     luma_grid_{};      // 1/16 (RG8: luma, alpha)
 
     ComRef<ID3D11Buffer>             prim_buf_;
     ComRef<ID3D11ShaderResourceView> prim_srv_;

@@ -154,10 +154,12 @@ void UberCanvasPass::Draw(ID3D11DeviceContext* ctx,
         uniforms.flags &= ~UBER_FLAG_HAS_SECONDARY;
     }
 
+    ID3D11ShaderResourceView* indir_srv =
+        (tile_view && tile_atlas) ? tile_atlas->IndirectionSrv(tile_view->indirection_lut_tex) : nullptr;
     const bool has_tiles = (tile_view && tile_atlas &&
                             tile_view->tile_atlas_tex != kInvalidTexture &&
                             tile_view->indirection_lut_tex != kInvalidTexture &&
-                            tile_atlas->AtlasSrv() && tile_atlas->IndirectionSrv());
+                            tile_atlas->AtlasSrv() && indir_srv);
     if (has_tiles) {
         ts_u.atlas_tiles_xy[0] = tile_view->atlas_tiles_x;
         ts_u.atlas_tiles_xy[1] = tile_view->atlas_tiles_y;
@@ -208,7 +210,7 @@ void UberCanvasPass::Draw(ID3D11DeviceContext* ctx,
     }
     if (has_tiles) {
         srvs[8] = tile_atlas->AtlasSrv();
-        srvs[9] = tile_atlas->IndirectionSrv();
+        srvs[9] = indir_srv;
     }
     ctx->PSSetShaderResources(0, 10, srvs);
 

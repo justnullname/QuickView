@@ -143,7 +143,11 @@ void ViewerUiBridge::OnGpuReady() noexcept {
     if (!providers_.services || !providers_.services->rhi || !providers_.services->platform) return;
     auto& rhi = *providers_.services->rhi;
     rhi.SetGlyphRasterizer(&providers_.services->platform->GlyphRasterizer());
-    rhi.SetUiOverlayCallback(&ViewerUiBridge::OnUiOverlayThunk, this);
+    void* hwnd = providers_.window ? providers_.window->NativeHandle() : nullptr;
+    registered_hwnd_ = hwnd;
+    if (hwnd) {
+        rhi.SetUiOverlayCallback(hwnd, &ViewerUiBridge::OnUiOverlayThunk, this);
+    }
     if (auto* batcher = rhi.UiBatcher()) {
         const auto& tok = config_bridge_->Tokens();
         batcher->SetGlassBlurEnabled(tok.glass_enabled, tok.glass_blur_radius_px);
@@ -200,9 +204,12 @@ void ViewerUiBridge::DetachFromRhi() noexcept {
     if (gallery_bridge_) {
         gallery_bridge_->ReleaseGpuResources(providers_.services ? providers_.services->rhi.get() : nullptr);
     }
-    if (providers_.services && providers_.services->rhi) {
-        providers_.services->rhi->SetUiOverlayCallback(nullptr, nullptr);
+    void* hwnd = registered_hwnd_ ? registered_hwnd_
+                                  : (providers_.window ? providers_.window->NativeHandle() : nullptr);
+    if (providers_.services && providers_.services->rhi && hwnd) {
+        providers_.services->rhi->SetUiOverlayCallback(hwnd, nullptr, nullptr);
     }
+    registered_hwnd_ = nullptr;
 }
 
 void ViewerUiBridge::ShowTransientOsd(std::string_view text_utf8, uint64_t now_ms,
