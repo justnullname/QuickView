@@ -404,6 +404,7 @@ bool ViewerSession::TrySwapPrimaryTexture(const qv::core::PixelFrame& frame) noe
         next_tex = services_.rhi->UploadPixelFrame(frame, false);
     }
 
+    bool released_primary = false;
     if (next_tex == qv::rhi::kInvalidTexture &&
         primary_tex_ != qv::rhi::kInvalidTexture &&
         services_.governor) {
@@ -423,6 +424,7 @@ bool ViewerSession::TrySwapPrimaryTexture(const qv::core::PixelFrame& frame) noe
             services_.rhi->ReleaseTexture(primary_tex_);
             primary_tex_ = qv::rhi::kInvalidTexture;
             primary_tex_vram_bytes_ = 0u;
+            released_primary = true;
             next_tex = services_.rhi->UploadPixelFrame(frame, false);
         }
     }
@@ -434,6 +436,20 @@ bool ViewerSession::TrySwapPrimaryTexture(const qv::core::PixelFrame& frame) noe
         primary_tex_ = next_tex;
         primary_tex_vram_bytes_ = need;
         return true;
+    }
+
+    if (released_primary) {
+        img_logical_w_ = 0u;
+        img_logical_h_ = 0u;
+        img_raw_w_ = 0u;
+        img_raw_h_ = 0u;
+        if (ui_bridge_) {
+            ui_bridge_->ShowTransientOsd(
+                "GPU texture upload failed",
+                qv::pal::SteadyClockMs(), 2500u, -1.0f, true);
+        }
+        RenderCanvasGpu(false);
+        return false;
     }
 
     if (ui_bridge_) {

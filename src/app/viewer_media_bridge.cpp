@@ -102,6 +102,7 @@ void ViewerMediaBridge::StopAnimation() noexcept {
 }
 
 void ViewerMediaBridge::Shutdown() noexcept {
+    suppress_next_activation_ = false;
     StopAnimation();
     svg_roi_decoder_.reset();
     if (webview_host_) {
@@ -176,6 +177,10 @@ void ViewerMediaBridge::OnImageActivated(void* native_hwnd,
                                          qv::rhi::IRhiDevice& rhi,
                                          qv::pal::WebViewSurfaceReadyFn on_wv_ready,
                                          void* cb_ctx) {
+    if (suppress_next_activation_) {
+        suppress_next_activation_ = false;
+        return;
+    }
     ++active_gen_;
     active_path_utf8_.assign(path_utf8);
     is_static_svg_ = false;

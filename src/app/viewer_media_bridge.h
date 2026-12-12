@@ -87,6 +87,8 @@ public:
     // Steps animation decoder if active; returns next frame delay in ms (0 if not animated).
     uint32_t StepAnimation(qv::core::PixelFrame& out_frame);
     void StopAnimation() noexcept;
+    void SuppressNextActivationOnce() noexcept { suppress_next_activation_ = true; }
+    void ClearSuppressNextActivation() noexcept { suppress_next_activation_ = false; }
     bool IsAnimationActive() const noexcept { return anim_decoder_ != nullptr; }
     uint32_t AnimFrameIndex() const noexcept { return anim_frame_idx_; }
     uint32_t AnimFrameCount() const noexcept { return anim_decoder_ ? anim_decoder_->TotalFrames() : 0u; }
@@ -129,6 +131,7 @@ private:
     uint32_t    svg_intrinsic_h_ = 0;
     uint32_t    anim_frame_idx_ = 0;
     uint32_t    anim_loops_done_ = 0;
+    bool        suppress_next_activation_ = false;
 };
 
 } // namespace qv::app
