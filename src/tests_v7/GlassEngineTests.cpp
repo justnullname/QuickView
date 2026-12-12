@@ -377,4 +377,178 @@ TEST(GlassEngineTests, WarpHorizontalTopEdgeRefractsVerticalWhiteLineLaterallyWh
     EXPECT_EQ(ctr_peak_refr, ctr_peak_flat);
 }
 
+TEST(GlassEngineTests, WarpSameEpochNewPanelPromotesAndRendersLiveBackdropThenReuses) {
+    constexpr uint32_t kW = 512u;
+    constexpr uint32_t kH = 320u;
+    // Top half dark blue, bottom half vivid bright green so any stale/black backdrop behind the
+    // newly revealed bottom toolbar is immediately distinguishable from the live green canvas.
+    std::vector<uint8_t> bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+    for (uint32_t y = 0; y < kH; ++y) {
+        for (uint32_t x = 0; x < kW; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * kW + x) * 4u;
+            const bool bottom = (y >= kH / 2u);
+            bg[idx + 0] = bottom ? 30u : 20u;
+            bg[idx + 1] = bottom ? 220u : 40u;
+            bg[idx + 2] = bottom ? 60u : 140u;
+            bg[idx + 3] = 255u;
+        }
+    }
+
+    qv::core::AppConfig cfg{};
+    cfg.glass_enabled = true;
+    cfg.glass_preset = 1; // Frosted (high blur_mix)
+    qv::core::SystemThemeSnapshot sys{};
+    sys.system_is_dark = true;
+    const auto tok = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-US");
+
+    // Frame 1: only a small Zoom OSD pill at top-right (uses ROI fast path).
+    auto p_osd = tok.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, qv::ui::Rect{396.0f, 16.0f, 96.0f, 32.0f});
+    p_osd.noise_alpha = 0.0f;
+    p_osd.specular_alpha = 0.0f;
+
+    // Frame 2 & 3: reveal bottom toolbar well outside the Zoom OSD ROI on the SAME canvas_epoch.
+    auto p_toolbar = tok.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, qv::ui::Rect{96.0f, 240.0f, 320.0f, 48.0f});
+    p_toolbar.noise_alpha = 0.0f;
+    p_toolbar.specular_alpha = 0.0f;
+    p_toolbar.blur_mix = 1.0f;
+
+    const qv::rhi::SdfPrimitive frame1_prims[] = {p_osd};
+    const qv::rhi::SdfPrimitive frame2_prims[] = {p_osd, p_toolbar};
+    const qv::rhi::WarpSdfUiFrameSpec seq[] = {
+        {bg.data(), frame1_prims, 10u, 1.0f, true, 18.0f},
+        {bg.data(), frame2_prims, 10u, 1.0f, true, 18.0f},
+        {bg.data(), frame2_prims, 10u, 1.0f, true, 18.0f},
+    };
+
+    std::vector<qv::rhi::WarpSdfUiFrameResult> res;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiSequenceOffscreenWarpForTesting(kW, kH, seq, res));
+    ASSERT_EQ(res.size(), 3u);
+
+    // Frame 1: initial ROI blur runs.
+    EXPECT_TRUE(res[0].blur_ran);
+    EXPECT_FALSE(res[0].blur_reused);
+
+    // Frame 2: new toolbar falls outside OSD ROI -> promotes and reruns blur on same epoch.
+    EXPECT_TRUE(res[1].blur_ran);
+    EXPECT_FALSE(res[1].blur_reused);
+    const size_t tb_center = (264u * kW + 256u) * 4u;
+    EXPECT_GT(res[1].rgba8[tb_center + 1], 110u); // Live bright green backdrop, not black/stale!
+    EXPECT_GT(int(res[1].rgba8[tb_center + 1]), int(res[1].rgba8[tb_center + 0]) + 40);
+
+    // Frame 3: unchanged glass rects on same epoch -> reuses snapshot with 0 GPU blur cost.
+    EXPECT_FALSE(res[2].blur_ran);
+    EXPECT_TRUE(res[2].blur_reused);
+}
+
+TEST(GlassEngineTests, WarpHighRadiusFrostedGlassHasZeroStaleBorderBleed) {
+    constexpr uint32_t kW = 640u;
+    constexpr uint32_t kH = 480u;
+
+    // Frame 1 seeds scene_tex_ with bright magenta across the entire viewport.
+    std::vector<uint8_t> magenta_bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+    for (size_t i = 0; i < magenta_bg.size(); i += 4u) {
+        magenta_bg[i + 0] = 255u;
+        magenta_bg[i + 1] = 0u;
+        magenta_bg[i + 2] = 255u;
+        magenta_bg[i + 3] = 255u;
+    }
+
+    // Frame 2 switches canvas_epoch to a pure green backdrop; ROI copy leaves stale magenta
+    // in scene_tex_ outside the ROI box. High-radius blur (48px @ 1.5x DPI -> k_scale = 2.2)
+    // must keep mip scissors strictly inside copied texels with zero magenta bleed.
+    std::vector<uint8_t> green_bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+    for (size_t i = 0; i < green_bg.size(); i += 4u) {
+        green_bg[i + 0] = 16u;
+        green_bg[i + 1] = 210u;
+        green_bg[i + 2] = 24u;
+        green_bg[i + 3] = 255u;
+    }
+
+    qv::core::AppConfig cfg{};
+    cfg.glass_enabled = true;
+    cfg.glass_preset = 1; // Frosted
+    qv::core::SystemThemeSnapshot sys{};
+    sys.system_is_dark = true;
+    const auto tok = qv::ui::BuildUiTokens(cfg, sys, 1.5f, "en-US");
+
+    // Full-screen glass primitive on Frame 1 forces full-viewport copy of magenta into scene_tex_.
+    auto p_full = tok.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, qv::ui::Rect{0.0f, 0.0f, float(kW), float(kH)});
+    // Small centered glass capsule on Frame 2 takes the ROI-scissored path (< 35% of viewport).
+    auto p_small = tok.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, qv::ui::Rect{270.0f, 216.0f, 100.0f, 48.0f});
+    p_small.blur_mix = 1.0f;
+    p_small.noise_alpha = 0.0f;
+    p_small.specular_alpha = 0.0f;
+    p_small.refraction_px = 0.0f;
+    p_small.dispersion_px = 0.0f;
+    p_small.border_width = 0.0f;
+
+    const qv::rhi::SdfPrimitive f1_prims[] = {p_full};
+    const qv::rhi::SdfPrimitive f2_prims[] = {p_small};
+    const qv::rhi::WarpSdfUiFrameSpec seq[] = {
+        {magenta_bg.data(), f1_prims, 1u, 1.5f, true, 48.0f},
+        {green_bg.data(),   f2_prims, 2u, 1.5f, true, 48.0f},
+    };
+
+    std::vector<qv::rhi::WarpSdfUiFrameResult> res;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiSequenceOffscreenWarpForTesting(kW, kH, seq, res));
+    ASSERT_EQ(res.size(), 2u);
+    EXPECT_TRUE(res[1].blur_ran);
+
+    // Check interior pixels across the entire capsule (including near its left/right/top/bottom edges):
+    // zero stale magenta bleed means R and B stay low and G stays strongly dominant everywhere.
+    uint8_t max_r = 0u;
+    uint8_t max_b = 0u;
+    uint8_t min_g = 255u;
+    for (uint32_t y = 222u; y <= 258u; ++y) {
+        for (uint32_t x = 280u; x <= 360u; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * kW + x) * 4u;
+            max_r = std::max(max_r, res[1].rgba8[idx + 0]);
+            min_g = std::min(min_g, res[1].rgba8[idx + 1]);
+            max_b = std::max(max_b, res[1].rgba8[idx + 2]);
+        }
+    }
+    EXPECT_LT(max_r, 55u);
+    EXPECT_LT(max_b, 65u);
+    EXPECT_GT(min_g, 110u);
+}
+
+TEST(GlassEngineTests, WarpBlurRadiusChangeOnSameEpochInvalidatesAndReruns) {
+    constexpr uint32_t kW = 256u;
+    constexpr uint32_t kH = 160u;
+    std::vector<uint8_t> bg(static_cast<size_t>(kW) * kH * 4u, 128u);
+    for (size_t i = 3; i < bg.size(); i += 4u) bg[i] = 255u;
+
+    qv::core::AppConfig cfg{};
+    cfg.glass_enabled = true;
+    qv::core::SystemThemeSnapshot sys{};
+    sys.system_is_dark = true;
+    const auto tok = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-US");
+    const auto prim = tok.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, qv::ui::Rect{64.0f, 56.0f, 128.0f, 48.0f});
+
+    const qv::rhi::SdfPrimitive prims[] = {prim};
+    const qv::rhi::WarpSdfUiFrameSpec seq[] = {
+        {bg.data(), prims, 5u, 1.0f, true, 10.0f},
+        {bg.data(), prims, 5u, 1.0f, true, 10.0f},
+        {bg.data(), prims, 5u, 1.0f, true, 36.0f},
+        {bg.data(), prims, 5u, 1.0f, true, 36.0f},
+    };
+
+    std::vector<qv::rhi::WarpSdfUiFrameResult> res;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiSequenceOffscreenWarpForTesting(kW, kH, seq, res));
+    ASSERT_EQ(res.size(), 4u);
+
+    EXPECT_TRUE(res[0].blur_ran);
+    EXPECT_FALSE(res[0].blur_reused);
+
+    EXPECT_FALSE(res[1].blur_ran);
+    EXPECT_TRUE(res[1].blur_reused);
+
+    // Changing blur_radius_px_ on the same canvas_epoch must invalidate and rerun Kawase pass.
+    EXPECT_TRUE(res[2].blur_ran);
+    EXPECT_FALSE(res[2].blur_reused);
+
+    EXPECT_FALSE(res[3].blur_ran);
+    EXPECT_TRUE(res[3].blur_reused);
+}
+
 } // namespace

@@ -238,4 +238,26 @@ bool RenderInterleavedSdfTexGlyphOffscreenWarpForTesting(uint32_t width,
                                                          const float icon1_rect_px[4],
                                                          std::vector<uint8_t>& out_rgba8);
 
+struct WarpSdfUiFrameSpec {
+    const uint8_t*                bg_rgba8 = nullptr;
+    std::span<const SdfPrimitive> prims{};
+    uint64_t                      canvas_epoch = 1u;
+    float                         dpi_scale = 1.0f;
+    bool                          blur_enabled = true;
+    float                         blur_radius_px = 12.0f;
+};
+
+struct WarpSdfUiFrameResult {
+    std::vector<uint8_t> rgba8;
+    bool                 blur_ran = false;
+    bool                 blur_reused = false;
+};
+
+// Multi-frame offscreen D3D11 WARP renderer on a single persistent SdfUiBatcher
+// for verifying ROI coverage, snapshot reuse/promotion, and high-radius border safety.
+bool RenderSdfUiSequenceOffscreenWarpForTesting(uint32_t width,
+                                                uint32_t height,
+                                                std::span<const WarpSdfUiFrameSpec> frames,
+                                                std::vector<WarpSdfUiFrameResult>& out_results);
+
 } // namespace qv::rhi

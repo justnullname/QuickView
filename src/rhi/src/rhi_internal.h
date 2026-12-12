@@ -423,11 +423,23 @@ public:
 
     void SetGlyphRasterizer(IGlyphRasterizer* rasterizer) noexcept { rasterizer_ = rasterizer; }
     void ResetFrame() noexcept;
-    void InvalidateBlurSnapshot() noexcept { blur_snapshot_valid_ = false; }
+    void InvalidateBlurSnapshot() noexcept {
+        blur_snapshot_valid_ = false;
+        blur_snapshot_full_viewport_ = false;
+        covered_rect_count_ = 0u;
+        last_blur_k_scale_ = 0.0f;
+    }
     bool LastBlurRan() const noexcept { return last_blur_ran_; }
+    bool LastBlurReused() const noexcept { return last_blur_reused_; }
 
     void SetGlassBlurEnabled(bool enabled, float blur_radius_px) noexcept override;
-    void SetDpiScale(float dpi_scale) noexcept override { dpi_scale_ = (dpi_scale > 0.25f) ? dpi_scale : 1.0f; }
+    void SetDpiScale(float dpi_scale) noexcept override {
+        const float clamped = (dpi_scale > 0.25f) ? dpi_scale : 1.0f;
+        if (clamped - dpi_scale_ > 1e-4f || dpi_scale_ - clamped > 1e-4f) {
+            InvalidateBlurSnapshot();
+        }
+        dpi_scale_ = clamped;
+    }
     void SetAdaptiveGlyphLuma(bool enabled, const float* container_rect_px = nullptr) noexcept override {
         adaptive_glyph_luma_ = enabled;
         if (enabled && container_rect_px) {
@@ -515,9 +527,21 @@ private:
     float                         blur_radius_px_ = 18.0f;
     float                         dpi_scale_ = 1.0f;
     uint32_t                      active_glass_count_ = 0u;
+    struct BlurCoverageRect {
+        LONG x0 = 0;
+        LONG y0 = 0;
+        LONG x1 = 0;
+        LONG y1 = 0;
+    };
+
     uint64_t                      last_blurred_epoch_ = 0u;
+    float                         last_blur_k_scale_ = 0.0f;
     bool                          blur_snapshot_valid_ = false;
+    bool                          blur_snapshot_full_viewport_ = false;
     bool                          last_blur_ran_ = false;
+    bool                          last_blur_reused_ = false;
+    BlurCoverageRect              covered_rects_[4]{};
+    uint32_t                      covered_rect_count_ = 0u;
     uint32_t                      blur_vp_w_ = 0u;
     uint32_t                      blur_vp_h_ = 0u;
     DXGI_FORMAT                   blur_scene_fmt_ = DXGI_FORMAT_UNKNOWN;
