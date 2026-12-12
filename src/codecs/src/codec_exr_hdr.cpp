@@ -109,6 +109,58 @@ int FindChannel(const exr_header& hdr, std::string_view name) noexcept {
     return -1;
 }
 
+int64_t ExrFloorDiv(int64_t a, int64_t b) noexcept {
+    int64_t q = a / b;
+    const int64_t r = a % b;
+    if ((r != 0) && ((r < 0) != (b < 0))) --q;
+    return q;
+}
+
+int32_t ExrNumSamples(int64_t lo, int64_t hi, int32_t s) noexcept {
+    if (s <= 0 || hi < lo) return 0;
+    const int64_t n = (s == 1)
+        ? (hi - lo + 1)
+        : (ExrFloorDiv(hi, s) - ExrFloorDiv(lo - 1, s));
+    return (n > 0 && n <= INT32_MAX) ? static_cast<int32_t>(n) : 0;
+}
+
+uint32_t ExrSampledIndex(int32_t origin, uint32_t pos, int32_t step, int32_t count) noexcept {
+    const int64_t first = -ExrFloorDiv(-static_cast<int64_t>(origin), step) * step;
+    const int64_t i = ExrFloorDiv(static_cast<int64_t>(origin) + static_cast<int64_t>(pos) - first, step);
+    if (i <= 0) return 0u;
+    if (i >= count) return static_cast<uint32_t>(count - 1);
+    return static_cast<uint32_t>(i);
+}
+
+struct ExrChannelPlane {
+    const void*    ptr = nullptr;
+    exr_pixel_type type = EXR_PIXEL_FLOAT;
+    int32_t        xs = 1;
+    int32_t        ys = 1;
+    int32_t        cw = 0;
+    int32_t        ch = 0;
+};
+
+bool BindExrChannel(const exr_part& part, int idx, uint32_t w, uint32_t h,
+                    ExrChannelPlane& out, bool& all_unit) noexcept {
+    if (idx < 0) return true;
+    if (idx >= part.header.num_channels || !part.header.channels || !part.images) return false;
+    const exr_channel& ch = part.header.channels[idx];
+    if (ch.x_sampling <= 0 || ch.y_sampling <= 0) return false;
+    const void* ptr = part.images[idx];
+    if (!ptr) return false;
+    const exr_box2i& dw = part.header.data_window;
+    const int32_t cw = ExrNumSamples(dw.min_x, dw.max_x, ch.x_sampling);
+    const int32_t ch_h = ExrNumSamples(dw.min_y, dw.max_y, ch.y_sampling);
+    if (cw <= 0 || ch_h <= 0) return false;
+    out = ExrChannelPlane{ptr, ch.pixel_type, ch.x_sampling, ch.y_sampling, cw, ch_h};
+    if (ch.x_sampling != 1 || ch.y_sampling != 1 ||
+        static_cast<uint32_t>(cw) != w || static_cast<uint32_t>(ch_h) != h) {
+        all_unit = false;
+    }
+    return true;
+}
+
 std::expected<qv::core::PixelFrame, DecodeError> FinalizeFloatFrame(
     float* rgba32f, uint32_t w, uint32_t h,
     qv::core::ColorPrimaries primaries, bool has_alpha,
@@ -304,13 +356,40 @@ public:
             return std::unexpected(DecodeError::CorruptData);
         }
 
+        const bool is_yc = (exr_part_is_luminance_chroma(&pg.p) != 0);
+        ExrChannelPlane pr{}, pgp{}, pb{}, pa{};
+        bool all_unit = true;
+        bool has_alpha = false;
+        if (!is_yc) {
+            if (!pg.p.images ||
+                pg.p.width != static_cast<int32_t>(w) ||
+                pg.p.height != static_cast<int32_t>(h)) {
+                return std::unexpected(DecodeError::CorruptData);
+            }
+            int cr = FindChannel(pg.p.header, "R");
+            int cg = FindChannel(pg.p.header, "G");
+            int cb = FindChannel(pg.p.header, "B");
+            int ca = FindChannel(pg.p.header, "A");
+            if (cr < 0 && cg < 0 && cb < 0) {
+                const int cy = FindChannel(pg.p.header, "Y");
+                if (cy >= 0) { cr = cg = cb = cy; }
+                else if (pg.p.header.num_channels > 0) { cr = cg = cb = 0; }
+            }
+            if (!BindExrChannel(pg.p, cr, w, h, pr, all_unit) ||
+                !BindExrChannel(pg.p, cg, w, h, pgp, all_unit) ||
+                !BindExrChannel(pg.p, cb, w, h, pb, all_unit) ||
+                !BindExrChannel(pg.p, ca, w, h, pa, all_unit)) {
+                return std::unexpected(DecodeError::CorruptData);
+            }
+            has_alpha = (pa.ptr != nullptr);
+        }
+
         const size_t pixels = static_cast<size_t>(w) * h;
         uint8_t* mem = qv::core::AllocFrameBytes(pixels * 16u);
         if (!mem) return std::unexpected(DecodeError::OutOfMemory);
         auto* out_f = reinterpret_cast<float*>(mem);
 
-        bool has_alpha = false;
-        if (exr_part_is_luminance_chroma(&pg.p)) {
+        if (is_yc) {
             float* yc = nullptr;
             int ycw = 0, ych = 0;
             if (!EXR_OK(exr_part_yc_to_rgba_float(nullptr, &pg.p, &yc, &ycw, &ych)) ||
@@ -321,31 +400,36 @@ public:
             }
             std::memcpy(out_f, yc, pixels * 16u);
             std::free(yc);
-        } else {
-            int cr = FindChannel(pg.p.header, "R");
-            int cg = FindChannel(pg.p.header, "G");
-            int cb = FindChannel(pg.p.header, "B");
-            int ca = FindChannel(pg.p.header, "A");
-            if (cr < 0 && cg < 0 && cb < 0) {
-                const int cy = FindChannel(pg.p.header, "Y");
-                if (cy >= 0) { cr = cg = cb = cy; }
-                else if (pg.p.header.num_channels > 0) { cr = cg = cb = 0; }
-            }
-            has_alpha = (ca >= 0);
-            const void* pr = (cr >= 0) ? pg.p.images[cr] : nullptr;
-            const void* pgp = (cg >= 0) ? pg.p.images[cg] : nullptr;
-            const void* pb = (cb >= 0) ? pg.p.images[cb] : nullptr;
-            const void* pa = (ca >= 0) ? pg.p.images[ca] : nullptr;
-            const exr_pixel_type tr = (cr >= 0) ? pg.p.header.channels[cr].pixel_type : EXR_PIXEL_FLOAT;
-            const exr_pixel_type tg = (cg >= 0) ? pg.p.header.channels[cg].pixel_type : EXR_PIXEL_FLOAT;
-            const exr_pixel_type tb = (cb >= 0) ? pg.p.header.channels[cb].pixel_type : EXR_PIXEL_FLOAT;
-            const exr_pixel_type ta = (ca >= 0) ? pg.p.header.channels[ca].pixel_type : EXR_PIXEL_FLOAT;
-
+        } else if (all_unit) {
             for (size_t i = 0; i < pixels; ++i) {
-                out_f[i * 4u + 0u] = pr ? LoadExrSample(pr, tr, i) : 0.0f;
-                out_f[i * 4u + 1u] = pgp ? LoadExrSample(pgp, tg, i) : 0.0f;
-                out_f[i * 4u + 2u] = pb ? LoadExrSample(pb, tb, i) : 0.0f;
-                out_f[i * 4u + 3u] = pa ? LoadExrSample(pa, ta, i) : 1.0f;
+                out_f[i * 4u + 0u] = pr.ptr ? LoadExrSample(pr.ptr, pr.type, i) : 0.0f;
+                out_f[i * 4u + 1u] = pgp.ptr ? LoadExrSample(pgp.ptr, pgp.type, i) : 0.0f;
+                out_f[i * 4u + 2u] = pb.ptr ? LoadExrSample(pb.ptr, pb.type, i) : 0.0f;
+                out_f[i * 4u + 3u] = pa.ptr ? LoadExrSample(pa.ptr, pa.type, i) : 1.0f;
+            }
+        } else {
+            const int32_t min_x = pg.p.header.data_window.min_x;
+            const int32_t min_y = pg.p.header.data_window.min_y;
+            for (uint32_t y = 0; y < h; ++y) {
+                const size_t ry = pr.ptr
+                    ? static_cast<size_t>(ExrSampledIndex(min_y, y, pr.ys, pr.ch)) * static_cast<size_t>(pr.cw) : 0u;
+                const size_t gy = pgp.ptr
+                    ? static_cast<size_t>(ExrSampledIndex(min_y, y, pgp.ys, pgp.ch)) * static_cast<size_t>(pgp.cw) : 0u;
+                const size_t by = pb.ptr
+                    ? static_cast<size_t>(ExrSampledIndex(min_y, y, pb.ys, pb.ch)) * static_cast<size_t>(pb.cw) : 0u;
+                const size_t ay = pa.ptr
+                    ? static_cast<size_t>(ExrSampledIndex(min_y, y, pa.ys, pa.ch)) * static_cast<size_t>(pa.cw) : 0u;
+                float* row_out = out_f + static_cast<size_t>(y) * w * 4u;
+                for (uint32_t x = 0; x < w; ++x) {
+                    row_out[x * 4u + 0u] = pr.ptr
+                        ? LoadExrSample(pr.ptr, pr.type, ry + ExrSampledIndex(min_x, x, pr.xs, pr.cw)) : 0.0f;
+                    row_out[x * 4u + 1u] = pgp.ptr
+                        ? LoadExrSample(pgp.ptr, pgp.type, gy + ExrSampledIndex(min_x, x, pgp.xs, pgp.cw)) : 0.0f;
+                    row_out[x * 4u + 2u] = pb.ptr
+                        ? LoadExrSample(pb.ptr, pb.type, by + ExrSampledIndex(min_x, x, pb.xs, pb.cw)) : 0.0f;
+                    row_out[x * 4u + 3u] = pa.ptr
+                        ? LoadExrSample(pa.ptr, pa.type, ay + ExrSampledIndex(min_x, x, pa.xs, pa.cw)) : 1.0f;
+                }
             }
         }
 
