@@ -64,6 +64,7 @@ class ViewerSession {
     friend class ViewerUiBridge;
     friend class ViewerToolbarCommands;
     friend class ViewerGalleryBridge;
+    friend struct ViewerSessionTestAccessor;
 public:
     static constexpr uint32_t kMsgGpuReady = 1u;        // WM_APP + 1 (matches D3D11RhiDevice)
     static constexpr uint32_t kMsgFrame0Ready = 2u;     // WM_APP + 2
@@ -131,6 +132,7 @@ private:
     void ApplyFrameToViewAndPresent(const qv::core::PixelFrame& frame,
                                     std::string_view path_utf8,
                                     bool adapt_window);
+    bool TrySwapPrimaryTexture(const qv::core::PixelFrame& frame) noexcept;
     void RenderCanvasGpu(bool vsync);
     void SyncWebViewVisualAtomic() noexcept;
     bool DirectoryHasOtherWebFiles(std::string_view current_path_utf8) const noexcept;
@@ -157,6 +159,7 @@ private:
 
     qv::core::ViewState                         view_{};
     qv::rhi::RhiTextureHandle                   primary_tex_ = qv::rhi::kInvalidTexture;
+    size_t                                      primary_tex_vram_bytes_ = 0;
     qv::rhi::RhiTextureHandle                   svg_roi_tex_ = qv::rhi::kInvalidTexture;
     float                                       svg_roi_pan_x_ = 0.0f;
     float                                       svg_roi_pan_y_ = 0.0f;

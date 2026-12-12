@@ -266,6 +266,7 @@ void ViewerUiBridge::HandleTimer(uint32_t timer_id) noexcept {
                                           static_cast<float>(cw), static_cast<float>(ch), dpi,
                                           tb_state, session->cmd_bus_.get(), &panels) ||
                           gallery_bridge_->HasActiveThumbWork();
+        gallery_bridge_->SyncGalleryVisibilityCache(*session, *this);
         SyncUiAnimTimer(keep);
         if (providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
         return;
@@ -477,6 +478,9 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
     const bool keep_anim = ui_root_.Update(now_ms, static_cast<float>(cw), static_cast<float>(ch),
                                            dpi, tb_state, cmd_bus, panels_ptr) ||
                            (gallery_bridge_ && gallery_bridge_->HasPendingUploads());
+    if (session && gallery_bridge_) {
+        gallery_bridge_->SyncGalleryVisibilityCache(*session, *this);
+    }
     FlushPanelWritebacks(nullptr);
     SyncUiAnimTimer(keep_anim);
 
