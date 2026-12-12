@@ -352,4 +352,198 @@ bool RenderSdfUiSequenceOffscreenWarpForTesting(uint32_t width,
     return true;
 }
 
+bool RenderMidFrameAtlasCompactionOffscreenWarpForTesting(uint32_t width,
+                                                          uint32_t height,
+                                                          const uint8_t* bg_rgba8,
+                                                          std::vector<uint8_t>& out_rgba8) {
+    out_rgba8.clear();
+    if (width == 0 || height == 0 || !bg_rgba8) return false;
+
+    const auto& api = detail::GetRhiDynamicApi();
+    if (!api.loaded || !api.CreateD3D11Device) return false;
+
+    detail::ComRef<ID3D11Device> dev;
+    detail::ComRef<ID3D11DeviceContext> ctx;
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    D3D_FEATURE_LEVEL out_level = D3D_FEATURE_LEVEL_11_0;
+    if (FAILED(api.CreateD3D11Device(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+                                     D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2,
+                                     D3D11_SDK_VERSION, dev.Put(), &out_level, ctx.Put()))) {
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = width; td.Height = height; td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init{bg_rgba8, width * 4u, 0u};
+
+    detail::ComRef<ID3D11Texture2D> rt_tex;
+    detail::ComRef<ID3D11RenderTargetView> rtv;
+    if (FAILED(dev->CreateTexture2D(&td, &init, rt_tex.Put())) ||
+        FAILED(dev->CreateRenderTargetView(rt_tex.Get(), nullptr, rtv.Put()))) {
+        return false;
+    }
+
+    struct SyntheticGlyphRasterizer final : IGlyphRasterizer {
+        std::vector<uint8_t> solid_32 = std::vector<uint8_t>(32u * 32u, 255u);
+        std::vector<uint8_t> empty_128 = std::vector<uint8_t>(128u * 128u, 0u);
+        uint32_t next_filler_id = 1u;
+
+        bool RasterizeTextLayout(
+            std::string_view utf8_text, float, float, float, std::string_view, bool,
+            void (*on_glyph)(void*, uint64_t, uint32_t, float, float, const GlyphBitmapOut&),
+            void* cb_ctx) override {
+            if (!on_glyph) return false;
+            GlyphBitmapOut bmp{};
+            if (utf8_text == "T") {
+                bmp.width = 32u; bmp.height = 32u; bmp.stride = 32u;
+                bmp.pixels = solid_32.data();
+                on_glyph(cb_ctx, 0x55AA1234ull, 9001u, 0.0f, 0.0f, bmp);
+            } else {
+                bmp.width = 128u; bmp.height = 128u; bmp.stride = 128u;
+                bmp.pixels = empty_128.data();
+                on_glyph(cb_ctx, 0x55AA1234ull, next_filler_id++, 0.0f, 0.0f, bmp);
+            }
+            return true;
+        }
+    } rast;
+
+    detail::SdfUiBatcher batcher;
+    if (!batcher.Initialize(dev.Get())) return false;
+    batcher.SetGlyphRasterizer(&rast);
+    (void)batcher.RegisterVectorIcon(IconPathDesc{"compact.sq", "M 0 0 H 24 V 24 H 0 Z", 24.0f});
+
+    // Frame 1: pre-fill 46 128x128 glyphs so shelf 7 is nearly full (next_shelf_y = 903).
+    batcher.ResetFrame();
+    for (uint32_t i = 0u; i < 46u; ++i) {
+        batcher.PushTextRun("F", 160.0f, 0.0f, 200.0f, 16.0f, 0xFF000000u, "en-US", false);
+    }
+
+    // Frame 2: push target text glyph (green) and target vector icon (blue) near bottom of atlas,
+    // then push 6 more 128x128 filler glyphs in the SAME frame to trigger mid-frame compaction.
+    batcher.ResetFrame();
+    batcher.SetDpiScale(1.0f);
+    batcher.SetGlassBlurEnabled(false, 12.0f);
+    batcher.PushTextRun("T", 16.0f, 16.0f, 64.0f, 16.0f, 0xFF00FF00u, "en-US", false);
+    (void)batcher.PushVectorIcon("compact.sq", 64.0f, 16.0f, 32.0f, 0xFF0000FFu);
+    for (uint32_t i = 0u; i < 6u; ++i) {
+        batcher.PushTextRun("F", 160.0f, 0.0f, 200.0f, 16.0f, 0xFF000000u, "en-US", false);
+    }
+
+    batcher.ExecutePasses(nullptr, dev.Get(), ctx.Get(), rt_tex.Get(), rtv.Get(),
+                          width, height, false, 1u, nullptr);
+
+    D3D11_TEXTURE2D_DESC sd = td;
+    sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    detail::ComRef<ID3D11Texture2D> staging;
+    if (FAILED(dev->CreateTexture2D(&sd, nullptr, staging.Put()))) {
+        batcher.SetGlyphRasterizer(nullptr);
+        batcher.Shutdown();
+        return false;
+    }
+    ctx->CopyResource(staging.Get(), rt_tex.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+        batcher.SetGlyphRasterizer(nullptr);
+        batcher.Shutdown();
+        return false;
+    }
+    out_rgba8.resize(static_cast<size_t>(width) * height * 4u);
+    const auto* src = static_cast<const uint8_t*>(mapped.pData);
+    for (uint32_t y = 0; y < height; ++y) {
+        std::memcpy(out_rgba8.data() + static_cast<size_t>(y) * width * 4u,
+                    src + static_cast<size_t>(y) * mapped.RowPitch,
+                    static_cast<size_t>(width) * 4u);
+    }
+    ctx->Unmap(staging.Get(), 0);
+    batcher.SetGlyphRasterizer(nullptr);
+    batcher.Shutdown();
+    return true;
+}
+
+bool RenderOverlappingSdfGlyphNoTexOffscreenWarpForTesting(uint32_t width,
+                                                           uint32_t height,
+                                                           const uint8_t* bg_rgba8,
+                                                           const SdfPrimitive& lower_sdf,
+                                                           const IconPathDesc& icon,
+                                                           const float lower_icon_rect_px[4],
+                                                           uint32_t lower_icon_color_rgba8,
+                                                           const SdfPrimitive& upper_sdf,
+                                                           const float upper_icon_rect_px[4],
+                                                           uint32_t upper_icon_color_rgba8,
+                                                           std::vector<uint8_t>& out_rgba8) {
+    out_rgba8.clear();
+    if (width == 0 || height == 0 || !bg_rgba8 || !lower_icon_rect_px || !upper_icon_rect_px) return false;
+
+    const auto& api = detail::GetRhiDynamicApi();
+    if (!api.loaded || !api.CreateD3D11Device) return false;
+
+    detail::ComRef<ID3D11Device> dev;
+    detail::ComRef<ID3D11DeviceContext> ctx;
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    D3D_FEATURE_LEVEL out_level = D3D_FEATURE_LEVEL_11_0;
+    if (FAILED(api.CreateD3D11Device(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+                                     D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 2,
+                                     D3D11_SDK_VERSION, dev.Put(), &out_level, ctx.Put()))) {
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = width; td.Height = height; td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init{bg_rgba8, width * 4u, 0u};
+
+    detail::ComRef<ID3D11Texture2D> rt_tex;
+    detail::ComRef<ID3D11RenderTargetView> rtv;
+    if (FAILED(dev->CreateTexture2D(&td, &init, rt_tex.Put())) ||
+        FAILED(dev->CreateRenderTargetView(rt_tex.Get(), nullptr, rtv.Put()))) {
+        return false;
+    }
+
+    detail::SdfUiBatcher batcher;
+    if (!batcher.Initialize(dev.Get())) return false;
+    batcher.ResetFrame();
+    batcher.SetDpiScale(1.0f);
+    batcher.SetGlassBlurEnabled(false, 12.0f);
+    (void)batcher.RegisterVectorIcon(icon);
+
+    batcher.PushPrimitive(lower_sdf);
+    (void)batcher.PushVectorIcon(icon.icon_id, lower_icon_rect_px[0], lower_icon_rect_px[1],
+                                 lower_icon_rect_px[2], lower_icon_color_rgba8);
+    batcher.PushPrimitive(upper_sdf);
+    (void)batcher.PushVectorIcon(icon.icon_id, upper_icon_rect_px[0], upper_icon_rect_px[1],
+                                 upper_icon_rect_px[2], upper_icon_color_rgba8);
+
+    batcher.ExecutePasses(nullptr, dev.Get(), ctx.Get(), rt_tex.Get(), rtv.Get(),
+                          width, height, false, 1u, nullptr, nullptr);
+
+    D3D11_TEXTURE2D_DESC sd = td;
+    sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    detail::ComRef<ID3D11Texture2D> staging;
+    if (FAILED(dev->CreateTexture2D(&sd, nullptr, staging.Put()))) {
+        batcher.Shutdown();
+        return false;
+    }
+    ctx->CopyResource(staging.Get(), rt_tex.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+        batcher.Shutdown();
+        return false;
+    }
+    out_rgba8.resize(static_cast<size_t>(width) * height * 4u);
+    const auto* src = static_cast<const uint8_t*>(mapped.pData);
+    for (uint32_t y = 0; y < height; ++y) {
+        std::memcpy(out_rgba8.data() + static_cast<size_t>(y) * width * 4u,
+                    src + static_cast<size_t>(y) * mapped.RowPitch,
+                    static_cast<size_t>(width) * 4u);
+    }
+    ctx->Unmap(staging.Get(), 0);
+    batcher.Shutdown();
+    return true;
+}
+
 } // namespace qv::rhi

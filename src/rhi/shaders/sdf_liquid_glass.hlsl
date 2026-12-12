@@ -210,9 +210,12 @@ float4 PSMain(VSOut inp) : SV_Target {
         float d_sh = SdfScene(inp.px_pos - float2(0.0f, sh_off_y), p);
         float dist = max(d_sh, 0.0f) / shadow_sigma;
         float bottom_mask = smoothstep(-0.35f, 0.25f, (inp.px_pos.y - center.y) / max(half_size.y, 1.0f));
-        float2 sh_luma = t_luma_grid.SampleLevel(s_linear, saturate(inp.px_pos * inv_viewport_size), 0.0f);
-        float bright_sh_t = smoothstep(0.72f, 0.96f, sh_luma.x) * smoothstep(0.35f, 0.80f, sh_luma.y);
-        float sh_atten = lerp(1.0f, 0.65f, bright_sh_t);
+        float sh_atten = 1.0f;
+        if (glass_strength > 0.001f) {
+            float2 sh_luma = t_luma_grid.SampleLevel(s_linear, saturate(inp.px_pos * inv_viewport_size), 0.0f);
+            float bright_sh_t = smoothstep(0.72f, 0.96f, sh_luma.x) * smoothstep(0.35f, 0.80f, sh_luma.y);
+            sh_atten = lerp(1.0f, 0.65f, bright_sh_t);
+        }
         outer_shadow_a = shadow_alpha * sh_atten * exp(-dist * (0.95f + 0.35f * dist)) * bottom_mask * (1.0f - fill_cov);
     }
 

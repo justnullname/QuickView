@@ -111,13 +111,35 @@ bool GlyphIconAtlas::RegisterVectorIcon(const IconPathDesc& desc) {
     return true;
 }
 
-bool GlyphIconAtlas::AcquireIconQuad(std::string_view icon_id, float x, float y, float size_px,
-                                     uint32_t color_rgba8, GlyphQuad& out_quad) {
-    const uint32_t px_dim = std::clamp<uint32_t>(static_cast<uint32_t>(std::lround(size_px)), 8u, 128u);
+GlyphKey GlyphIconAtlas::MakeIconKey(std::string_view icon_id, float size_px) noexcept {
+    const uint32_t px_dim = static_cast<uint32_t>(std::clamp<long>(std::lround(size_px), 8L, 128L));
     GlyphKey key{};
     key.font_face_hash = HashIconId64(icon_id);
     key.glyph_id = px_dim;
     key.font_size_px_x4 = static_cast<uint16_t>(px_dim * 4u);
+    return key;
+}
+
+bool GlyphIconAtlas::ResolveUvRect(const GlyphKey& key, float out_uv_rect[4]) const noexcept {
+    if (!out_uv_rect) return false;
+    for (const auto& e : entries_) {
+        if (e.key == key) {
+            const float inv_w = 1.0f / static_cast<float>(width_);
+            const float inv_h = 1.0f / static_cast<float>(height_);
+            out_uv_rect[0] = static_cast<float>(e.x) * inv_w;
+            out_uv_rect[1] = static_cast<float>(e.y) * inv_h;
+            out_uv_rect[2] = static_cast<float>(e.x + e.w) * inv_w;
+            out_uv_rect[3] = static_cast<float>(e.y + e.h) * inv_h;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool GlyphIconAtlas::AcquireIconQuad(std::string_view icon_id, float x, float y, float size_px,
+                                     uint32_t color_rgba8, GlyphQuad& out_quad) {
+    const GlyphKey key = MakeIconKey(icon_id, size_px);
+    const uint32_t px_dim = key.glyph_id;
 
     if (const Entry* existing = FindAndTouch(key)) {
         FillQuad(*existing, x, y, color_rgba8, out_quad);
@@ -264,7 +286,13 @@ void GlyphIconAtlas::EvictLruAndCompact(uint32_t needed_w, uint32_t needed_h) {
         return entries_[a].last_used_frame > entries_[b].last_used_frame;
     });
 
-    const size_t keep_target = entries_.size() / 2u;
+    size_t current_frame_count = 0u;
+    for (const auto& e : entries_) {
+        if (e.last_used_frame == frame_tick_) {
+            ++current_frame_count;
+        }
+    }
+    const size_t keep_target = std::max(entries_.size() / 2u, current_frame_count);
     std::vector<uint8_t> new_pixels(static_cast<size_t>(width_) * height_, 0u);
     std::vector<Shelf> new_shelves;
     uint32_t new_next_y = 0u;
@@ -314,6 +342,7 @@ void GlyphIconAtlas::EvictLruAndCompact(uint32_t needed_w, uint32_t needed_h) {
     shelves_.swap(new_shelves);
     next_shelf_y_ = new_next_y;
     entries_.swap(kept);
+    ++compaction_epoch_;
     dirty_full_upload_ = true;
     dirty_rects_.clear();
 }
