@@ -160,8 +160,8 @@ bool ParseIfd(const EndianReader& rd, bool bigtiff, uint64_t ifd_off, TiffIfd& o
             case 258u: {
                 if (count == 1u) out.bps = static_cast<uint16_t>(ReadTagScalar64(rd, type, voff));
                 else if (count >= 2u && type == 3u) {
-                    const uint64_t base = (count * 2u <= inline_lim) ? voff : (bigtiff ? rd.U64(voff) : rd.U32(voff));
-                    if (base + 2u <= rd.buf.size()) out.bps = rd.U16(base);
+                    const uint64_t base = (count <= inline_lim / 2u) ? voff : (bigtiff ? rd.U64(voff) : rd.U32(voff));
+                    if (base <= rd.buf.size() && rd.buf.size() - base >= 2u) out.bps = rd.U16(base);
                 }
                 break;
             }

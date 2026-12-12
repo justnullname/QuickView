@@ -250,7 +250,13 @@ public:
         while (arc.ReadHeader() > 0) {
             if (arc.GetHeaderType() == HEAD_FILE) {
                 if (arc.FileHead.Encrypted) return ArchiveError::PasswordProtected;
-                if (!arc.FileHead.Dir && arc.FileHead.UnpSize > 0) {
+                if (!arc.FileHead.Dir && arc.FileHead.UnpSize != 0) {
+                    if (arc.FileHead.UnpSize < 0) return ArchiveError::CorruptData;
+                    if (static_cast<uint64_t>(arc.FileHead.UnpSize) > UINT32_MAX) return ArchiveError::BudgetExceeded;
+                    if (arc.CurBlockPos < 0 || static_cast<uint64_t>(arc.CurBlockPos) > UINT32_MAX ||
+                        arc.FileHead.PackSize < 0 || static_cast<uint64_t>(arc.FileHead.PackSize) > UINT32_MAX) {
+                        return ArchiveError::CorruptData;
+                    }
                     ArchiveEntry e{};
                     e.header_offset = static_cast<uint32_t>(arc.CurBlockPos);
                     e.comp_size = static_cast<uint32_t>(arc.FileHead.PackSize);
@@ -288,7 +294,10 @@ public:
             static_cast<::File&>(arc).SetMemoryBuffer(const_cast<byte*>(data_.data()), data_.size());
             if (!arc.IsArchive(true)) return std::unexpected(ArchiveError::CorruptData);
             arc.Seek(target.header_offset, SEEK_SET);
-            if (arc.ReadHeader() <= 0) return std::unexpected(ArchiveError::CorruptData);
+            if (arc.ReadHeader() <= 0 || arc.FileHead.UnpSize < 0 ||
+                static_cast<uint64_t>(arc.FileHead.UnpSize) != target.uncomp_size) {
+                return std::unexpected(ArchiveError::CorruptData);
+            }
 
             ::ComprDataIO io;
             io.SetMemorySource(const_cast<uint8_t*>(data_.data()), data_.size());
@@ -299,8 +308,7 @@ public:
 
             if (arc.FileHead.Method == 0) {
                 const size_t pos = static_cast<size_t>(arc.Tell());
-                if (pos > data_.size() || arc.FileHead.UnpSize < 0 ||
-                    static_cast<uint64_t>(arc.FileHead.UnpSize) > data_.size() - pos) {
+                if (pos > data_.size() || static_cast<uint64_t>(arc.FileHead.UnpSize) > data_.size() - pos) {
                     return std::unexpected(ArchiveError::CorruptData);
                 }
                 io.UnpWrite(const_cast<uint8_t*>(data_.data()) + pos, static_cast<size_t>(arc.FileHead.UnpSize));
@@ -318,10 +326,10 @@ public:
         // Solid RAR stateful stream with backward-jump reset and 10,000-entry skip fuse.
         if (!solid_) {
             solid_ = std::make_unique<SolidCtx>();
-            solid_->Reset(data_.data(), data_.size());
-        }
-        if (solid_->next_index > index) {
-            solid_->Reset(data_.data(), data_.size());
+            if (!solid_->Reset(data_.data(), data_.size())) return std::unexpected(ArchiveError::CorruptData);
+        } else if ((solid_->next_index > index || !solid_->unpack) &&
+                   !solid_->Reset(data_.data(), data_.size())) {
+            return std::unexpected(ArchiveError::CorruptData);
         }
 
         size_t skipped = 0;
@@ -343,7 +351,12 @@ public:
                 continue;
             }
 
+            const int64_t unp_sz = solid_->arc->FileHead.UnpSize;
             const bool is_target = (solid_->next_index == index);
+            if (unp_sz < 0 || (is_target && static_cast<uint64_t>(unp_sz) != target.uncomp_size)) {
+                solid_->Reset(data_.data(), data_.size());
+                return std::unexpected(ArchiveError::CorruptData);
+            }
             solid_->io->SetMemorySource(const_cast<uint8_t*>(data_.data()), data_.size());
             solid_->io->SetMemoryPos(static_cast<size_t>(solid_->arc->Tell()));
             solid_->io->SetPackedSize(solid_->arc->FileHead.PackSize);
@@ -359,17 +372,16 @@ public:
             if (solid_->arc->FileHead.Method == 0) {
                 if (is_target) {
                     const size_t pos = static_cast<size_t>(solid_->arc->Tell());
-                    if (pos > data_.size() || solid_->arc->FileHead.UnpSize < 0 ||
-                        static_cast<uint64_t>(solid_->arc->FileHead.UnpSize) > data_.size() - pos) {
+                    if (pos > data_.size() || static_cast<uint64_t>(unp_sz) > data_.size() - pos) {
                         solid_->Reset(data_.data(), data_.size());
                         return std::unexpected(ArchiveError::CorruptData);
                     }
-                    solid_->io->UnpWrite(const_cast<uint8_t*>(data_.data()) + pos,
-                                         static_cast<size_t>(solid_->arc->FileHead.UnpSize));
+                    solid_->io->UnpWrite(const_cast<uint8_t*>(data_.data()) + pos, static_cast<size_t>(unp_sz));
                 }
             } else {
+                if (!solid_->unpack) return std::unexpected(ArchiveError::CorruptData);
                 solid_->unpack->Init(solid_->arc->FileHead.WinSize, solid_flag);
-                solid_->unpack->SetDestSize(solid_->arc->FileHead.UnpSize);
+                solid_->unpack->SetDestSize(unp_sz);
                 solid_->unpack->DoUnpack(solid_->arc->FileHead.UnpVer, solid_flag);
             }
 
@@ -397,17 +409,17 @@ private:
         std::unique_ptr<::Unpack> unpack;
         size_t next_index = 0;
 
-        void Reset(const uint8_t* ptr, size_t sz) {
+        bool Reset(const uint8_t* ptr, size_t sz) {
             unpack.reset();
             io = std::make_unique<::ComprDataIO>();
             arc = std::make_unique<::Archive>();
             next_index = 0;
             static_cast<::File&>(*arc).SetMemoryBuffer(const_cast<byte*>(ptr), sz);
-            if (arc->IsArchive(true)) {
-                io->SetMemorySource(const_cast<uint8_t*>(ptr), sz);
-                io->SetFiles(arc.get(), nullptr);
-                unpack = std::make_unique<::Unpack>(io.get());
-            }
+            if (!arc->IsArchive(true)) return false;
+            io->SetMemorySource(const_cast<uint8_t*>(ptr), sz);
+            io->SetFiles(arc.get(), nullptr);
+            unpack = std::make_unique<::Unpack>(io.get());
+            return true;
         }
     };
 

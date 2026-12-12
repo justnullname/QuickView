@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 #include "qv_codecs/decoder.h"
+#include "qv_codecs/exif_parser.h"
+#include "qv_codecs/image_metadata.h"
 #include "qv_codecs/preview_extractor.h"
 #include "qv_core/byte_source.h"
 #include <algorithm>
@@ -581,6 +583,169 @@ TEST(CodecSecurityAndLimitsTests, PcxLimitEpsEpsiAndRawThumbnailGuards) {
         req.is_thumbnail = true;
         auto res = raw_dec->Decode(src, req);
         EXPECT_FALSE(res.has_value());
+    }
+}
+
+TEST(CodecSecurityAndLimitsTests, Icc128Int32MinAndMetadataWraparoundGuards) {
+    // 1. 128-byte header-only 'acsp' ICC profile at exact buffer end must pass without OOB read.
+    {
+        auto t = MakeSyntheticTiff(2u, 2u, 2u, 3u, false, true, false);
+        // Shrink embedded ICC tag from 132 bytes to 128 bytes at exact end of buffer.
+        t.resize(t.size() - 4u);
+        const size_t icc_cnt_off = 8u + 2u + 8u * 12u + 4u;
+        t[icc_cnt_off] = 128u; t[icc_cnt_off + 1u] = 0u; t[icc_cnt_off + 2u] = 0u; t[icc_cnt_off + 3u] = 0u;
+        MemByteSource src(t);
+        auto res = qv::codecs::CreateTiffDecoder()->Decode(src, {});
+        ASSERT_TRUE(res.has_value());
+        EXPECT_EQ(res->color.icc_size, 128u);
+    }
+
+    // 2. BMP INT32_MIN height must be rejected without signed-overflow UB; valid negative height succeeds.
+    {
+        std::vector<uint8_t> bmp(26u, 0u);
+        bmp[0] = 'B'; bmp[1] = 'M';
+        bmp[14] = 40u; // BITMAPINFOHEADER
+        bmp[18] = 16u; // width = 16
+        bmp[25] = 0x80u; // height = INT32_MIN (0x80000000 LE)
+        MemByteSource bad_src(bmp);
+        const auto bad = qv::codecs::ProbeImageHeaderFast(bad_src, ".bmp");
+        EXPECT_FALSE(bad.valid);
+        EXPECT_EQ(bad.height, 0u);
+
+        // Valid top-down BMP (height = -16 = 0xFFFFFFF0 LE)
+        bmp[22] = 0xF0u; bmp[23] = 0xFFu; bmp[24] = 0xFFu; bmp[25] = 0xFFu;
+        MemByteSource ok_src(bmp);
+        const auto ok = qv::codecs::ProbeImageHeaderFast(ok_src, ".bmp");
+        EXPECT_TRUE(ok.valid);
+        EXPECT_EQ(ok.width, 16u);
+        EXPECT_EQ(ok.height, 16u);
+    }
+
+    // 3. ICO DIB INT32_MIN height must return CorruptData without signed-overflow UB.
+    {
+        std::vector<uint8_t> ico;
+        PushU16LE(ico, 0u); PushU16LE(ico, 1u); PushU16LE(ico, 1u); // ICONDIR: 1 entry
+        ico.insert(ico.end(), {16u, 16u, 0u, 0u});
+        PushU16LE(ico, 1u); PushU16LE(ico, 32u);
+        PushU32LE(ico, 40u); PushU32LE(ico, 22u); // size=40, offset=22
+        PushU32LE(ico, 40u);           // biSize
+        PushU32LE(ico, 16u);           // biWidth
+        PushU32LE(ico, 0x80000000u);   // biHeight = INT32_MIN
+        PushU16LE(ico, 1u); PushU16LE(ico, 32u);
+        ico.resize(22u + 40u, 0u);
+        MemByteSource src(ico);
+        auto res = qv::codecs::CreateIcoAniDecoder()->Decode(src, {});
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error(), qv::codecs::DecodeError::CorruptData);
+    }
+
+    // 4. ICC 'mluc' rec_sz wraparound (16u + 0xFFFFFFF0u == 0u) must be rejected.
+    {
+        std::vector<uint8_t> icc(132u + 12u + 36u, 0u);
+        icc[36] = 'a'; icc[37] = 'c'; icc[38] = 's'; icc[39] = 'p';
+        icc[131] = 1u; // 1 tag
+        std::memcpy(icc.data() + 132u, "desc", 4);
+        icc[139] = 144u; // tag offset = 144
+        icc[143] = 36u;  // tag size = 36
+        uint8_t* tag = icc.data() + 144u;
+        std::memcpy(tag, "mluc", 4);
+        tag[11] = 1u; // num_rec = 1
+        tag[12] = 0xFFu; tag[13] = 0xFFu; tag[14] = 0xFFu; tag[15] = 0xF0u; // rec_sz wraps 16+rec_sz
+        tag[23] = 8u;  // str_len = 8
+        tag[27] = 28u; // str_off = 28
+        tag[29] = 'T'; tag[31] = 'e'; tag[33] = 's'; tag[35] = 't';
+        EXPECT_TRUE(qv::codecs::ExtractIccDescriptionUtf8(icc).empty());
+    }
+
+    // 5. ISOBMFF iloc 64-bit base_off + rel_off wraparound must be rejected.
+    {
+        std::vector<uint8_t> iinf;
+        PushU32BE(iinf, 0u); // version/flags
+        PushU16BE(iinf, 1u); // entry count
+        std::vector<uint8_t> infe;
+        PushU32BE(infe, 0x02000000u); // ver 2
+        PushU16BE(infe, 1u);          // item_id = 1
+        PushU16BE(infe, 0u);
+        infe.insert(infe.end(), {'E', 'x', 'i', 'f'});
+        PushU32BE(iinf, static_cast<uint32_t>(8u + infe.size()));
+        iinf.insert(iinf.end(), {'i', 'n', 'f', 'e'});
+        iinf.insert(iinf.end(), infe.begin(), infe.end());
+
+        std::vector<uint8_t> iloc;
+        PushU32BE(iloc, 0x01000000u); // ver 1
+        iloc.push_back(0x84u);        // off_sz=8, len_sz=4
+        iloc.push_back(0x80u);        // base_sz=8, idx_sz=0
+        PushU16BE(iloc, 1u);          // item_cnt = 1
+        PushU16BE(iloc, 1u);          // item_id = 1
+        PushU16BE(iloc, 0u);          // method = 0
+        PushU16BE(iloc, 0u);          // dref = 0
+        PushU32BE(iloc, 0xFFFFFFFFu); PushU32BE(iloc, 0xFFFFFFF0u); // base_off
+        PushU16BE(iloc, 1u);          // ext_cnt = 1
+        PushU32BE(iloc, 0x00000000u); PushU32BE(iloc, 0x00000020u); // rel_off -> wraps to 0x10
+        PushU32BE(iloc, 24u);         // ext_len
+
+        std::vector<uint8_t> meta;
+        PushU32BE(meta, 0u); // FullBox header
+        PushU32BE(meta, static_cast<uint32_t>(8u + iinf.size()));
+        meta.insert(meta.end(), {'i', 'i', 'n', 'f'});
+        meta.insert(meta.end(), iinf.begin(), iinf.end());
+        PushU32BE(meta, static_cast<uint32_t>(8u + iloc.size()));
+        meta.insert(meta.end(), {'i', 'l', 'o', 'c'});
+        meta.insert(meta.end(), iloc.begin(), iloc.end());
+
+        std::vector<uint8_t> box;
+        PushU32BE(box, static_cast<uint32_t>(8u + meta.size()));
+        box.insert(box.end(), {'m', 'e', 't', 'a'});
+        box.insert(box.end(), meta.begin(), meta.end());
+        qv::codecs::ExifData exif{};
+        EXPECT_FALSE(qv::codecs::ExtractExifFromContainer(box, qv::codecs::FormatKind::Avif, exif));
+    }
+
+    // 6. BigTIFF tag 258 (BitsPerSample) count*2 and base+2 wraparound must not misread inline/OOB.
+    {
+        std::vector<uint8_t> bt;
+        auto push64 = [&](uint64_t v) { for (int i = 0; i < 8; ++i) bt.push_back(static_cast<uint8_t>(v >> (i * 8))); };
+        auto push_ent = [&](uint16_t tag, uint16_t type, uint64_t cnt, uint64_t val) {
+            PushU16LE(bt, tag); PushU16LE(bt, type); push64(cnt); push64(val);
+        };
+        bt.push_back('I'); bt.push_back('I'); PushU16LE(bt, 43u); PushU16LE(bt, 8u); PushU16LE(bt, 0u); push64(16u);
+        push64(5u);
+        push_ent(256u, 4u, 1u, 2u);
+        push_ent(257u, 4u, 1u, 2u);
+        push_ent(258u, 3u, 0x8000000000000001ull, 0xFFFFFFFFFFFFFFFFull);
+        push_ent(259u, 3u, 1u, 1u);
+        push_ent(262u, 3u, 1u, 2u);
+        push64(0u);
+        MemByteSource src(bt);
+        auto res = qv::codecs::CreateTiffDecoder()->Decode(src, {});
+        EXPECT_FALSE(res.has_value());
+    }
+
+    // 7. Giant PNG header (pixels * 4ull wraps to 0) must not bypass streaming pixel budget guard.
+    {
+        std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+        PushU32BE(png, 13u);
+        png.insert(png.end(), {'I', 'H', 'D', 'R'});
+        PushU32BE(png, 0x80000000u); // width
+        PushU32BE(png, 0x80000000u); // height -> pixels * 4ull wraps to 0
+        png.insert(png.end(), {8u, 6u, 0u, 0u, 0u, 0u, 0u, 0u, 0u});
+        MemByteSource src(png);
+        auto res = qv::codecs::ExtractFastPreview(src, ".png", {});
+        EXPECT_FALSE(res.has_value());
+    }
+
+    // 8. EXIF IFD1 thumbnail offset overflow/out-of-bounds must be rejected cleanly.
+    {
+        std::vector<uint8_t> tiff = {'I', 'I'};
+        PushU16LE(tiff, 42u); PushU32LE(tiff, 8u);
+        PushU16LE(tiff, 0u);  PushU32LE(tiff, 14u); // IFD0 empty -> IFD1 at 14
+        PushU16LE(tiff, 2u);
+        PushU16LE(tiff, 0x0201u); PushU16LE(tiff, 4u); PushU32LE(tiff, 1u); PushU32LE(tiff, 0xFFFFFFF8u);
+        PushU16LE(tiff, 0x0202u); PushU16LE(tiff, 4u); PushU32LE(tiff, 1u); PushU32LE(tiff, 16u);
+        PushU32LE(tiff, 0u);
+        qv::codecs::ExifData exif{};
+        EXPECT_TRUE(qv::codecs::ParseExifTiffBody(tiff, exif));
+        EXPECT_FALSE(exif.has_thumbnail);
     }
 }
 

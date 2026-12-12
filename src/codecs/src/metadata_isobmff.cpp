@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <span>
 
 namespace qv::codecs::detail {
@@ -144,7 +145,9 @@ bool FindItemExtentInIloc(std::span<const uint8_t> iloc, uint32_t target_id,
         if (!InBounds(iloc.size(), pos, static_cast<size_t>(ext_cnt) * ext_stride)) return false;
         if (item_id == target_id && method == 0u && ext_cnt >= 1u) {
             const uint8_t* ep = iloc.data() + pos + idx_sz;
-            out_off = base_off + ReadSizedBE(ep, off_sz);
+            const uint64_t rel_off = ReadSizedBE(ep, off_sz);
+            if (rel_off > std::numeric_limits<uint64_t>::max() - base_off) return false;
+            out_off = base_off + rel_off;
             out_len = ReadSizedBE(ep + off_sz, len_sz);
             return out_len >= 12u;
         }
