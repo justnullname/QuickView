@@ -564,7 +564,40 @@ if(TARGET GTest::gtest_main)
         tests_v7/ThemeSystemTests.cpp
         tests_v7/UiLayoutAndPolicyTests.cpp
         tests_v7/MetadataAndI18nTests.cpp
+        tests_v7/ThumbCacheAndSafeSwapTests.cpp
+        app/viewer_session.cpp
+        app/viewer_session_jobs.cpp
+        app/viewer_session_input.cpp
+        app/viewer_color_bridge.cpp
+        app/viewer_titan_bridge.cpp
+        app/viewer_titan_master.cpp
+        app/viewer_media_bridge.cpp
+        app/viewer_toolbar_commands.cpp
+        app/viewer_gallery_bridge.cpp
+        app/viewer_info_meta.cpp
+        app/viewer_thumb_cache.cpp
         app/viewer_config_bridge.cpp
+        app/viewer_panel_sync.cpp
+        app/viewer_ui_bridge.cpp
+        app/bench_hooks.cpp
+    )
+    set_source_files_properties(
+        app/viewer_session.cpp
+        app/viewer_session_jobs.cpp
+        app/viewer_session_input.cpp
+        app/viewer_color_bridge.cpp
+        app/viewer_titan_bridge.cpp
+        app/viewer_titan_master.cpp
+        app/viewer_media_bridge.cpp
+        app/viewer_toolbar_commands.cpp
+        app/viewer_gallery_bridge.cpp
+        app/viewer_info_meta.cpp
+        app/viewer_thumb_cache.cpp
+        app/viewer_config_bridge.cpp
+        app/viewer_panel_sync.cpp
+        app/viewer_ui_bridge.cpp
+        app/bench_hooks.cpp
+        PROPERTIES COMPILE_DEFINITIONS "UNICODE;_UNICODE;WIN32_LEAN_AND_MEAN;NOMINMAX"
     )
     target_include_directories(QuickView7Tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app")
     target_link_libraries(QuickView7Tests PRIVATE

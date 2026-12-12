@@ -21,8 +21,10 @@ class ViewerUiBridge;
 // Gallery / Filmstrip (async JobLane::ThumbnailAndIo LRU cache + strict cloud placeholder skip),
 // Win32 clipboard copy, and M3-B2 keyboard shortcuts without touching any frozen .cpp files.
 class ViewerGalleryBridge {
+    friend struct ThumbCacheTestPeer;
 public:
     static constexpr size_t   kMaxThumbCacheEntries = 96u;
+    static constexpr size_t   kMaxThumbCacheVramBytes = 32u * 1024u * 1024u;
     static constexpr size_t   kMaxInFlightThumbs = 4u;
     static constexpr uint32_t kMaxUploadsPerFrame = 3u;
 
@@ -33,6 +35,17 @@ public:
     ViewerGalleryBridge& operator=(const ViewerGalleryBridge&) = delete;
 
     void ReleaseGpuResources(qv::rhi::IRhiDevice* rhi) noexcept;
+    void EvictAllThumbTextures(qv::rhi::IRhiDevice* rhi) noexcept;
+
+    // CPU-side bilinear downscale for oversized BGRA8 thumbnail frames on worker threads,
+    // preserving original source_width/source_height for Detail-mode metadata backfill.
+    static qv::core::PixelFrame DownscaleThumbFrameIfNeeded(
+        qv::core::PixelFrame frame, uint32_t max_edge) noexcept;
+
+    // Atomically swaps session.primary_tex_ after upload succeeds, retrying once after evicting
+    // cached gallery thumbnails if VRAM is exhausted, and preserving the prior frame on failure.
+    static bool TrySwapPrimaryTexture(ViewerSession& session,
+                                      const qv::core::PixelFrame& frame) noexcept;
 
     // Called when active image/codec changes; invalidates histogram cache and updates env demo zoom.
     void OnImageActivated(ViewerSession& session, ViewerUiBridge& ui_bridge,
@@ -58,6 +71,8 @@ public:
     bool IsAllOpenDemoActive() const noexcept { return env_m3b2_all_open_; }
     bool HasPendingUploads() const noexcept;
     bool HasActiveThumbWork() const noexcept;
+    size_t ThumbCacheCount() const noexcept { return thumb_cache_.size(); }
+    size_t ThumbCacheVramBytes() const noexcept { return thumb_cache_vram_bytes_; }
 
     static bool CopyUtf8ToClipboard(std::string_view text_utf8) noexcept;
 
@@ -68,6 +83,7 @@ private:
         qv::rhi::RhiTextureHandle tex = qv::rhi::kInvalidTexture;
         uint32_t                  w = 0;
         uint32_t                  h = 0;
+        size_t                    gpu_bytes = 0;
         uint64_t                  last_use_tick = 0;
     };
 
@@ -90,7 +106,8 @@ private:
     void RequestVisibleThumbs(size_t first_idx, size_t last_idx, size_t center_idx,
                               uint32_t desired_tier_px) noexcept;
     bool PumpPendingThumbUploads(qv::rhi::IRhiDevice* rhi, ViewerUiBridge& ui_bridge) noexcept;
-    void EvictOldestThumbIfNeeded(qv::rhi::IRhiDevice* rhi) noexcept;
+    void EvictOldestThumbIfNeeded(qv::rhi::IRhiDevice* rhi, size_t incoming_bytes,
+                                  bool for_new_entry) noexcept;
     void SyncGalleryItems(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept;
     void UpdateInfoPanelData(ViewerSession& session, ViewerUiBridge& ui_bridge,
                              bool allow_gpu_analysis) noexcept;
@@ -130,7 +147,9 @@ private:
 
     // Thumbnail LRU cache & async decode queue
     std::vector<ThumbCacheEntry>       thumb_cache_;
+    size_t                             thumb_cache_vram_bytes_ = 0;
     uint64_t                           thumb_lru_tick_ = 0;
+    std::atomic<bool>                  gallery_visible_{false};
     mutable std::mutex                 thumb_mtx_;
     std::vector<InFlightKey>           in_flight_;
     std::vector<PendingThumbUpload>    pending_uploads_;

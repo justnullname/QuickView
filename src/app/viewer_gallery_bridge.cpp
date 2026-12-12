@@ -56,22 +56,16 @@ ViewerGalleryBridge::~ViewerGalleryBridge() {
 
 void ViewerGalleryBridge::ReleaseGpuResources(qv::rhi::IRhiDevice* rhi) noexcept {
     if (alive_) alive_->store(false, std::memory_order_release);
+    gallery_visible_.store(false, std::memory_order_release);
     if (rhi) {
         if (hist_gpu_tex_ != qv::rhi::kInvalidTexture) {
             rhi->ReleaseTexture(hist_gpu_tex_);
             hist_gpu_tex_ = qv::rhi::kInvalidTexture;
         }
         info_data_.hist_tex = qv::rhi::kInvalidTexture;
-        for (auto& e : thumb_cache_) {
-            if (e.tex != qv::rhi::kInvalidTexture) {
-                rhi->ReleaseTexture(e.tex);
-                e.tex = qv::rhi::kInvalidTexture;
-            }
-        }
     }
-    thumb_cache_.clear();
+    EvictAllThumbTextures(rhi);
     std::lock_guard<std::mutex> lk(thumb_mtx_);
-    pending_uploads_.clear();
     in_flight_.clear();
 }
 
@@ -158,7 +152,10 @@ bool ViewerGalleryBridge::HandleKeyDown(ViewerSession& session, ViewerUiBridge& 
             const bool was_open = root.Gallery().IsVisible();
             const int32_t idx = session.navigator_ ? static_cast<int32_t>(session.navigator_->CurrentIndex()) : 0;
             root.Gallery().ToggleFilmstrip(idx, now_ms);
-            if (was_open && !root.Gallery().IsVisible()) {
+            const bool now_open = root.Gallery().IsVisible();
+            gallery_visible_.store(now_open, std::memory_order_release);
+            if (was_open && !now_open) {
+                EvictAllThumbTextures(session.services_.rhi.get());
                 root.NotifyOverlayClosed(now_ms, session.input_arbiter_.get());
             }
             SyncPinnedFilmstripCanvasShift(session, ui_bridge);
@@ -180,7 +177,10 @@ void ViewerGalleryBridge::ToggleGalleryCommand(ViewerSession& session, ViewerUiB
     const bool was_open = root.Gallery().IsVisible();
     const int32_t idx = session.navigator_ ? static_cast<int32_t>(session.navigator_->CurrentIndex()) : 0;
     root.Gallery().ToggleFullGrid(idx, now_ms);
-    if (was_open && !root.Gallery().IsVisible()) {
+    const bool now_open = root.Gallery().IsVisible();
+    gallery_visible_.store(now_open, std::memory_order_release);
+    if (was_open && !now_open) {
+        EvictAllThumbTextures(session.services_.rhi.get());
         root.NotifyOverlayClosed(now_ms, session.input_arbiter_.get());
     }
     SyncPinnedFilmstripCanvasShift(session, ui_bridge);
@@ -238,6 +238,11 @@ void ViewerGalleryBridge::ApplyUiOutcome(ViewerSession& session, ViewerUiBridge&
                 out.copy_osd_utf8.empty() ? fallback : std::string_view(out.copy_osd_utf8), now_ms);
         }
     }
+    const bool gallery_open = ui_bridge.Root().Gallery().IsVisible();
+    gallery_visible_.store(gallery_open, std::memory_order_release);
+    if (!gallery_open && (!thumb_cache_.empty() || HasPendingUploads())) {
+        EvictAllThumbTextures(session.services_.rhi.get());
+    }
     if (out.gallery_open_index >= 0 && session.navigator_) {
         const size_t target = static_cast<size_t>(out.gallery_open_index);
         if (target < session.navigator_->Count() && session.navigator_->JumpToIndex(target)) {
@@ -277,7 +282,13 @@ qv::ui::UiPanelsContext ViewerGalleryBridge::PreparePanelsContext(
         const float min_ov_h = (static_cast<float>(session.client_h_) * 1.6f) / static_cast<float>(std::max(1u, session.img_logical_h_));
         session.view_.scale = std::max({2.0f, min_ov_w, min_ov_h});
     }
-    if (allow_gpu_work && session.services_.rhi) {
+    const bool gallery_open = ui_bridge.Root().Gallery().IsVisible();
+    gallery_visible_.store(gallery_open, std::memory_order_release);
+    if (!gallery_open) {
+        if (!thumb_cache_.empty() || HasPendingUploads()) {
+            EvictAllThumbTextures(session.services_.rhi.get());
+        }
+    } else if (allow_gpu_work && session.services_.rhi) {
         (void)PumpPendingThumbUploads(session.services_.rhi.get(), ui_bridge);
     }
     SyncPinnedFilmstripCanvasShift(session, ui_bridge);

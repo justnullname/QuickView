@@ -260,7 +260,7 @@ public:
 
         // Giant or downsampled PNG: stream directly with O(row_width) memory for preview/downsampled requests.
         // Full-resolution Master builds (target_max_edge == 0 && !fast_first_frame_preview) bypass streaming downsample.
-        if (kind == FormatKind::Png && !req.is_thumbnail) {
+        if (kind == FormatKind::Png) {
             uint8_t ihdr[33]{};
             if (src.ReadAt(0, ihdr) >= 33u && std::memcmp(ihdr + 12, "IHDR", 4) == 0) {
                 const uint32_t pw = ReadU32BE(ihdr + 16);
