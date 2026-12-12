@@ -36,47 +36,42 @@ void CloseCompositionController(ICoreWebView2CompositionController* comp) noexce
     }
 }
 
-void EnsureStaComInitialized() noexcept {
-    using PFN_CoInitializeEx = HRESULT(WINAPI*)(LPVOID, DWORD);
+struct Ole32Api {
+    HRESULT(WINAPI* CoInitializeEx)(LPVOID, DWORD) = nullptr;
+    void(WINAPI* CoUninitialize)() = nullptr;
+    LPVOID(WINAPI* CoTaskMemAlloc)(SIZE_T) = nullptr;
+    void(WINAPI* CoTaskMemFree)(LPVOID) = nullptr;
+};
+
+const Ole32Api& GetOle32Api() noexcept {
+    static Ole32Api s_api{};
     static std::once_flag s_once;
     std::call_once(s_once, []() {
         if (HMODULE ole = detail::LoadSysDll(L"ole32.dll")) {
-            auto fn = reinterpret_cast<PFN_CoInitializeEx>(
-                reinterpret_cast<void*>(::GetProcAddress(ole, "CoInitializeEx")));
-            if (fn) (void)fn(nullptr, COINIT_APARTMENTTHREADED);
+            auto load = [ole]<class T>(T& dst, const char* name) {
+                dst = reinterpret_cast<T>(reinterpret_cast<void*>(::GetProcAddress(ole, name)));
+            };
+            load(s_api.CoInitializeEx, "CoInitializeEx");
+            load(s_api.CoUninitialize, "CoUninitialize");
+            load(s_api.CoTaskMemAlloc, "CoTaskMemAlloc");
+            load(s_api.CoTaskMemFree, "CoTaskMemFree");
         }
     });
+    return s_api;
 }
 
 LPWSTR AllocCoStringDynamic(const wchar_t* s) noexcept {
-    using PFN_CoTaskMemAlloc = LPVOID(WINAPI*)(SIZE_T);
-    static PFN_CoTaskMemAlloc s_alloc = nullptr;
-    static std::once_flag s_once;
-    std::call_once(s_once, []() {
-        if (HMODULE ole = detail::LoadSysDll(L"ole32.dll")) {
-            s_alloc = reinterpret_cast<PFN_CoTaskMemAlloc>(
-                reinterpret_cast<void*>(::GetProcAddress(ole, "CoTaskMemAlloc")));
-        }
-    });
-    if (!s || !s_alloc) return nullptr;
+    const auto& ole = GetOle32Api();
+    if (!s || !ole.CoTaskMemAlloc) return nullptr;
     const size_t bytes = (::wcslen(s) + 1u) * sizeof(wchar_t);
-    auto* buf = static_cast<wchar_t*>(s_alloc(bytes));
+    auto* buf = static_cast<wchar_t*>(ole.CoTaskMemAlloc(bytes));
     if (buf) std::memcpy(buf, s, bytes);
     return buf;
 }
 
 void FreeCoMemDynamic(void* p) noexcept {
     if (!p) return;
-    using PFN_CoTaskMemFree = void(WINAPI*)(LPVOID);
-    static PFN_CoTaskMemFree s_free = nullptr;
-    static std::once_flag s_once;
-    std::call_once(s_once, []() {
-        if (HMODULE ole = detail::LoadSysDll(L"ole32.dll")) {
-            s_free = reinterpret_cast<PFN_CoTaskMemFree>(
-                reinterpret_cast<void*>(::GetProcAddress(ole, "CoTaskMemFree")));
-        }
-    });
-    if (s_free) s_free(p);
+    if (const auto& ole = GetOle32Api(); ole.CoTaskMemFree) ole.CoTaskMemFree(p);
 }
 
 class LeanWebViewEnvOptions final
@@ -305,6 +300,7 @@ public:
         if (controller_) (void)controller_->put_IsVisible(FALSE);
         if (comp_controller_) (void)comp_controller_->put_RootVisualTarget(nullptr);
         if (webview_) (void)webview_->Navigate(L"about:blank");
+        dcomp_visual_.Reset();
     }
 
     void NotifyInactive(bool directory_has_other_web_files, uint64_t now_ms) noexcept override {
@@ -327,28 +323,43 @@ public:
         ++active_gen_;
         alive_->store(false, std::memory_order_release);
         alive_ = std::make_shared<std::atomic<bool>>(true);
-        if (comp_controller_) {
-            CloseCompositionController(comp_controller_.Get());
-        } else if (controller_) {
-            (void)controller_->Close();
+        ResetControllerState();
+        dcomp_visual_.Reset();
+        initializing_ = false;
+        in_roi_ = false;
+        inactive_deadline_ms_ = 0;
+        if (com_initialized_) {
+            if (::GetCurrentThreadId() == com_init_thread_id_) {
+                if (const auto& ole = GetOle32Api(); ole.CoUninitialize) ole.CoUninitialize();
+            }
+            com_initialized_ = false;
+            com_init_thread_id_ = 0;
         }
+    }
+
+private:
+    void ResetControllerState(bool reset_env = true) noexcept {
+        if (comp_controller_) CloseCompositionController(comp_controller_.Get());
+        else if (controller_) (void)controller_->Close();
         webview_.Reset();
         controller3_.Reset();
         controller2_.Reset();
         controller_.Reset();
         comp_controller_.Reset();
-        env_.Reset();
-        dcomp_visual_ = nullptr;
-        initializing_ = false;
-        in_roi_ = false;
-        inactive_deadline_ms_ = 0;
+        if (reset_env) env_.Reset();
     }
 
-private:
+    void FailInit() noexcept {
+        dcomp_visual_.Reset();
+        const bool was_active = active_;
+        active_ = false;
+        ResetControllerState();
+        initializing_ = false;
+        if (was_active && on_failed_) on_failed_(cb_ctx_, active_gen_);
+    }
+
     void ApplyLockedBounds() noexcept {
-        if (controller2_) {
-            (void)controller2_->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{0, 0, 0, 0});
-        }
+        if (controller2_) (void)controller2_->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{0, 0, 0, 0});
         if (controller3_) {
             (void)controller3_->put_ShouldDetectMonitorScaleChanges(FALSE);
             (void)controller3_->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS);
@@ -361,18 +372,22 @@ private:
     }
 
     void AttachVisualAndShow() noexcept {
-        if (comp_controller_ && dcomp_visual_) {
-            (void)comp_controller_->put_RootVisualTarget(dcomp_visual_);
-        }
+        if (comp_controller_ && dcomp_visual_) (void)comp_controller_->put_RootVisualTarget(dcomp_visual_.Get());
         ApplyLockedBounds();
-        if (controller_) {
-            (void)controller_->put_IsVisible(TRUE);
-        }
+        if (controller_) (void)controller_->put_IsVisible(TRUE);
     }
 
     bool BeginInitAsync() {
         if (initializing_) return true;
-        EnsureStaComInitialized();
+        if (!com_initialized_) {
+            if (const auto& ole = GetOle32Api(); ole.CoInitializeEx) {
+                const HRESULT com_hr = ole.CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                if (com_hr == S_OK || com_hr == S_FALSE) {
+                    com_initialized_ = true;
+                    com_init_thread_id_ = ::GetCurrentThreadId();
+                }
+            }
+        }
         initializing_ = true;
         auto opts_impl = Make<LeanWebViewEnvOptions>();
         ComPtr<ICoreWebView2EnvironmentOptions> opts;
@@ -389,38 +404,37 @@ private:
             Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
                 [this, alive](HRESULT res, ICoreWebView2Environment* env) -> HRESULT {
                     if (!alive->load(std::memory_order_acquire)) return S_OK;
-                    if (FAILED(res) || !env) {
-                        initializing_ = false;
-                        if (active_ && on_failed_) on_failed_(cb_ctx_, active_gen_);
-                        return S_OK;
-                    }
+                    if (FAILED(res) || !env) { FailInit(); return S_OK; }
                     env_ = env;
                     ComPtr<ICoreWebView2Environment3> env3;
-                    if (FAILED(env_.As(&env3)) || !env3) {
-                        initializing_ = false;
-                        if (active_ && on_failed_) on_failed_(cb_ctx_, active_gen_);
-                        return S_OK;
-                    }
-                    env3->CreateCoreWebView2CompositionController(
+                    if (FAILED(env_.As(&env3)) || !env3) { FailInit(); return S_OK; }
+                    const HRESULT cchr = env3->CreateCoreWebView2CompositionController(
                         hwnd_,
                         Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
                             [this, alive](HRESULT cr, ICoreWebView2CompositionController* comp) -> HRESULT {
                                 if (!alive->load(std::memory_order_acquire)) {
+                                    if (SUCCEEDED(cr) && comp) CloseCompositionController(comp);
+                                    return S_OK;
+                                }
+                                if (FAILED(cr) || !comp) {
+                                    FailInit();
+                                    return S_OK;
+                                }
+                                ComPtr<ICoreWebView2Controller> ctrl;
+                                ComPtr<ICoreWebView2> wv;
+                                if (FAILED(comp->QueryInterface(IID_PPV_ARGS(&ctrl))) || !ctrl ||
+                                    FAILED(ctrl->get_CoreWebView2(&wv)) || !wv) {
                                     CloseCompositionController(comp);
+                                    FailInit();
                                     return S_OK;
                                 }
                                 initializing_ = false;
-                                if (FAILED(cr) || !comp) {
-                                    if (active_ && on_failed_) on_failed_(cb_ctx_, active_gen_);
-                                    return S_OK;
-                                }
+                                ResetControllerState(false);
                                 comp_controller_ = comp;
-                                comp_controller_.As(&controller_);
-                                if (controller_) {
-                                    controller_.As(&controller2_);
-                                    controller_.As(&controller3_);
-                                    controller_->get_CoreWebView2(&webview_);
-                                }
+                                controller_ = std::move(ctrl);
+                                (void)controller_.As(&controller2_);
+                                (void)controller_.As(&controller3_);
+                                webview_ = std::move(wv);
                                 ConfigureSandboxAndCallbacks();
                                 if (active_ && dcomp_visual_) {
                                     AttachVisualAndShow();
@@ -430,13 +444,14 @@ private:
                                 }
                                 return S_OK;
                             }).Get());
+                    if (FAILED(cchr)) FailInit();
                     return S_OK;
                 }).Get());
         if (FAILED(hr)) {
-            initializing_ = false;
+            FailInit();
             return false;
         }
-        return true;
+        return initializing_ || (webview_ != nullptr && comp_controller_ != nullptr);
     }
 
     void ConfigureSandboxAndCallbacks() {
@@ -536,7 +551,7 @@ private:
     }
 
     HWND hwnd_ = nullptr;
-    IUnknown* dcomp_visual_ = nullptr;
+    ComPtr<IUnknown> dcomp_visual_;
     ComPtr<ICoreWebView2Environment> env_;
     ComPtr<ICoreWebView2CompositionController> comp_controller_;
     ComPtr<ICoreWebView2Controller> controller_;
@@ -557,6 +572,8 @@ private:
     uint32_t base_bounds_h_ = 512;
     uint32_t bounds_w_ = 512;
     uint32_t bounds_h_ = 512;
+    DWORD com_init_thread_id_ = 0;
+    bool com_initialized_ = false;
     bool active_ = false;
     bool initializing_ = false;
     bool is_track_b_ = false;
