@@ -1,5 +1,7 @@
+#include "qv_core/command_bus.h"
 #include "qv_core/config_store.h"
 #include "qv_core/file_navigator.h"
+#include "qv_core/input_arbiter.h"
 #include "qv_pal/platform.h"
 #include <gtest/gtest.h>
 #include <windows.h>
@@ -337,6 +339,171 @@ TEST(PalAndRouterTests, ProcessRouterShutdownDuringStalledRead) {
     ::CloseHandle(client_pipe);
 
     EXPECT_EQ(routed_count.load(std::memory_order_relaxed), 0);
+}
+
+struct WindowArbiterHarness {
+    std::unique_ptr<qv::core::InputArbiter> arbiter;
+    std::vector<qv::core::InputEvent>       events;
+    std::vector<qv::core::InputResult>      results;
+
+    explicit WindowArbiterHarness(const qv::core::InputArbiterConfig& cfg = {})
+        : arbiter(qv::core::CreateInputArbiter(cfg)) {}
+
+    static void OnInput(void* ctx, const qv::core::InputEvent& ev) noexcept {
+        auto* self = static_cast<WindowArbiterHarness*>(ctx);
+        self->events.push_back(ev);
+        self->results.push_back(self->arbiter->Process(ev, qv::core::WHEN_HAS_IMAGE));
+    }
+
+    size_t CountType(qv::core::InputEventType type) const noexcept {
+        size_t count = 0;
+        for (const auto& ev : events) {
+            if (ev.type == type) ++count;
+        }
+        return count;
+    }
+
+    void Clear() noexcept {
+        events.clear();
+        results.clear();
+    }
+};
+
+std::unique_ptr<qv::pal::IWindow> CreateTestCaptureWindow(WindowArbiterHarness& harness) {
+    qv::pal::WindowCreateDesc desc{};
+    desc.title_utf8 = "QuickView7CaptureTest";
+    desc.width = 640;
+    desc.height = 480;
+    qv::pal::WindowCallbacks cb{};
+    cb.user_ctx = &harness;
+    cb.on_input = &WindowArbiterHarness::OnInput;
+    return qv::pal::CreateWin32Window(desc, cb);
+}
+
+TEST(PalAndRouterTests, Win32WindowLeftClickDoubleClickAndDragReleaseOrder) {
+    qv::core::InputArbiterConfig cfg{};
+    cfg.enable_double_click_toggle = true;
+    cfg.double_click_delay_ms = 220;
+    cfg.drag_threshold_dip = 4.0f;
+    WindowArbiterHarness harness(cfg);
+
+    auto wnd = CreateTestCaptureWindow(harness);
+    ASSERT_NE(wnd, nullptr);
+    HWND hwnd = static_cast<HWND>(wnd->NativeHandle());
+    ASSERT_NE(hwnd, nullptr);
+
+    // 1. Left-click release must emit MouseUp without CaptureLost, arm single-click timer,
+    //    release capture, and allow a timely WM_LBUTTONDBLCLK to trigger double-click zoom.
+    ::SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(100, 100));
+    EXPECT_EQ(::GetCapture(), hwnd);
+    ::SendMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(100, 100));
+    EXPECT_EQ(::GetCapture(), nullptr);
+    EXPECT_EQ(harness.CountType(qv::core::InputEventType::CaptureLost), 0u);
+    ASSERT_EQ(harness.events.size(), 2u);
+    EXPECT_EQ(harness.events[0].type, qv::core::InputEventType::MouseDown);
+    EXPECT_EQ(harness.events[1].type, qv::core::InputEventType::MouseUp);
+    EXPECT_EQ(harness.results[1].outcome, qv::core::InputOutcome::ConsumedOnly);
+    EXPECT_EQ(harness.results[1].arm_timer_ms, cfg.double_click_delay_ms);
+
+    ::SendMessageW(hwnd, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(100, 100));
+    ASSERT_EQ(harness.results.size(), 3u);
+    EXPECT_EQ(harness.results[2].outcome, qv::core::InputOutcome::ExecuteCommand);
+    EXPECT_EQ(harness.results[2].command_id, cfg.cmd_double_click_left);
+
+    // Clear suppress_next_left_up_ from the double-click sequence.
+    ::SendMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(100, 100));
+    harness.Clear();
+
+    // 2. Drag release must emit BeginCanvasPan on move and EndCanvasPan on MouseUp without CaptureLost.
+    ::SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(120, 120));
+    EXPECT_EQ(::GetCapture(), hwnd);
+    ::SendMessageW(hwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(160, 140));
+    ::SendMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(160, 140));
+    EXPECT_EQ(::GetCapture(), nullptr);
+    EXPECT_EQ(harness.CountType(qv::core::InputEventType::CaptureLost), 0u);
+    ASSERT_EQ(harness.results.size(), 3u);
+    EXPECT_EQ(harness.results[1].outcome, qv::core::InputOutcome::BeginCanvasPan);
+    EXPECT_EQ(harness.results[2].outcome, qv::core::InputOutcome::EndCanvasPan);
+}
+
+TEST(PalAndRouterTests, Win32WindowRightClickAndChordedButtonRelease) {
+    WindowArbiterHarness harness;
+    auto wnd = CreateTestCaptureWindow(harness);
+    ASSERT_NE(wnd, nullptr);
+    HWND hwnd = static_cast<HWND>(wnd->NativeHandle());
+    ASSERT_NE(hwnd, nullptr);
+
+    // 1. Right-click release within deadzone must produce ShowContextMenu without CaptureLost.
+    ::SendMessageW(hwnd, WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(200, 200));
+    EXPECT_EQ(::GetCapture(), hwnd);
+    ::SendMessageW(hwnd, WM_RBUTTONUP, 0, MAKELPARAM(201, 201));
+    EXPECT_EQ(::GetCapture(), nullptr);
+    EXPECT_EQ(harness.CountType(qv::core::InputEventType::CaptureLost), 0u);
+    ASSERT_EQ(harness.events.size(), 2u);
+    EXPECT_EQ(harness.events[1].type, qv::core::InputEventType::MouseUp);
+    EXPECT_EQ(harness.events[1].button, qv::core::MouseButton::Right);
+    EXPECT_EQ(harness.results[1].outcome, qv::core::InputOutcome::ShowContextMenu);
+    harness.Clear();
+
+    // 2. Chorded button release: releasing Left while Right is still held keeps capture active
+    //    until Right is also released, emitting zero CaptureLost events.
+    ::SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(220, 220));
+    EXPECT_EQ(::GetCapture(), hwnd);
+    ::SendMessageW(hwnd, WM_RBUTTONDOWN, MK_LBUTTON | MK_RBUTTON, MAKELPARAM(220, 220));
+    EXPECT_EQ(::GetCapture(), hwnd);
+
+    ::SendMessageW(hwnd, WM_LBUTTONUP, MK_RBUTTON, MAKELPARAM(220, 220));
+    EXPECT_EQ(::GetCapture(), hwnd);
+    EXPECT_EQ(harness.CountType(qv::core::InputEventType::CaptureLost), 0u);
+
+    ::SendMessageW(hwnd, WM_RBUTTONUP, 0, MAKELPARAM(220, 220));
+    EXPECT_EQ(::GetCapture(), nullptr);
+    EXPECT_EQ(harness.CountType(qv::core::InputEventType::CaptureLost), 0u);
+    ASSERT_EQ(harness.events.size(), 4u);
+    EXPECT_EQ(harness.events[2].type, qv::core::InputEventType::MouseUp);
+    EXPECT_EQ(harness.events[2].button, qv::core::MouseButton::Left);
+    EXPECT_EQ(harness.events[3].type, qv::core::InputEventType::MouseUp);
+    EXPECT_EQ(harness.events[3].button, qv::core::MouseButton::Right);
+    EXPECT_EQ(harness.results[3].outcome, qv::core::InputOutcome::ShowContextMenu);
+}
+
+TEST(PalAndRouterTests, Win32WindowExternalCaptureTheftEmitsCaptureLost) {
+    WindowArbiterHarness harness;
+    auto wnd = CreateTestCaptureWindow(harness);
+    ASSERT_NE(wnd, nullptr);
+    HWND hwnd = static_cast<HWND>(wnd->NativeHandle());
+    ASSERT_NE(hwnd, nullptr);
+
+    qv::pal::WindowCreateDesc other_desc{};
+    other_desc.title_utf8 = "QuickView7OtherCaptureWindow";
+    other_desc.width = 200;
+    other_desc.height = 200;
+    auto other_wnd = qv::pal::CreateWin32Window(other_desc, {});
+    ASSERT_NE(other_wnd, nullptr);
+    HWND other_hwnd = static_cast<HWND>(other_wnd->NativeHandle());
+    ASSERT_NE(other_hwnd, nullptr);
+
+    // Begin a left drag on wnd, then let another window steal capture externally.
+    ::SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(100, 100));
+    EXPECT_EQ(::GetCapture(), hwnd);
+    ::SendMessageW(hwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(140, 120));
+    ASSERT_EQ(harness.results.size(), 2u);
+    EXPECT_EQ(harness.results[1].outcome, qv::core::InputOutcome::BeginCanvasPan);
+
+    ::SetCapture(other_hwnd);
+    EXPECT_EQ(::GetCapture(), other_hwnd);
+    EXPECT_EQ(harness.CountType(qv::core::InputEventType::CaptureLost), 1u);
+    ASSERT_EQ(harness.events.size(), 3u);
+    EXPECT_EQ(harness.events[2].type, qv::core::InputEventType::CaptureLost);
+
+    // Subsequent MouseUp on wnd after external capture theft must see reset arbiter state
+    // and must not release capture owned by other_hwnd.
+    ::SendMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(140, 120));
+    EXPECT_EQ(::GetCapture(), other_hwnd);
+    ASSERT_EQ(harness.results.size(), 4u);
+    EXPECT_EQ(harness.results[3].outcome, qv::core::InputOutcome::Ignored);
+
+    ::ReleaseCapture();
 }
 
 } // namespace
