@@ -506,4 +506,74 @@ TEST(PalAndRouterTests, Win32WindowExternalCaptureTheftEmitsCaptureLost) {
     ::ReleaseCapture();
 }
 
+TEST(PalAndRouterTests, Win32WindowWmDestroyClearsUserDataBeforeOnDestroyed) {
+    struct DestroyCtx {
+        std::unique_ptr<qv::pal::IWindow> window;
+        bool                              on_destroyed_called = false;
+        LONG_PTR                          userdata_in_on_destroyed = -1;
+        bool                              native_handle_null_in_on_destroyed = false;
+    } ctx;
+
+    qv::pal::WindowCreateDesc desc{};
+    desc.title_utf8 = "QuickView7DestroyTeardownTest";
+    desc.width = 320;
+    desc.height = 240;
+
+    qv::pal::WindowCallbacks cb{};
+    cb.user_ctx = &ctx;
+    cb.on_destroyed = [](void* raw_ctx, void* native_hwnd) {
+        auto* st = static_cast<DestroyCtx*>(raw_ctx);
+        st->on_destroyed_called = true;
+        st->userdata_in_on_destroyed =
+            ::GetWindowLongPtrW(static_cast<HWND>(native_hwnd), GWLP_USERDATA);
+        st->native_handle_null_in_on_destroyed = (st->window && st->window->NativeHandle() == nullptr);
+        // Mirror MultiWindowApp::PruneClosedAndCheckQuit: destroy IWindow synchronously inside WM_DESTROY.
+        st->window.reset();
+    };
+
+    ctx.window = qv::pal::CreateWin32Window(desc, cb);
+    ASSERT_NE(ctx.window, nullptr);
+    HWND hwnd = static_cast<HWND>(ctx.window->NativeHandle());
+    ASSERT_NE(hwnd, nullptr);
+    EXPECT_NE(::GetWindowLongPtrW(hwnd, GWLP_USERDATA), 0);
+
+    // Send WM_CLOSE synchronously: triggers ::DestroyWindow -> WM_DESTROY (frees ctx.window)
+    // followed by WM_NCDESTROY. With GWLP_USERDATA cleared before on_destroyed, StaticWndProc
+    // routes WM_NCDESTROY to DefWindowProcW with zero heap use-after-free.
+    ::SendMessageW(hwnd, WM_CLOSE, 0, 0);
+
+    EXPECT_TRUE(ctx.on_destroyed_called);
+    EXPECT_EQ(ctx.userdata_in_on_destroyed, 0);
+    EXPECT_TRUE(ctx.native_handle_null_in_on_destroyed);
+    EXPECT_EQ(ctx.window, nullptr);
+    EXPECT_FALSE(::IsWindow(hwnd));
+}
+
+TEST(PalAndRouterTests, Win32WindowDirectDestructionClearsUserDataAndWindow) {
+    bool on_destroyed_called = false;
+
+    qv::pal::WindowCreateDesc desc{};
+    desc.title_utf8 = "QuickView7DirectDestroyTest";
+    desc.width = 320;
+    desc.height = 240;
+
+    qv::pal::WindowCallbacks cb{};
+    cb.user_ctx = &on_destroyed_called;
+    cb.on_destroyed = [](void* raw_ctx, void*) {
+        *static_cast<bool*>(raw_ctx) = true;
+    };
+
+    auto wnd = qv::pal::CreateWin32Window(desc, cb);
+    ASSERT_NE(wnd, nullptr);
+    HWND hwnd = static_cast<HWND>(wnd->NativeHandle());
+    ASSERT_NE(hwnd, nullptr);
+    EXPECT_NE(::GetWindowLongPtrW(hwnd, GWLP_USERDATA), 0);
+
+    // Direct destruction via ~Win32Window clears GWLP_USERDATA before ::DestroyWindow,
+    // so neither WM_DESTROY nor WM_NCDESTROY re-enters Win32Window.
+    wnd.reset();
+    EXPECT_FALSE(on_destroyed_called);
+    EXPECT_FALSE(::IsWindow(hwnd));
+}
+
 } // namespace

@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 
 // Undefine legacy Win32/windowsx.h macros that collide with pure C++23 method/enum identifiers.
@@ -48,7 +49,7 @@ public:
         topmost_ = desc.always_on_top;
 
         // Created strictly hidden (no WS_VISIBLE) and without WS_THICKFRAME until post-Frame-0 hydration.
-        hwnd_ = ::CreateWindowExW(
+        HWND h = ::CreateWindowExW(
             ex_style,
             kWindowClassName,
             reinterpret_cast<const wchar_t*>(wtitle.c_str()),
@@ -59,9 +60,9 @@ public:
             nullptr, nullptr,
             ::GetModuleHandleW(nullptr),
             this);
-
-        if (hwnd_) {
-            dpi_ = detail::QueryWindowDpiDynamic(hwnd_);
+        hwnd_.store(h, std::memory_order_release);
+        if (h) {
+            dpi_ = detail::QueryWindowDpiDynamic(h);
             start_maximized_ = desc.start_maximized;
             if (desc.start_fullscreen) {
                 SetFullscreen(true);
@@ -70,63 +71,62 @@ public:
     }
 
     ~Win32Window() override {
-        if (hwnd_ && ::IsWindow(hwnd_)) {
-            ::SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
-            ::DestroyWindow(hwnd_);
-            hwnd_ = nullptr;
+        if (HWND h = hwnd_.exchange(nullptr, std::memory_order_acq_rel); h && ::IsWindow(h)) {
+            ::SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+            ::DestroyWindow(h);
         }
     }
 
-    void* NativeHandle() const noexcept override { return hwnd_; }
+    void* NativeHandle() const noexcept override { return Hwnd(); }
 
     void ShowAndPresentInitial(bool activate) noexcept override {
-        if (!hwnd_ || visible_) return;
+        HWND h = Hwnd(); if (!h || visible_) return;
         visible_ = true;
         pending_activate_ = activate;
         if (start_maximized_ && !fullscreen_) {
-            ::ShowWindow(hwnd_, SW_SHOWMAXIMIZED);
+            ::ShowWindow(h, SW_SHOWMAXIMIZED);
         } else {
             // Unveil immediately without synchronous cross-process foreground-activation stall;
             // keyboard focus is acquired right after Frame 0 in ApplyPostFrame0Hydration.
-            ::SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+            ::SetWindowPos(h, nullptr, 0, 0, 0, 0,
                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW | SWP_NOACTIVATE);
         }
-        ::UpdateWindow(hwnd_); // Synchronous WM_PAINT -> immediate Frame 0 BitBlt!
+        ::UpdateWindow(h); // Synchronous WM_PAINT -> immediate Frame 0 BitBlt!
     }
 
     bool IsVisible() const noexcept override {
-        return hwnd_ && ::IsWindowVisible(hwnd_) != FALSE;
+        HWND h = Hwnd(); return h && ::IsWindowVisible(h) != FALSE;
     }
 
     void Invalidate() noexcept override {
-        if (hwnd_) ::InvalidateRect(hwnd_, nullptr, FALSE);
+        if (HWND h = Hwnd()) ::InvalidateRect(h, nullptr, FALSE);
     }
 
     void SetTitle(std::string_view title_utf8) override {
-        if (!hwnd_) return;
+        HWND h = Hwnd(); if (!h) return;
         const std::u16string w = Utf8ToUtf16(title_utf8);
-        ::SetWindowTextW(hwnd_, reinterpret_cast<const wchar_t*>(w.c_str()));
+        ::SetWindowTextW(h, reinterpret_cast<const wchar_t*>(w.c_str()));
     }
 
     void SetWindowRectPx(int32_t x, int32_t y, int32_t w, int32_t h, bool activate) noexcept override {
-        if (!hwnd_) return;
+        HWND hwnd = Hwnd(); if (!hwnd) return;
         // Audit 01#7: preserve minimized state if window was minimized before async resize arrived.
-        if (::IsIconic(hwnd_)) {
+        if (::IsIconic(hwnd)) {
             WINDOWPLACEMENT wp{};
             wp.length = sizeof(wp);
-            if (::GetWindowPlacement(hwnd_, &wp)) {
+            if (::GetWindowPlacement(hwnd, &wp)) {
                 wp.rcNormalPosition = RECT{x, y, x + w, y + h};
-                ::SetWindowPlacement(hwnd_, &wp);
+                ::SetWindowPlacement(hwnd, &wp);
             }
             return;
         }
         const UINT flags = SWP_NOZORDER | SWP_NOCOPYBITS | (activate ? 0u : SWP_NOACTIVATE);
-        ::SetWindowPos(hwnd_, nullptr, x, y, std::max<int32_t>(64, w), std::max<int32_t>(64, h), flags);
+        ::SetWindowPos(hwnd, nullptr, x, y, std::max<int32_t>(64, w), std::max<int32_t>(64, h), flags);
     }
 
     void GetWindowRectPx(int32_t out_rect[4]) const noexcept override {
         RECT r{};
-        if (hwnd_ && ::GetWindowRect(hwnd_, &r)) {
+        if (HWND h = Hwnd(); h && ::GetWindowRect(h, &r)) {
             out_rect[0] = r.left;
             out_rect[1] = r.top;
             out_rect[2] = r.right - r.left;
@@ -135,7 +135,7 @@ public:
     }
 
     void GetNormalRestoreRectPx(int32_t out_rect[4]) const noexcept override {
-        if (!hwnd_) return;
+        HWND h = Hwnd(); if (!h) return;
         if (fullscreen_) {
             out_rect[0] = saved_window_rect_.left;
             out_rect[1] = saved_window_rect_.top;
@@ -145,7 +145,7 @@ public:
         }
         WINDOWPLACEMENT wp{};
         wp.length = sizeof(wp);
-        if (::GetWindowPlacement(hwnd_, &wp)) {
+        if (::GetWindowPlacement(h, &wp)) {
             out_rect[0] = wp.rcNormalPosition.left;
             out_rect[1] = wp.rcNormalPosition.top;
             out_rect[2] = wp.rcNormalPosition.right - wp.rcNormalPosition.left;
@@ -155,7 +155,7 @@ public:
 
     void GetClientSizePx(uint32_t& out_w, uint32_t& out_h) const noexcept override {
         RECT r{};
-        if (hwnd_ && ::GetClientRect(hwnd_, &r)) {
+        if (HWND h = Hwnd(); h && ::GetClientRect(h, &r)) {
             out_w = static_cast<uint32_t>(std::max<LONG>(0, r.right - r.left));
             out_h = static_cast<uint32_t>(std::max<LONG>(0, r.bottom - r.top));
         } else {
@@ -165,7 +165,7 @@ public:
     }
 
     void GetMonitorWorkAreaPx(int32_t out_rect[4]) const noexcept override {
-        HMONITOR mon = ::MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+        HMONITOR mon = ::MonitorFromWindow(Hwnd(), MONITOR_DEFAULTTONEAREST);
         MONITORINFO mi{};
         mi.cbSize = sizeof(mi);
         if (::GetMonitorInfoW(mon, &mi)) {
@@ -181,28 +181,28 @@ public:
     }
 
     void SetAlwaysOnTop(bool topmost) noexcept override {
-        if (!hwnd_) return;
+        HWND h = Hwnd(); if (!h) return;
         topmost_ = topmost;
-        ::SetWindowPos(hwnd_, topmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+        ::SetWindowPos(h, topmost ? HWND_TOPMOST : HWND_NOTOPMOST,
                        0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
     bool IsAlwaysOnTop() const noexcept override { return topmost_; }
 
     void SetFullscreen(bool fullscreen) noexcept override {
-        if (!hwnd_ || fullscreen_ == fullscreen) return;
+        HWND h = Hwnd(); if (!h || fullscreen_ == fullscreen) return;
         if (fullscreen) {
-            was_maximized_before_fs_ = (::IsZoomed(hwnd_) != FALSE);
-            ::GetWindowRect(hwnd_, &saved_window_rect_);
+            was_maximized_before_fs_ = (::IsZoomed(h) != FALSE);
+            ::GetWindowRect(h, &saved_window_rect_);
             fullscreen_ = true;
 
-            HMONITOR mon = ::MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+            HMONITOR mon = ::MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
             MONITORINFO mi{};
             mi.cbSize = sizeof(mi);
             ::GetMonitorInfoW(mon, &mi);
 
-            ::SetWindowLongPtrW(hwnd_, GWL_STYLE, WS_POPUP | (visible_ ? WS_VISIBLE : 0));
-            ::SetWindowPos(hwnd_, topmost_ ? HWND_TOPMOST : HWND_TOP,
+            ::SetWindowLongPtrW(h, GWL_STYLE, WS_POPUP | (visible_ ? WS_VISIBLE : 0));
+            ::SetWindowPos(h, topmost_ ? HWND_TOPMOST : HWND_TOP,
                            mi.rcMonitor.left, mi.rcMonitor.top,
                            mi.rcMonitor.right - mi.rcMonitor.left,
                            mi.rcMonitor.bottom - mi.rcMonitor.top,
@@ -210,57 +210,57 @@ public:
         } else {
             fullscreen_ = false;
             const DWORD base_style = hydrated_ ? kBorderlessStyle : kBootPopupStyle;
-            ::SetWindowLongPtrW(hwnd_, GWL_STYLE, base_style | (visible_ ? WS_VISIBLE : 0));
-            ::SetWindowPos(hwnd_, topmost_ ? HWND_TOPMOST : HWND_NOTOPMOST,
+            ::SetWindowLongPtrW(h, GWL_STYLE, base_style | (visible_ ? WS_VISIBLE : 0));
+            ::SetWindowPos(h, topmost_ ? HWND_TOPMOST : HWND_NOTOPMOST,
                            saved_window_rect_.left, saved_window_rect_.top,
                            saved_window_rect_.right - saved_window_rect_.left,
                            saved_window_rect_.bottom - saved_window_rect_.top,
                            SWP_FRAMECHANGED | SWP_NOACTIVATE);
             if (was_maximized_before_fs_ && visible_) {
-                ::ShowWindow(hwnd_, SW_SHOWMAXIMIZED);
+                ::ShowWindow(h, SW_SHOWMAXIMIZED);
             }
         }
         if (hydrated_) {
-            detail::ApplyWindowThemeChrome(hwnd_, theme_is_dark_, theme_border_argb8_, fullscreen_);
+            detail::ApplyWindowThemeChrome(h, theme_is_dark_, theme_border_argb8_, fullscreen_);
         }
     }
 
     bool IsFullscreen() const noexcept override { return fullscreen_; }
-    bool IsMinimized() const noexcept override { return hwnd_ && ::IsIconic(hwnd_) != FALSE; }
-    bool IsMaximized() const noexcept override { return hwnd_ && ::IsZoomed(hwnd_) != FALSE; }
+    bool IsMinimized() const noexcept override { HWND h = Hwnd(); return h && ::IsIconic(h) != FALSE; }
+    bool IsMaximized() const noexcept override { HWND h = Hwnd(); return h && ::IsZoomed(h) != FALSE; }
 
     void ApplyPostFrame0Hydration(bool enable_drag_drop) noexcept override {
-        if (!hwnd_ || hydrated_) return;
+        HWND h = Hwnd(); if (!h || hydrated_) return;
         hydrated_ = true;
         if (pending_activate_) {
             pending_activate_ = false;
-            ::SetForegroundWindow(hwnd_);
+            ::SetForegroundWindow(h);
         }
         static HICON s_app_icon = ::LoadIconW(::GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
         if (s_app_icon) {
-            ::SendMessageW(hwnd_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(s_app_icon));
-            ::SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(s_app_icon));
+            ::SendMessageW(h, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(s_app_icon));
+            ::SendMessageW(h, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(s_app_icon));
         }
-        detail::DetachDefaultIme(hwnd_);
-        detail::ApplyWindowThemeChrome(hwnd_, theme_is_dark_, theme_border_argb8_, fullscreen_);
+        detail::DetachDefaultIme(h);
+        detail::ApplyWindowThemeChrome(h, theme_is_dark_, theme_border_argb8_, fullscreen_);
         if (backdrop_ == BackdropStyle::Opaque) {
             (void)SetBackdropStyle(BackdropStyle::Opaque);
         }
         if (!fullscreen_) {
             const DWORD cur_vis = visible_ ? WS_VISIBLE : 0u;
-            const DWORD cur_zoom = ::IsZoomed(hwnd_) ? WS_MAXIMIZE : 0u;
-            ::SetWindowLongPtrW(hwnd_, GWL_STYLE, kBorderlessStyle | cur_vis | cur_zoom);
-            ::SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+            const DWORD cur_zoom = ::IsZoomed(h) ? WS_MAXIMIZE : 0u;
+            ::SetWindowLongPtrW(h, GWL_STYLE, kBorderlessStyle | cur_vis | cur_zoom);
+            ::SetWindowPos(h, nullptr, 0, 0, 0, 0,
                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
         if (enable_drag_drop) {
-            detail::EnableShellFileDrop(hwnd_);
+            detail::EnableShellFileDrop(h);
         }
     }
 
     bool SetBackdropStyle(BackdropStyle style) noexcept override {
         return detail::ApplyWindowBackdropStyle(
-            hwnd_, style, fullscreen_, blur_behind_active_, backdrop_);
+            Hwnd(), style, fullscreen_, blur_behind_active_, backdrop_);
     }
 
     BackdropStyle GetBackdropStyle() const noexcept override { return backdrop_; }
@@ -268,31 +268,32 @@ public:
     void ApplyThemeChrome(bool is_dark, uint32_t border_argb8) noexcept override {
         theme_is_dark_ = is_dark;
         theme_border_argb8_ = border_argb8;
-        if (hwnd_ && hydrated_) {
-            detail::ApplyWindowThemeChrome(hwnd_, theme_is_dark_, theme_border_argb8_, fullscreen_);
+        if (HWND h = Hwnd(); h && hydrated_) {
+            detail::ApplyWindowThemeChrome(h, theme_is_dark_, theme_border_argb8_, fullscreen_);
         }
     }
 
     void PostWindowAppMsg(uint32_t msg_offset, uint64_t wparam, int64_t lparam) noexcept override {
-        if (hwnd_) {
-            ::PostMessageW(hwnd_, WM_APP + msg_offset,
+        if (HWND h = Hwnd()) {
+            ::PostMessageW(h, WM_APP + msg_offset,
                            static_cast<WPARAM>(wparam), static_cast<LPARAM>(lparam));
         }
     }
 
     void SetTimerMs(uint32_t timer_id, uint32_t elapse_ms) noexcept override {
-        if (hwnd_) ::SetTimer(hwnd_, static_cast<UINT_PTR>(timer_id), elapse_ms, nullptr);
+        if (HWND h = Hwnd()) ::SetTimer(h, static_cast<UINT_PTR>(timer_id), elapse_ms, nullptr);
     }
 
     void KillTimerId(uint32_t timer_id) noexcept override {
-        if (hwnd_) ::KillTimer(hwnd_, static_cast<UINT_PTR>(timer_id));
+        if (HWND h = Hwnd()) ::KillTimer(h, static_cast<UINT_PTR>(timer_id));
     }
 
     void Close() noexcept override {
-        if (hwnd_) ::PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+        if (HWND h = Hwnd()) ::PostMessageW(h, WM_CLOSE, 0, 0);
     }
 
 private:
+    HWND Hwnd() const noexcept { return hwnd_.load(std::memory_order_acquire); }
     static void EnsureClassRegistered() noexcept {
         static std::once_flag s_once;
         std::call_once(s_once, []() {
@@ -316,7 +317,7 @@ private:
             auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
             self = static_cast<Win32Window*>(cs->lpCreateParams);
             if (self) {
-                self->hwnd_ = hwnd;
+                self->hwnd_.store(hwnd, std::memory_order_release);
                 ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
             }
         } else {
@@ -331,7 +332,7 @@ private:
         POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         if (type == qv::core::InputEventType::MouseWheel ||
             type == qv::core::InputEventType::MouseHWheel) {
-            ::ScreenToClient(hwnd_, &pt);
+            ::ScreenToClient(Hwnd(), &pt);
         }
         const float scale = DpiScale();
         qv::core::InputEvent ev{};
@@ -347,7 +348,7 @@ private:
     }
 
     void ReleaseMouseCaptureIfIdle(HWND hwnd, WPARAM wp) noexcept {
-        if (!hwnd_ || ::GetCapture() != hwnd ||
+        if (!Hwnd() || ::GetCapture() != hwnd ||
             (wp & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) != 0) {
             return;
         }
@@ -555,7 +556,8 @@ private:
                 ::DestroyWindow(hwnd);
                 return 0;
             case WM_DESTROY:
-                hwnd_ = nullptr;
+                ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                hwnd_.store(nullptr, std::memory_order_release);
                 if (cb_.on_destroyed) cb_.on_destroyed(cb_.user_ctx, hwnd);
                 return 0;
             default:
@@ -564,7 +566,7 @@ private:
         return ::DefWindowProcW(hwnd, msg, wp, lp);
     }
 
-    HWND            hwnd_ = nullptr;
+    std::atomic<HWND> hwnd_{nullptr};
     WindowCallbacks cb_{};
     uint32_t        dpi_ = 96u;
     bool            visible_ = false;
