@@ -425,4 +425,126 @@ TEST(BasicCodecTests, TruncatedAndCorruptStreamsZeroCrashZeroLeak) {
     }
 }
 
+struct SyntheticExrCh { const char* name; int32_t xs, ys; float base, dx, dy; };
+
+std::vector<uint8_t> BuildSyntheticScanlineExr(
+    int32_t min_x, int32_t min_y, int32_t max_x, int32_t max_y,
+    const std::vector<SyntheticExrCh>& chs) {
+    std::vector<uint8_t> out = {0x76, 0x2F, 0x31, 0x01, 2, 0, 0, 0};
+    auto append = [](std::vector<uint8_t>& v, const void* p, size_t n) {
+        const auto* b = static_cast<const uint8_t*>(p);
+        v.insert(v.end(), b, b + n);
+    };
+    auto push_i32 = [&](int32_t v) { append(out, &v, 4); };
+    auto push_f32 = [&](float v) { append(out, &v, 4); };
+    auto push_str = [&](const char* s) { append(out, s, std::strlen(s) + 1u); };
+    auto fdiv = [](int64_t a, int64_t b) {
+        int64_t q = a / b, r = a % b;
+        return (r != 0 && ((r < 0) != (b < 0))) ? q - 1 : q;
+    };
+
+    std::vector<uint8_t> cl;
+    for (const auto& c : chs) {
+        const int32_t pt = 2; // EXR_PIXEL_FLOAT
+        const uint8_t pad[4] = {};
+        append(cl, c.name, std::strlen(c.name) + 1u);
+        append(cl, &pt, 4); append(cl, pad, 4);
+        append(cl, &c.xs, 4); append(cl, &c.ys, 4);
+    }
+    cl.push_back(0);
+    push_str("channels"); push_str("chlist"); push_i32(static_cast<int32_t>(cl.size()));
+    out.insert(out.end(), cl.begin(), cl.end());
+    push_str("compression"); push_str("compression"); push_i32(1); out.push_back(0);
+    push_str("dataWindow"); push_str("box2i"); push_i32(16);
+    push_i32(min_x); push_i32(min_y); push_i32(max_x); push_i32(max_y);
+    push_str("displayWindow"); push_str("box2i"); push_i32(16);
+    push_i32(min_x); push_i32(min_y); push_i32(max_x); push_i32(max_y);
+    push_str("lineOrder"); push_str("lineOrder"); push_i32(1); out.push_back(0);
+    push_str("pixelAspectRatio"); push_str("float"); push_i32(4); push_f32(1.0f);
+    push_str("screenWindowCenter"); push_str("v2f"); push_i32(8); push_f32(0.0f); push_f32(0.0f);
+    push_str("screenWindowWidth"); push_str("float"); push_i32(4); push_f32(1.0f);
+    out.push_back(0);
+
+    const size_t off_pos = out.size();
+    out.resize(off_pos + static_cast<size_t>(max_y - min_y + 1) * 8u, 0);
+    std::vector<int32_t> row_idx(chs.size(), 0);
+    for (int32_t y = min_y; y <= max_y; ++y) {
+        const uint64_t boff = out.size();
+        std::memcpy(out.data() + off_pos + static_cast<size_t>(y - min_y) * 8u, &boff, 8);
+        push_i32(y);
+        const size_t sz_pos = out.size();
+        push_i32(0);
+        const size_t dstart = out.size();
+        for (size_t ci = 0; ci < chs.size(); ++ci) {
+            const auto& c = chs[ci];
+            if (y % c.ys != 0) continue;
+            const int32_t nx = static_cast<int32_t>(fdiv(max_x, c.xs) - fdiv(static_cast<int64_t>(min_x) - 1, c.xs));
+            const int32_t ry = row_idx[ci]++;
+            for (int32_t sx = 0; sx < nx; ++sx)
+                push_f32(c.base + c.dx * static_cast<float>(sx) + c.dy * static_cast<float>(ry));
+        }
+        const int32_t psz = static_cast<int32_t>(out.size() - dstart);
+        std::memcpy(out.data() + sz_pos, &psz, 4);
+    }
+    return out;
+}
+
+uint16_t ExrHalfAt(const PixelFrame& f, uint32_t x, uint32_t y, uint32_t ch) {
+    return reinterpret_cast<const uint16_t*>(f.planes[0].ptr + static_cast<size_t>(y) * f.planes[0].stride)[x * 4u + ch];
+}
+
+TEST(BasicCodecTests, ExrSubsampledChannelsAndNegativeDataWindowSafe) {
+    auto dec = CreateExrHdrDecoder();
+    DecodeRequest req{};
+
+    // 1. Subsampled R/G/B/A (16x16, 2x2): must not over-read channel planes under ASan.
+    {
+        MemoryByteSource src(BuildSyntheticScanlineExr(0, 0, 15, 15, {
+            {"A", 2, 2, 0.5f, 0, 0}, {"B", 2, 2, 0.25f, 0, 0}, {"G", 2, 2, 0.75f, 0, 0}, {"R", 2, 2, 1.0f, 0, 0}}));
+        auto res = dec->Decode(src, req);
+        ASSERT_TRUE(res.has_value());
+        EXPECT_EQ(res->width, 16u); EXPECT_EQ(res->height, 16u);
+        EXPECT_EQ(res->format, PixelFormat::RGBA16F); EXPECT_TRUE(res->color.has_alpha);
+        EXPECT_EQ(ExrHalfAt(*res, 15, 15, 0), 0x3C00u); EXPECT_EQ(ExrHalfAt(*res, 15, 15, 1), 0x3A00u);
+        EXPECT_EQ(ExrHalfAt(*res, 15, 15, 2), 0x3400u); EXPECT_EQ(ExrHalfAt(*res, 15, 15, 3), 0x3800u);
+    }
+    // 2. Subsampled grayscale Y (8x6, 2x2) -> replicated to RGB, alpha = 1.0.
+    {
+        MemoryByteSource src(BuildSyntheticScanlineExr(0, 0, 7, 5, {{"Y", 2, 2, 0.5f, 0.25f, 0}}));
+        auto res = dec->Decode(src, req);
+        ASSERT_TRUE(res.has_value());
+        EXPECT_FALSE(res->color.has_alpha);
+        EXPECT_EQ(ExrHalfAt(*res, 1, 1, 0), 0x3800u);
+        EXPECT_EQ(ExrHalfAt(*res, 5, 5, 2), 0x3C00u);
+        EXPECT_EQ(ExrHalfAt(*res, 5, 5, 3), 0x3C00u);
+    }
+    // 3. Mixed 1:1 and subsampled channels (R 1x1, G 2x1, B 1x2, A 2x2).
+    {
+        MemoryByteSource src(BuildSyntheticScanlineExr(0, 0, 7, 5, {
+            {"A", 2, 2, 0.25f, 0.25f, 0}, {"B", 1, 2, 0.5f, 0, 0.25f},
+            {"G", 2, 1, 0.25f, 0.25f, 0}, {"R", 1, 1, 0.25f, 0.25f, 0}}));
+        auto res = dec->Decode(src, req);
+        ASSERT_TRUE(res.has_value());
+        EXPECT_EQ(ExrHalfAt(*res, 3, 2, 0), 0x3C00u); EXPECT_EQ(ExrHalfAt(*res, 3, 2, 1), 0x3800u);
+        EXPECT_EQ(ExrHalfAt(*res, 3, 2, 2), 0x3A00u); EXPECT_EQ(ExrHalfAt(*res, 3, 2, 3), 0x3800u);
+    }
+    // 4. Negative data_window origin ([-3, 2] x [-3, 2], 2x2 subsampling).
+    {
+        MemoryByteSource src(BuildSyntheticScanlineExr(-3, -3, 2, 2, {
+            {"B", 2, 2, 0.5f, 0, 0}, {"G", 2, 2, 0.25f, 0, 0.25f}, {"R", 2, 2, 0.25f, 0.25f, 0}}));
+        auto res = dec->Decode(src, req);
+        ASSERT_TRUE(res.has_value());
+        EXPECT_EQ(ExrHalfAt(*res, 0, 0, 0), 0x3400u); // coord -3 clamped to sample 0 (-2)
+        EXPECT_EQ(ExrHalfAt(*res, 3, 3, 0), 0x3800u); // coord  0 -> sample 1
+        EXPECT_EQ(ExrHalfAt(*res, 5, 5, 1), 0x3A00u); // coord  2 -> sample 2
+    }
+    // 5. Zero-sample subsampled plane (min_x=1, max_x=1, x_sampling=2 -> cw=0) must be rejected.
+    {
+        MemoryByteSource src(BuildSyntheticScanlineExr(1, 0, 1, 1, {{"R", 2, 1, 1.0f, 0, 0}}));
+        auto res = dec->Decode(src, req);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error(), DecodeError::CorruptData);
+    }
+}
+
 } // namespace
