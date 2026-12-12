@@ -3,6 +3,7 @@
 #include "viewer_ui_bridge.h"
 #include "qv_codecs/decoder.h"
 #include "qv_core/byte_source.h"
+#include "qv_core/file_navigator.h"
 #include "qv_core/memory_governor.h"
 #include "qv_core/pixel_frame.h"
 #include "qv_pal/platform.h"
@@ -10,11 +11,16 @@
 #include <gtest/gtest.h>
 #include <zlib.h>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -39,6 +45,9 @@ struct ViewerSessionTestAccessor {
     static ViewerUiBridge* UiBridge(ViewerSession& s) noexcept { return s.ui_bridge_.get(); }
     static ViewerGalleryBridge* GalleryBridge(ViewerSession& s) noexcept {
         return s.ui_bridge_ ? s.ui_bridge_->GalleryBridge() : nullptr;
+    }
+    static qv::core::FileNavigator* Navigator(ViewerSession& s) noexcept {
+        return s.navigator_.get();
     }
 };
 
@@ -171,10 +180,11 @@ public:
     void ApplyThemeChrome(bool, uint32_t) noexcept override {}
     void PostWindowAppMsg(uint32_t, uint64_t, int64_t) noexcept override {}
     void SetTimerMs(uint32_t, uint32_t) noexcept override {}
-    void KillTimerId(uint32_t) noexcept override {}
+    void KillTimerId(uint32_t id) noexcept override { killed_timers.push_back(id); }
     void Close() noexcept override {}
 
-    std::string last_title;
+    std::string           last_title;
+    std::vector<uint32_t> killed_timers;
 };
 
 class MockRhiDevice final : public qv::rhi::IRhiDevice {
@@ -193,7 +203,9 @@ public:
     void SetTransparentBackdrop(void*, bool) noexcept override {}
     void SetRootOpacity(void*, float) noexcept override {}
     void* GetOrCreateWebViewVisual(void*) noexcept override { return nullptr; }
-    void SetWebViewVisualTransform(void*, bool, float, float, float, float, float, float, uint32_t) noexcept override {}
+    void SetWebViewVisualTransform(void*, bool visible, float, float, float, float, float, float, uint32_t) noexcept override {
+        if (!visible) ++webview_hide_calls;
+    }
     uint32_t MaxTextureExtent() const noexcept override { return 16384u; }
     bool IsTexturePremultiplied(qv::rhi::RhiTextureHandle) const noexcept override { return false; }
 
@@ -271,6 +283,7 @@ public:
     uint32_t                  upload_calls = 0;
     uint32_t                  release_calls = 0;
     uint32_t                  draw_calls = 0;
+    uint32_t                  webview_hide_calls = 0;
     qv::rhi::RhiTextureHandle last_drawn_primary = qv::rhi::kInvalidTexture;
 
 private:
@@ -530,6 +543,153 @@ TEST(ThumbCacheAndPrimarySwapTests, PrimarySwapEvictsGalleryThumbsBeforeFallback
     EXPECT_EQ(gb->ThumbCacheBytes(), 0u);
 
     services.governor->Release(qv::core::BudgetDomain::GpuVramPool, 336ull * 1024ull * 1024ull);
+}
+
+class MockThumbFileSystem final : public qv::core::IFileSystem {
+public:
+    std::vector<qv::core::DirEntry> entries;
+    bool Exists(std::string_view p) const noexcept override {
+        for (const auto& e : entries) {
+            if (e.full_path_utf8 == p) return true;
+        }
+        return false;
+    }
+    bool IsDirectory(std::string_view) const noexcept override { return false; }
+    bool EnumerateDirectory(std::string_view, std::vector<qv::core::DirEntry>& out) const override {
+        out = entries;
+        return true;
+    }
+};
+
+TEST(ThumbCacheAndPrimarySwapTests, CancelThumbnailLaneCleansUpInFlightAndPreventsWedge) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.scheduler = qv::core::CreateJobScheduler(1); // 1 heavy thread for deterministic queueing
+    services.platform = qv::pal::CreateWin32Platform();
+    services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    auto fs = std::make_unique<MockThumbFileSystem>();
+    for (int i = 0; i < 6; ++i) {
+        const std::string name = "missing_" + std::to_string(i) + ".png";
+        fs->entries.push_back(qv::core::DirEntry{name, "C:/qv_nonexistent/" + name, 1024u, 100u, false, false});
+    }
+    services.file_system = std::move(fs);
+    services.rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+
+    ViewerSession session(services);
+    ViewerSessionTestAccessor::SetWindow(session, std::make_unique<MockWindow>());
+    auto* nav = ViewerSessionTestAccessor::Navigator(session);
+    auto* ui = ViewerSessionTestAccessor::UiBridge(session);
+    auto* gb = ViewerSessionTestAccessor::GalleryBridge(session);
+    ASSERT_NE(nav, nullptr);
+    ASSERT_NE(ui, nullptr);
+    ASSERT_NE(gb, nullptr);
+    ASSERT_TRUE(nav->OpenDirectory("C:/qv_nonexistent"));
+
+    struct Gate {
+        std::mutex              mtx;
+        std::condition_variable cv;
+        std::atomic<bool>       entered{false};
+        bool                    release = false;
+    };
+
+    // Repeat cancel cycles > kMaxInFlightThumbs to prove in_flight_ never leaks or wedges.
+    for (int round = 0; round < 3; ++round) {
+        Gate gate{};
+        qv::core::JobDesc blocker{};
+        blocker.lane = qv::core::JobLane::ComputeAndPlugin;
+        blocker.ctx = &gate;
+        blocker.run_fn = [](void* p, const bool* cancel_flag) {
+            auto* g = static_cast<Gate*>(p);
+            g->entered.store(true, std::memory_order_release);
+            std::unique_lock<std::mutex> lk(g->mtx);
+            g->cv.wait(lk, [&]() { return g->release || (cancel_flag && *cancel_flag); });
+        };
+        ASSERT_TRUE(services.scheduler->Submit(blocker));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!gate.entered.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_TRUE(gate.entered.load(std::memory_order_acquire));
+
+        const auto panels = gb->PreparePanelsContext(session, *ui, false);
+        ASSERT_NE(panels.gallery, nullptr);
+        ASSERT_NE(panels.gallery->notify_visible_range, nullptr);
+        panels.gallery->notify_visible_range(panels.gallery->user_ctx, 0u, 5u, 0u, 320u);
+        EXPECT_TRUE(gb->HasActiveThumbWork());
+
+        // Cancel ThumbnailAndIo while jobs are still queued -> cleanup_fn must erase in_flight_ slots.
+        services.scheduler->CancelLane(qv::core::JobLane::ThumbnailAndIo);
+        {
+            std::lock_guard<std::mutex> lk(gate.mtx);
+            gate.release = true;
+        }
+        gate.cv.notify_all();
+        services.scheduler->WaitAllIdle();
+        EXPECT_FALSE(gb->HasActiveThumbWork());
+    }
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, SyncGalleryItemsRebuildsAcrossIdenticalHydrateAndSessionTeardownWorks) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.scheduler = qv::core::CreateJobScheduler(1);
+    services.platform = qv::pal::CreateWin32Platform();
+    services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    auto fs = std::make_unique<MockThumbFileSystem>();
+    fs->entries = {
+        {"alpha_long_filename_0001.png", "C:/qv_sync_test/alpha_long_filename_0001.png", 100u, 10u, false, false},
+        {"beta_long_filename_0002.png", "C:/qv_sync_test/beta_long_filename_0002.png", 200u, 20u, false, false},
+        {"gamma_long_filename_0003.png", "C:/qv_sync_test/gamma_long_filename_0003.png", 300u, 30u, false, false},
+    };
+    services.file_system = std::move(fs);
+    auto mock_rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+    MockRhiDevice* rhi_ptr = mock_rhi.get();
+    services.rhi = std::move(mock_rhi);
+
+    ViewerSession session(services);
+    auto mock_win = std::make_unique<MockWindow>();
+    MockWindow* win_ptr = mock_win.get();
+    ViewerSessionTestAccessor::SetWindow(session, std::move(mock_win));
+
+    auto* nav = ViewerSessionTestAccessor::Navigator(session);
+    auto* ui = ViewerSessionTestAccessor::UiBridge(session);
+    auto* gb = ViewerSessionTestAccessor::GalleryBridge(session);
+    ASSERT_NE(nav, nullptr);
+    ASSERT_NE(ui, nullptr);
+    ASSERT_NE(gb, nullptr);
+
+    ASSERT_TRUE(nav->OpenDirectory("C:/qv_sync_test"));
+    const auto p1 = gb->PreparePanelsContext(session, *ui, false);
+    ASSERT_EQ(p1.gallery->items.size(), 3u);
+    EXPECT_EQ(p1.gallery->items[1].name_utf8, "beta_long_filename_0002.png");
+
+    // Re-hydrate with identical count and first path -> FileNavigator reallocates items_ and bumps Generation().
+    ASSERT_TRUE(nav->HydrateDirectory());
+    const auto p2 = gb->PreparePanelsContext(session, *ui, false);
+    ASSERT_EQ(p2.gallery->items.size(), 3u);
+    EXPECT_EQ(p2.gallery->items[0].full_path_utf8, "C:/qv_sync_test/alpha_long_filename_0001.png");
+    EXPECT_EQ(p2.gallery->items[1].full_path_utf8, "C:/qv_sync_test/beta_long_filename_0002.png");
+    EXPECT_EQ(p2.gallery->items[2].full_path_utf8, "C:/qv_sync_test/gamma_long_filename_0003.png");
+
+    // JumpToIndexAndDecode tears down timers and WebView2 visual, and jumps to target index.
+    win_ptr->killed_timers.clear();
+    const uint32_t hides_before = rhi_ptr->webview_hide_calls;
+    ASSERT_TRUE(session.JumpToIndexAndDecode(2u));
+    EXPECT_EQ(nav->CurrentIndex(), 2);
+    EXPECT_GT(rhi_ptr->webview_hide_calls, hides_before);
+    EXPECT_NE(std::find(win_ptr->killed_timers.begin(), win_ptr->killed_timers.end(), ViewerSession::kTimerAnimFrame),
+              win_ptr->killed_timers.end());
+    EXPECT_NE(std::find(win_ptr->killed_timers.begin(), win_ptr->killed_timers.end(), ViewerSession::kTimerSvgRoi),
+              win_ptr->killed_timers.end());
+    EXPECT_NE(std::find(win_ptr->killed_timers.begin(), win_ptr->killed_timers.end(), ViewerSession::kTimerTitanDebounce),
+              win_ptr->killed_timers.end());
+
+    // OpenPathInSession closes FullGrid when open.
+    ui->Root().Gallery().Open(qv::ui::GalleryMode::FullGrid, 0, 1000u);
+    ASSERT_TRUE(ui->Root().Gallery().IsFullGrid());
+    session.OpenPathInSession("C:/qv_sync_test/alpha_long_filename_0001.png", false);
+    EXPECT_FALSE(ui->Root().Gallery().IsFullGrid());
+    services.scheduler->WaitAllIdle();
 }
 
 } // namespace

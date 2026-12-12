@@ -230,16 +230,27 @@ void ViewerGalleryBridge::RequestVisibleThumbs(size_t first_idx, size_t last_idx
             std::string                        ext_lower;
             uint32_t                           tier_px;
             uint64_t                           epoch;
+            bool                               in_flight_released = false;
         };
         auto* jctx = new ThumbJobCtx{
-            this, alive_, platform, codecs, item->full_path_utf8, item->ext_lower, desired_tier_px, cur_epoch};
+            this, alive_, platform, codecs, item->full_path_utf8, item->ext_lower, desired_tier_px, cur_epoch, false};
 
         qv::core::JobDesc job{};
         job.lane = qv::core::JobLane::ThumbnailAndIo;
         job.priority = 0;
         job.requires_disk_io = true;
         job.ctx = jctx;
-        job.cleanup_fn = [](void* raw) { delete static_cast<ThumbJobCtx*>(raw); };
+        job.cleanup_fn = [](void* raw) {
+            auto* c = static_cast<ThumbJobCtx*>(raw);
+            if (!c->in_flight_released && c->alive && c->alive->load(std::memory_order_acquire)) {
+                std::lock_guard<std::mutex> lk(c->self->thumb_mtx_);
+                auto& infl = c->self->in_flight_;
+                infl.erase(std::remove_if(infl.begin(), infl.end(), [&](const InFlightKey& k) {
+                    return k.path_utf8 == c->path_utf8 && k.tier_px == c->tier_px;
+                }), infl.end());
+            }
+            delete c;
+        };
         job.run_fn = [](void* raw, const bool* cancel_flag) {
             auto* c = static_cast<ThumbJobCtx*>(raw);
             qv::core::PixelFrame frame;
@@ -270,6 +281,7 @@ void ViewerGalleryBridge::RequestVisibleThumbs(size_t first_idx, size_t last_idx
                 infl.erase(std::remove_if(infl.begin(), infl.end(), [&](const InFlightKey& k) {
                     return k.path_utf8 == c->path_utf8 && k.tier_px == c->tier_px;
                 }), infl.end());
+                c->in_flight_released = true;
                 if (ok && c->epoch == c->self->thumb_epoch_.load(std::memory_order_acquire)) {
                     c->self->pending_uploads_.push_back(PendingThumbUpload{
                         std::move(c->path_utf8), c->tier_px, std::move(frame)});

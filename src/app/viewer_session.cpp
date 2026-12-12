@@ -1,4 +1,5 @@
 #include "viewer_session.h"
+#include "viewer_gallery_bridge.h"
 #include "qv_codecs/exif_parser.h"
 #include "qv_core/str_util.h"
 #include <windows.h>
@@ -377,85 +378,85 @@ void ViewerSession::RunDeferredHydration() {
     }
 }
 
-void ViewerSession::OpenPathInSession(std::string_view path_utf8, bool bring_to_front) {
-    if (path_utf8.empty() || !window_) return;
-    window_->KillTimerId(kTimerAnimFrame);
-    window_->KillTimerId(kTimerSvgRoi);
-    window_->KillTimerId(kTimerTitanDebounce);
+void ViewerSession::TeardownActiveMediaAndJobs() noexcept {
+    if (window_) {
+        window_->KillTimerId(kTimerAnimFrame); window_->KillTimerId(kTimerSvgRoi); window_->KillTimerId(kTimerTitanDebounce);
+    }
     if (services_.scheduler) {
         services_.scheduler->CancelLane(qv::core::JobLane::ComputeAndPlugin);
         services_.scheduler->CancelLane(qv::core::JobLane::PrefetchAndMip);
+        services_.scheduler->CancelLane(qv::core::JobLane::ThumbnailAndIo);
     }
-    if (titan_bridge_ && titan_bridge_->IsActive()) {
-        titan_bridge_->Clear(services_.rhi.get());
-    }
+    if (titan_bridge_ && titan_bridge_->IsActive()) titan_bridge_->Clear(services_.rhi.get());
     if (media_bridge_) media_bridge_->StopAnimation();
-    if (services_.rhi) services_.rhi->SetWebViewVisualTransform(window_->NativeHandle(), false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
+    if (services_.rhi && window_) services_.rhi->SetWebViewVisualTransform(window_->NativeHandle(), false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
     InvalidateSvgRoi();
+}
+
+void ViewerSession::OpenPathInSession(std::string_view path_utf8, bool bring_to_front) {
+    if (path_utf8.empty() || !window_) return;
+    TeardownActiveMediaAndJobs();
+    if (ui_bridge_ && ui_bridge_->Root().Gallery().IsFullGrid()) {
+        ui_bridge_->Root().Gallery().Close(false);
+        if (auto* gb = ui_bridge_->GalleryBridge()) gb->SyncGalleryVisibilityCache(*this, *ui_bridge_);
+    }
     view_.scale = 1.0f; view_.pan_x = 0.0f; view_.pan_y = 0.0f;
-    view_.transform = qv::core::TransformState{};
-    qv::core::CancelSmoothZoom(view_);
+    view_.transform = qv::core::TransformState{}; qv::core::CancelSmoothZoom(view_);
     if (services_.file_system->IsDirectory(path_utf8)) { (void)navigator_->OpenDirectory(path_utf8); }
     else { (void)navigator_->SeedSingleFile(path_utf8); (void)navigator_->HydrateDirectory(); }
     if (bring_to_front) ::SetForegroundWindow(static_cast<HWND>(window_->NativeHandle()));
     if (const auto* cur = navigator_->CurrentItem()) {
         frame_cache_->SetCurrentIndex(navigator_->CurrentIndex());
         SubmitActiveDecode(navigator_->CurrentIndex(), cur->full_path_utf8,
-                           services_.rhi->IsTakeoverCommitted(window_->NativeHandle()));
+                           services_.rhi && services_.rhi->IsTakeoverCommitted(window_->NativeHandle()));
     }
+}
+
+bool ViewerSession::JumpToIndexAndDecode(size_t target_index) {
+    if (!window_ || !navigator_) return false;
+    if (!navigator_->IsSeedOnly() && target_index >= navigator_->Count()) return false;
+    TeardownActiveMediaAndJobs();
+    if (!navigator_->JumpToIndex(target_index)) return false;
+    const int64_t idx = navigator_->CurrentIndex(); const auto* item = navigator_->CurrentItem();
+    if (!item) return false;
+    frame_cache_->SetCurrentIndex(idx); (void)frame_cache_->EvictFarFrom(idx, 1);
+    if (const auto cached = frame_cache_->Find(HashPath64(item->full_path_utf8))) {
+        ApplyFrameToViewAndPresent(*cached, item->full_path_utf8,
+                                   !window_locked_ && !window_->IsFullscreen() && !window_->IsMaximized());
+        ActivateMediaForPath(item->full_path_utf8, *cached);
+        if (services_.scheduler) ScheduleNeighborsPrefetch(+1);
+        return true;
+    }
+    SubmitActiveDecode(idx, item->full_path_utf8,
+                       services_.rhi && services_.rhi->IsTakeoverCommitted(window_->NativeHandle()));
+    return true;
 }
 
 bool ViewerSession::NavigateStep(int32_t delta) {
     if (delta == 0 || !window_) return false;
-    window_->KillTimerId(kTimerAnimFrame);
-    window_->KillTimerId(kTimerSvgRoi);
-    window_->KillTimerId(kTimerTitanDebounce);
-    if (services_.scheduler) {
-        services_.scheduler->CancelLane(qv::core::JobLane::ComputeAndPlugin);
-        services_.scheduler->CancelLane(qv::core::JobLane::PrefetchAndMip);
-    }
-    if (titan_bridge_ && titan_bridge_->IsActive()) {
-        titan_bridge_->Clear(services_.rhi.get());
-    }
-    if (media_bridge_) media_bridge_->StopAnimation();
-    if (services_.rhi) services_.rhi->SetWebViewVisualTransform(window_->NativeHandle(), false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
-    InvalidateSvgRoi();
-    const bool moved = (delta > 0) ? navigator_->Next() : navigator_->Prev();
-    if (!moved) return false;
-
-    const int64_t idx = navigator_->CurrentIndex();
-    const auto* item = navigator_->CurrentItem();
+    TeardownActiveMediaAndJobs();
+    if (!((delta > 0) ? navigator_->Next() : navigator_->Prev())) return false;
+    const int64_t idx = navigator_->CurrentIndex(); const auto* item = navigator_->CurrentItem();
     if (!item) return false;
-
-    frame_cache_->SetCurrentIndex(idx);
-    (void)frame_cache_->EvictFarFrom(idx, 1);
-
-    const uint64_t kh = HashPath64(item->full_path_utf8);
-    if (const auto cached = frame_cache_->Find(kh)) {
+    frame_cache_->SetCurrentIndex(idx); (void)frame_cache_->EvictFarFrom(idx, 1);
+    if (const auto cached = frame_cache_->Find(HashPath64(item->full_path_utf8))) {
         ApplyFrameToViewAndPresent(*cached, item->full_path_utf8,
                                    !window_locked_ && !window_->IsFullscreen() && !window_->IsMaximized());
         ActivateMediaForPath(item->full_path_utf8, *cached);
-        if (services_.bench.mode == BenchMode::Flip && services_.bench.flip_step_in_flight) {
-            CompleteBenchFlipStep(false);
-        } else {
-            ScheduleNeighborsPrefetch(delta);
-        }
+        if (services_.bench.mode == BenchMode::Flip && services_.bench.flip_step_in_flight) CompleteBenchFlipStep(false);
+        else ScheduleNeighborsPrefetch(delta);
         return true;
     }
-
     const uint64_t now = qv::pal::SteadyClockMs();
     if (services_.bench.mode == BenchMode::None && (now - last_nav_tick_ms_) < 75u) {
-        last_nav_tick_ms_ = now;
-        pending_coalesce_delta_ = (delta > 0) ? 1 : -1;
+        last_nav_tick_ms_ = now; pending_coalesce_delta_ = (delta > 0) ? 1 : -1;
         services_.scheduler->CancelLane(qv::core::JobLane::InteractiveDecode);
-        window_->SetTitle(ExtractFileNameView(item->full_path_utf8));
-        window_->SetTimerMs(kTimerRapidFlip, 75u);
+        window_->SetTitle(ExtractFileNameView(item->full_path_utf8)); window_->SetTimerMs(kTimerRapidFlip, 75u);
         return true;
     }
     last_nav_tick_ms_ = now;
-
     SubmitActiveDecode(idx, item->full_path_utf8,
-                       services_.rhi->IsTakeoverCommitted(window_->NativeHandle()));
+                       services_.rhi && services_.rhi->IsTakeoverCommitted(window_->NativeHandle()));
     return true;
 }
 

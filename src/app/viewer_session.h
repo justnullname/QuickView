@@ -95,6 +95,7 @@ public:
 
     void OpenPathInSession(std::string_view path_utf8, bool bring_to_front);
     bool NavigateStep(int32_t delta);
+    bool JumpToIndexAndDecode(size_t target_index);
     bool IsAlive() const noexcept { return alive_; }
     qv::pal::IWindow* Window() const noexcept { return window_.get(); }
 
@@ -139,6 +140,7 @@ private:
     void ActivateMediaForPath(std::string_view path_utf8, const qv::core::PixelFrame& frame);
     void RefreshWindowTitle() noexcept;
     void HandleDecodeFailure(const AsyncDecodeResult& res);
+    void TeardownActiveMediaAndJobs() noexcept;
     void InvalidateSvgRoi() noexcept;
     void CompleteBenchFlipStep(bool error);
     void TriggerNextBenchFlipStep();
