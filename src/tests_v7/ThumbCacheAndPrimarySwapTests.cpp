@@ -1,0 +1,535 @@
+#include "viewer_gallery_bridge.h"
+#include "viewer_session.h"
+#include "viewer_ui_bridge.h"
+#include "qv_codecs/decoder.h"
+#include "qv_core/byte_source.h"
+#include "qv_core/memory_governor.h"
+#include "qv_core/pixel_frame.h"
+#include "qv_pal/platform.h"
+#include "qv_rhi/rhi_device.h"
+#include <gtest/gtest.h>
+#include <zlib.h>
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace qv::app {
+
+struct ViewerSessionTestAccessor {
+    static void SetWindow(ViewerSession& s, std::unique_ptr<qv::pal::IWindow> win) {
+        s.window_ = std::move(win);
+        s.native_hwnd_ = s.window_ ? s.window_->NativeHandle() : nullptr;
+    }
+    static void ApplyFrame(ViewerSession& s, const qv::core::PixelFrame& frame,
+                           std::string_view path_utf8, bool adapt_window) {
+        s.ApplyFrameToViewAndPresent(frame, path_utf8, adapt_window);
+    }
+    static qv::rhi::RhiTextureHandle PrimaryTex(const ViewerSession& s) noexcept {
+        return s.primary_tex_;
+    }
+    static uint32_t LogicalWidth(const ViewerSession& s) noexcept { return s.img_logical_w_; }
+    static uint32_t LogicalHeight(const ViewerSession& s) noexcept { return s.img_logical_h_; }
+    static uint32_t RawWidth(const ViewerSession& s) noexcept { return s.img_raw_w_; }
+    static uint32_t RawHeight(const ViewerSession& s) noexcept { return s.img_raw_h_; }
+    static ViewerUiBridge* UiBridge(ViewerSession& s) noexcept { return s.ui_bridge_.get(); }
+    static ViewerGalleryBridge* GalleryBridge(ViewerSession& s) noexcept {
+        return s.ui_bridge_ ? s.ui_bridge_->GalleryBridge() : nullptr;
+    }
+};
+
+} // namespace qv::app
+
+namespace {
+
+using qv::app::AppServices;
+using qv::app::ViewerGalleryBridge;
+using qv::app::ViewerSession;
+using qv::app::ViewerSessionTestAccessor;
+
+class MemoryByteSource final : public qv::core::IByteSource {
+public:
+    explicit MemoryByteSource(std::span<const uint8_t> data) : data_(data) {}
+    uint64_t Size() const noexcept override { return data_.size(); }
+    bool IsMapped() const noexcept override { return true; }
+    std::span<const uint8_t> MappedView() const noexcept override { return data_; }
+    size_t ReadAt(uint64_t offset, std::span<uint8_t> dst) noexcept override {
+        if (offset >= data_.size() || dst.empty()) return 0;
+        const size_t n = std::min<size_t>(dst.size(), static_cast<size_t>(data_.size() - offset));
+        std::memcpy(dst.data(), data_.data() + offset, n);
+        return n;
+    }
+
+private:
+    std::span<const uint8_t> data_;
+};
+
+void AppendBe32(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    out.push_back(static_cast<uint8_t>(v & 0xFFu));
+}
+
+void AppendPngChunk(std::vector<uint8_t>& out, const char type[4], std::span<const uint8_t> payload) {
+    AppendBe32(out, static_cast<uint32_t>(payload.size()));
+    const size_t type_pos = out.size();
+    out.insert(out.end(), type, type + 4);
+    out.insert(out.end(), payload.begin(), payload.end());
+    const uLong crc = crc32(0u, out.data() + type_pos, static_cast<uInt>(4u + payload.size()));
+    AppendBe32(out, static_cast<uint32_t>(crc));
+}
+
+std::vector<uint8_t> MakeSyntheticRgba8Png(uint32_t w, uint32_t h) {
+    std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    std::vector<uint8_t> ihdr;
+    AppendBe32(ihdr, w);
+    AppendBe32(ihdr, h);
+    ihdr.push_back(8u); // bit depth
+    ihdr.push_back(6u); // RGBA
+    ihdr.push_back(0u);
+    ihdr.push_back(0u);
+    ihdr.push_back(0u);
+    AppendPngChunk(png, "IHDR", ihdr);
+
+    const size_t row_bytes = static_cast<size_t>(w) * 4u;
+    std::vector<uint8_t> raw(static_cast<size_t>(h) * (row_bytes + 1u), 0u);
+    for (uint32_t y = 0; y < h; ++y) {
+        uint8_t* row = raw.data() + static_cast<size_t>(y) * (row_bytes + 1u);
+        row[0] = 0u;
+        uint8_t* px = row + 1u;
+        for (uint32_t x = 0; x < w; ++x) {
+            px[x * 4u + 0u] = static_cast<uint8_t>((x * 3u) & 0xFFu);
+            px[x * 4u + 1u] = static_cast<uint8_t>((y * 5u) & 0xFFu);
+            px[x * 4u + 2u] = static_cast<uint8_t>(((x + y) * 7u) & 0xFFu);
+            px[x * 4u + 3u] = 255u;
+        }
+    }
+
+    uLongf comp_cap = compressBound(static_cast<uLong>(raw.size()));
+    std::vector<uint8_t> comp(comp_cap);
+    EXPECT_EQ(compress2(comp.data(), &comp_cap, raw.data(), static_cast<uLong>(raw.size()), Z_BEST_SPEED), Z_OK);
+    comp.resize(comp_cap);
+    AppendPngChunk(png, "IDAT", comp);
+    AppendPngChunk(png, "IEND", {});
+    return png;
+}
+
+qv::core::PixelFrame MakeLightweightFrame(uint32_t w, uint32_t h, qv::core::PixelFormat fmt,
+                                          uint8_t* dummy_pixel_ptr,
+                                          uint32_t src_w = 0, uint32_t src_h = 0) {
+    qv::core::PixelFrame f{};
+    f.width = w;
+    f.height = h;
+    f.source_width = src_w ? src_w : w;
+    f.source_height = src_h ? src_h : h;
+    f.format = fmt;
+    f.planes[0].ptr = dummy_pixel_ptr;
+    f.planes[0].width = w;
+    f.planes[0].height = h;
+    f.planes[0].stride = w * 4u;
+    f.color.scanned_peak_scrgb = 1.0f;
+    return f;
+}
+
+class MockWindow final : public qv::pal::IWindow {
+public:
+    void* NativeHandle() const noexcept override { return reinterpret_cast<void*>(0x1234); }
+    void ShowAndPresentInitial(bool) noexcept override {}
+    bool IsVisible() const noexcept override { return true; }
+    void Invalidate() noexcept override {}
+    void SetTitle(std::string_view t) override { last_title.assign(t); }
+    void SetWindowRectPx(int32_t, int32_t, int32_t, int32_t, bool) noexcept override {}
+    void GetWindowRectPx(int32_t out_rect[4]) const noexcept override {
+        out_rect[0] = 0; out_rect[1] = 0; out_rect[2] = 1280; out_rect[3] = 720;
+    }
+    void GetNormalRestoreRectPx(int32_t out_rect[4]) const noexcept override {
+        GetWindowRectPx(out_rect);
+    }
+    void GetClientSizePx(uint32_t& out_w, uint32_t& out_h) const noexcept override {
+        out_w = 1280u; out_h = 720u;
+    }
+    void GetMonitorWorkAreaPx(int32_t out_rect[4]) const noexcept override {
+        out_rect[0] = 0; out_rect[1] = 0; out_rect[2] = 1920; out_rect[3] = 1080;
+    }
+    float DpiScale() const noexcept override { return 1.0f; }
+    void SetAlwaysOnTop(bool) noexcept override {}
+    bool IsAlwaysOnTop() const noexcept override { return false; }
+    void SetFullscreen(bool) noexcept override {}
+    bool IsFullscreen() const noexcept override { return false; }
+    bool IsMinimized() const noexcept override { return false; }
+    bool IsMaximized() const noexcept override { return false; }
+    void ApplyPostFrame0Hydration(bool) noexcept override {}
+    bool SetBackdropStyle(qv::pal::BackdropStyle) noexcept override { return true; }
+    qv::pal::BackdropStyle GetBackdropStyle() const noexcept override {
+        return qv::pal::BackdropStyle::Opaque;
+    }
+    void ApplyThemeChrome(bool, uint32_t) noexcept override {}
+    void PostWindowAppMsg(uint32_t, uint64_t, int64_t) noexcept override {}
+    void SetTimerMs(uint32_t, uint32_t) noexcept override {}
+    void KillTimerId(uint32_t) noexcept override {}
+    void Close() noexcept override {}
+
+    std::string last_title;
+};
+
+class MockRhiDevice final : public qv::rhi::IRhiDevice {
+public:
+    explicit MockRhiDevice(qv::core::MemoryBudgetGovernor* gov = nullptr) : gov_(gov) {}
+
+    bool PresentFrame0Gdi(const qv::rhi::Frame0BlitDesc&) noexcept override { return true; }
+    void OnWindowPaint(void*) noexcept override {}
+    void OnWindowDestroyed(void*) noexcept override {}
+    bool BeginAsyncInit(void*, bool) override { return true; }
+    bool IsGpuReady() const noexcept override { return true; }
+    bool IsTakeoverCommitted(void*) const noexcept override { return takeover_committed; }
+    bool CommitAtomicTakeover(void*) noexcept override { takeover_committed = true; return true; }
+    void ResizeWindow(void*, uint32_t, uint32_t, bool) override {}
+    bool IsSwapChainHdrScRgb(void*) const noexcept override { return false; }
+    void SetTransparentBackdrop(void*, bool) noexcept override {}
+    void SetRootOpacity(void*, float) noexcept override {}
+    void* GetOrCreateWebViewVisual(void*) noexcept override { return nullptr; }
+    void SetWebViewVisualTransform(void*, bool, float, float, float, float, float, float, uint32_t) noexcept override {}
+    uint32_t MaxTextureExtent() const noexcept override { return 16384u; }
+    bool IsTexturePremultiplied(qv::rhi::RhiTextureHandle) const noexcept override { return false; }
+
+    qv::rhi::RhiTextureHandle UploadPixelFrame(const qv::core::PixelFrame& frame, bool) override {
+        ++upload_calls;
+        if (force_upload_fail || !frame.IsValid()) {
+            return qv::rhi::kInvalidTexture;
+        }
+        const size_t bytes = ViewerGalleryBridge::EstimatePixelFrameGpuBytes(frame);
+        if (gov_ && !gov_->TryAcquire(qv::core::BudgetDomain::GpuVramPool, bytes)) {
+            return qv::rhi::kInvalidTexture;
+        }
+        const qv::rhi::RhiTextureHandle h = next_handle_++;
+        live_textures_[h] = bytes;
+        return h;
+    }
+
+    qv::rhi::RhiTextureHandle CreateOrUpdateLut3D(uint32_t, const uint16_t*) override {
+        return qv::rhi::kInvalidTexture;
+    }
+    qv::core::TileAtlasSlot UploadTileToAtlas(const qv::core::PixelFrame&, qv::core::TileKey) override {
+        return {};
+    }
+    void EvictTileSlot(qv::core::TileAtlasSlot) noexcept override {}
+    qv::rhi::TileIndirectionView UpdateTileIndirection(uint32_t, uint32_t, uint8_t,
+                                                       const qv::core::MipPyramid&) override {
+        return {};
+    }
+    uint32_t TileAtlasCapacity() const noexcept override { return 0u; }
+    void ReleaseTileAtlas() noexcept override {}
+
+    void ReleaseTexture(qv::rhi::RhiTextureHandle handle) noexcept override {
+        ++release_calls;
+        auto it = live_textures_.find(handle);
+        if (it != live_textures_.end()) {
+            if (gov_) gov_->Release(qv::core::BudgetDomain::GpuVramPool, it->second);
+            live_textures_.erase(it);
+        }
+    }
+
+    void BeginFrame(void*, uint32_t) override {}
+    void DrawCanvas(qv::rhi::RhiTextureHandle primary_tex, qv::rhi::RhiTextureHandle,
+                    qv::rhi::RhiTextureHandle, const qv::rhi::TileIndirectionView*,
+                    const qv::rhi::UberCanvasUniforms&) override {
+        ++draw_calls;
+        last_drawn_primary = primary_tex;
+    }
+    void EndFrameAndPresent(void*, bool) override {}
+    qv::rhi::ImageAnalysisResult RunImageAnalysis(qv::rhi::RhiTextureHandle,
+                                                  qv::rhi::RhiTextureHandle, bool) override {
+        return {};
+    }
+    bool RenderCanvasToRgba8ForTesting(uint32_t, uint32_t, qv::rhi::RhiTextureHandle,
+                                       qv::rhi::RhiTextureHandle, qv::rhi::RhiTextureHandle,
+                                       const qv::rhi::TileIndirectionView*,
+                                       const qv::rhi::UberCanvasUniforms&, uint8_t*) override {
+        return false;
+    }
+    bool SimulateDeviceLostForTesting(void*) override { return true; }
+    void SetGlyphRasterizer(qv::rhi::IGlyphRasterizer*) noexcept override {}
+    void SetUiOverlayCallback(UiOverlayCallbackFn, void*) noexcept override {}
+    void SetDebugTileBordersOverride(bool) noexcept override {}
+    bool GetDebugTileBordersOverride() const noexcept override { return false; }
+    void InvalidateBlurSnapshot() noexcept override {}
+    qv::rhi::GpuFrameTimings GetLastGpuFrameTimings() const noexcept override { return {}; }
+    qv::rhi::ISdfUiBatcher* UiBatcher() noexcept override { return nullptr; }
+
+    size_t LiveTextureCount() const noexcept { return live_textures_.size(); }
+    bool IsTextureLive(qv::rhi::RhiTextureHandle h) const noexcept {
+        return live_textures_.find(h) != live_textures_.end();
+    }
+
+    bool                      force_upload_fail = false;
+    bool                      takeover_committed = true;
+    uint32_t                  upload_calls = 0;
+    uint32_t                  release_calls = 0;
+    uint32_t                  draw_calls = 0;
+    qv::rhi::RhiTextureHandle last_drawn_primary = qv::rhi::kInvalidTexture;
+
+private:
+    qv::core::MemoryBudgetGovernor*                       gov_ = nullptr;
+    qv::rhi::RhiTextureHandle                             next_handle_ = 1u;
+    std::unordered_map<qv::rhi::RhiTextureHandle, size_t> live_textures_;
+};
+
+TEST(ThumbCacheAndPrimarySwapTests, WuffsPngThumbnailStreamsDownsampleAndPreservesSourceDims) {
+    const std::vector<uint8_t> png = MakeSyntheticRgba8Png(1024u, 640u);
+    ASSERT_FALSE(png.empty());
+    MemoryByteSource src(png);
+
+    auto wuffs = qv::codecs::CreateWuffsDecoder();
+    ASSERT_NE(wuffs, nullptr);
+
+    qv::codecs::DecodeRequest req{};
+    req.is_thumbnail = true;
+    req.target_max_edge = 320u;
+    req.fast_first_frame_preview = true;
+    req.allow_yuv_output = false;
+
+    auto res = wuffs->Decode(src, req);
+    ASSERT_TRUE(res.has_value());
+    EXPECT_LE(std::max(res->width, res->height), 320u);
+    EXPECT_EQ(res->width, 320u);
+    EXPECT_EQ(res->height, 200u);
+    EXPECT_EQ(res->source_width, 1024u);
+    EXPECT_EQ(res->source_height, 640u);
+    EXPECT_TRUE(res->is_partial_preview);
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, WorkerCpuDownscaleHandlesBgra8AndSkipsNonBgra8Safely) {
+    qv::core::PixelFrame bgra = qv::core::AllocateBgra8Frame(800u, 400u);
+    ASSERT_TRUE(bgra.IsValid());
+    bgra.source_width = 1600u;
+    bgra.source_height = 800u;
+    ViewerGalleryBridge::DownscaleThumbnailFrameIfNeeded(bgra, 320u);
+    EXPECT_EQ(bgra.width, 320u);
+    EXPECT_EQ(bgra.height, 160u);
+    EXPECT_EQ(bgra.source_width, 1600u);
+    EXPECT_EQ(bgra.source_height, 800u);
+
+    // Non-BGRA8 frame (RGBA16F) must be skipped safely without OOB reads.
+    uint8_t dummy = 0;
+    qv::core::PixelFrame hdr = MakeLightweightFrame(800u, 400u, qv::core::PixelFormat::RGBA16F, &dummy);
+    ViewerGalleryBridge::DownscaleThumbnailFrameIfNeeded(hdr, 320u);
+    EXPECT_EQ(hdr.width, 800u);
+    EXPECT_EQ(hdr.height, 400u);
+    EXPECT_EQ(hdr.source_width, 800u);
+    EXPECT_EQ(hdr.source_height, 400u);
+
+    // BGRA8 frame with invalid stride (< width * 4) must be skipped safely.
+    qv::core::PixelFrame bad_stride = MakeLightweightFrame(800u, 400u, qv::core::PixelFormat::BGRA8, &dummy);
+    bad_stride.planes[0].stride = 100u;
+    ViewerGalleryBridge::DownscaleThumbnailFrameIfNeeded(bad_stride, 320u);
+    EXPECT_EQ(bad_stride.width, 800u);
+    EXPECT_EQ(bad_stride.height, 400u);
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, AccuratePerFormatGpuByteAccounting) {
+    constexpr uint32_t kW = 100u;
+    constexpr uint32_t kH = 80u;
+    constexpr size_t kPx = static_cast<size_t>(kW) * kH;
+    EXPECT_EQ(ViewerGalleryBridge::EstimateDimensionsGpuBytes(kW, kH, qv::core::PixelFormat::GRAY8), kPx * 1u);
+    EXPECT_EQ(ViewerGalleryBridge::EstimateDimensionsGpuBytes(kW, kH, qv::core::PixelFormat::NV12), (kPx * 3u) / 2u);
+    EXPECT_EQ(ViewerGalleryBridge::EstimateDimensionsGpuBytes(kW, kH, qv::core::PixelFormat::YUV420P8), (kPx * 3u) / 2u);
+    EXPECT_EQ(ViewerGalleryBridge::EstimateDimensionsGpuBytes(kW, kH, qv::core::PixelFormat::P010), kPx * 3u);
+    EXPECT_EQ(ViewerGalleryBridge::EstimateDimensionsGpuBytes(kW, kH, qv::core::PixelFormat::YUV444P8), kPx * 3u);
+    EXPECT_EQ(ViewerGalleryBridge::EstimateDimensionsGpuBytes(kW, kH, qv::core::PixelFormat::YUV444P10), kPx * 6u);
+    EXPECT_EQ(ViewerGalleryBridge::EstimateDimensionsGpuBytes(kW, kH, qv::core::PixelFormat::BGRA8), kPx * 4u);
+    EXPECT_EQ(ViewerGalleryBridge::EstimateDimensionsGpuBytes(kW, kH, qv::core::PixelFormat::BGRX8), kPx * 4u);
+    EXPECT_EQ(ViewerGalleryBridge::EstimateDimensionsGpuBytes(kW, kH, qv::core::PixelFormat::RGBA8), kPx * 4u);
+    EXPECT_EQ(ViewerGalleryBridge::EstimateDimensionsGpuBytes(kW, kH, qv::core::PixelFormat::RGBA16U), kPx * 8u);
+    EXPECT_EQ(ViewerGalleryBridge::EstimateDimensionsGpuBytes(kW, kH, qv::core::PixelFormat::RGBA16F), kPx * 8u);
+    EXPECT_EQ(ViewerGalleryBridge::EstimateDimensionsGpuBytes(kW, kH, qv::core::PixelFormat::RGBA32F), kPx * 16u);
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, GalleryBridgeEnforcesVramCapAndEvictsOnClose) {
+    auto gov = qv::core::CreateMemoryBudgetGovernor();
+    ASSERT_NE(gov, nullptr);
+    MockRhiDevice rhi(gov.get());
+    ViewerGalleryBridge bridge;
+    constexpr size_t kCap = 2ull * 1024ull * 1024ull; // 2 MiB test cap
+    bridge.SetMaxThumbCacheBytes(kCap);
+
+    uint8_t dummy = 0;
+    // Each 512x512 BGRA8 thumbnail is exactly 1 MiB.
+    for (int i = 0; i < 4; ++i) {
+        auto frame = MakeLightweightFrame(512u, 512u, qv::core::PixelFormat::BGRA8, &dummy, 4096u, 4096u);
+        ASSERT_TRUE(bridge.CacheThumbnailFrame(&rhi, "img_" + std::to_string(i) + ".png", 512u, frame));
+        EXPECT_LE(bridge.ThumbCacheBytes(), kCap);
+        EXPECT_LE(bridge.ThumbCacheEntryCount(), 2u);
+    }
+    EXPECT_EQ(bridge.ThumbCacheEntryCount(), 2u);
+    EXPECT_EQ(bridge.ThumbCacheBytes(), kCap);
+    EXPECT_EQ(rhi.LiveTextureCount(), 2u);
+
+    // Oversized thumbnail (> cap) is rejected cleanly without breaking cap.
+    auto huge = MakeLightweightFrame(1024u, 1024u, qv::core::PixelFormat::BGRA8, &dummy); // 4 MiB > 2 MiB
+    EXPECT_FALSE(bridge.CacheThumbnailFrame(&rhi, "huge.png", 512u, huge));
+    EXPECT_LE(bridge.ThumbCacheBytes(), kCap);
+
+    // Close-time eviction releases all cached thumbnail GPU textures.
+    bridge.EvictAllThumbnails(&rhi);
+    EXPECT_EQ(bridge.ThumbCacheEntryCount(), 0u);
+    EXPECT_EQ(bridge.ThumbCacheBytes(), 0u);
+    EXPECT_EQ(rhi.LiveTextureCount(), 0u);
+    EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes, 0u);
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, ApplyFrameRetainsPreviousPrimaryOnNonCapacityFailure) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.governor->ConfigureForHardware(16ull * 1024ull * 1024ull * 1024ull, 0ull); // 384 MiB VRAM cap
+    auto mock_rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+    MockRhiDevice* rhi_ptr = mock_rhi.get();
+    services.rhi = std::move(mock_rhi);
+
+    ViewerSession session(services);
+    ViewerSessionTestAccessor::SetWindow(session, std::make_unique<MockWindow>());
+
+    uint8_t dummy = 0;
+    auto frame1 = MakeLightweightFrame(1024u, 768u, qv::core::PixelFormat::BGRA8, &dummy, 2048u, 1536u);
+    ViewerSessionTestAccessor::ApplyFrame(session, frame1, "a.png", false);
+
+    const auto tex1 = ViewerSessionTestAccessor::PrimaryTex(session);
+    ASSERT_NE(tex1, qv::rhi::kInvalidTexture);
+    EXPECT_TRUE(rhi_ptr->IsTextureLive(tex1));
+    EXPECT_EQ(ViewerSessionTestAccessor::LogicalWidth(session), 2048u);
+    EXPECT_EQ(ViewerSessionTestAccessor::LogicalHeight(session), 1536u);
+
+    // Simulate non-capacity upload failure (governor still has >380 MiB headroom).
+    rhi_ptr->force_upload_fail = true;
+    const uint32_t draws_before = rhi_ptr->draw_calls;
+    auto frame2 = MakeLightweightFrame(640u, 480u, qv::core::PixelFormat::BGRA8, &dummy, 640u, 480u);
+    ViewerSessionTestAccessor::ApplyFrame(session, frame2, "b.png", false);
+
+    // Previous primary_tex_ and metadata must remain intact, and existing frame must be redrawn.
+    EXPECT_EQ(ViewerSessionTestAccessor::PrimaryTex(session), tex1);
+    EXPECT_TRUE(rhi_ptr->IsTextureLive(tex1));
+    EXPECT_EQ(ViewerSessionTestAccessor::LogicalWidth(session), 2048u);
+    EXPECT_EQ(ViewerSessionTestAccessor::LogicalHeight(session), 1536u);
+    EXPECT_EQ(ViewerSessionTestAccessor::RawWidth(session), 1024u);
+    EXPECT_EQ(ViewerSessionTestAccessor::RawHeight(session), 768u);
+    EXPECT_GT(rhi_ptr->draw_calls, draws_before);
+    EXPECT_EQ(rhi_ptr->last_drawn_primary, tex1);
+    if (auto* ui = ViewerSessionTestAccessor::UiBridge(session)) {
+        EXPECT_TRUE(ui->Root().Osd().IsShowingTransient());
+    }
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, ConsecutiveGiantImagesSucceedUnderTightGpuVramCap) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    // 0 dedicated VRAM -> 384 MiB iGPU GpuVramPool hard cap.
+    services.governor->ConfigureForHardware(16ull * 1024ull * 1024ull * 1024ull, 0ull);
+    ASSERT_EQ(services.governor->GetStats(qv::core::BudgetDomain::GpuVramPool).hard_cap_bytes,
+              384ull * 1024ull * 1024ull);
+
+    auto mock_rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+    MockRhiDevice* rhi_ptr = mock_rhi.get();
+    services.rhi = std::move(mock_rhi);
+
+    ViewerSession session(services);
+    ViewerSessionTestAccessor::SetWindow(session, std::make_unique<MockWindow>());
+
+    uint8_t dummy = 0;
+    // Giant image 1: RGBA16F 6000x5964 = 286,272,000 B (~273 MiB).
+    auto giant1 = MakeLightweightFrame(6000u, 5964u, qv::core::PixelFormat::RGBA16F, &dummy);
+    ViewerSessionTestAccessor::ApplyFrame(session, giant1, "giant1.exr", false);
+    const auto tex1 = ViewerSessionTestAccessor::PrimaryTex(session);
+    ASSERT_NE(tex1, qv::rhi::kInvalidTexture);
+    EXPECT_EQ(ViewerSessionTestAccessor::RawWidth(session), 6000u);
+
+    // Giant image 2: BGRA8 8192x6432 = 210,763,776 B (~201 MiB).
+    // 273 + 201 = 474 MiB > 384 MiB, while releasing giant1 leaves 0 + 201 <= 384 MiB.
+    auto giant2 = MakeLightweightFrame(8192u, 6432u, qv::core::PixelFormat::BGRA8, &dummy);
+    ViewerSessionTestAccessor::ApplyFrame(session, giant2, "giant2.dng", false);
+    const auto tex2 = ViewerSessionTestAccessor::PrimaryTex(session);
+    ASSERT_NE(tex2, qv::rhi::kInvalidTexture);
+    EXPECT_NE(tex2, tex1);
+    EXPECT_FALSE(rhi_ptr->IsTextureLive(tex1));
+    EXPECT_TRUE(rhi_ptr->IsTextureLive(tex2));
+    EXPECT_EQ(ViewerSessionTestAccessor::RawWidth(session), 8192u);
+    EXPECT_EQ(ViewerSessionTestAccessor::RawHeight(session), 6432u);
+
+    // Giant image 3: RGBA32F 6000x4500 = 432,000,000 B (~412 MiB > 384 MiB hard cap).
+    // Headroom cannot be guaranteed even if giant2 is released -> giant2 MUST be preserved!
+    auto too_big = MakeLightweightFrame(6000u, 4500u, qv::core::PixelFormat::RGBA32F, &dummy);
+    ViewerSessionTestAccessor::ApplyFrame(session, too_big, "too_big.exr", false);
+    EXPECT_EQ(ViewerSessionTestAccessor::PrimaryTex(session), tex2);
+    EXPECT_TRUE(rhi_ptr->IsTextureLive(tex2));
+    EXPECT_EQ(ViewerSessionTestAccessor::RawWidth(session), 8192u);
+    EXPECT_EQ(ViewerSessionTestAccessor::RawHeight(session), 6432u);
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, PrimarySwapEvictsGalleryThumbsBeforeFallbackAndVisibilityHideEvicts) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.governor->ConfigureForHardware(16ull * 1024ull * 1024ull * 1024ull, 0ull); // 384 MiB cap
+    auto mock_rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+    MockRhiDevice* rhi_ptr = mock_rhi.get();
+    services.rhi = std::move(mock_rhi);
+
+    ViewerSession session(services);
+    ViewerSessionTestAccessor::SetWindow(session, std::make_unique<MockWindow>());
+
+    auto* ui = ViewerSessionTestAccessor::UiBridge(session);
+    auto* gb = ViewerSessionTestAccessor::GalleryBridge(session);
+    ASSERT_NE(ui, nullptr);
+    ASSERT_NE(gb, nullptr);
+
+    uint8_t dummy = 0;
+    // Open gallery and cache 24 MiB of thumbnails (24 x 1 MiB).
+    ui->Root().Gallery().Open(qv::ui::GalleryMode::FullGrid, 0, 1000u);
+    gb->SyncGalleryVisibilityCache(session, *ui);
+    for (int i = 0; i < 24; ++i) {
+        auto tf = MakeLightweightFrame(512u, 512u, qv::core::PixelFormat::BGRA8, &dummy);
+        ASSERT_TRUE(gb->CacheThumbnailFrame(rhi_ptr, "t_" + std::to_string(i) + ".png", 512u, tf));
+    }
+    EXPECT_EQ(gb->ThumbCacheEntryCount(), 24u);
+    EXPECT_EQ(gb->ThumbCacheBytes(), 24ull * 1024ull * 1024ull);
+
+    // Transitioning GalleryView to Hidden via SyncGalleryVisibilityCache releases all thumbnails.
+    ui->Root().Gallery().Close(true);
+    gb->SyncGalleryVisibilityCache(session, *ui);
+    EXPECT_EQ(gb->ThumbCacheEntryCount(), 0u);
+    EXPECT_EQ(gb->ThumbCacheBytes(), 0u);
+    EXPECT_EQ(rhi_ptr->LiveTextureCount(), 0u);
+
+    // Re-open gallery and populate 24 MiB of thumbnails + 340 MiB primary = 364 MiB used.
+    ui->Root().Gallery().Open(qv::ui::GalleryMode::FullGrid, 0, 2000u);
+    gb->SyncGalleryVisibilityCache(session, *ui);
+    for (int i = 0; i < 24; ++i) {
+        auto tf = MakeLightweightFrame(512u, 512u, qv::core::PixelFormat::BGRA8, &dummy);
+        ASSERT_TRUE(gb->CacheThumbnailFrame(rhi_ptr, "t2_" + std::to_string(i) + ".png", 512u, tf));
+    }
+    // Initial primary: 16 MiB (2048x2048 BGRA8).
+    auto p1 = MakeLightweightFrame(2048u, 2048u, qv::core::PixelFormat::BGRA8, &dummy);
+    ViewerSessionTestAccessor::ApplyFrame(session, p1, "p1.png", false);
+    const auto tex1 = ViewerSessionTestAccessor::PrimaryTex(session);
+    ASSERT_NE(tex1, qv::rhi::kInvalidTexture);
+
+    // Occupy 336 MiB in GpuVramPool so total = 24 + 16 + 336 = 376 MiB (only 8 MiB free).
+    ASSERT_TRUE(services.governor->TryAcquire(qv::core::BudgetDomain::GpuVramPool, 336ull * 1024ull * 1024ull));
+
+    // Upload a 16 MiB new primary: 376 + 16 = 392 > 384 -> evicts 24 MiB thumbs (now 352 MiB) -> retry succeeds!
+    auto p2 = MakeLightweightFrame(2048u, 2048u, qv::core::PixelFormat::BGRA8, &dummy);
+    ViewerSessionTestAccessor::ApplyFrame(session, p2, "p2.png", false);
+    const auto tex2 = ViewerSessionTestAccessor::PrimaryTex(session);
+    ASSERT_NE(tex2, qv::rhi::kInvalidTexture);
+    EXPECT_NE(tex2, tex1);
+    EXPECT_FALSE(rhi_ptr->IsTextureLive(tex1));
+    EXPECT_TRUE(rhi_ptr->IsTextureLive(tex2));
+    EXPECT_EQ(gb->ThumbCacheEntryCount(), 0u);
+    EXPECT_EQ(gb->ThumbCacheBytes(), 0u);
+
+    services.governor->Release(qv::core::BudgetDomain::GpuVramPool, 336ull * 1024ull * 1024ull);
+}
+
+} // namespace

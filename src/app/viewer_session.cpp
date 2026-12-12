@@ -464,6 +464,12 @@ void ViewerSession::ApplyFrameToViewAndPresent(const qv::core::PixelFrame& frame
                                                bool adapt_window) {
     if (!window_ || !frame.IsValid()) return;
 
+    void* hwnd = window_->NativeHandle();
+    const bool gpu_ready = services_.rhi && services_.rhi->IsGpuReady();
+    if (gpu_ready && !TrySwapPrimaryTexture(frame)) {
+        return;
+    }
+
     img_logical_w_ = frame.source_width ? frame.source_width : frame.width;
     img_logical_h_ = frame.source_height ? frame.source_height : frame.height;
     img_raw_w_ = frame.width;
@@ -479,13 +485,7 @@ void ViewerSession::ApplyFrameToViewAndPresent(const qv::core::PixelFrame& frame
     qv::core::CancelSmoothZoom(view_);
 
     const auto vis = qv::core::ComputeVisualDimensions(img_logical_w_, img_logical_h_, view_.transform);
-    void* hwnd = window_->NativeHandle();
-    const bool gpu_ready = services_.rhi->IsGpuReady();
     InvalidateSvgRoi();
-    if (gpu_ready) {
-        if (primary_tex_ != qv::rhi::kInvalidTexture) services_.rhi->ReleaseTexture(primary_tex_);
-        primary_tex_ = services_.rhi->UploadPixelFrame(frame, false);
-    }
 
     bool did_resize = false;
     if (adapt_window && !window_->IsMinimized()) {
@@ -551,6 +551,7 @@ void ViewerSession::HandleDecodeFailure(const AsyncDecodeResult& res) {
         if (primary_tex_ != qv::rhi::kInvalidTexture) {
             services_.rhi->ReleaseTexture(primary_tex_);
             primary_tex_ = qv::rhi::kInvalidTexture;
+            primary_tex_vram_bytes_ = 0u;
         }
         services_.rhi->SetWebViewVisualTransform(window_->NativeHandle(), false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
     }
