@@ -18,6 +18,7 @@ class ViewerPanelSync;
 class ViewerTitanBridge;
 class ViewerMediaBridge;
 class ViewerGalleryBridge;
+class ViewerInputRouter;
 
 struct UiTelemetryProviders {
     AppServices*             services = nullptr;
@@ -73,6 +74,7 @@ public:
     void FlushPanelWritebacks(const qv::ui::UiPointerOutcome* outcome) noexcept;
     qv::ui::UiRoot& Root() noexcept { return ui_root_; }
     ViewerGalleryBridge* GalleryBridge() noexcept { return gallery_bridge_.get(); }
+    void RequestUiAnimTick() noexcept { SyncUiAnimTimer(true); }
 
 private:
     static void OnInputThunk(void* ctx, const qv::core::InputEvent& ev);
@@ -92,11 +94,11 @@ private:
     std::unique_ptr<ViewerConfigBridge>   config_bridge_;
     std::unique_ptr<ViewerPanelSync>      panel_sync_;
     std::unique_ptr<ViewerGalleryBridge>  gallery_bridge_;
+    std::unique_ptr<ViewerInputRouter>    input_router_;
     qv::core::ThemePalette                palette_{};
     UiTelemetryProviders     providers_{};
 
     void*                    orig_cb_ctx_ = nullptr;
-    void (*orig_on_input_)(void*, const qv::core::InputEvent&) = nullptr;
     void (*orig_on_timer_)(void*, uint32_t) = nullptr;
     bool (*orig_on_close_requested_)(void*, void*) = nullptr;
 

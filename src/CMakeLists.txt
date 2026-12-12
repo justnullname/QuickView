@@ -442,6 +442,7 @@ add_library(qv_pal_win32 STATIC
     pal_win32/src/win_dwm_backdrop.cpp
     pal_win32/src/win_dwrite_rasterizer.cpp
     pal_win32/src/win_window.cpp
+    pal_win32/src/win_window_input.cpp
     pal_win32/src/display_color_monitor.cpp
     pal_win32/src/explorer_cursor.cpp
     pal_win32/src/webview_svg_host.cpp
@@ -484,6 +485,7 @@ add_executable(QuickView7 WIN32
     app/viewer_thumb_cache.cpp
     app/viewer_config_bridge.cpp
     app/viewer_panel_sync.cpp
+    app/viewer_input_router.cpp
     app/viewer_ui_bridge.cpp
     app/bench_hooks.cpp
     app/res/QuickView7.rc
@@ -578,6 +580,7 @@ if(TARGET GTest::gtest_main)
         app/viewer_thumb_cache.cpp
         app/viewer_config_bridge.cpp
         app/viewer_panel_sync.cpp
+        app/viewer_input_router.cpp
         app/viewer_ui_bridge.cpp
         app/bench_hooks.cpp
     )
@@ -595,6 +598,7 @@ if(TARGET GTest::gtest_main)
         app/viewer_thumb_cache.cpp
         app/viewer_config_bridge.cpp
         app/viewer_panel_sync.cpp
+        app/viewer_input_router.cpp
         app/viewer_ui_bridge.cpp
         app/bench_hooks.cpp
         PROPERTIES COMPILE_DEFINITIONS "UNICODE;_UNICODE;WIN32_LEAN_AND_MEAN;NOMINMAX"

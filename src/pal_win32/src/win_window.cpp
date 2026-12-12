@@ -1,5 +1,6 @@
 #include "qv_pal/platform.h"
 #include "pal_internal.h"
+#include "win_window_input.h"
 #include <windows.h>
 #include <windowsx.h>
 #include <algorithm>
@@ -27,17 +28,6 @@ constexpr DWORD   kBootPopupStyle =
 constexpr DWORD   kBorderlessStyle =
     WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
 constexpr int     kResizeBorderDip = 8;
-
-uint8_t QueryModKeys() noexcept {
-    uint8_t mods = qv::core::MOD_NONE;
-    if ((::GetKeyState(VK_CONTROL) & 0x8000) != 0) mods |= qv::core::MOD_CTRL;
-    if ((::GetKeyState(VK_SHIFT) & 0x8000) != 0) mods |= qv::core::MOD_SHIFT;
-    if ((::GetKeyState(VK_MENU) & 0x8000) != 0) mods |= qv::core::MOD_ALT;
-    if ((::GetKeyState(VK_LWIN) & 0x8000) != 0 || (::GetKeyState(VK_RWIN) & 0x8000) != 0) {
-        mods |= qv::core::MOD_WIN;
-    }
-    return mods;
-}
 
 class Win32Window final : public IWindow {
 public:
@@ -339,7 +329,7 @@ private:
         ev.type = type;
         ev.timestamp_ms = SteadyClockMs();
         ev.button = btn;
-        ev.mods = QueryModKeys();
+        ev.mods = detail::QueryModKeys();
         ev.x_dip = static_cast<float>(pt.x) / scale;
         ev.y_dip = static_cast<float>(pt.y) / scale;
         ev.wheel_delta = wheel_delta;
@@ -430,14 +420,23 @@ private:
                     return 0; // Audit 01#6: 500ms taskbar minimize bounce suppression.
                 }
                 window_active_ = active;
-                if (!active && cb_.on_input) {
-                    qv::core::InputEvent ev{};
-                    ev.type = qv::core::InputEventType::FocusLost;
-                    ev.timestamp_ms = SteadyClockMs();
-                    cb_.on_input(cb_.user_ctx, ev);
+                if (!active) {
+                    mouse_tracking_ = false;
+                    detail::EmitSimpleInputEvent(cb_, qv::core::InputEventType::FocusLost, false);
                 }
                 return 0;
             }
+            case WM_CANCELMODE:
+            case WM_KILLFOCUS:
+                mouse_tracking_ = false;
+                detail::EmitSimpleInputEvent(cb_, qv::core::InputEventType::FocusLost, window_active_);
+                break;
+            case WM_IME_STARTCOMPOSITION:
+                detail::EmitSimpleInputEvent(cb_, qv::core::InputEventType::ImeStart, window_active_);
+                break;
+            case WM_IME_ENDCOMPOSITION:
+                detail::EmitSimpleInputEvent(cb_, qv::core::InputEventType::ImeEnd, window_active_);
+                break;
             case WM_MOUSEACTIVATE:
                 was_inactive_on_mouse_down_ = !window_active_;
                 return MA_ACTIVATE;
@@ -457,7 +456,7 @@ private:
                     ev.type = qv::core::InputEventType::KeyDown;
                     ev.timestamp_ms = SteadyClockMs();
                     ev.vk_code = static_cast<uint32_t>(wp);
-                    ev.mods = QueryModKeys();
+                    ev.mods = detail::QueryModKeys();
                     ev.is_auto_repeat = ((lp & (1ll << 30)) != 0);
                     ev.window_was_active = window_active_;
                     cb_.on_input(cb_.user_ctx, ev);
@@ -472,7 +471,7 @@ private:
                     ev.type = qv::core::InputEventType::KeyUp;
                     ev.timestamp_ms = SteadyClockMs();
                     ev.vk_code = static_cast<uint32_t>(wp);
-                    ev.mods = QueryModKeys();
+                    ev.mods = detail::QueryModKeys();
                     ev.window_was_active = window_active_;
                     cb_.on_input(cb_.user_ctx, ev);
                 }
@@ -516,7 +515,10 @@ private:
                                (HIWORD(wp) == XBUTTON1) ? qv::core::MouseButton::X1 : qv::core::MouseButton::X2, lp);
                 return TRUE;
             case WM_MOUSEMOVE:
-                EmitMouseInput(qv::core::InputEventType::MouseMove, qv::core::MouseButton::None, lp);
+                detail::HandleWin32MouseMove(hwnd, lp, DpiScale(), window_active_, mouse_tracking_, cb_);
+                return 0;
+            case WM_MOUSELEAVE:
+                detail::HandleWin32MouseLeave(mouse_tracking_, window_active_, cb_);
                 return 0;
             case WM_MOUSEWHEEL:
                 EmitMouseInput(qv::core::InputEventType::MouseWheel, qv::core::MouseButton::None, lp,
@@ -528,12 +530,7 @@ private:
                 return 0;
             case WM_CAPTURECHANGED:
                 if (releasing_capture_ || reinterpret_cast<HWND>(lp) == hwnd) return 0;
-                if (cb_.on_input) {
-                    qv::core::InputEvent ev{};
-                    ev.type = qv::core::InputEventType::CaptureLost;
-                    ev.timestamp_ms = SteadyClockMs();
-                    cb_.on_input(cb_.user_ctx, ev);
-                }
+                detail::EmitSimpleInputEvent(cb_, qv::core::InputEventType::CaptureLost, window_active_);
                 return 0;
             case WM_TIMER:
                 if (cb_.on_timer) cb_.on_timer(cb_.user_ctx, static_cast<uint32_t>(wp));
@@ -579,6 +576,7 @@ private:
     bool            window_active_ = true;
     bool            was_inactive_on_mouse_down_ = false;
     bool            releasing_capture_ = false;
+    bool            mouse_tracking_ = false;
     bool            blur_behind_active_ = false;
     bool            theme_is_dark_ = true;
     uint32_t        theme_border_argb8_ = 0u;

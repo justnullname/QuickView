@@ -16,7 +16,7 @@ enum ModKeyFlags : uint8_t {
 
 enum class InputEventType : uint8_t {
     KeyDown, KeyUp, CharInput,
-    MouseDown, MouseUp, MouseDblClick, MouseMove, MouseWheel, MouseHWheel,
+    MouseDown, MouseUp, MouseDblClick, MouseMove, MouseLeave, MouseWheel, MouseHWheel,
     ImeStart, ImeEnd,
     FocusLost, CaptureLost, OverlayClosed, TimerTick
 };
@@ -67,7 +67,10 @@ struct InputResult {
     int32_t      gesture_sector = -1; // -1 = center cancel deadzone
     float        gesture_visual_center_x = 0.0f;
     float        gesture_visual_center_y = 0.0f;
+    float        click_x_dip = 0.0f;
+    float        click_viewport_w_dip = 0.0f;
     bool         warp_active = false;
+    bool         warp_exited = false;
     bool         suppress_system_beep = false;
     uint32_t     arm_timer_ms = 0;
 };
@@ -76,8 +79,11 @@ struct InputArbiterConfig {
     bool     enable_double_click_toggle = true;
     bool     enable_gesture_wheel = true;
     uint32_t double_click_delay_ms = 220;
+    uint32_t sys_dblclick_ms = 500;
     uint32_t overlay_guard_ms = 350;
     uint32_t warp_threshold_ms = 45;
+    uint32_t warp_exit_threshold_ms = 100;
+    uint32_t warp_hysteresis_frames = 3;
     float    drag_threshold_dip = 4.0f;
     float    right_menu_deadzone_dip = 6.0f;
     float    gesture_cancel_radius_dip = 24.0f;

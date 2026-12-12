@@ -425,8 +425,10 @@ ToolbarAction ToolbarView::OnPointerUp(float x_px, float y_px, uint64_t now_ms,
 void ToolbarView::OnPointerLeave(uint64_t now_ms) noexcept {
     pointer_in_zone_ = false;
     hovered_slot_ = -1;
+    pressed_slot_ = -1;
     hovered_speed_idx_ = -1;
     scrub_hovered_ = false;
+    scrub_dragging_ = false;
     if (leave_start_ms_ == 0) leave_start_ms_ = now_ms;
 }
 
