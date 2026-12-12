@@ -14,6 +14,7 @@ GalleryView::GridMetrics GalleryView::ComputeGridMetrics(float vp_w, float vp_h,
     // v6 GalleryOverlay.h: PADDING = 24dp, BOTTOM_BAR_HEIGHT = 32dp, gapRatio = 0.10
     gm.pad_px = DpToPx(24.0f, s);
     gm.bar_h = DpToPx(kBottomBarHeightDp, s);
+    gm.checkbox_hit_px = DpToPx(26.0f, s);
     const float sb_w = DpToPx(12.0f, s);
     gm.grid_rect = Rect{0.0f, 0.0f, vp_w, std::max(0.0f, vp_h - gm.bar_h)};
     gm.bar_rect = Rect{0.0f, std::max(0.0f, vp_h - gm.bar_h), vp_w, gm.bar_h};
@@ -78,8 +79,8 @@ int32_t GalleryView::HitTestGridItem(float x_px, float y_px, const GridMetrics& 
     if (in_x > gm.cell_w || in_y > gm.cell_h) return -1;
     const size_t idx = static_cast<size_t>(row) * static_cast<size_t>(gm.cols) + static_cast<size_t>(col);
     if (idx >= count) return -1;
-    // Top-left 24x24 checkbox hit region inside cell.
-    if (in_x <= 26.0f && in_y <= 26.0f) {
+    // Top-left 26x26dp checkbox hit region inside cell.
+    if (in_x <= gm.checkbox_hit_px && in_y <= gm.checkbox_hit_px) {
         out_hit_checkbox = true;
     }
     return static_cast<int32_t>(idx);
@@ -396,7 +397,7 @@ void GalleryView::Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
 
 void GalleryView::EmitFullGrid(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
                                float vp_w, float vp_h, const GalleryDataSource& src) noexcept {
-    const float s = tokens.dpi_scale;
+    const float s = (tokens.dpi_scale > 0.25f) ? tokens.dpi_scale : 1.0f;
     const size_t count = src.items.size();
     const GridMetrics gm = ComputeGridMetrics(vp_w, vp_h, s, count);
     grid_max_scroll_y_ = std::max(0.0f, gm.content_h - gm.grid_rect.h);

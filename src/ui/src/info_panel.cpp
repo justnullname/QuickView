@@ -8,10 +8,10 @@ namespace qv::ui {
 
 namespace {
 
-float MeasureUtf8Width(std::string_view text, float font_size_dip,
+float MeasureUtf8Width(std::string_view text, float font_size_px,
                        const qv::rhi::ISdfUiBatcher* batcher) noexcept {
     if (text.empty()) return 0.0f;
-    if (batcher) return batcher->MeasureTextWidthPx(text, font_size_dip);
+    if (batcher) return batcher->MeasureTextWidthPx(text, font_size_px);
     float units = 0.0f;
     for (size_t i = 0; i < text.size();) {
         const uint8_t b = static_cast<uint8_t>(text[i]);
@@ -29,7 +29,7 @@ float MeasureUtf8Width(std::string_view text, float font_size_dip,
             i += 4u;
         }
     }
-    return units * font_size_dip;
+    return units * font_size_px;
 }
 
 } // namespace
@@ -72,7 +72,7 @@ Rect InfoPanel::ComputePanelRect(float viewport_w_px,
     }
 
     const float base_s = (dpi_scale > 0.25f) ? dpi_scale : 1.0f;
-    const float s = base_s * ScaleFactor();
+    const float s = ResolveEffectiveScale(base_s);
     const float margin = DpToPx(8.0f, base_s);
     const float win_ctrl_w = (align_y_ == 0u) ? DpToPx(kWindowControlsAvoidDp, base_s) : 0.0f;
     const float min_left = margin;
@@ -81,14 +81,14 @@ Rect InfoPanel::ComputePanelRect(float viewport_w_px,
 
     float panel_w = 0.0f;
     float panel_h = 0.0f;
-    const float font_dip = (IsCjkLanguage(language_) ? 12.0f : 11.0f) * ScaleFactor();
+    const float font_px = (IsCjkLanguage(language_) ? 12.0f : 11.0f) * s;
     if (mode_ == InfoPanelMode::Compact) {
         // v6 DrawCompactInfo blueprint: 22dp height, 12dp left/right padding, 16dp '+' and 'x' buttons
         panel_h = DpToPx(22.0f, s);
         const float non_text_w = DpToPx(70.0f, s);
         const float max_panel_w = std::max(DpToPx(120.0f, s), max_right - min_left);
-        const std::string line = BuildCompactLine(data, std::max(40.0f, max_panel_w - non_text_w), font_dip, batcher);
-        panel_w = std::clamp(non_text_w + MeasureUtf8Width(line, font_dip, batcher),
+        const std::string line = BuildCompactLine(data, std::max(DpToPx(40.0f, s), max_panel_w - non_text_w), font_px, batcher);
+        panel_w = std::clamp(non_text_w + MeasureUtf8Width(line, font_px, batcher),
                              DpToPx(140.0f, s), max_panel_w);
     } else {
         // v6 compact InfoPanel blueprint: no title header bar, starts directly at Row 0 (File),
@@ -97,14 +97,14 @@ Rect InfoPanel::ComputePanelRect(float viewport_w_px,
         const float row_h = DpToPx(18.0f, s);
         const float icon_col_w = DpToPx(18.0f, s);
         const float label_col_w = DpToPx(54.0f, s);
-        BuildRows(data, DpToPx(220.0f, s), font_dip, batcher);
+        BuildRows(data, DpToPx(220.0f, s), font_px, batcher, s);
 
         float max_row_w = DpToPx(230.0f, s);
         for (size_t i = 0; i < rows_.size(); ++i) {
             const auto& r = rows_[i];
-            float w = pad * 2.0f + icon_col_w + label_col_w + MeasureUtf8Width(r.value, font_dip, batcher) + DpToPx(14.0f, s);
+            float w = pad * 2.0f + icon_col_w + label_col_w + MeasureUtf8Width(r.value, font_px, batcher) + DpToPx(14.0f, s);
             if (!r.value_sub.empty()) {
-                w += MeasureUtf8Width(r.value_sub, font_dip, batcher) + DpToPx(8.0f, s);
+                w += MeasureUtf8Width(r.value_sub, font_px, batcher) + DpToPx(8.0f, s);
             }
             if (i == 0u) w += DpToPx(38.0f, s); // Room for top-right '-' and 'x' buttons
             max_row_w = std::max(max_row_w, w);
@@ -171,7 +171,8 @@ InfoPanelAction InfoPanel::OnPointerMove(float x_px, float y_px,
     if (dragging_) {
         const float dx = x_px - drag_start_x_;
         const float dy = y_px - drag_start_y_;
-        if (std::fabs(dx) > 3.0f || std::fabs(dy) > 3.0f) {
+        const float drag_thresh = DpToPx(3.0f, (dpi_scale > 0.25f) ? dpi_scale : 1.0f);
+        if (std::fabs(dx) > drag_thresh || std::fabs(dy) > drag_thresh) {
             drag_moved_ = true;
         }
         drag_live_x_ = drag_origin_rect_x_ + dx;
@@ -299,15 +300,17 @@ void InfoPanel::Emit(qv::rhi::ISdfUiBatcher& batcher,
     }
 
     language_ = tokens.resolved_language;
-    const float base_s = tokens.dpi_scale;
-    const float s = base_s * ScaleFactor();
-    const float font_dip = tokens.font_caption_dip * ScaleFactor();
+    const float base_s = (tokens.dpi_scale > 0.25f) ? tokens.dpi_scale : 1.0f;
+    const float s = ResolveEffectiveScale(base_s);
+    const float font_px = tokens.font_caption_dip * s;
+    UiTokens panel_tokens = tokens;
+    panel_tokens.dpi_scale = s;
     panel_rect_ = ComputePanelRect(viewport_w_px, viewport_h_px, base_s, top_inset_px, data, &batcher);
     if (panel_rect_.Empty()) return;
 
     if (mode_ == InfoPanelMode::Compact) {
         // v6 DrawCompactInfo: single FrostedPanel 22dp bar with 8dp radius
-        widgets::DrawSurface(batcher, tokens, SurfaceVariant::FrostedPanel,
+        widgets::DrawSurface(batcher, panel_tokens, SurfaceVariant::FrostedPanel,
                              panel_rect_, DpToPx(8.0f, s), 1.0f);
 
         const float btn_sz = DpToPx(16.0f, s);
@@ -316,11 +319,11 @@ void InfoPanel::Emit(qv::rhi::ISdfUiBatcher& batcher,
         toggle_btn_rect_ = Rect{close_btn_rect_.x - DpToPx(6.0f, s) - btn_sz, btn_y, btn_sz, btn_sz};
 
         const float text_x = panel_rect_.x + DpToPx(12.0f, s);
-        const float text_w = std::max(20.0f, toggle_btn_rect_.x - text_x - DpToPx(8.0f, s));
-        const std::string line = BuildCompactLine(data, text_w, font_dip, &batcher);
-        const float text_y = panel_rect_.y + std::floor((panel_rect_.h - DpToPx(font_dip, base_s)) * 0.5f + 0.5f);
+        const float text_w = std::max(DpToPx(20.0f, s), toggle_btn_rect_.x - text_x - DpToPx(8.0f, s));
+        const std::string line = BuildCompactLine(data, text_w, font_px, &batcher);
+        const float text_y = panel_rect_.y + std::floor((panel_rect_.h - font_px) * 0.5f + 0.5f);
 
-        batcher.PushTextRun(line, text_x, text_y, text_w, font_dip,
+        batcher.PushTextRun(line, text_x, text_y, text_w, font_px,
                             tokens.fg_normal, tokens.locale_bcp47, false);
 
         widgets::ButtonOpts plus_opt{};
@@ -328,19 +331,19 @@ void InfoPanel::Emit(qv::rhi::ISdfUiBatcher& batcher,
         plus_opt.icon_id = "ui.plus";
         plus_opt.icon_size_dp = 9.0f;
         plus_opt.hovered = toggle_hovered_;
-        widgets::DrawButton(batcher, tokens, toggle_btn_rect_, plus_opt);
+        widgets::DrawButton(batcher, panel_tokens, toggle_btn_rect_, plus_opt);
 
         widgets::ButtonOpts close_opt{};
         close_opt.variant = widgets::ButtonVariant::IconGhost;
         close_opt.icon_id = "ui.close";
         close_opt.icon_size_dp = 8.5f;
         close_opt.hovered = close_hovered_;
-        widgets::DrawButton(batcher, tokens, close_btn_rect_, close_opt);
+        widgets::DrawButton(batcher, panel_tokens, close_btn_rect_, close_opt);
         return;
     }
 
     // Full mode: liquid-glass FrostedPanel with compact v6 layout (no title header bar or divider).
-    widgets::DrawSurface(batcher, tokens, SurfaceVariant::FrostedPanel,
+    widgets::DrawSurface(batcher, panel_tokens, SurfaceVariant::FrostedPanel,
                          panel_rect_, DpToPx(10.0f, s), 1.0f);
 
     const float pad = DpToPx(8.0f, s);
@@ -354,8 +357,8 @@ void InfoPanel::Emit(qv::rhi::ISdfUiBatcher& batcher,
     const float label_col_w = DpToPx(54.0f, s);
     const float row_h = DpToPx(18.0f, s);
     const float value_x = panel_rect_.x + pad + icon_col_w + label_col_w;
-    const float value_max_w = std::max(40.0f, panel_rect_.Right() - pad - value_x);
-    BuildRows(data, value_max_w, font_dip, &batcher);
+    const float value_max_w = std::max(DpToPx(40.0f, s), panel_rect_.Right() - pad - value_x);
+    BuildRows(data, value_max_w, font_px, &batcher, s);
 
     float cur_y = panel_rect_.y + DpToPx(6.0f, s);
     const float icon_sz = DpToPx(12.0f, s);
@@ -377,22 +380,22 @@ void InfoPanel::Emit(qv::rhi::ISdfUiBatcher& batcher,
         }
         const float ty = cur_y + DpToPx(2.0f, s);
         batcher.PushTextRun(row.label, panel_rect_.x + pad + icon_col_w, ty, label_col_w - DpToPx(3.0f, s),
-                            font_dip, tokens.fg_muted, tokens.locale_bcp47, false);
+                            font_px, tokens.fg_muted, tokens.locale_bcp47, false);
 
-        const float row_val_w = (i == 0u) ? std::max(36.0f, value_max_w - DpToPx(38.0f, s)) : value_max_w;
+        const float row_val_w = (i == 0u) ? std::max(DpToPx(36.0f, s), value_max_w - DpToPx(38.0f, s)) : value_max_w;
         if (row.display_sub.empty()) {
             batcher.PushTextRun(row.display_value, value_x, ty, row_val_w,
-                                font_dip, tokens.fg_normal, tokens.locale_bcp47, false);
+                                font_px, tokens.fg_normal, tokens.locale_bcp47, false);
         } else {
-            const float main_w = MeasureUtf8Width(row.display_value, font_dip, &batcher);
+            const float main_w = MeasureUtf8Width(row.display_value, font_px, &batcher);
             const float gap = DpToPx(5.0f, s);
-            batcher.PushTextRun(row.display_value, value_x, ty, std::min(row_val_w, main_w + 4.0f),
-                                font_dip, tokens.fg_normal, tokens.locale_bcp47, false);
+            batcher.PushTextRun(row.display_value, value_x, ty, std::min(row_val_w, main_w + DpToPx(4.0f, s)),
+                                font_px, tokens.fg_normal, tokens.locale_bcp47, false);
             const float sub_x = value_x + main_w + gap;
-            const float sub_w = std::max(10.0f, value_x + row_val_w - sub_x);
-            if (sub_x < value_x + row_val_w - 8.0f) {
+            const float sub_w = std::max(DpToPx(10.0f, s), value_x + row_val_w - sub_x);
+            if (sub_x < value_x + row_val_w - DpToPx(8.0f, s)) {
                 batcher.PushTextRun(row.display_sub, sub_x, ty, sub_w,
-                                    font_dip, tokens.fg_muted, tokens.locale_bcp47, false);
+                                    font_px, tokens.fg_muted, tokens.locale_bcp47, false);
             }
         }
         cur_y += row_h;
@@ -429,7 +432,7 @@ void InfoPanel::Emit(qv::rhi::ISdfUiBatcher& batcher,
         const float hy = cur_y + DpToPx(6.0f, s);
         if (hy + hist_h <= panel_rect_.Bottom() - DpToPx(2.0f, s)) {
             hist_rect_ = Rect{panel_rect_.x + pad, hy, panel_rect_.w - pad * 2.0f, hist_h};
-            EmitRgbHistogram256(batcher, tokens, hist_rect_, data.hist_tex,
+            EmitRgbHistogram256(batcher, panel_tokens, hist_rect_, data.hist_tex,
                                 data.hist_r, data.hist_g, data.hist_b,
                                 data.hist_map_range, 1.0f);
         }

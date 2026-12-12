@@ -210,6 +210,7 @@ private:
         float   cell_h = 140.0f;
         float   content_h = 0.0f;
         float   bar_h = 36.0f;
+        float   checkbox_hit_px = 26.0f;
         Rect    grid_rect{};
         Rect    bar_rect{};
         Rect    grid_btn_rect{};
@@ -222,6 +223,7 @@ private:
 
     struct FilmMetrics {
         float cell_px = 120.0f;
+        float cell_y_px = 16.0f;
         float gap_px = 12.0f;
         float side_margin_px = 40.0f;
         float strip_h_px = 150.0f;
