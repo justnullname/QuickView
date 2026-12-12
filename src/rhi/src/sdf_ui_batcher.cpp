@@ -146,7 +146,7 @@ bool SdfUiBatcher::Initialize(ID3D11Device* device) noexcept {
 }
 
 void SdfUiBatcher::Shutdown() noexcept {
-    ReleaseBlurPyramid();
+    blur_cache_.ReleaseAll();
     tex_pass_.Shutdown();
     atlas_.ReleaseGpuResources();
     quad_srv_.Reset(); quad_buf_.Reset(); quad_cap_ = 0u;
@@ -183,12 +183,8 @@ void SdfUiBatcher::RecordDrawOp(DrawOpKind kind, uint32_t index) {
 }
 
 void SdfUiBatcher::SetGlassBlurEnabled(bool enabled, float blur_radius_px) noexcept {
-    const float clamped = std::clamp(blur_radius_px, 4.0f, 48.0f);
-    if (glass_blur_enabled_ != enabled || std::fabs(blur_radius_px_ - clamped) > 1e-4f) {
-        InvalidateBlurSnapshot();
-    }
     glass_blur_enabled_ = enabled;
-    blur_radius_px_ = clamped;
+    blur_radius_px_ = std::clamp(blur_radius_px, 4.0f, 48.0f);
 }
 
 void SdfUiBatcher::PushPrimitive(const SdfPrimitive& prim) {
@@ -338,7 +334,8 @@ bool SdfUiBatcher::EnsureQuadBuffer(ID3D11Device* device, uint32_t count) noexce
     return true;
 }
 
-void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
+void SdfUiBatcher::ExecutePasses(HWND native_hwnd,
+                                 ID3D11Device* device,
                                  ID3D11DeviceContext* ctx,
                                  ID3D11Texture2D* back_buf,
                                  ID3D11RenderTargetView* back_rtv,
@@ -369,7 +366,7 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
 
     bool blur_ran = false;
     bool blur_reused = false;
-    ExecuteKawasePassIfNeeded(device, ctx, back_buf, vp_w, vp_h, canvas_epoch, blur_ran, blur_reused);
+    ExecuteKawasePassIfNeeded(native_hwnd, device, ctx, back_buf, vp_w, vp_h, canvas_epoch, blur_ran, blur_reused);
     last_blur_ran_ = blur_ran;
     last_blur_reused_ = blur_reused;
     if (timer) timer->MarkBlurEnd(ctx, blur_ran, blur_reused);
@@ -388,8 +385,13 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
     su.is_hdr_scrgb = is_hdr_scrgb ? 1.0f : 0.0f;
     su.paper_white_scrgb = 1.0f;
 
-    const bool snapshot_fresh = blur_snapshot_valid_ && (last_blurred_epoch_ == canvas_epoch);
-    const bool glass_ready = glass_blur_enabled_ && (active_glass_count_ > 0u) && snapshot_fresh;
+    const WindowBlurCache* blur_slot = blur_cache_.Find(native_hwnd);
+    const float k_scale = std::clamp((blur_radius_px_ / 18.0f) * dpi_scale_, 0.5f, 2.2f);
+    const bool snapshot_fresh = glass_blur_enabled_ && blur_slot && blur_slot->snapshot_valid &&
+                                (blur_slot->last_blurred_epoch == canvas_epoch) &&
+                                (std::fabs(blur_slot->last_blur_k_scale - k_scale) <= 1e-4f) &&
+                                (std::fabs(blur_slot->last_blur_dpi_scale - dpi_scale_) <= 1e-4f);
+    const bool glass_ready = (active_glass_count_ > 0u) && snapshot_fresh;
     const bool prim_ready = has_prims && EnsurePrimBuffer(device, static_cast<uint32_t>(prims_.size()));
     if (prim_ready) {
         D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -481,9 +483,9 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
         ID3D11ShaderResourceView* vs_srvs[1] = {prim_srv_.Get()};
         ID3D11ShaderResourceView* ps_srvs[4] = {
             prim_srv_.Get(),
-            snapshot_fresh ? up_levels_[0].srv.Get() : nullptr,
-            snapshot_fresh ? luma_grid_.srv.Get() : nullptr,
-            snapshot_fresh ? scene_srv_.Get() : nullptr
+            snapshot_fresh ? blur_slot->up_levels[0].srv.Get() : nullptr,
+            snapshot_fresh ? blur_slot->luma_grid.srv.Get() : nullptr,
+            snapshot_fresh ? blur_slot->scene_srv.Get() : nullptr
         };
         ctx->VSSetShaderResources(0, 1, vs_srvs);
         ctx->PSSetShaderResources(0, 4, ps_srvs);
@@ -506,7 +508,7 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
         ID3D11ShaderResourceView* ps_srvs[3] = {
             nullptr,
             atlas_.Srv(),
-            snapshot_fresh ? luma_grid_.srv.Get() : nullptr
+            snapshot_fresh ? blur_slot->luma_grid.srv.Get() : nullptr
         };
         ctx->VSSetShaderResources(0, 1, vs_srvs);
         ctx->PSSetShaderResources(0, 3, ps_srvs);

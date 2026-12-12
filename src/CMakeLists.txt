@@ -369,6 +369,7 @@ add_custom_target(qv_rhi_shaders DEPENDS
 
 add_library(qv_rhi STATIC
     rhi/src/d3d11_device.cpp
+    rhi/src/rhi_window_state.cpp
     rhi/src/dcomp_frame0_gdi.cpp
     rhi/src/dcomp_presenter.cpp
     rhi/src/texture_pool.cpp
@@ -377,6 +378,7 @@ add_library(qv_rhi STATIC
     rhi/src/analysis_pass.cpp
     rhi/src/svg_path_rasterizer.cpp
     rhi/src/glyph_icon_atlas.cpp
+    rhi/src/blur_pyramid_cache.cpp
     rhi/src/kawase_blur_pass.cpp
     rhi/src/ui_textured_quad_pass.cpp
     rhi/src/sdf_ui_batcher.cpp
@@ -557,6 +559,7 @@ if(TARGET GTest::gtest_main)
         tests_v7/JxlAvifAndAnimTests.cpp
         tests_v7/PalAndRouterTests.cpp
         tests_v7/RhiTakeoverTests.cpp
+        tests_v7/MultiWindowRhiTests.cpp
         tests_v7/ColorPipelineTests.cpp
         tests_v7/SvgAndFallbackTests.cpp
         tests_v7/WebViewSvgPolicyTests.cpp

@@ -226,14 +226,15 @@ public:
     qv::rhi::RhiTextureHandle CreateOrUpdateLut3D(uint32_t, const uint16_t*) override {
         return qv::rhi::kInvalidTexture;
     }
-    qv::core::TileAtlasSlot UploadTileToAtlas(const qv::core::PixelFrame&, qv::core::TileKey) override {
+    qv::core::TileAtlasSlot UploadTileToAtlas(const qv::core::PixelFrame&, qv::core::TileKey, uint64_t) override {
         return {};
     }
     void EvictTileSlot(qv::core::TileAtlasSlot) noexcept override {}
     qv::rhi::TileIndirectionView UpdateTileIndirection(uint32_t, uint32_t, uint8_t,
-                                                       const qv::core::MipPyramid&) override {
+                                                       const qv::core::MipPyramid&, uint64_t) override {
         return {};
     }
+    void ReleaseTileIndirection(uint64_t) noexcept override {}
     uint32_t TileAtlasCapacity() const noexcept override { return 0u; }
     void ReleaseTileAtlas() noexcept override {}
 
@@ -266,7 +267,7 @@ public:
     }
     bool SimulateDeviceLostForTesting(void*) override { return true; }
     void SetGlyphRasterizer(qv::rhi::IGlyphRasterizer*) noexcept override {}
-    void SetUiOverlayCallback(UiOverlayCallbackFn, void*) noexcept override {}
+    void SetUiOverlayCallback(void*, UiOverlayCallbackFn, void*) noexcept override {}
     void SetDebugTileBordersOverride(bool) noexcept override {}
     bool GetDebugTileBordersOverride() const noexcept override { return false; }
     void InvalidateBlurSnapshot() noexcept override {}

@@ -172,6 +172,7 @@ private:
     uint32_t                                 base_w_ = 0;
     uint32_t                                 base_h_ = 0;
     uint8_t                                  base_min_lod_ = 0;
+    uint64_t                                 owner_id_ = 0;
     uint64_t                                 generation_ = 0;
     bool                                     active_ = false;
     bool                                     has_resident_tiles_ = false;

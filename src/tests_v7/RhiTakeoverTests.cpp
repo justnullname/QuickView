@@ -566,7 +566,7 @@ TEST(RhiTakeoverTests, ClearOnlyFramesAndTileMutationsBumpBlurEpoch) {
     HWND hwnd = static_cast<HWND>(wnd->NativeHandle()); ASSERT_TRUE(rhi->BeginAsyncInit(hwnd, true));
     for (int i = 0; i < 300 && !rhi->IsGpuReady(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     ASSERT_TRUE(rhi->IsGpuReady());
-    rhi->SetUiOverlayCallback([](void*, void*, qv::rhi::ISdfUiBatcher& b) {
+    rhi->SetUiOverlayCallback(hwnd, [](void*, void*, qv::rhi::ISdfUiBatcher& b) {
         qv::rhi::SdfPrimitive p{}; p.rect[0] = 20.0f; p.rect[1] = 20.0f; p.rect[2] = 80.0f; p.rect[3] = 40.0f;
         p.fill_rgba8 = 0x40202020u; p.glass_strength = 1.0f;
         b.SetGlassBlurEnabled(true, 12.0f); b.PushPrimitive(p);

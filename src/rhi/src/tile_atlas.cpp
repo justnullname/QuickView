@@ -76,16 +76,41 @@ bool TileAtlasPool::EnsureAtlasCreated(ID3D11Device* device) noexcept {
     return true;
 }
 
-bool TileAtlasPool::EnsureIndirectionCreated(ID3D11Device* device, uint32_t grid_w, uint32_t grid_h) noexcept {
+TileAtlasPool::IndirectionSlot* TileAtlasPool::FindIndirectionByOwner(uint64_t owner_id) noexcept {
+    for (auto& s : indirections_) {
+        if (s.owner_id == owner_id) return &s;
+    }
+    return nullptr;
+}
+
+TileAtlasPool::IndirectionSlot* TileAtlasPool::GetOrCreateIndirection(uint64_t owner_id) {
+    if (auto* existing = FindIndirectionByOwner(owner_id)) return existing;
+    IndirectionSlot ns{};
+    ns.owner_id = owner_id;
+    ns.handle = next_indir_handle_++;
+    indirections_.push_back(std::move(ns));
+    return &indirections_.back();
+}
+
+ID3D11ShaderResourceView* TileAtlasPool::IndirectionSrv(RhiTextureHandle handle) const noexcept {
+    if (handle == kInvalidTexture) return nullptr;
+    for (const auto& s : indirections_) {
+        if (s.handle == handle) return s.srv.Get();
+    }
+    return nullptr;
+}
+
+bool TileAtlasPool::EnsureIndirectionCreated(IndirectionSlot& slot, ID3D11Device* device,
+                                             uint32_t grid_w, uint32_t grid_h) noexcept {
     const uint32_t w = std::clamp(grid_w, 1u, 1024u);
     const uint32_t h = std::clamp(grid_h, 1u, 1024u);
-    if (indir_tex_ && indir_srv_ && indir_w_ == w && indir_h_ == h) {
+    if (slot.tex && slot.srv && slot.w == w && slot.h == h) {
         return true;
     }
     if (!device) return false;
 
-    indir_srv_.Reset();
-    indir_tex_.Reset();
+    slot.srv.Reset();
+    slot.tex.Reset();
 
     D3D11_TEXTURE2D_DESC td{};
     td.Width = w;
@@ -97,7 +122,7 @@ bool TileAtlasPool::EnsureIndirectionCreated(ID3D11Device* device, uint32_t grid
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 
-    if (FAILED(device->CreateTexture2D(&td, nullptr, indir_tex_.Put()))) {
+    if (FAILED(device->CreateTexture2D(&td, nullptr, slot.tex.Put()))) {
         return false;
     }
 
@@ -108,19 +133,20 @@ bool TileAtlasPool::EnsureIndirectionCreated(ID3D11Device* device, uint32_t grid
     sd.Texture2DArray.MipLevels = 1;
     sd.Texture2DArray.FirstArraySlice = 0;
     sd.Texture2DArray.ArraySize = kIndirLevels;
-    if (FAILED(device->CreateShaderResourceView(indir_tex_.Get(), &sd, indir_srv_.Put()))) {
-        indir_tex_.Reset();
+    if (FAILED(device->CreateShaderResourceView(slot.tex.Get(), &sd, slot.srv.Put()))) {
+        slot.tex.Reset();
         return false;
     }
 
-    indir_w_ = w;
-    indir_h_ = h;
+    slot.w = w;
+    slot.h = h;
     return true;
 }
 
 qv::core::TileAtlasSlot TileAtlasPool::UploadTile(ID3D11Device* device, ID3D11DeviceContext* ctx,
                                                   const qv::core::PixelFrame& tile_frame,
-                                                  qv::core::TileKey key) {
+                                                  qv::core::TileKey key,
+                                                  uint64_t owner_id) {
     (void)key;
     qv::core::TileAtlasSlot out{};
     if (!device || !ctx || !tile_frame.IsValid()) return out;
@@ -180,6 +206,11 @@ qv::core::TileAtlasSlot TileAtlasPool::UploadTile(ID3D11Device* device, ID3D11De
     ctx->UpdateSubresource(atlas_tex_.Get(), slice, &box, src_ptr, src_stride, 0);
 
     slot_used_[free_idx] = true;
+    slot_owner_[free_idx] = owner_id;
+    ++total_active_slots_;
+    if (auto* owner_slot = GetOrCreateIndirection(owner_id)) {
+        ++owner_slot->resident_tile_count;
+    }
     out.atlas_slice = static_cast<uint16_t>(slice);
     out.tile_x = static_cast<uint16_t>(tx);
     out.tile_y = static_cast<uint16_t>(ty);
@@ -195,86 +226,128 @@ void TileAtlasPool::EvictSlot(qv::core::TileAtlasSlot slot) noexcept {
     const uint32_t idx = static_cast<uint32_t>(slot.atlas_slice) * kTilesPerSlice +
                          static_cast<uint32_t>(slot.tile_y) * kAtlasTilesX +
                          static_cast<uint32_t>(slot.tile_x);
-    if (idx < active_capacity_) {
+    if (idx < active_capacity_ && slot_used_[idx]) {
+        const uint64_t owner_id = slot_owner_[idx];
         slot_used_[idx] = false;
+        slot_owner_[idx] = 0u;
+        if (total_active_slots_ > 0u) --total_active_slots_;
+        if (auto* owner_slot = FindIndirectionByOwner(owner_id)) {
+            if (owner_slot->resident_tile_count > 0u) --owner_slot->resident_tile_count;
+        }
     }
 }
 
 TileIndirectionView TileAtlasPool::UpdateIndirection(ID3D11Device* device, ID3D11DeviceContext* ctx,
                                                      uint32_t logical_w, uint32_t logical_h,
                                                      uint8_t base_min_lod,
-                                                     const qv::core::MipPyramid& pyramid) {
+                                                     const qv::core::MipPyramid& pyramid,
+                                                     uint64_t owner_id) {
     TileIndirectionView view{};
     if (!device || !ctx || logical_w == 0 || logical_h == 0) return view;
     if (!EnsureAtlasCreated(device)) return view;
 
+    IndirectionSlot* slot = GetOrCreateIndirection(owner_id);
+    if (!slot) return view;
+
     const uint32_t grid_w = std::max<uint32_t>(1u, (logical_w + qv::core::kTileSizePx - 1u) / qv::core::kTileSizePx);
     const uint32_t grid_h = std::max<uint32_t>(1u, (logical_h + qv::core::kTileSizePx - 1u) / qv::core::kTileSizePx);
-    const bool indir_recreated = (!indir_tex_ || !indir_srv_ ||
-                                  indir_w_ != std::clamp(grid_w, 1u, 1024u) ||
-                                  indir_h_ != std::clamp(grid_h, 1u, 1024u));
-    if (!EnsureIndirectionCreated(device, grid_w, grid_h)) return view;
+    const bool indir_recreated = (!slot->tex || !slot->srv ||
+                                  slot->w != std::clamp(grid_w, 1u, 1024u) ||
+                                  slot->h != std::clamp(grid_h, 1u, 1024u));
+    if (!EnsureIndirectionCreated(*slot, device, grid_w, grid_h)) return view;
 
     // Single-lock compact snapshot of all GPU-resident tiles (<= 256 entries), eliminating O(grid * 9) lock storm!
     pyramid.SnapshotGpuResidentTiles(snapshot_buf_);
 
     uint16_t cur_nonempty_mask = 0u;
     for (const auto& r : snapshot_buf_) {
-        if (r.key.level < kIndirLevels && r.key.x < indir_w_ && r.key.y < indir_h_) {
+        if (r.key.level < kIndirLevels && r.key.x < slot->w && r.key.y < slot->h) {
             cur_nonempty_mask |= static_cast<uint16_t>(1u << r.key.level);
         }
     }
 
-    const size_t slice_cells = static_cast<size_t>(indir_w_) * indir_h_;
+    const size_t slice_cells = static_cast<size_t>(slot->w) * slot->h;
     if (indir_cpu_buf_.size() != slice_cells) indir_cpu_buf_.resize(slice_cells);
     const uint16_t upload_mask = indir_recreated
                                      ? static_cast<uint16_t>((1u << kIndirLevels) - 1u)
-                                     : static_cast<uint16_t>(cur_nonempty_mask | prev_nonempty_lod_mask_);
+                                     : static_cast<uint16_t>(cur_nonempty_mask | slot->prev_nonempty_lod_mask);
 
     for (uint8_t lod = 0; lod < kIndirLevels; ++lod) {
         if ((upload_mask & (1u << lod)) == 0u) continue;
         std::memset(indir_cpu_buf_.data(), 0, slice_cells * sizeof(TileIndirectionEntry));
         if ((cur_nonempty_mask & (1u << lod)) != 0u) {
             for (const auto& r : snapshot_buf_) {
-                if (r.key.level == lod && r.key.x < indir_w_ && r.key.y < indir_h_) {
-                    indir_cpu_buf_[static_cast<size_t>(r.key.y) * indir_w_ + r.key.x] =
+                if (r.key.level == lod && r.key.x < slot->w && r.key.y < slot->h) {
+                    indir_cpu_buf_[static_cast<size_t>(r.key.y) * slot->w + r.key.x] =
                         TileIndirectionEntry{r.slot.atlas_slice, r.slot.tile_x, r.slot.tile_y, 1u};
                 }
             }
         }
-        ctx->UpdateSubresource(indir_tex_.Get(), lod, nullptr, indir_cpu_buf_.data(),
-                               indir_w_ * static_cast<uint32_t>(sizeof(TileIndirectionEntry)), 0);
+        ctx->UpdateSubresource(slot->tex.Get(), lod, nullptr, indir_cpu_buf_.data(),
+                               slot->w * static_cast<uint32_t>(sizeof(TileIndirectionEntry)), 0);
     }
-    prev_nonempty_lod_mask_ = cur_nonempty_mask;
+    slot->prev_nonempty_lod_mask = cur_nonempty_mask;
 
     view.tile_atlas_tex = kAtlasSyntheticHandle;
-    view.indirection_lut_tex = kIndirSyntheticHandle;
+    view.indirection_lut_tex = slot->handle;
     view.atlas_tiles_x = kAtlasTilesX;
     view.atlas_tiles_y = kAtlasTilesY;
-    view.indirection_width = indir_w_;
-    view.indirection_height = indir_h_;
+    view.indirection_width = slot->w;
+    view.indirection_height = slot->h;
     view.base_min_lod = base_min_lod;
     view.max_lod = qv::core::kMaxLodLevel;
     return view;
 }
 
-void TileAtlasPool::ReleaseAll() noexcept {
+bool TileAtlasPool::ReleaseIndirection(uint64_t owner_id) noexcept {
+    bool released_any = false;
+    for (uint32_t i = 0; i < active_capacity_; ++i) {
+        if (slot_used_[i] && slot_owner_[i] == owner_id) {
+            slot_used_[i] = false;
+            slot_owner_[i] = 0u;
+            if (total_active_slots_ > 0u) --total_active_slots_;
+            released_any = true;
+        }
+    }
+    for (auto it = indirections_.begin(); it != indirections_.end(); ++it) {
+        if (it->owner_id == owner_id) {
+            it->srv.Reset();
+            it->tex.Reset();
+            indirections_.erase(it);
+            released_any = true;
+            break;
+        }
+    }
+    if (total_active_slots_ == 0u && indirections_.empty() && atlas_tex_) {
+        ReleaseAtlasTextureOnly();
+        released_any = true;
+    }
+    return released_any;
+}
+
+void TileAtlasPool::ReleaseAtlasTextureOnly() noexcept {
     if (governor_ && atlas_vram_bytes_ > 0) {
         governor_->Release(qv::core::BudgetDomain::GpuVramPool, atlas_vram_bytes_);
     }
     atlas_vram_bytes_ = 0;
-    indir_srv_.Reset();
-    indir_tex_.Reset();
     atlas_srv_.Reset();
     atlas_tex_.Reset();
-    indir_w_ = 0;
-    indir_h_ = 0;
     active_slices_ = 0;
     active_capacity_ = 0;
-    prev_nonempty_lod_mask_ = 0;
+    total_active_slots_ = 0;
     indir_cpu_buf_.clear();
     snapshot_buf_.clear();
     std::memset(slot_used_, 0, sizeof(slot_used_));
+    std::memset(slot_owner_, 0, sizeof(slot_owner_));
+}
+
+void TileAtlasPool::ReleaseAll() noexcept {
+    for (auto& s : indirections_) {
+        s.srv.Reset();
+        s.tex.Reset();
+    }
+    indirections_.clear();
+    ReleaseAtlasTextureOnly();
 }
 
 } // namespace qv::rhi::detail

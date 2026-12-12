@@ -57,7 +57,7 @@ bool RenderSdfUiOffscreenWarpForTesting(uint32_t width,
         batcher.PushPrimitive(p);
     }
 
-    batcher.ExecutePasses(dev.Get(), ctx.Get(), rt_tex.Get(), rtv.Get(),
+    batcher.ExecutePasses(nullptr, dev.Get(), ctx.Get(), rt_tex.Get(), rtv.Get(),
                           width, height, false, 1u, nullptr);
     if (out_blur_ran) *out_blur_ran = batcher.LastBlurRan();
 
@@ -137,7 +137,7 @@ bool RenderSdfUiWithIconOffscreenWarpForTesting(uint32_t width,
     (void)batcher.PushVectorIcon(icon.icon_id, icon_rect_px[0], icon_rect_px[1], icon_rect_px[2], icon_color_rgba8);
     batcher.SetAdaptiveGlyphLuma(false);
 
-    batcher.ExecutePasses(dev.Get(), ctx.Get(), rt_tex.Get(), rtv.Get(), width, height, false, 1u, nullptr);
+    batcher.ExecutePasses(nullptr, dev.Get(), ctx.Get(), rt_tex.Get(), rtv.Get(), width, height, false, 1u, nullptr);
 
     D3D11_TEXTURE2D_DESC sd = td;
     sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -240,7 +240,7 @@ bool RenderInterleavedSdfTexGlyphOffscreenWarpForTesting(uint32_t width,
     batcher.PushPrimitive(second_sdf);
     (void)batcher.PushVectorIcon(icon.icon_id, icon1_rect_px[0], icon1_rect_px[1], icon1_rect_px[2], 0xFFFFFFFFu);
 
-    batcher.ExecutePasses(dev.Get(), ctx.Get(), rt_tex.Get(), rtv.Get(),
+    batcher.ExecutePasses(nullptr, dev.Get(), ctx.Get(), rt_tex.Get(), rtv.Get(),
                           width, height, false, 1u, nullptr, &tex_pool);
 
     D3D11_TEXTURE2D_DESC sd = td;
@@ -324,7 +324,7 @@ bool RenderSdfUiSequenceOffscreenWarpForTesting(uint32_t width,
             batcher.PushPrimitive(p);
         }
 
-        batcher.ExecutePasses(dev.Get(), ctx.Get(), rt_tex.Get(), rtv.Get(),
+        batcher.ExecutePasses(nullptr, dev.Get(), ctx.Get(), rt_tex.Get(), rtv.Get(),
                               width, height, false, f.canvas_epoch, nullptr);
 
         WarpSdfUiFrameResult res{};

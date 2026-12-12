@@ -32,36 +32,29 @@ public:
     void OnWindowDestroyed(void* native_hwnd) noexcept override {
         if (!native_hwnd) return;
         HWND hwnd = static_cast<HWND>(native_hwnd);
-        HWND expected = hwnd;
-        (void)notify_hwnd_.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+        gpu_ready_broadcaster_.RemoveWindow(hwnd);
         std::lock_guard<std::mutex> lk(mtx_);
+        if (active_frame_hwnd_ == hwnd) active_frame_hwnd_ = nullptr;
+        window_state_.RemoveWindow(hwnd);
+        ui_batcher_.RemoveWindow(hwnd);
         presenter_.RemoveWindow(dcomp_device_.Get(), context_.Get(), hwnd);
     }
 
     bool BeginAsyncInit(void* native_hwnd, bool prefer_low_power_gpu) override {
-        if (native_hwnd) {
-            notify_hwnd_.store(static_cast<HWND>(native_hwnd), std::memory_order_release);
-        }
-        if (gpu_ready_.load(std::memory_order_acquire)) {
-            if (native_hwnd) {
-                ::PostMessageW(static_cast<HWND>(native_hwnd), kWmAppGpuReady, 0, 0);
-            }
+        HWND hwnd = static_cast<HWND>(native_hwnd);
+        if (gpu_ready_broadcaster_.RegisterOrShouldPostNow(hwnd, gpu_ready_)) {
+            ::PostMessageW(hwnd, kWmAppGpuReady, 0, 0);
             return true;
         }
         bool expected = false;
         if (!init_started_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-            if (gpu_ready_.load(std::memory_order_acquire) && native_hwnd) {
-                ::PostMessageW(static_cast<HWND>(native_hwnd), kWmAppGpuReady, 0, 0);
-            }
             return true;
         }
 
         prefer_low_power_ = prefer_low_power_gpu;
         init_thread_ = std::thread([this, prefer_low_power_gpu]() {
-            const bool ok = InitializeGpuCore(prefer_low_power_gpu);
-            HWND h = notify_hwnd_.load(std::memory_order_acquire);
-            if (ok && h && ::IsWindow(h)) {
-                ::PostMessageW(h, kWmAppGpuReady, 0, 0);
+            if (InitializeGpuCore(prefer_low_power_gpu)) {
+                gpu_ready_broadcaster_.BroadcastReady(kWmAppGpuReady);
             }
         });
         return true;
@@ -156,29 +149,37 @@ public:
     }
 
     qv::core::TileAtlasSlot UploadTileToAtlas(
-        const qv::core::PixelFrame& tile_frame, qv::core::TileKey key) override {
+        const qv::core::PixelFrame& tile_frame, qv::core::TileKey key, uint64_t owner_id) override {
         if (!IsGpuReady()) return qv::core::TileAtlasSlot{};
         std::lock_guard<std::mutex> lk(mtx_);
-        const auto slot = tile_atlas_.UploadTile(device_.Get(), context_.Get(), tile_frame, key);
-        if (slot.valid) ++canvas_content_epoch_;
+        const auto slot = tile_atlas_.UploadTile(device_.Get(), context_.Get(), tile_frame, key, owner_id);
+        if (slot.valid) window_state_.BumpAllCanvasEpochs();
         return slot;
     }
 
     void EvictTileSlot(qv::core::TileAtlasSlot slot) noexcept override {
         std::lock_guard<std::mutex> lk(mtx_);
         tile_atlas_.EvictSlot(slot);
-        if (slot.valid) ++canvas_content_epoch_;
+        if (slot.valid) window_state_.BumpAllCanvasEpochs();
     }
 
     TileIndirectionView UpdateTileIndirection(
         uint32_t logical_w, uint32_t logical_h, uint8_t base_min_lod,
-        const qv::core::MipPyramid& pyramid) override {
+        const qv::core::MipPyramid& pyramid, uint64_t owner_id) override {
         if (!IsGpuReady()) return TileIndirectionView{};
         std::lock_guard<std::mutex> lk(mtx_);
         const auto view = tile_atlas_.UpdateIndirection(
-            device_.Get(), context_.Get(), logical_w, logical_h, base_min_lod, pyramid);
-        if (view.indirection_lut_tex != kInvalidTexture) ++canvas_content_epoch_;
+            device_.Get(), context_.Get(), logical_w, logical_h, base_min_lod, pyramid, owner_id);
+        if (view.indirection_lut_tex != kInvalidTexture) window_state_.BumpAllCanvasEpochs();
         return view;
+    }
+
+    void ReleaseTileIndirection(uint64_t owner_id) noexcept override {
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (tile_atlas_.ReleaseIndirection(owner_id)) {
+            window_state_.BumpAllCanvasEpochs();
+            if (context_) context_->Flush();
+        }
     }
 
     uint32_t TileAtlasCapacity() const noexcept override {
@@ -189,7 +190,7 @@ public:
     void ReleaseTileAtlas() noexcept override {
         std::lock_guard<std::mutex> lk(mtx_);
         tile_atlas_.ReleaseAll();
-        ++canvas_content_epoch_;
+        window_state_.BumpAllCanvasEpochs();
         if (context_) context_->Flush();
     }
 
@@ -202,9 +203,9 @@ public:
     void BeginFrame(void* native_hwnd, uint32_t clear_rgba8) override {
         if (!IsGpuReady() || !native_hwnd) return;
         std::lock_guard<std::mutex> lk(mtx_);
-        frame_drew_canvas_ = false;
-        if (clear_rgba8 != last_clear_rgba8_) { last_clear_rgba8_ = clear_rgba8; ++canvas_content_epoch_; }
         HWND hwnd = static_cast<HWND>(native_hwnd);
+        active_frame_hwnd_ = hwnd;
+        window_state_.OnBeginFrame(hwnd, clear_rgba8);
         if (presenter_.BeginFrame(factory_.Get(), device_.Get(), context_.Get(), hwnd, clear_rgba8)) {
             gpu_timer_.BeginFrame(context_.Get());
         }
@@ -216,16 +217,13 @@ public:
                     const UberCanvasUniforms& u) override {
         if (!IsGpuReady()) return;
         std::lock_guard<std::mutex> lk(mtx_);
-        frame_drew_canvas_ = true;
         UberCanvasUniforms eff = u;
         if (debug_tile_borders_override_) {
             eff.flags |= UBER_FLAG_DEBUG_TILE_BORDERS;
         }
-        const uint64_t sig = ComputeCanvasSignature(primary_tex, secondary_tex, lut3d_tex, tile_view, eff);
-        if (sig != last_canvas_sig_) {
-            last_canvas_sig_ = sig;
-            ++canvas_content_epoch_;
-        }
+        const uint64_t sig = detail::RhiWindowStateTable::ComputeCanvasSignature(
+            primary_tex, secondary_tex, lut3d_tex, tile_view, eff);
+        window_state_.OnDrawCanvas(active_frame_hwnd_, sig);
         const auto* primary = tex_pool_.Find(primary_tex);
         const auto* secondary = tex_pool_.Find(secondary_tex);
         const auto* lut3d = tex_pool_.Find(lut3d_tex);
@@ -241,8 +239,7 @@ public:
             std::lock_guard<std::mutex> lk(mtx_);
             gpu_timer_.MarkCanvasEnd(context_.Get());
             ui_batcher_.ResetFrame();
-            overlay_cb = ui_overlay_cb_;
-            overlay_ctx = ui_overlay_ctx_;
+            window_state_.GetUiOverlayCallback(hwnd, overlay_cb, overlay_ctx);
         }
         // Invoke external UI overlay callback without holding mtx_ to avoid self-deadlock
         // when the callback queries GetLastGpuFrameTimings() or IsSwapChainHdrScRgb().
@@ -251,18 +248,15 @@ public:
         }
         std::lock_guard<std::mutex> lk(mtx_);
         if (!IsGpuReady()) return;
-        if (!frame_drew_canvas_ && prev_frame_drew_canvas_) {
-            ++canvas_content_epoch_;
-            last_canvas_sig_ = 0u;
-        }
-        prev_frame_drew_canvas_ = frame_drew_canvas_;
+        const uint64_t epoch = window_state_.FinalizeFrameAndGetEpoch(hwnd);
+        if (active_frame_hwnd_ == hwnd) active_frame_hwnd_ = nullptr;
         uint32_t sc_w = 0, sc_h = 0;
         bool sc_hdr = false;
         if (presenter_.GetSwapChainInfo(hwnd, sc_w, sc_h, sc_hdr)) {
             ui_batcher_.ExecutePasses(
-                device_.Get(), context_.Get(),
+                hwnd, device_.Get(), context_.Get(),
                 presenter_.GetBackBufferTex(hwnd), presenter_.GetRtv(hwnd),
-                sc_w, sc_h, sc_hdr, canvas_content_epoch_, &gpu_timer_, &tex_pool_);
+                sc_w, sc_h, sc_hdr, epoch, &gpu_timer_, &tex_pool_);
         }
         gpu_timer_.EndFrameAndPoll(context_.Get(), last_gpu_timings_);
 
@@ -356,18 +350,24 @@ public:
     void SetGlyphRasterizer(IGlyphRasterizer* rasterizer) noexcept override {
         std::lock_guard<std::mutex> lk(mtx_); ui_batcher_.SetGlyphRasterizer(rasterizer);
     }
-    void SetUiOverlayCallback(UiOverlayCallbackFn fn, void* ctx) noexcept override {
-        std::lock_guard<std::mutex> lk(mtx_); ui_overlay_cb_ = fn; ui_overlay_ctx_ = ctx;
+    void SetUiOverlayCallback(void* native_hwnd, UiOverlayCallbackFn fn, void* ctx) noexcept override {
+        std::lock_guard<std::mutex> lk(mtx_);
+        window_state_.SetUiOverlayCallback(static_cast<HWND>(native_hwnd), fn, ctx);
     }
     void SetDebugTileBordersOverride(bool enabled) noexcept override {
         std::lock_guard<std::mutex> lk(mtx_);
-        if (debug_tile_borders_override_ != enabled) { debug_tile_borders_override_ = enabled; ++canvas_content_epoch_; }
+        if (debug_tile_borders_override_ != enabled) {
+            debug_tile_borders_override_ = enabled;
+            window_state_.BumpAllCanvasEpochs();
+        }
     }
     bool GetDebugTileBordersOverride() const noexcept override {
         std::lock_guard<std::mutex> lk(mtx_); return debug_tile_borders_override_;
     }
     void InvalidateBlurSnapshot() noexcept override {
-        std::lock_guard<std::mutex> lk(mtx_); ++canvas_content_epoch_; ui_batcher_.InvalidateBlurSnapshot();
+        std::lock_guard<std::mutex> lk(mtx_);
+        window_state_.BumpAllCanvasEpochs();
+        ui_batcher_.InvalidateBlurSnapshot();
     }
     GpuFrameTimings GetLastGpuFrameTimings() const noexcept override {
         std::lock_guard<std::mutex> lk(mtx_); return last_gpu_timings_;
@@ -375,18 +375,6 @@ public:
     ISdfUiBatcher* UiBatcher() noexcept override { return &ui_batcher_; }
 
 private:
-    static uint64_t ComputeCanvasSignature(RhiTextureHandle p, RhiTextureHandle s, RhiTextureHandle l,
-                                           const TileIndirectionView* tv, const UberCanvasUniforms& u) noexcept {
-        uint64_t h = 14695981039346656037ull;
-        auto mix = [&](const void* ptr, size_t n) {
-            const auto* b = static_cast<const uint8_t*>(ptr);
-            for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; }
-        };
-        mix(&p, sizeof(p)); mix(&s, sizeof(s)); mix(&l, sizeof(l));
-        mix(&u, sizeof(u));
-        if (tv) mix(tv, sizeof(*tv));
-        return h;
-    }
     void JoinInitThread() noexcept {
         if (init_thread_.joinable()) {
             init_thread_.join();
@@ -395,7 +383,8 @@ private:
 
     void ShutdownGpuLocked() noexcept {
         gpu_ready_.store(false, std::memory_order_release);
-        frame_drew_canvas_ = false; prev_frame_drew_canvas_ = false; last_canvas_sig_ = 0u;
+        active_frame_hwnd_ = nullptr;
+        window_state_.ResetCanvasTrackingForAll();
         gpu_timer_.Shutdown();
         ui_batcher_.Shutdown();
         tile_atlas_.ReleaseAll();
@@ -553,9 +542,9 @@ private:
 
     qv::core::MemoryBudgetGovernor* governor_ = nullptr;
     mutable std::mutex             mtx_;
+    detail::GpuReadyBroadcaster    gpu_ready_broadcaster_;
     std::atomic<bool>              init_started_{false};
     std::atomic<bool>              gpu_ready_{false};
-    std::atomic<HWND>              notify_hwnd_{nullptr};
     std::atomic<uint32_t>          max_tex_extent_{16384u};
     bool                           prefer_low_power_ = true;
     std::thread                    init_thread_;
@@ -571,14 +560,9 @@ private:
     detail::SdfUiBatcher                 ui_batcher_;
     detail::GpuFrameTimer                gpu_timer_;
     detail::DCompPresenter               presenter_;
-    UiOverlayCallbackFn                  ui_overlay_cb_ = nullptr;
-    void*                                ui_overlay_ctx_ = nullptr;
+    detail::RhiWindowStateTable          window_state_;
+    HWND                                 active_frame_hwnd_ = nullptr;
     bool                                 debug_tile_borders_override_ = false;
-    bool                                 frame_drew_canvas_ = false;
-    bool                                 prev_frame_drew_canvas_ = false;
-    uint64_t                             canvas_content_epoch_ = 1u;
-    uint64_t                             last_canvas_sig_ = 0u;
-    uint32_t                             last_clear_rgba8_ = 0u;
     GpuFrameTimings                      last_gpu_timings_{};
 };
 

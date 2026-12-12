@@ -180,11 +180,13 @@ public:
     virtual RhiTextureHandle UploadPixelFrame(const qv::core::PixelFrame& frame, bool gen_mips) = 0;
     virtual RhiTextureHandle CreateOrUpdateLut3D(uint32_t dim, const uint16_t* rgba16f) = 0;
     virtual qv::core::TileAtlasSlot UploadTileToAtlas(
-        const qv::core::PixelFrame& tile_frame, qv::core::TileKey key) = 0;
+        const qv::core::PixelFrame& tile_frame, qv::core::TileKey key,
+        uint64_t owner_id = 0) = 0;
     virtual void EvictTileSlot(qv::core::TileAtlasSlot slot) noexcept = 0;
     virtual TileIndirectionView UpdateTileIndirection(
         uint32_t logical_w, uint32_t logical_h, uint8_t base_min_lod,
-        const qv::core::MipPyramid& pyramid) = 0;
+        const qv::core::MipPyramid& pyramid, uint64_t owner_id = 0) = 0;
+    virtual void ReleaseTileIndirection(uint64_t owner_id) noexcept = 0;
     virtual uint32_t TileAtlasCapacity() const noexcept = 0;
     virtual void ReleaseTileAtlas() noexcept = 0;
     virtual void ReleaseTexture(RhiTextureHandle handle) noexcept = 0;
@@ -216,7 +218,7 @@ public:
     // M3-A: 3-Pass GPU SDF Liquid Glass, Glyph Rasterizer Injection, Tile Grid Debug, & GPU Timings.
     using UiOverlayCallbackFn = void (*)(void* ctx, void* native_hwnd, ISdfUiBatcher& batcher);
     virtual void SetGlyphRasterizer(IGlyphRasterizer* rasterizer) noexcept = 0;
-    virtual void SetUiOverlayCallback(UiOverlayCallbackFn fn, void* ctx) noexcept = 0;
+    virtual void SetUiOverlayCallback(void* native_hwnd, UiOverlayCallbackFn fn, void* ctx) noexcept = 0;
     virtual void SetDebugTileBordersOverride(bool enabled) noexcept = 0;
     virtual bool GetDebugTileBordersOverride() const noexcept = 0;
     virtual void InvalidateBlurSnapshot() noexcept = 0;
