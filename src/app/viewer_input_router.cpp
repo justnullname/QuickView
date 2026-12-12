@@ -38,33 +38,6 @@ constexpr uint32_t kCmdNavNext = 1003u;
 constexpr uint32_t kCmdNavPrev = 1004u;
 constexpr uint32_t kCmdExit = 2016u;
 
-struct RouterCmdCtx {
-    ViewerSession*     session = nullptr;
-    ViewerInputRouter* router = nullptr;
-    const float*       click_x_dip = nullptr;
-    const float*       click_vp_w_dip = nullptr;
-};
-
-RouterCmdCtx g_router_ctxs[16]{};
-
-RouterCmdCtx* AcquireRouterCtx(ViewerSession* s, ViewerInputRouter* r,
-                               const float* cx, const float* vw) noexcept {
-    for (auto& slot : g_router_ctxs) {
-        if (slot.session == s || slot.router == r) {
-            slot = {s, r, cx, vw};
-            return &slot;
-        }
-    }
-    for (auto& slot : g_router_ctxs) {
-        if (!slot.session) {
-            slot = {s, r, cx, vw};
-            return &slot;
-        }
-    }
-    g_router_ctxs[0] = {s, r, cx, vw};
-    return &g_router_ctxs[0];
-}
-
 std::string_view ExtractFileName(std::string_view p) noexcept {
     const size_t pos = p.find_last_of("\\/");
     return (pos == std::string_view::npos) ? p : p.substr(pos + 1);
@@ -97,7 +70,7 @@ std::string_view LookupGestureAction(const qv::core::AppConfig& cfg, int32_t sec
 void ViewerInputRouter::RegisterCommands(ViewerSession& session, ViewerUiBridge&) {
     if (!session.cmd_bus_) return;
     auto& bus = *session.cmd_bus_;
-    RouterCmdCtx* rctx = AcquireRouterCtx(&session, this, &last_click_x_dip_, &last_click_vp_w_dip_);
+    cmd_ctx_ = {&session, &last_click_x_dip_, &last_click_vp_w_dip_};
 
     auto reg = [&](uint32_t id, std::string_view key, qv::core::CommandGroup grp,
                    uint32_t req_mask, qv::core::CommandInvokeFn fn, void* ctx) {
@@ -121,14 +94,14 @@ void ViewerInputRouter::RegisterCommands(ViewerSession& session, ViewerUiBridge&
             const float vw = rc->click_vp_w_dip ? *rc->click_vp_w_dip : 0.0f;
             const float cx = rc->click_x_dip ? *rc->click_x_dip : 0.0f;
             if (vw <= 0.0f) return false;
-            if (cfg.click_nav_zone == 1) {
+            if (cfg.click_nav_zone == 0) {
                 if (cx <= vw * 0.25f) return rc->session->NavigateStep(-1);
                 if (cx >= vw * 0.75f) return rc->session->NavigateStep(+1);
                 return false;
             }
             return rc->session->NavigateStep((cx < vw * 0.5f) ? -1 : +1);
         },
-        rctx);
+        &cmd_ctx_);
 
     reg(2114u, "transform.flip_v", qv::core::CommandGroup::Transform,
         qv::core::WHEN_HAS_IMAGE,
@@ -154,12 +127,12 @@ void ViewerInputRouter::RegisterCommands(ViewerSession& session, ViewerUiBridge&
         qv::core::WHEN_HAS_IMAGE,
         [](void* c, const qv::core::CommandContext&) {
             auto* s = static_cast<ViewerSession*>(c);
-            if (!s->navigator_ || !s->navigator_->First()) return false;
-            if (const auto* item = s->navigator_->CurrentItem()) {
-                s->SubmitActiveDecode(s->navigator_->CurrentIndex(), item->full_path_utf8, true);
-                return true;
+            if (!s->navigator_) return false;
+            if (s->navigator_->IsSeedOnly()) {
+                (void)s->navigator_->HydrateDirectory();
             }
-            return false;
+            if (s->navigator_->Count() == 0u) return false;
+            return s->JumpToIndexAndDecode(0u);
         },
         &session);
 
@@ -167,12 +140,12 @@ void ViewerInputRouter::RegisterCommands(ViewerSession& session, ViewerUiBridge&
         qv::core::WHEN_HAS_IMAGE,
         [](void* c, const qv::core::CommandContext&) {
             auto* s = static_cast<ViewerSession*>(c);
-            if (!s->navigator_ || !s->navigator_->Last()) return false;
-            if (const auto* item = s->navigator_->CurrentItem()) {
-                s->SubmitActiveDecode(s->navigator_->CurrentIndex(), item->full_path_utf8, true);
-                return true;
+            if (!s->navigator_) return false;
+            if (s->navigator_->IsSeedOnly()) {
+                (void)s->navigator_->HydrateDirectory();
             }
-            return false;
+            if (s->navigator_->Count() == 0u) return false;
+            return s->JumpToIndexAndDecode(s->navigator_->Count() - 1u);
         },
         &session);
 }

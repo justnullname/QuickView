@@ -73,6 +73,7 @@ public:
     const qv::core::AppConfig* ActiveConfig() const noexcept;
     void FlushPanelWritebacks(const qv::ui::UiPointerOutcome* outcome) noexcept;
     qv::ui::UiRoot& Root() noexcept { return ui_root_; }
+    const qv::ui::UiRoot& Root() const noexcept { return ui_root_; }
     ViewerGalleryBridge* GalleryBridge() noexcept { return gallery_bridge_.get(); }
     void RequestUiAnimTick() noexcept { SyncUiAnimTimer(true); }
 

@@ -47,6 +47,13 @@ private:
                              int32_t sector,
                              const qv::core::CommandContext& cctx) noexcept;
 
+    struct RouterCmdCtx {
+        ViewerSession* session = nullptr;
+        const float*   click_x_dip = nullptr;
+        const float*   click_vp_w_dip = nullptr;
+    };
+
+    RouterCmdCtx     cmd_ctx_{};
     bool             warp_decode_pending_ = false;
     bool             right_zoom_active_ = false;
     qv::core::PointF right_zoom_anchor_px_{};
