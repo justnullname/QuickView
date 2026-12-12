@@ -579,3 +579,72 @@ TEST(ConfigStoreTests, ViewerConfigBridgeBenchModeNeverWritesDisk) {
 
     RemoveTempDirRecursive(tmp_dir);
 }
+
+TEST(ConfigStoreTests, ViewerConfigBridgeRejectedAsyncSubmitNoDoubleFreeAndGateRespect) {
+    class RejectingJobScheduler final : public qv::core::JobScheduler {
+    public:
+        uint64_t BumpGeneration(qv::core::JobLane) noexcept override { return 1u; }
+        bool Submit(const qv::core::JobDesc& job) override {
+            ++submit_calls;
+            if (job.cleanup_fn) {
+                job.cleanup_fn(job.ctx);
+                ++cleanup_calls;
+            }
+            return false;
+        }
+        void CancelLane(qv::core::JobLane) noexcept override {}
+        void SetStorageIsSsd(char, bool) noexcept override {}
+        bool IsLaneIdle(qv::core::JobLane) const noexcept override { return true; }
+        void WaitAllIdle() noexcept override {}
+        qv::core::JobSchedulerStats GetStats() const noexcept override { return {}; }
+
+        uint32_t submit_calls = 0u;
+        uint32_t cleanup_calls = 0u;
+    };
+
+    const std::string tmp_dir = MakeUniqueTempDirUtf8("cfg_reject");
+    const std::string cfg_path = tmp_dir + "\\reject_config.json";
+
+    qv::core::ConfigStore store;
+    qv::core::SystemThemeSnapshot sys{};
+    RejectingJobScheduler sched;
+    qv::app::ViewerConfigBridge bridge;
+    bridge.Initialize(store, nullptr, &sched, cfg_path, 1.0f,
+                      false, qv::core::ThemeMode::System, 1.0f, "en-US", &sys);
+
+    // Rejected async submit must invoke cleanup_fn once (no double-free) and fall back to sync save.
+    store.Mutate(qv::core::kDomGlass, [](qv::core::AppConfig& c) { c.glass_preset = 2; });
+    (void)bridge.SyncHotUpdates(1000u, 1.0f, false, &sys);
+    EXPECT_TRUE(bridge.PollDebouncedSave(1600u, true));
+    EXPECT_EQ(sched.submit_calls, 1u);
+    EXPECT_EQ(sched.cleanup_calls, 1u);
+    EXPECT_EQ(bridge.SaveCountForTesting(), 1u);
+
+    std::vector<uint8_t> raw;
+    ASSERT_TRUE(qv::pal::ReadWholeFileBytes(cfg_path, raw));
+    qv::core::ConfigStore reloaded;
+    ASSERT_TRUE(reloaded.LoadFromJsonBytes(raw));
+    EXPECT_EQ(reloaded.Config().glass_preset, 2);
+
+    // After FlushOnShutdown closes save_gate_, a rejected async PollDebouncedSave must not double-free
+    // and must skip the synchronous fallback write.
+    store.Mutate(qv::core::kDomGlass, [](qv::core::AppConfig& c) { c.glass_enabled = false; });
+    EXPECT_TRUE(bridge.FlushOnShutdown(nullptr));
+    EXPECT_EQ(bridge.SaveCountForTesting(), 2u);
+
+    store.Mutate(qv::core::kDomGlass, [](qv::core::AppConfig& c) { c.glass_preset = 0; });
+    (void)bridge.SyncHotUpdates(2000u, 1.0f, false, &sys);
+    EXPECT_FALSE(bridge.PollDebouncedSave(2600u, true));
+    EXPECT_EQ(sched.submit_calls, 2u);
+    EXPECT_EQ(sched.cleanup_calls, 2u);
+    EXPECT_EQ(bridge.SaveCountForTesting(), 2u);
+
+    raw.clear();
+    ASSERT_TRUE(qv::pal::ReadWholeFileBytes(cfg_path, raw));
+    qv::core::ConfigStore final_cfg;
+    ASSERT_TRUE(final_cfg.LoadFromJsonBytes(raw));
+    EXPECT_EQ(final_cfg.Config().glass_preset, 2);
+    EXPECT_FALSE(final_cfg.Config().glass_enabled);
+
+    RemoveTempDirRecursive(tmp_dir);
+}

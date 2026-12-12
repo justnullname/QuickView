@@ -122,6 +122,7 @@ class JobScheduler {
 public:
     virtual ~JobScheduler() = default;
     virtual uint64_t BumpGeneration(JobLane lane) noexcept = 0;
+    // Always takes ownership of job.ctx and invokes job.cleanup_fn, even when returning false.
     virtual bool Submit(const JobDesc& job) = 0;
     virtual void CancelLane(JobLane lane) noexcept = 0;
     virtual void SetStorageIsSsd(char drive_letter_ascii, bool is_ssd) noexcept = 0;
