@@ -496,7 +496,7 @@ void ViewerSession::ApplyFrameToViewAndPresent(const qv::core::PixelFrame& frame
         vc.viewport_w = static_cast<float>(client_w_); vc.viewport_h = static_cast<float>(client_h_);
         vc.work_area = {static_cast<float>(work[0]), static_cast<float>(work[1]),
                         static_cast<float>(work[2]), static_cast<float>(work[3])};
-        vc.ui_scale = window_->DpiScale();
+        vc.ui_scale = ui_bridge_ ? ui_bridge_->EffectiveUiScale() : window_->DpiScale();
         vc.min_window_w = 200.0f * vc.ui_scale; vc.min_window_h = 150.0f * vc.ui_scale;
         vc.window_locked = false;
         const qv::core::RectF cur_r{static_cast<float>(wrect[0]), static_cast<float>(wrect[1]),

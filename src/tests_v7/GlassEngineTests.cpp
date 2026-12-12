@@ -18,10 +18,10 @@ TEST(GlassEngineTests, BuildUiTokensDrivesPresetsScaleRoundedCornersAndCjk) {
     sys.system_is_dark = true;
     sys.accent_argb8 = 0xFF0078D4u;
 
-    // 1) Crystal preset (0) + auto language resolved to zh-cn (+1dp CJK bump) + 125% UI scale preset (6).
+    // 1) Crystal preset (0) + auto language resolved to zh-cn (+1dp CJK bump) + 125% UI scale preset (5).
     cfg.glass_preset = 0;
     cfg.language_bcp47 = "auto";
-    cfg.ui_scale_preset = 6; // 1.25x
+    cfg.ui_scale_preset = 5; // 1.25x
     cfg.rounded_corners = true;
     const auto tok_crystal = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "zh-CN");
     EXPECT_TRUE(tok_crystal.is_dark);
@@ -549,6 +549,48 @@ TEST(GlassEngineTests, WarpBlurRadiusChangeOnSameEpochInvalidatesAndReruns) {
 
     EXPECT_FALSE(res[3].blur_ran);
     EXPECT_TRUE(res[3].blur_reused);
+}
+
+TEST(GlassEngineTests, UiScalePresetsOverrideDpiSupport400AutoAndMatchInputHitboxes) {
+    static constexpr float kExpected[12] = {
+        2.00f, 0.75f, 0.90f, 1.00f, 1.10f, 1.25f, 1.50f, 1.75f, 2.00f, 2.25f, 2.50f, 3.00f
+    };
+    qv::core::AppConfig cfg{};
+    qv::core::SystemThemeSnapshot sys{};
+    for (int32_t preset = 0; preset <= 11; ++preset) {
+        cfg.ui_scale_preset = preset;
+        EXPECT_FLOAT_EQ(qv::ui::ResolveEffectiveUiScale(2.0f, preset), kExpected[preset]);
+        const auto tok = qv::ui::BuildUiTokens(cfg, sys, 2.0f, "en-US");
+        EXPECT_FLOAT_EQ(tok.raw_dpi_scale, 2.0f);
+        EXPECT_FLOAT_EQ(tok.dpi_scale, kExpected[preset]);
+    }
+    // Auto (0) supports up to 400% OS DPI and clamps outside [0.75, 4.0].
+    cfg.ui_scale_preset = 0;
+    EXPECT_FLOAT_EQ(qv::ui::BuildUiTokens(cfg, sys, 4.0f, "en-US").dpi_scale, 4.0f);
+    EXPECT_FLOAT_EQ(qv::ui::BuildUiTokens(cfg, sys, 5.0f, "en-US").dpi_scale, 4.0f);
+    EXPECT_FLOAT_EQ(qv::ui::BuildUiTokens(cfg, sys, 0.5f, "en-US").dpi_scale, 0.75f);
+
+    // Input-vs-render scale parity: preset 3 (100%) on 200% OS DPI must hit rendered button center.
+    cfg.ui_scale_preset = 3;
+    const auto tok_100 = qv::ui::BuildUiTokens(cfg, sys, 2.0f, "en-US");
+    qv::ui::ToolbarView tb;
+    qv::ui::ToolbarRuntimeState st{};
+    st.pinned = true;
+    st.ui_animations_enabled = false;
+    tb.ForceShowNow();
+    qv::ui::Rect cap{}, scrub{}, pill{}, speed{};
+    std::vector<qv::ui::ToolbarResolvedSlot> slots;
+    ASSERT_TRUE(tb.ComputeLayout(1920.0f, 1080.0f, tok_100.dpi_scale, st, nullptr, cap, scrub, pill, speed, slots));
+    ASSERT_FALSE(slots.empty());
+    (void)tb.Update(100u, 1920.0f, 1080.0f, tok_100.dpi_scale, st, nullptr);
+    const auto hit = tb.OnPointerMove(slots[0].rect_px.CenterX(), slots[0].rect_px.CenterY(),
+                                      116u, 1920.0f, 1080.0f, tok_100.dpi_scale, st, nullptr);
+    EXPECT_TRUE(hit.consumed);
+    // 400% Auto layout scales past 300% without clamping to 3.0f.
+    qv::ui::Rect cap3{}, cap4{};
+    ASSERT_TRUE(tb.ComputeLayout(3840.0f, 2160.0f, 3.0f, st, nullptr, cap3, scrub, pill, speed, slots));
+    ASSERT_TRUE(tb.ComputeLayout(3840.0f, 2160.0f, 4.0f, st, nullptr, cap4, scrub, pill, speed, slots));
+    EXPECT_GT(cap4.h, cap3.h * 1.25f);
 }
 
 } // namespace

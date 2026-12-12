@@ -76,15 +76,15 @@ uint32_t ApplyTintDensityAndCustomRgb(uint32_t base_argb8,
 void PopulateTokensFromPalette(UiTokens& t,
                                const qv::core::ThemePalette& palette,
                                float raw_dpi_scale,
-                               float ui_scale_mul,
+                               int32_t ui_scale_preset,
                                Language resolved_lang,
                                std::string_view locale_bcp47,
                                bool glass_enabled,
                                bool rounded_corners,
                                float surface_opacity_scale) noexcept {
-    t.raw_dpi_scale = std::clamp(raw_dpi_scale, 0.75f, 3.0f);
-    t.ui_scale_mul = std::clamp(ui_scale_mul, 0.75f, 2.5f);
-    const float s = std::clamp(t.raw_dpi_scale * t.ui_scale_mul, 0.75f, 3.0f);
+    t.raw_dpi_scale = std::clamp(raw_dpi_scale, 0.75f, 4.0f);
+    t.ui_scale_mul = ResolveUiScalePresetMultiplier(ui_scale_preset);
+    const float s = ResolveEffectiveUiScale(raw_dpi_scale, ui_scale_preset);
     t.dpi_scale = s;
     t.is_dark = palette.is_dark;
     t.glass_enabled = glass_enabled;
@@ -174,19 +174,27 @@ float ResolveUiScalePresetMultiplier(int32_t preset) noexcept {
     static constexpr float kScaleTable[12] = {
         1.00f, // 0 = Auto (follows OS DPI)
         0.75f, // 1 = 75%
-        0.80f, // 2 = 80%
-        0.90f, // 3 = 90%
-        1.00f, // 4 = 100%
-        1.10f, // 5 = 110%
-        1.25f, // 6 = 125%
-        1.50f, // 7 = 150%
-        1.75f, // 8 = 175%
-        2.00f, // 9 = 200%
-        2.25f, // 10 = 225%
-        2.50f  // 11 = 250%
+        0.90f, // 2 = 90%
+        1.00f, // 3 = 100%
+        1.10f, // 4 = 110%
+        1.25f, // 5 = 125%
+        1.50f, // 6 = 150%
+        1.75f, // 7 = 175%
+        2.00f, // 8 = 200%
+        2.25f, // 9 = 225%
+        2.50f, // 10 = 250%
+        3.00f  // 11 = 300%
     };
     const int32_t idx = std::clamp(preset, 0, 11);
     return kScaleTable[idx];
+}
+
+float ResolveEffectiveUiScale(float raw_dpi_scale, int32_t preset) noexcept {
+    const int32_t idx = std::clamp(preset, 0, 11);
+    if (idx == 0) {
+        return std::clamp(raw_dpi_scale, 0.75f, 4.0f);
+    }
+    return ResolveUiScalePresetMultiplier(idx);
 }
 
 uint32_t ScaleColorAlpha(uint32_t argb8, float alpha_mul) noexcept {
@@ -226,8 +234,7 @@ UiTokens BuildUiTokens(const qv::core::AppConfig& cfg,
     const std::string_view resolved_bcp47 = LanguageBcp47(resolved_lang);
 
     UiTokens t{};
-    const float scale_mul = ResolveUiScalePresetMultiplier(cfg.ui_scale_preset);
-    PopulateTokensFromPalette(t, palette, dpi_scale, scale_mul, resolved_lang, resolved_bcp47,
+    PopulateTokensFromPalette(t, palette, dpi_scale, cfg.ui_scale_preset, resolved_lang, resolved_bcp47,
                               cfg.glass_enabled, cfg.rounded_corners, surface_opacity_scale);
 
     t.icon_stroke_weight = (cfg.theme_icon_stroke_weight == 1) ? 0.85f : 1.0f;
@@ -288,7 +295,7 @@ UiTokens ResolveUiTokens(const qv::core::ThemePalette& palette,
                          float surface_opacity_scale) noexcept {
     UiTokens t{};
     const Language lang = ResolveAutoLanguage(locale_bcp47);
-    PopulateTokensFromPalette(t, palette, dpi_scale, 1.0f, lang, locale_bcp47,
+    PopulateTokensFromPalette(t, palette, dpi_scale, 0, lang, locale_bcp47,
                               glass_enabled, true, surface_opacity_scale);
     return t;
 }

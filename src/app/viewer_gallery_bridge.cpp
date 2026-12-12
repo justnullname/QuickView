@@ -124,7 +124,7 @@ bool ViewerGalleryBridge::HandleKeyDown(ViewerSession& session, ViewerUiBridge& 
          ev.vk_code == VK_UP || ev.vk_code == VK_DOWN)) {
         const auto panels = PreparePanelsContext(session, ui_bridge, false);
         uint32_t cw = 0, ch = 0;
-        const float dpi = session.window_ ? session.window_->DpiScale() : 1.0f;
+        const float dpi = ui_bridge.EffectiveUiScale();
         if (session.window_) session.window_->GetClientSizePx(cw, ch);
         const auto out = root.HandleKeyDown(
             ev.vk_code, now_ms, static_cast<float>(cw), static_cast<float>(ch), dpi,
@@ -212,7 +212,7 @@ void ViewerGalleryBridge::ToggleMinimapCommand(ViewerSession& session, ViewerUiB
     const uint64_t now_ms = qv::pal::SteadyClockMs();
     auto& root = ui_bridge.Root();
     UpdateMinimapInput(session);
-    const float dpi = session.window_ ? session.window_->DpiScale() : 1.0f;
+    const float dpi = ui_bridge.EffectiveUiScale();
     const bool cur_vis = root.Minimap().IsVisible(minimap_in_, dpi);
     root.Minimap().Toggle(cur_vis);
     if (cur_vis) {
@@ -298,7 +298,7 @@ void ViewerGalleryBridge::SyncPinnedFilmstripCanvasShift(ViewerSession& session,
     if (!session.window_) return;
     uint32_t cw = 0, ch = 0;
     session.window_->GetClientSizePx(cw, ch);
-    const float dpi = session.window_->DpiScale();
+    const float dpi = ui_bridge.EffectiveUiScale();
     const auto vd = qv::core::ComputeVisualDimensions(
         session.img_logical_w_, session.img_logical_h_, session.view_.transform);
     const float inset = ui_bridge.Root().Gallery().PinnedTopInsetPx(
@@ -307,6 +307,8 @@ void ViewerGalleryBridge::SyncPinnedFilmstripCanvasShift(ViewerSession& session,
     if (std::fabs(delta) > 0.5f) {
         last_pinned_inset_px_ = inset;
         session.view_.pan_y += delta * 0.5f;
+        session.InvalidateSvgRoi();
+        session.window_->Invalidate();
     }
 }
 

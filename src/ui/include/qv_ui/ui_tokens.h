@@ -112,8 +112,12 @@ struct UiTokens {
 // Detects zh-* or ja-* locales for CJK +1dp typography compensation.
 bool IsCjkLocale(std::string_view locale_bcp47) noexcept;
 
-// Maps general.ui_scale_preset (0..11) to a UI scale multiplier (0 = Auto -> 1.0f).
+// Maps general.ui_scale_preset (0..11) to its preset scale factor (0 = Auto -> 1.0f, 1..11 -> 0.75f..3.00f).
 float ResolveUiScalePresetMultiplier(int32_t preset) noexcept;
+
+// Resolves effective UI scale: preset 0 (Auto) clamps raw OS DPI to [0.75, 4.0];
+// presets 1..11 act as absolute scale overrides (75%..300%) independent of OS DPI.
+float ResolveEffectiveUiScale(float raw_dpi_scale, int32_t preset) noexcept;
 
 // Scales the alpha channel of an 0xAARRGGBB color by [0, 1].
 uint32_t ScaleColorAlpha(uint32_t argb8, float alpha_mul) noexcept;

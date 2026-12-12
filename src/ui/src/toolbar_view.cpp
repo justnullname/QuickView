@@ -34,7 +34,7 @@ bool ToolbarView::ComputeLayout(float viewport_w_px,
 
     if (!state.show_toolbar || viewport_w_px <= 1.0f || viewport_h_px <= 1.0f) return false;
 
-    const float s = std::clamp(dpi_scale, 0.75f, 3.0f);
+    const float s = std::clamp(dpi_scale, 0.75f, 4.0f);
     const float btn_d = DpToPx(32.0f, s);
     const float pill_w = DpToPx(64.0f, s);
     const float sep_w = DpToPx(8.0f, s);
@@ -166,7 +166,7 @@ bool ToolbarView::IsInHoverTriggerZone(float x_px, float y_px,
     if (viewport_w_px <= 1.0f || viewport_h_px <= 1.0f) return false;
     if (x_px < 0.0f || x_px > viewport_w_px || y_px < 0.0f || y_px > viewport_h_px) return false;
 
-    const float s = std::clamp(dpi_scale, 0.75f, 3.0f);
+    const float s = std::clamp(dpi_scale, 0.75f, 4.0f);
     if (opacity_ > 0.05f && !capsule_rect_.Empty()) {
         // Expanded: extends upward over scrub bar & speed capsule to avoid accidental dismiss.
         float top_y = capsule_rect_.y - DpToPx(18.0f, s);
