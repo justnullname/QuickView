@@ -141,8 +141,7 @@ private:
     // Cached GalleryDataSource backing storage
     std::vector<std::string>           gallery_ext_storage_;
     std::vector<qv::ui::GalleryItemView> gallery_items_;
-    size_t                             gallery_synced_count_ = 0;
-    std::string                        gallery_synced_first_path_;
+    uint64_t                           gallery_synced_gen_ = ~uint64_t{0};
     qv::ui::GalleryDataSource          gallery_src_{};
 
     // Thumbnail LRU cache & async decode queue

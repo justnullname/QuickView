@@ -78,6 +78,7 @@ public:
 
     virtual bool IsSeedOnly() const noexcept = 0;
     virtual bool DidExifSortFuseTrip() const noexcept = 0;
+    virtual uint64_t Generation() const noexcept = 0;
     virtual size_t Count() const noexcept = 0;
     virtual int64_t CurrentIndex() const noexcept = 0;
     virtual const NavItem* CurrentItem() const noexcept = 0;

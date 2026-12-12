@@ -196,6 +196,57 @@ TEST(NavigatorAndCacheTests, DirChange300msDebounceAndSelfWriteEchoSuppression) 
     EXPECT_EQ(nav->Count(), 2u);
 }
 
+TEST(NavigatorAndCacheTests, GenerationIncrementsOnSeedHydrateOpenAndSortChange) {
+    MockFileSystem fs;
+    fs.dir_paths.push_back("C:/gen_dir");
+    fs.entries = {
+        {"a.jpg", "C:/gen_dir/a.jpg", 100, 10, false, false},
+        {"b.jpg", "C:/gen_dir/b.jpg", 200, 20, false, false},
+    };
+
+    auto nav = CreateFileNavigator(&fs);
+    EXPECT_EQ(nav->Generation(), 0u);
+
+    ASSERT_TRUE(nav->SeedSingleFile("C:/gen_dir/a.jpg"));
+    const uint64_t g_seed = nav->Generation();
+    EXPECT_GT(g_seed, 0u);
+
+    ASSERT_TRUE(nav->HydrateDirectory());
+    const uint64_t g_hydrate1 = nav->Generation();
+    EXPECT_GT(g_hydrate1, g_seed);
+
+    // Re-hydrating with identical file count and first path must still bump Generation().
+    ASSERT_TRUE(nav->HydrateDirectory());
+    const uint64_t g_hydrate2 = nav->Generation();
+    EXPECT_GT(g_hydrate2, g_hydrate1);
+
+    ASSERT_TRUE(nav->OpenDirectory("C:/gen_dir"));
+    const uint64_t g_open = nav->Generation();
+    EXPECT_GT(g_open, g_hydrate2);
+
+    // Pure navigation when already hydrated does not mutate items_ or bump Generation().
+    ASSERT_TRUE(nav->Next());
+    ASSERT_TRUE(nav->JumpToIndex(0));
+    EXPECT_EQ(nav->Generation(), g_open);
+
+    // Non-sort config changes do not bump Generation().
+    NavigatorConfig cfg = nav->GetConfig();
+    cfg.loop_navigation = !cfg.loop_navigation;
+    nav->SetConfig(cfg);
+    EXPECT_EQ(nav->Generation(), g_open);
+
+    // Sort order change bumps Generation().
+    cfg.sort_order = SortOrder::FileSize;
+    nav->SetConfig(cfg);
+    const uint64_t g_sort = nav->Generation();
+    EXPECT_GT(g_sort, g_open);
+
+    // Descending toggle bumps Generation().
+    cfg.descending = !cfg.descending;
+    nav->SetConfig(cfg);
+    EXPECT_GT(nav->Generation(), g_sort);
+}
+
 TEST(NavigatorAndCacheTests, FrameCacheSyncEviction85PercentAndProtectionZone) {
     // Verifies:
     //  1. No deadlock when Insert() triggers MemoryBudgetGovernor::TryAcquire() -> EvictCallback.

@@ -24,6 +24,7 @@ public:
             const std::string focus_path = CurrentItem() ? CurrentItem()->full_path_utf8 : std::string{};
             SortItems();
             RestoreFocus(focus_path);
+            ++generation_;
         }
     }
 
@@ -45,6 +46,7 @@ public:
         items_.push_back(std::move(seed));
         current_index_ = 0;
         is_seed_only_ = true;
+        ++generation_;
         return true;
     }
 
@@ -62,6 +64,7 @@ public:
 
     bool IsSeedOnly() const noexcept override { return is_seed_only_; }
     bool DidExifSortFuseTrip() const noexcept override { return exif_fuse_tripped_; }
+    uint64_t Generation() const noexcept override { return generation_; }
     size_t Count() const noexcept override { return items_.size(); }
     int64_t CurrentIndex() const noexcept override { return current_index_; }
 
@@ -227,6 +230,7 @@ private:
         SortItems();
         is_seed_only_ = false;
         RestoreFocus(focus_norm);
+        ++generation_;
         return true;
     }
 
@@ -304,6 +308,7 @@ private:
     bool                 pending_dir_change_ = false;
     uint64_t             last_dir_change_ms_ = 0;
     uint64_t             last_self_write_ms_ = 0;
+    uint64_t             generation_ = 0;
 };
 
 } // namespace

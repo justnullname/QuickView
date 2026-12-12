@@ -68,6 +68,7 @@ ViewerSession::~ViewerSession() {
     if (services_.scheduler) {
         services_.scheduler->CancelLane(qv::core::JobLane::InteractiveDecode);
         services_.scheduler->CancelLane(qv::core::JobLane::PrefetchAndMip);
+        services_.scheduler->CancelLane(qv::core::JobLane::ThumbnailAndIo);
         services_.scheduler->CancelLane(qv::core::JobLane::ComputeAndPlugin);
         services_.scheduler->WaitAllIdle();
     }

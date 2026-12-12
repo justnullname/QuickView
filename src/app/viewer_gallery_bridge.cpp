@@ -243,13 +243,8 @@ void ViewerGalleryBridge::ApplyUiOutcome(ViewerSession& session, ViewerUiBridge&
         }
     }
     SyncGalleryVisibilityCache(session, ui_bridge);
-    if (out.gallery_open_index >= 0 && session.navigator_) {
-        const size_t target = static_cast<size_t>(out.gallery_open_index);
-        if (target < session.navigator_->Count() && session.navigator_->JumpToIndex(target)) {
-            if (const auto* item = session.navigator_->CurrentItem()) {
-                session.SubmitActiveDecode(session.navigator_->CurrentIndex(), item->full_path_utf8, true);
-            }
-        }
+    if (out.gallery_open_index >= 0) {
+        (void)session.JumpToIndexAndDecode(static_cast<size_t>(out.gallery_open_index));
     }
     SyncPinnedFilmstripCanvasShift(session, ui_bridge);
 }
@@ -481,17 +476,18 @@ void ViewerGalleryBridge::SyncGalleryItems(ViewerSession& session, ViewerUiBridg
 
     if (!session.navigator_) {
         gallery_items_.clear();
+        gallery_ext_storage_.clear();
+        gallery_synced_gen_ = ~uint64_t{0};
         gallery_src_.items = {};
         gallery_src_.active_nav_index = -1;
         return;
     }
 
     gallery_src_.active_nav_index = static_cast<int32_t>(session.navigator_->CurrentIndex());
-    const auto nav_items = session.navigator_->Items();
-    const std::string_view first_path = nav_items.empty() ? std::string_view() : std::string_view(nav_items[0].full_path_utf8);
-    if (nav_items.size() != gallery_synced_count_ || first_path != gallery_synced_first_path_) {
-        gallery_synced_count_ = nav_items.size();
-        gallery_synced_first_path_.assign(first_path);
+    const uint64_t nav_gen = session.navigator_->Generation();
+    if (nav_gen != gallery_synced_gen_) {
+        gallery_synced_gen_ = nav_gen;
+        const auto nav_items = session.navigator_->Items();
         gallery_ext_storage_.clear();
         gallery_ext_storage_.reserve(nav_items.size());
         gallery_items_.clear();
