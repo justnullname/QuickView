@@ -481,7 +481,7 @@ private:
                 if (wp == VK_SPACE) break;
                 return 0;
             case WM_LBUTTONDOWN:
-                ::SetCapture(hwnd);
+                if (::GetCapture() != hwnd) ::SetCapture(hwnd);
                 window_active_ = !was_inactive_on_mouse_down_;
                 was_inactive_on_mouse_down_ = false;
                 EmitMouseInput(qv::core::InputEventType::MouseDown, qv::core::MouseButton::Left, lp);
@@ -492,7 +492,7 @@ private:
                 return 0;
             case WM_RBUTTONDOWN:
             case WM_MBUTTONDOWN:
-                ::SetCapture(hwnd);
+                if (::GetCapture() != hwnd) ::SetCapture(hwnd);
                 EmitMouseInput(qv::core::InputEventType::MouseDown,
                                (msg == WM_RBUTTONDOWN) ? qv::core::MouseButton::Right : qv::core::MouseButton::Middle, lp);
                 return 0;
@@ -526,7 +526,7 @@ private:
                                static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / static_cast<float>(WHEEL_DELTA));
                 return 0;
             case WM_CAPTURECHANGED:
-                if (releasing_capture_) return 0;
+                if (releasing_capture_ || reinterpret_cast<HWND>(lp) == hwnd) return 0;
                 if (cb_.on_input) {
                     qv::core::InputEvent ev{};
                     ev.type = qv::core::InputEventType::CaptureLost;
