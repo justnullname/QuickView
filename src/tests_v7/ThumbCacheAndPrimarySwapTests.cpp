@@ -132,6 +132,7 @@ qv::core::PixelFrame MakeLightweightFrame(uint32_t w, uint32_t h, qv::core::Pixe
     f.planes[0].width = w;
     f.planes[0].height = h;
     f.planes[0].stride = w * 4u;
+    f.color.scanned_peak_scrgb = 1.0f;
     return f;
 }
 

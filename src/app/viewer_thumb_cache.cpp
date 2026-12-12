@@ -129,6 +129,7 @@ void ViewerGalleryBridge::DownscaleThumbnailFrameIfNeeded(qv::core::PixelFrame& 
     dst.color = frame.color;
     dst.color.icc_bytes = nullptr;
     dst.color.icc_size = 0u;
+    dst.color.icc_hash64 = 0u;
     frame = std::move(dst);
 }
 
