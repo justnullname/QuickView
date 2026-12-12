@@ -1,6 +1,5 @@
 #include "qv_ui/info_panel.h"
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdio>
 
@@ -95,47 +94,9 @@ void ForEachCsvToken(std::string_view csv, Fn&& fn) {
     }
 }
 
-uint32_t LangIndex(Language lang) noexcept {
-    const uint8_t raw = static_cast<uint8_t>(lang);
-    return (raw >= 1u && raw <= kLanguageCount) ? static_cast<uint32_t>(raw - 1u) : 0u;
-}
-
-struct FieldLabelRow {
-    std::string_view key;
-    std::array<std::string_view, 8> labels; // en, zh-CN, zh-TW, ja, ru, de, es, fr
-};
-
-// Compact 8-language InfoPanel field labels (UTF-8, zero-allocation static table).
-inline constexpr FieldLabelRow kFieldLabels[] = {
-    {"File",     {"File",     "文件", "檔案", "ファイル", "Файл",     "Datei",    "Archivo",  "Fichier"}},
-    {"Position", {"Position", "位置", "位置", "位置",     "Поз.",     "Position", "Posición", "Position"}},
-    {"RAW",      {"RAW",      "RAW",  "RAW",  "RAW",      "RAW",      "RAW",      "RAW",      "RAW"}},
-    {"Rating",   {"Rating",   "评分", "評分", "評価",     "Оценка",   "Bewert.",  "Valor.",   "Note"}},
-    {"Size",     {"Size",     "尺寸", "尺寸", "サイズ",   "Размер",   "Größe",    "Tamaño",   "Taille"}},
-    {"Disk",     {"Disk",     "大小", "大小", "容量",     "Диск",     "Speicher", "Disco",    "Disque"}},
-    {"Date",     {"Date",     "日期", "日期", "日時",     "Дата",     "Datum",    "Fecha",    "Date"}},
-    {"Camera",   {"Camera",   "相机", "相機", "カメラ",   "Камера",   "Kamera",   "Cámara",   "Appareil"}},
-    {"Exp",      {"Exp",      "曝光", "曝光", "露出",     "Эксп.",    "Belicht.", "Exp.",     "Expo."}},
-    {"Lens",     {"Lens",     "镜头", "鏡頭", "レンズ",   "Объект.",  "Objektiv", "Objetivo", "Objectif"}},
-    {"Focal",    {"Focal",    "焦距", "焦距", "焦点",     "Фокус",    "Brennw.",  "Focal",    "Focale"}},
-    {"Profile",  {"Profile",  "色彩", "色彩", "色域",     "Профиль",  "Profil",   "Perfil",   "Profil"}},
-    {"HDR",      {"HDR",      "HDR",  "HDR",  "HDR",      "HDR",      "HDR",      "HDR",      "HDR"}},
-    {"Flash",    {"Flash",    "闪光", "閃光", "フラッシュ","Вспышка", "Blitz",    "Flash",    "Flash"}},
-    {"W.Bal",    {"W.Bal",    "白平衡","白平衡","WB",     "ББ",       "WB",       "Bal.Bl.",  "Bal.Bl."}},
-    {"Meter",    {"Meter",    "测光", "測光", "測光",     "Замер",    "Messung",  "Medición", "Mesure"}},
-    {"Prog",     {"Prog",     "模式", "模式", "モード",   "Режим",    "Modus",    "Modo",     "Mode"}},
-    {"Program",  {"Program",  "软件", "軟體", "ソフト",   "ПО",       "Software", "Software", "Logiciel"}},
-    {"Format",   {"Format",   "格式", "格式", "形式",     "Формат",   "Format",   "Formato",  "Format"}},
-    {"GPS",      {"GPS",      "GPS",  "GPS",  "GPS",      "GPS",      "GPS",      "GPS",      "GPS"}},
-};
-
 } // namespace
 
-std::string_view InfoPanel::LocalizedFieldLabel(Language lang, std::string_view key) noexcept {
-    const uint32_t li = LangIndex(lang);
-    for (const auto& row : kFieldLabels) {
-        if (row.key == key) return row.labels[li];
-    }
+std::string_view InfoPanel::LocalizedFieldLabel(Language /*lang*/, std::string_view key) noexcept {
     return key;
 }
 
