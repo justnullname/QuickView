@@ -1,3 +1,8 @@
+#include "qv_core/byte_source.h"
+#include "qv_core/pixel_frame.h"
+#include "qv_pal/platform.h"
+#include "qv_pal/webview_svg_host.h"
+#include <gtest/gtest.h>
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -6,11 +11,6 @@
 #endif
 #include <windows.h>
 #include <objbase.h>
-#include <gtest/gtest.h>
-#include "qv_core/byte_source.h"
-#include "qv_core/pixel_frame.h"
-#include "qv_pal/platform.h"
-#include "qv_pal/webview_svg_host.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>

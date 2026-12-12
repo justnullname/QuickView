@@ -350,9 +350,12 @@ private:
     }
 
     void FailInit() noexcept {
+        dcomp_visual_.Reset();
+        const bool was_active = active_;
+        active_ = false;
         ResetControllerState();
         initializing_ = false;
-        if (active_ && on_failed_) on_failed_(cb_ctx_, active_gen_);
+        if (was_active && on_failed_) on_failed_(cb_ctx_, active_gen_);
     }
 
     void ApplyLockedBounds() noexcept {
@@ -446,12 +449,7 @@ private:
                     return S_OK;
                 }).Get());
         if (FAILED(hr)) {
-            dcomp_visual_.Reset();
-            const bool was_active = active_;
-            active_ = false;
-            ResetControllerState();
-            initializing_ = false;
-            if (was_active && on_failed_) on_failed_(cb_ctx_, active_gen_);
+            FailInit();
             return false;
         }
         return true;
