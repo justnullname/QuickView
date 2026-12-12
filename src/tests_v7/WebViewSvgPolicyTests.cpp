@@ -1,3 +1,11 @@
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <objbase.h>
 #include <gtest/gtest.h>
 #include "qv_core/byte_source.h"
 #include "qv_core/pixel_frame.h"
@@ -7,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <thread>
@@ -108,6 +117,133 @@ TEST(WebViewSvgPolicyTests, HostDeactivateAndRetentionLifecycleIsSafe) {
     doc.intrinsic_h = 10.0f;
     EXPECT_FALSE(host->PresentSvg(nullptr, nullptr, doc, 1u, 800u, 600u, 16384u, nullptr, nullptr, nullptr));
     host->Shutdown();
+}
+
+class MockComVisual final : public IUnknown {
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (::IsEqualIID(riid, IID_IUnknown)) {
+            *ppv = static_cast<IUnknown*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        addref_calls.fetch_add(1u, std::memory_order_relaxed);
+        return ref_count.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        release_calls.fetch_add(1u, std::memory_order_relaxed);
+        return ref_count.fetch_sub(1u, std::memory_order_acq_rel) - 1u;
+    }
+
+    std::atomic<ULONG> ref_count{1u};
+    std::atomic<ULONG> addref_calls{0u};
+    std::atomic<ULONG> release_calls{0u};
+};
+
+TEST(WebViewSvgPolicyTests, PresentSvgHoldsAndReleasesVisualComRefAcrossDeactivateAndShutdown) {
+    auto host = qv::pal::CreateWin32WebViewSvgHost();
+    ASSERT_NE(host, nullptr);
+
+    MockComVisual visual1;
+    MockComVisual visual2;
+    void* dummy_hwnd = reinterpret_cast<void*>(static_cast<uintptr_t>(0x1000u));
+
+    qv::pal::WebViewSvgDocument doc{};
+    doc.utf8_svg = "<svg viewBox=\"0 0 10 10\"/>";
+    doc.intrinsic_w = 10.0f;
+    doc.intrinsic_h = 10.0f;
+
+    const bool started1 = host->PresentSvg(
+        dummy_hwnd, &visual1, doc, 1u, 800u, 600u, 16384u, nullptr, nullptr, nullptr);
+    EXPECT_GE(visual1.addref_calls.load(std::memory_order_relaxed), 1u);
+    if (started1) {
+        EXPECT_EQ(visual1.ref_count.load(std::memory_order_acquire), 2u);
+    }
+
+    host->Deactivate();
+    EXPECT_EQ(visual1.ref_count.load(std::memory_order_acquire), 1u);
+    EXPECT_EQ(visual1.addref_calls.load(std::memory_order_relaxed),
+              visual1.release_calls.load(std::memory_order_relaxed));
+
+    const bool started2 = host->PresentSvg(
+        dummy_hwnd, &visual2, doc, 2u, 800u, 600u, 16384u, nullptr, nullptr, nullptr);
+    EXPECT_GE(visual2.addref_calls.load(std::memory_order_relaxed), 1u);
+    if (started2) {
+        EXPECT_EQ(visual2.ref_count.load(std::memory_order_acquire), 2u);
+    }
+
+    host->Shutdown();
+    EXPECT_EQ(visual2.ref_count.load(std::memory_order_acquire), 1u);
+    EXPECT_EQ(visual2.addref_calls.load(std::memory_order_relaxed),
+              visual2.release_calls.load(std::memory_order_relaxed));
+
+    // Swapping visuals directly via PresentSvg releases the previous visual, and
+    // host destruction releases the final visual.
+    (void)host->PresentSvg(dummy_hwnd, &visual1, doc, 3u, 800u, 600u, 16384u, nullptr, nullptr, nullptr);
+    const bool started4 = host->PresentSvg(
+        dummy_hwnd, &visual2, doc, 4u, 800u, 600u, 16384u, nullptr, nullptr, nullptr);
+    EXPECT_EQ(visual1.ref_count.load(std::memory_order_acquire), 1u);
+    if (started4) {
+        EXPECT_EQ(visual2.ref_count.load(std::memory_order_acquire), 2u);
+    }
+    host.reset();
+    EXPECT_EQ(visual1.ref_count.load(std::memory_order_acquire), 1u);
+    EXPECT_EQ(visual2.ref_count.load(std::memory_order_acquire), 1u);
+    EXPECT_EQ(visual1.addref_calls.load(std::memory_order_relaxed),
+              visual1.release_calls.load(std::memory_order_relaxed));
+    EXPECT_EQ(visual2.addref_calls.load(std::memory_order_relaxed),
+              visual2.release_calls.load(std::memory_order_relaxed));
+}
+
+TEST(WebViewSvgPolicyTests, ShutdownUninitializesStaComAndAllowsSafeReinitOnDedicatedThread) {
+    std::atomic<bool> thread_ok{false};
+    std::thread worker([&]() {
+        auto host = qv::pal::CreateWin32WebViewSvgHost();
+        if (!host) return;
+
+        MockComVisual visual;
+        void* dummy_hwnd = reinterpret_cast<void*>(static_cast<uintptr_t>(0x1000u));
+        qv::pal::WebViewSvgDocument doc{};
+        doc.utf8_svg = "<svg viewBox=\"0 0 10 10\"/>";
+        doc.intrinsic_w = 10.0f;
+        doc.intrinsic_h = 10.0f;
+
+        // First init + Shutdown must leave the thread with no leaked STA COM refcount.
+        (void)host->PresentSvg(dummy_hwnd, &visual, doc, 1u, 800u, 600u, 16384u, nullptr, nullptr, nullptr);
+        host->Shutdown();
+        const HRESULT mta_hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        EXPECT_EQ(mta_hr, S_OK);
+        if (mta_hr == S_OK || mta_hr == S_FALSE) {
+            // While thread is MTA, host sees RPC_E_CHANGED_MODE and must NOT uninitialize our MTA.
+            (void)host->PresentSvg(dummy_hwnd, &visual, doc, 2u, 800u, 600u, 16384u, nullptr, nullptr, nullptr);
+            host->Shutdown();
+            const HRESULT still_mta = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            EXPECT_EQ(still_mta, S_FALSE);
+            if (still_mta == S_OK || still_mta == S_FALSE) ::CoUninitialize();
+            ::CoUninitialize();
+        }
+
+        // Safe re-init in STA mode after previous Shutdown cycles and balanced visual refs.
+        (void)host->PresentSvg(dummy_hwnd, &visual, doc, 3u, 800u, 600u, 16384u, nullptr, nullptr, nullptr);
+        host->Shutdown();
+        const HRESULT post_reinit_mta = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        EXPECT_EQ(post_reinit_mta, S_OK);
+        if (post_reinit_mta == S_OK || post_reinit_mta == S_FALSE) ::CoUninitialize();
+
+        EXPECT_EQ(visual.ref_count.load(std::memory_order_acquire), 1u);
+        EXPECT_EQ(visual.addref_calls.load(std::memory_order_relaxed),
+                  visual.release_calls.load(std::memory_order_relaxed));
+        thread_ok.store(true, std::memory_order_release);
+    });
+    worker.join();
+    EXPECT_TRUE(thread_ok.load(std::memory_order_acquire));
 }
 
 TEST(PalFallbackTests, WicWorkerConcurrentShutdownDoesNotUseAfterFreeOrDeadlock) {
