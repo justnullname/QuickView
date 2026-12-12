@@ -140,8 +140,7 @@ std::expected<PreviewResult, DecodeError> ExtractPngPreview(
             return out;
         }
         // Audit 02 #2: forbid full-decode fallback when streaming fails on huge PNGs (>128 MiB or >256 MiB pixel budget).
-        const uint64_t raw_rgba_bytes = pixels * 4ull;
-        if (file_size > 128ull * kMiB || raw_rgba_bytes > 256ull * kMiB ||
+        if (file_size > 128ull * kMiB || pixels > (256ull * kMiB) / 4ull ||
             streamed.error() == DecodeError::BudgetExceeded ||
             streamed.error() == DecodeError::Cancelled) {
             return std::unexpected(streamed.error());

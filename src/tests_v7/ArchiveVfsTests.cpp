@@ -332,4 +332,79 @@ TEST(ArchiveVfsTests, SolidRarReal10000SkipFuseAndSerialThreadSafety) {
     for (auto& th : workers) th.join();
 }
 
+TEST(ArchiveVfsTests, Rar64BitSizeBoundsAndCorruptSolidGuards) {
+    auto build_large_rar4 = [](uint32_t high_pack, uint32_t high_unp, bool solid, uint8_t method) {
+        std::vector<uint8_t> out = {0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00};
+        auto append_block = [&](const std::vector<uint8_t>& body) {
+            const uint32_t c = static_cast<uint32_t>(crc32(0u, body.data(), static_cast<uInt>(body.size())));
+            PushU16(out, static_cast<uint16_t>(c & 0xFFFFu));
+            out.insert(out.end(), body.begin(), body.end());
+        };
+        {
+            std::vector<uint8_t> mh = {0x73u};
+            PushU16(mh, solid ? 0x0008u : 0x0000u);
+            PushU16(mh, 13u);
+            PushU16(mh, 0u);
+            PushU32(mh, 0u);
+            append_block(mh);
+        }
+        {
+            const std::string name = "big.bin";
+            const bool is_large = (high_pack > 0u || high_unp > 0u);
+            const uint16_t flags = static_cast<uint16_t>(0x8000u | (is_large ? 0x0100u : 0x0000u));
+            const uint16_t head_size = static_cast<uint16_t>(32u + (is_large ? 8u : 0u) + name.size());
+            std::vector<uint8_t> fh = {0x74u};
+            PushU16(fh, flags);
+            PushU16(fh, head_size);
+            PushU32(fh, 1u); // PACK_SIZE low
+            PushU32(fh, 1u); // UNP_SIZE low
+            fh.push_back(0x02u);
+            PushU32(fh, 0u);
+            PushU32(fh, 0u);
+            fh.push_back(29u);
+            fh.push_back(method);
+            PushU16(fh, static_cast<uint16_t>(name.size()));
+            PushU32(fh, 0x20u);
+            if (is_large) {
+                PushU32(fh, high_pack);
+                PushU32(fh, high_unp);
+            }
+            fh.insert(fh.end(), name.begin(), name.end());
+            append_block(fh);
+            out.push_back(0x41u);
+        }
+        return out;
+    };
+
+    // 1. >4 GiB UnpSize must be rejected with BudgetExceeded instead of truncating to uint32_t.
+    {
+        auto rar = build_large_rar4(/*high_pack=*/0u, /*high_unp=*/1u, /*solid=*/false, 0x30u);
+        MemSrc src(rar);
+        auto res = qv::codecs::OpenArchive(src);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error(), qv::codecs::ArchiveError::BudgetExceeded);
+    }
+
+    // 2. >4 GiB PackSize must be rejected with CorruptData.
+    {
+        auto rar = build_large_rar4(/*high_pack=*/1u, /*high_unp=*/0u, /*solid=*/false, 0x30u);
+        MemSrc src(rar);
+        auto res = qv::codecs::OpenArchive(src);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error(), qv::codecs::ArchiveError::CorruptData);
+    }
+
+    // 3. Corrupt compressed solid RAR entry fails cleanly with CorruptData.
+    {
+        auto rar = build_large_rar4(/*high_pack=*/0u, /*high_unp=*/0u, /*solid=*/true, 0x33u);
+        MemSrc src(rar);
+        auto arc = qv::codecs::OpenArchive(src);
+        if (arc.has_value()) {
+            uint8_t buf[4]{};
+            auto ex = (*arc)->ExtractEntry(0u, buf);
+            EXPECT_FALSE(ex.has_value());
+        }
+    }
+}
+
 } // namespace

@@ -341,7 +341,7 @@ std::string ExtractIccDescriptionUtf8(std::span<const uint8_t> icc_bytes) {
         if (std::memcmp(tag, "mluc", 4) == 0 && sz >= 28u) {
             const uint32_t num_rec = ReadU32BE(tag + 8u);
             const uint32_t rec_sz = ReadU32BE(tag + 12u);
-            if (num_rec > 0u && rec_sz >= 12u && 16u + rec_sz <= sz) {
+            if (num_rec > 0u && rec_sz >= 12u && rec_sz <= sz - 16u) {
                 const uint32_t str_len = ReadU32BE(tag + 20u);
                 const uint32_t str_off = ReadU32BE(tag + 24u);
                 if (str_off < sz && str_len <= sz - str_off && str_len >= 2u) {

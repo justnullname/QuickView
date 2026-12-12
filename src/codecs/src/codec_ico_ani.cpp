@@ -2,6 +2,7 @@
 #include "qv_codecs/decoder.h"
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace qv::codecs {
@@ -107,9 +108,11 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeIcoDib(
     const uint32_t clr_used = RdU32LE(dib.data() + 32u);
 
     if (comp != 0u) return std::unexpected(DecodeError::Declined);
+    if (raw_h == std::numeric_limits<int32_t>::min()) return std::unexpected(DecodeError::CorruptData);
     const uint32_t w = (raw_w > 0) ? static_cast<uint32_t>(raw_w) : entry.width;
     const bool top_down = (raw_h < 0);
-    const uint32_t abs_h = static_cast<uint32_t>(raw_h < 0 ? -raw_h : raw_h);
+    const uint32_t abs_h = (raw_h < 0) ? static_cast<uint32_t>(-static_cast<int64_t>(raw_h))
+                                       : static_cast<uint32_t>(raw_h);
     const uint32_t h = (abs_h >= 2u) ? (abs_h / 2u) : entry.height;
     if (w == 0u || h == 0u || w > kMaxAniEdge || h > kMaxAniEdge) {
         return std::unexpected(DecodeError::CorruptData);

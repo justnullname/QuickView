@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace qv::codecs {
@@ -197,7 +198,9 @@ void ParseIfd1Thumbnail(const TiffView& tv, uint32_t ifd1_off, size_t tiff_base_
         }
     }
 
-    if (thumb_rel_off > 0u && thumb_len > 0u && tv.InBounds(thumb_rel_off, thumb_len)) {
+    if (thumb_rel_off > 0u && thumb_len > 0u && tv.InBounds(thumb_rel_off, thumb_len) &&
+        tiff_base_in_jpeg <= std::numeric_limits<uint32_t>::max() &&
+        thumb_rel_off <= std::numeric_limits<uint32_t>::max() - tiff_base_in_jpeg) {
         out.thumb_offset = static_cast<uint32_t>(tiff_base_in_jpeg + thumb_rel_off);
         out.thumb_length = thumb_len;
         out.has_thumbnail = true;
@@ -464,7 +467,12 @@ FastHeaderProbe ProbeImageHeaderFast(qv::core::IByteSource& src, std::string_vie
             const int32_t w = static_cast<int32_t>(ReadU32LE(view.data() + 18));
             const int32_t h = static_cast<int32_t>(ReadU32LE(view.data() + 22));
             out.width = (w > 0) ? static_cast<uint32_t>(w) : 0u;
-            out.height = (h < 0) ? static_cast<uint32_t>(-h) : static_cast<uint32_t>(h);
+            if (h == std::numeric_limits<int32_t>::min()) {
+                out.height = 0u;
+            } else {
+                out.height = (h < 0) ? static_cast<uint32_t>(-static_cast<int64_t>(h))
+                                     : static_cast<uint32_t>(h);
+            }
         }
         out.valid = (out.width > 0u && out.height > 0u);
         return out;

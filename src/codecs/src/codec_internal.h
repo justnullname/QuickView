@@ -35,9 +35,6 @@ inline bool ExceedsThumbnailBudget(uint32_t w, uint32_t h, uint32_t bytes_per_pi
 inline bool ValidateIccProfile(std::span<const uint8_t> icc) noexcept {
     if (icc.size() < 128u || icc.size() > kMaxIccBytes) return false;
     if (icc[36] != 'a' || icc[37] != 'c' || icc[38] != 's' || icc[39] != 'p') return false;
-    const uint32_t tag_count =
-        (static_cast<uint32_t>(icc[128 - 4 + 4]) == 0u ? 0u : 0u); // checked below
-    (void)tag_count;
     if (icc.size() >= 132u) {
         const uint32_t ntags =
             (static_cast<uint32_t>(icc[128]) << 24) |
