@@ -551,4 +551,47 @@ TEST(MemoryGovernorTests, UnregisterDrainBarrierBlocksUntilActiveCallbackComplet
     EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::CpuFrameCache).current_bytes, 0u);
 }
 
+TEST(MemoryGovernorTests, BumpGenerationAndSubmitPreserveNewGenerationOrdering) {
+    auto sched = qv::core::CreateJobScheduler(2);
+    struct GenCtx { uint64_t gen; std::atomic<uint64_t>* max_ran; std::atomic<int>* cleaned; };
+    auto update_max = [](std::atomic<uint64_t>& dst, uint64_t v) noexcept {
+        uint64_t cur = dst.load(std::memory_order_acquire);
+        while (v > cur && !dst.compare_exchange_weak(cur, v, std::memory_order_acq_rel, std::memory_order_acquire)) {}
+    };
+    for (int round = 0; round < 32; ++round) {
+        std::atomic<uint64_t> max_gen{0}, max_ran{0};
+        std::atomic<int> submitted{0}, cleaned{0};
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 4; ++t) {
+            threads.emplace_back([&]() {
+                for (int i = 0; i < 32; ++i) {
+                    const uint64_t g = sched->BumpGeneration(qv::core::JobLane::ComputeAndPlugin);
+                    update_max(max_gen, g);
+                    qv::core::JobDesc job{};
+                    job.lane = qv::core::JobLane::ComputeAndPlugin;
+                    job.generation_id = g;
+                    job.ctx = new GenCtx{g, &max_ran, &cleaned};
+                    job.run_fn = [](void* p, const bool*) {
+                        auto* c = static_cast<GenCtx*>(p);
+                        uint64_t cur = c->max_ran->load(std::memory_order_acquire);
+                        while (c->gen > cur && !c->max_ran->compare_exchange_weak(
+                            cur, c->gen, std::memory_order_acq_rel, std::memory_order_acquire)) {}
+                    };
+                    job.cleanup_fn = [](void* p) {
+                        auto* c = static_cast<GenCtx*>(p);
+                        c->cleaned->fetch_add(1, std::memory_order_relaxed);
+                        delete c;
+                    };
+                    submitted.fetch_add(1, std::memory_order_relaxed);
+                    (void)sched->Submit(job);
+                }
+            });
+        }
+        for (auto& th : threads) th.join();
+        sched->WaitAllIdle();
+        EXPECT_EQ(cleaned.load(std::memory_order_acquire), submitted.load(std::memory_order_acquire));
+        EXPECT_EQ(max_ran.load(std::memory_order_acquire), max_gen.load(std::memory_order_acquire));
+    }
+}
+
 } // namespace

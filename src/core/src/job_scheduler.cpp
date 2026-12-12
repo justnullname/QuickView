@@ -83,10 +83,11 @@ public:
     uint64_t BumpGeneration(JobLane lane) noexcept override {
         const size_t idx = static_cast<size_t>(lane);
         if (idx >= kLaneCount) return 0;
-        const uint64_t next = lane_gen_[idx].fetch_add(1, std::memory_order_acq_rel) + 1;
+        uint64_t next = 0;
         std::vector<JobDesc> dropped;
         {
             std::lock_guard<std::mutex> lock(mu_);
+            next = lane_gen_[idx].fetch_add(1, std::memory_order_acq_rel) + 1;
             for (bool* tok : active_cancels_[idx]) {
                 if (tok && !std::atomic_ref<bool>(*tok).exchange(true, std::memory_order_acq_rel)) {
                     atomic_cancels_.fetch_add(1, std::memory_order_relaxed);

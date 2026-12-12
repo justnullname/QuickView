@@ -75,7 +75,7 @@ public:
     void Clear(qv::rhi::IRhiDevice* rhi) noexcept;
 
     bool IsActive() const noexcept { return active_; }
-    TitanTier ActiveTier() const noexcept { return tier_; }
+    TitanTier ActiveTier() const noexcept { return tier_.load(std::memory_order_acquire); }
     uint32_t LogicalWidth() const noexcept { return logical_w_; }
     uint32_t LogicalHeight() const noexcept { return logical_h_; }
     uint32_t BaseTexWidth() const noexcept { return base_w_; }
@@ -152,6 +152,7 @@ private:
         std::shared_ptr<MasterCancelToken> token;
     };
 
+    void DecrementDecodingCount() noexcept;
     void EvictRetiredGpuTiles(qv::rhi::IRhiDevice& rhi) noexcept;
     void DrainCancelledKeys() noexcept;
     void ReapFinishedMasters(bool wait_all) noexcept;
@@ -165,7 +166,7 @@ private:
     std::unique_ptr<qv::core::TileScheduler> tile_scheduler_;
     std::string                              path_utf8_;
     qv::codecs::FormatKind                   format_ = qv::codecs::FormatKind::Unknown;
-    TitanTier                                tier_ = TitanTier::None;
+    std::atomic<TitanTier>                   tier_{TitanTier::None};
     uint32_t                                 logical_w_ = 0;
     uint32_t                                 logical_h_ = 0;
     uint32_t                                 base_w_ = 0;
@@ -198,6 +199,8 @@ private:
     std::atomic<uint32_t>                    visible_ready_{0};
     std::atomic<uint64_t>                    decode_start_ms_{0};
     std::atomic<uint64_t>                    decode_elapsed_ms_{0};
+
+    friend struct ViewerTitanBridgeTestAccessor;
 };
 
 } // namespace qv::app
