@@ -64,7 +64,7 @@ struct InfoPanelData {
 };
 
 struct InfoPanelConfig {
-    int32_t     scale_preset = 0; // 0=Global(1.0), 1=100%, 2=125%, 3=150%, 4=175%, 5=200%
+    int32_t     scale_preset = 0; // 0=Global, 1=100%, 2=125%, 3=150%, 4=175%, 5=200%
     std::string lite_items_normal = "Zoom,Position,File,Size,Disk,Format";
     std::string lite_items_compare = "File,Size,Disk,Sharp,Ent,BPP,Date";
     std::string full_items_normal = "Histogram,File,Position,RAW,Rating,Size,Disk,Date,Camera,Exp,Lens,Focal,Profile,HDR,Flash,W.Bal,Meter,Prog,Program,Format,GPS";
@@ -121,7 +121,8 @@ public:
     const InfoPanelConfig& Config() const noexcept { return cfg_; }
     void SetLanguage(Language lang) noexcept { language_ = lang; }
     Language ActiveLanguage() const noexcept { return language_; }
-    float ScaleFactor() const noexcept;
+    float ResolveEffectiveScale(float global_ui_scale) const noexcept;
+    float ScaleFactor() const noexcept { return ResolveEffectiveScale(1.0f); }
     bool ShouldShowHistogram() const noexcept;
     const std::vector<InfoPanelRow>& Rows() const noexcept { return rows_; }
 
@@ -184,7 +185,7 @@ public:
     // Middle-ellipsizes UTF-8 text to fit max_w_px (tested directly in unit tests).
     static std::string MiddleEllipsizeUtf8(std::string_view utf8,
                                            float max_w_px,
-                                           float font_size_dip,
+                                           float font_size_px,
                                            const qv::rhi::ISdfUiBatcher* batcher) noexcept;
 
     static std::string FormatByteSize(uint64_t bytes) noexcept;
@@ -192,11 +193,12 @@ public:
 
     void BuildRows(const InfoPanelData& data,
                    float value_max_w_px,
-                   float font_size_dip,
-                   const qv::rhi::ISdfUiBatcher* batcher) const;
+                   float font_size_px,
+                   const qv::rhi::ISdfUiBatcher* batcher,
+                   float dpi_scale = 1.0f) const;
     std::string BuildCompactLine(const InfoPanelData& data,
                                  float avail_text_w_px,
-                                 float font_size_dip,
+                                 float font_size_px,
                                  const qv::rhi::ISdfUiBatcher* batcher) const;
 
 private:

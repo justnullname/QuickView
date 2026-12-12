@@ -119,6 +119,7 @@ GalleryView::FilmMetrics GalleryView::ComputeFilmMetrics(float vp_w, float vp_h,
         src.main_img_oriented_w, src.main_img_oriented_h);
     fm.cell_px = DpToPx(cell_dp, s);
     fm.gap_px = std::max(DpToPx(8.0f, s), std::floor(fm.cell_px * 0.10f + 0.5f));
+    fm.cell_y_px = fm.gap_px + DpToPx(4.0f, s);
     fm.side_margin_px = DpToPx(40.0f, s);
     fm.strip_h_px = fm.cell_px + fm.gap_px * 2.0f + DpToPx(12.0f, s);
     fm.strip_rect = Rect{0.0f, 0.0f, vp_w, fm.strip_h_px};
@@ -145,8 +146,7 @@ GalleryView::FilmMetrics GalleryView::ComputeFilmMetrics(float vp_w, float vp_h,
 int32_t GalleryView::HitTestFilmstripItem(float x_px, float y_px,
                                           const FilmMetrics& fm, size_t count) const noexcept {
     if (count == 0u || !fm.thumbs_clip.Contains(x_px, y_px)) return -1;
-    const float cell_y = fm.gap_px + DpToPx(4.0f, 1.0f);
-    if (y_px < cell_y || y_px > cell_y + fm.cell_px) return -1;
+    if (y_px < fm.cell_y_px || y_px > fm.cell_y_px + fm.cell_px) return -1;
     const float stride = fm.cell_px + fm.gap_px;
     const float rel_x = x_px - fm.side_margin_px + film_scroll_x_;
     if (rel_x < 0.0f) return -1;
@@ -292,7 +292,7 @@ void GalleryView::EmitThumbQuadAspectFill(qv::rhi::ISdfUiBatcher& batcher,
 
 void GalleryView::EmitFilmstrip(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
                                 float vp_w, float vp_h, const GalleryDataSource& src) noexcept {
-    const float s = tokens.dpi_scale;
+    const float s = (tokens.dpi_scale > 0.25f) ? tokens.dpi_scale : 1.0f;
     const FilmMetrics fm = ComputeFilmMetrics(vp_w, vp_h, s, src);
     const size_t count = src.items.size();
     const float stride = fm.cell_px + fm.gap_px;
@@ -322,7 +322,7 @@ void GalleryView::EmitFilmstrip(qv::rhi::ISdfUiBatcher& batcher, const UiTokens&
             src.notify_visible_range(src.user_ctx, first_idx, last_idx, center_idx, kThumbTierSmall);
         }
 
-        const float cell_y = fm.gap_px + DpToPx(4.0f, s);
+        const float cell_y = fm.cell_y_px;
         const float cell_r = DpToPx(6.0f, s);
         const float border_w = (s >= 1.5f) ? 3.0f : 2.0f;
         const float border_off = border_w * 0.5f;
@@ -351,9 +351,10 @@ void GalleryView::EmitFilmstrip(qv::rhi::ISdfUiBatcher& batcher, const UiTokens&
             } else {
                 widgets::DrawSurface(batcher, tokens, SurfaceVariant::SubCard, cell, cell_r, 1.0f);
                 if (src.items[i].is_cloud_placeholder) {
+                    const float caption_px = tokens.font_caption_dip * s;
                     batcher.PushTextRun(LocalizedCloudBadge(tokens.resolved_language),
-                                        cell.x + DpToPx(6.0f, s), cell.CenterY() - DpToPx(6.0f, s),
-                                        cell.w - DpToPx(12.0f, s), tokens.font_caption_dip,
+                                        cell.x + DpToPx(6.0f, s), cell.CenterY() - caption_px * 0.5f,
+                                        cell.w - DpToPx(12.0f, s), caption_px,
                                         tokens.fg_muted, tokens.locale_bcp47, false);
                 }
             }

@@ -214,16 +214,18 @@ bool GalleryView::GetHoveredTooltip(Rect& out_anchor, std::string_view& out_text
 void GalleryView::EmitDetailCardText(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
                                      const Rect& cell, const Rect& thumb_rect,
                                      const GalleryItemView& item) const noexcept {
-    const float s = tokens.dpi_scale;
+    const float s = (tokens.dpi_scale > 0.25f) ? tokens.dpi_scale : 1.0f;
+    const float body_px = tokens.font_body_dip * s;
+    const float caption_px = tokens.font_caption_dip * s;
     const float tx = thumb_rect.Right() + DpToPx(12.0f, s);
-    const float tw = std::max(20.0f, cell.Right() - tx - DpToPx(12.0f, s));
-    const std::string name = InfoPanel::MiddleEllipsizeUtf8(item.name_utf8, tw, tokens.font_body_dip, &batcher);
-    batcher.PushTextRun(name, tx, cell.y + DpToPx(8.0f, s), tw, tokens.font_body_dip,
+    const float tw = std::max(DpToPx(20.0f, s), cell.Right() - tx - DpToPx(12.0f, s));
+    const std::string name = InfoPanel::MiddleEllipsizeUtf8(item.name_utf8, tw, body_px, &batcher);
+    batcher.PushTextRun(name, tx, cell.y + DpToPx(8.0f, s), tw, body_px,
                         tokens.fg_normal, tokens.locale_bcp47, false);
 
     const std::string meta = FormatDetailMetadataLine(item, cfg_.detail_columns_mask, tokens.resolved_language);
     if (!meta.empty()) {
-        batcher.PushTextRun(meta, tx, cell.y + DpToPx(28.0f, s), tw, tokens.font_caption_dip,
+        batcher.PushTextRun(meta, tx, cell.y + DpToPx(28.0f, s), tw, caption_px,
                             tokens.fg_muted, tokens.locale_bcp47, false);
     }
 }
@@ -232,11 +234,13 @@ void GalleryView::EmitEmptyState(qv::rhi::ISdfUiBatcher& batcher, const UiTokens
                                  const Rect& area) const noexcept {
     const std::string_view msg = LocalizedEmptyState(tokens.resolved_language);
     if (msg.empty() || area.Empty()) return;
-    const float tw = batcher.MeasureTextWidthPx(msg, tokens.font_body_dip, tokens.locale_bcp47, false);
-    const float x = std::max(area.x + DpToPx(12.0f, tokens.dpi_scale), area.CenterX() - tw * 0.5f);
-    const float y = area.CenterY() - DpToPx(tokens.font_body_dip * 0.5f, tokens.dpi_scale);
-    batcher.PushTextRun(msg, x, y, std::max(40.0f, area.w - DpToPx(24.0f, tokens.dpi_scale)),
-                        tokens.font_body_dip, tokens.fg_muted, tokens.locale_bcp47, false);
+    const float s = (tokens.dpi_scale > 0.25f) ? tokens.dpi_scale : 1.0f;
+    const float body_px = tokens.font_body_dip * s;
+    const float tw = batcher.MeasureTextWidthPx(msg, body_px, tokens.locale_bcp47, false);
+    const float x = std::max(area.x + DpToPx(12.0f, s), area.CenterX() - tw * 0.5f);
+    const float y = area.CenterY() - body_px * 0.5f;
+    batcher.PushTextRun(msg, x, y, std::max(DpToPx(40.0f, s), area.w - DpToPx(24.0f, s)),
+                        body_px, tokens.fg_muted, tokens.locale_bcp47, false);
 }
 
 size_t GalleryView::MultiSelectedCount() const noexcept {
@@ -275,7 +279,8 @@ void GalleryView::ToggleMultiSelect(size_t index, size_t total, bool shift_range
 
 void GalleryView::EmitGridBottomBar(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
                                     float vp_w, const GridMetrics& gm) const noexcept {
-    const float s = tokens.dpi_scale;
+    const float s = (tokens.dpi_scale > 0.25f) ? tokens.dpi_scale : 1.0f;
+    const float caption_px = tokens.font_caption_dip * s;
     widgets::DrawDivider(batcher, tokens, Rect{0.0f, gm.bar_rect.y, vp_w, 1.0f}, false, 0.85f);
 
     const float mode_ic = DpToPx(16.0f, s);
@@ -305,9 +310,9 @@ void GalleryView::EmitGridBottomBar(qv::rhi::ISdfUiBatcher& batcher, const UiTok
     }
     const uint32_t auto_col = auto_cols_ ? tokens.accent : ScaleColorAlpha(tokens.fg_normal, auto_hovered_ ? 0.82f : 0.45f);
     const std::string_view auto_lbl = LocalizedAutoLabel(tokens.resolved_language);
-    const float auto_tw = batcher.MeasureTextWidthPx(auto_lbl, 11.0f, tokens.locale_bcp47, false);
+    const float auto_tw = batcher.MeasureTextWidthPx(auto_lbl, caption_px, tokens.locale_bcp47, false);
     batcher.PushTextRun(auto_lbl, std::max(gm.auto_rect.x, gm.auto_rect.Right() - auto_tw - DpToPx(2.0f, s)),
-                        gm.bar_rect.CenterY() - DpToPx(6.5f, s), gm.auto_rect.w, 11.0f, auto_col, tokens.locale_bcp47, false);
+                        gm.bar_rect.CenterY() - DpToPx(6.5f, s), gm.auto_rect.w, caption_px, auto_col, tokens.locale_bcp47, false);
 
     const float sl_v01 = std::clamp((preferred_thumb_px_ - kThumbMinPx) / (kThumbMaxPx - kThumbMinPx), 0.0f, 1.0f);
     const float tr_h = std::max(2.0f, DpToPx(2.0f, s));
@@ -338,8 +343,8 @@ void GalleryView::EmitGridBottomBar(qv::rhi::ISdfUiBatcher& batcher, const UiTok
         const std::string msel_txt = FormatSelectedCount(msel, tokens.resolved_language);
         const float sx = gm.slider_rect.Right() + DpToPx(28.0f, s);
         batcher.PushTextRun(msel_txt, sx, gm.bar_rect.CenterY() - DpToPx(6.0f, s),
-                            std::max(40.0f, gm.close_rect.x - sx - DpToPx(12.0f, s)),
-                            tokens.font_caption_dip, tokens.accent, tokens.locale_bcp47, false);
+                            std::max(DpToPx(40.0f, s), gm.close_rect.x - sx - DpToPx(12.0f, s)),
+                            caption_px, tokens.accent, tokens.locale_bcp47, false);
     }
 
     const float cl_sz = DpToPx(14.0f, s);

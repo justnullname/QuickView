@@ -8,10 +8,10 @@ namespace qv::ui {
 
 namespace {
 
-float MeasureUtf8WidthLocal(std::string_view text, float font_size_dip,
+float MeasureUtf8WidthLocal(std::string_view text, float font_size_px,
                             const qv::rhi::ISdfUiBatcher* batcher) noexcept {
     if (text.empty()) return 0.0f;
-    if (batcher) return batcher->MeasureTextWidthPx(text, font_size_dip);
+    if (batcher) return batcher->MeasureTextWidthPx(text, font_size_px);
     float units = 0.0f;
     for (size_t i = 0; i < text.size();) {
         const uint8_t b = static_cast<uint8_t>(text[i]);
@@ -29,7 +29,7 @@ float MeasureUtf8WidthLocal(std::string_view text, float font_size_dip,
             i += 4u;
         }
     }
-    return units * font_size_dip;
+    return units * font_size_px;
 }
 
 std::vector<size_t> CollectUtf8Bounds(std::string_view s) {
@@ -68,10 +68,10 @@ inline void BlendOverStraight(uint8_t* px, float sr, float sg, float sb, float s
 
 std::string InfoPanel::MiddleEllipsizeUtf8(std::string_view utf8,
                                            float max_w_px,
-                                           float font_size_dip,
+                                           float font_size_px,
                                            const qv::rhi::ISdfUiBatcher* batcher) noexcept {
     if (utf8.empty() || max_w_px <= 1.0f) return std::string(utf8);
-    if (MeasureUtf8WidthLocal(utf8, font_size_dip, batcher) <= max_w_px) {
+    if (MeasureUtf8WidthLocal(utf8, font_size_px, batcher) <= max_w_px) {
         return std::string(utf8);
     }
     const auto bounds = CollectUtf8Bounds(utf8);
@@ -90,7 +90,7 @@ std::string InfoPanel::MiddleEllipsizeUtf8(std::string_view utf8,
         cand.append(utf8.substr(0u, bounds[left_cps]));
         cand.append("...");
         cand.append(utf8.substr(bounds[cp_count - right_cps]));
-        if (MeasureUtf8WidthLocal(cand, font_size_dip, batcher) <= max_w_px) {
+        if (MeasureUtf8WidthLocal(cand, font_size_px, batcher) <= max_w_px) {
             best = std::move(cand);
             lo = keep + 1u;
         } else {

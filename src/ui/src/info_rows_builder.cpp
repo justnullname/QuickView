@@ -7,10 +7,10 @@ namespace qv::ui {
 
 namespace {
 
-float MeasureUtf8WidthBuilder(std::string_view text, float font_size_dip,
+float MeasureUtf8WidthBuilder(std::string_view text, float font_size_px,
                               const qv::rhi::ISdfUiBatcher* batcher) noexcept {
     if (text.empty()) return 0.0f;
-    if (batcher) return batcher->MeasureTextWidthPx(text, font_size_dip);
+    if (batcher) return batcher->MeasureTextWidthPx(text, font_size_px);
     float units = 0.0f;
     for (size_t i = 0; i < text.size();) {
         const uint8_t b = static_cast<uint8_t>(text[i]);
@@ -28,7 +28,7 @@ float MeasureUtf8WidthBuilder(std::string_view text, float font_size_dip,
             i += 4u;
         }
     }
-    return units * font_size_dip;
+    return units * font_size_px;
 }
 
 std::vector<size_t> CollectUtf8BoundsLocal(std::string_view s) {
@@ -46,11 +46,11 @@ std::vector<size_t> CollectUtf8BoundsLocal(std::string_view s) {
     return pos;
 }
 
-std::string EndEllipsizeUtf8Builder(std::string_view utf8, float max_w_px, float font_size_dip,
+std::string EndEllipsizeUtf8Builder(std::string_view utf8, float max_w_px, float font_size_px,
                                     const qv::rhi::ISdfUiBatcher* batcher, bool& out_truncated) {
     out_truncated = false;
     if (utf8.empty() || max_w_px <= 1.0f) return std::string(utf8);
-    if (MeasureUtf8WidthBuilder(utf8, font_size_dip, batcher) <= max_w_px) {
+    if (MeasureUtf8WidthBuilder(utf8, font_size_px, batcher) <= max_w_px) {
         return std::string(utf8);
     }
     out_truncated = true;
@@ -63,7 +63,7 @@ std::string EndEllipsizeUtf8Builder(std::string_view utf8, float max_w_px, float
         const size_t mid = (lo + hi + 1u) / 2u;
         std::string cand(utf8.substr(0u, bounds[mid]));
         cand += "...";
-        if (MeasureUtf8WidthBuilder(cand, font_size_dip, batcher) <= max_w_px) {
+        if (MeasureUtf8WidthBuilder(cand, font_size_px, batcher) <= max_w_px) {
             best = std::move(cand);
             lo = mid;
         } else {
@@ -100,13 +100,15 @@ std::string_view InfoPanel::LocalizedFieldLabel(Language /*lang*/, std::string_v
     return key;
 }
 
-float InfoPanel::ScaleFactor() const noexcept {
+float InfoPanel::ResolveEffectiveScale(float global_ui_scale) const noexcept {
+    const float base = (global_ui_scale > 0.25f) ? global_ui_scale : 1.0f;
     switch (cfg_.scale_preset) {
+        case 1: return 1.0f;
         case 2: return 1.25f;
         case 3: return 1.50f;
         case 4: return 1.75f;
         case 5: return 2.00f;
-        default: return 1.0f;
+        default: return base;
     }
 }
 
@@ -143,7 +145,7 @@ void InfoPanel::ApplyConfig(const qv::core::AppConfig& cfg, bool apply_startup_m
 
 std::string InfoPanel::BuildCompactLine(const InfoPanelData& data,
                                         float avail_text_w_px,
-                                        float font_size_dip,
+                                        float font_size_px,
                                         const qv::rhi::ISdfUiBatcher* batcher) const {
     const std::string_view sep = cfg_.lite_separator.empty()
                                      ? std::string_view(" \xC2\xB7 ")
@@ -222,8 +224,8 @@ std::string InfoPanel::BuildCompactLine(const InfoPanelData& data,
 
     float non_file_w = 0.0f;
     for (size_t i = 0u; i < parts.size(); ++i) {
-        if (i > 0u) non_file_w += MeasureUtf8WidthBuilder(sep, font_size_dip, batcher);
-        if (!parts[i].is_file) non_file_w += MeasureUtf8WidthBuilder(parts[i].text, font_size_dip, batcher);
+        if (i > 0u) non_file_w += MeasureUtf8WidthBuilder(sep, font_size_px, batcher);
+        if (!parts[i].is_file) non_file_w += MeasureUtf8WidthBuilder(parts[i].text, font_size_px, batcher);
     }
     const float max_name_w = std::max(48.0f, avail_text_w_px - non_file_w);
 
@@ -231,7 +233,7 @@ std::string InfoPanel::BuildCompactLine(const InfoPanelData& data,
     for (size_t i = 0u; i < parts.size(); ++i) {
         if (i > 0u) line.append(sep);
         if (parts[i].is_file) {
-            line += MiddleEllipsizeUtf8(parts[i].text, max_name_w, font_size_dip, batcher);
+            line += MiddleEllipsizeUtf8(parts[i].text, max_name_w, font_size_px, batcher);
         } else {
             line += parts[i].text;
         }
@@ -241,9 +243,11 @@ std::string InfoPanel::BuildCompactLine(const InfoPanelData& data,
 
 void InfoPanel::BuildRows(const InfoPanelData& data,
                           float value_max_w_px,
-                          float font_size_dip,
-                          const qv::rhi::ISdfUiBatcher* batcher) const {
+                          float font_size_px,
+                          const qv::rhi::ISdfUiBatcher* batcher,
+                          float dpi_scale) const {
     rows_.clear();
+    const float s = (dpi_scale > 0.25f) ? dpi_scale : 1.0f;
     bool first_row = true;
 
     auto push_row = [&](std::string_view icon_id, std::string_view key,
@@ -260,25 +264,25 @@ void InfoPanel::BuildRows(const InfoPanelData& data,
                              : std::move(copy_payload);
         r.copy_label = r.label;
         r.copy_osd_id = copy_osd_id;
-        const float max_w = first_row ? std::max(36.0f, value_max_w_px - 38.0f) : value_max_w_px;
+        const float max_w = first_row ? std::max(DpToPx(36.0f, s), value_max_w_px - DpToPx(38.0f, s)) : value_max_w_px;
         first_row = false;
         float main_max_w = max_w;
         float sub_max_w = 0.0f;
-        if (!r.value_sub.empty() && max_w > 24.0f) {
-            const float sub_natural = MeasureUtf8WidthBuilder(r.value_sub, font_size_dip, batcher) + 6.0f;
+        if (!r.value_sub.empty() && max_w > DpToPx(24.0f, s)) {
+            const float sub_natural = MeasureUtf8WidthBuilder(r.value_sub, font_size_px, batcher) + DpToPx(6.0f, s);
             const float min_main = max_w * 0.42f;
             sub_max_w = std::min(sub_natural, std::max(0.0f, max_w - min_main));
-            main_max_w = std::max(24.0f, max_w - sub_max_w);
+            main_max_w = std::max(DpToPx(24.0f, s), max_w - sub_max_w);
         }
-        if (key == "File" && main_max_w > 10.0f) {
-            r.display_value = MiddleEllipsizeUtf8(value, main_max_w, font_size_dip, batcher);
+        if (key == "File" && main_max_w > DpToPx(10.0f, s)) {
+            r.display_value = MiddleEllipsizeUtf8(value, main_max_w, font_size_px, batcher);
             r.truncated = (r.display_value != value);
         } else {
-            r.display_value = EndEllipsizeUtf8Builder(value, main_max_w, font_size_dip, batcher, r.truncated);
+            r.display_value = EndEllipsizeUtf8Builder(value, main_max_w, font_size_px, batcher, r.truncated);
         }
         if (!r.value_sub.empty()) {
             bool sub_trunc = false;
-            r.display_sub = EndEllipsizeUtf8Builder(r.value_sub, std::max(16.0f, sub_max_w), font_size_dip, batcher, sub_trunc);
+            r.display_sub = EndEllipsizeUtf8Builder(r.value_sub, std::max(DpToPx(16.0f, s), sub_max_w), font_size_px, batcher, sub_trunc);
             r.truncated = r.truncated || sub_trunc;
         }
         r.value = std::move(value);
