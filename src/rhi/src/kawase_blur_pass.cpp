@@ -221,7 +221,7 @@ bool SdfUiBatcher::EnsureBlurPyramid(ID3D11Device* device, uint32_t w, uint32_t 
     blur_vp_w_ = w;
     blur_vp_h_ = h;
     blur_scene_fmt_ = scene_fmt;
-    blur_snapshot_valid_ = false;
+    InvalidateBlurSnapshot();
     return true;
 }
 
@@ -234,7 +234,7 @@ void SdfUiBatcher::ReleaseBlurPyramid() noexcept {
     blur_vp_w_ = 0u;
     blur_vp_h_ = 0u;
     blur_scene_fmt_ = DXGI_FORMAT_UNKNOWN;
-    blur_snapshot_valid_ = false;
+    InvalidateBlurSnapshot();
 }
 
 void SdfUiBatcher::RunKawasePass(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps,
@@ -291,9 +291,89 @@ void SdfUiBatcher::ExecuteKawasePassIfNeeded(ID3D11Device* device,
     back_buf->GetDesc(&bdesc);
     if (!EnsureBlurPyramid(device, vp_w, vp_h, bdesc.Format)) return;
 
-    if (blur_snapshot_valid_ && last_blurred_epoch_ == canvas_epoch) {
+    const float k_scale = std::clamp((blur_radius_px_ / 18.0f) * dpi_scale_, 0.5f, 2.2f);
+    const bool same_snapshot = blur_snapshot_valid_ &&
+                               (last_blurred_epoch_ == canvas_epoch) &&
+                               (std::fabs(last_blur_k_scale_ - k_scale) <= 1e-4f);
+    if (same_snapshot && blur_snapshot_full_viewport_) {
         out_blur_reused = true;
         return;
+    }
+
+    const LONG max_w = static_cast<LONG>(vp_w);
+    const LONG max_h = static_cast<LONG>(vp_h);
+
+    auto compute_req_rect = [&](const SdfPrimitive& p, BlurCoverageRect& out) -> bool {
+        if (p.glass_strength <= 0.001f || p.rect[2] <= 0.5f || p.rect[3] <= 0.5f) return false;
+        float min_x = p.rect[0];
+        float min_y = p.rect[1];
+        float max_x = p.rect[0] + p.rect[2];
+        float max_y = p.rect[1] + p.rect[3];
+        float smin_pad = 0.0f;
+        if (p.smin_k > 0.01f && p.partner_rect[2] > 0.5f && p.partner_rect[3] > 0.5f) {
+            min_x = std::min(min_x, p.partner_rect[0]);
+            min_y = std::min(min_y, p.partner_rect[1]);
+            max_x = std::max(max_x, p.partner_rect[0] + p.partner_rect[2]);
+            max_y = std::max(max_y, p.partner_rect[1] + p.partner_rect[3]);
+            smin_pad = std::ceil(p.smin_k * 0.5f);
+        }
+
+        const float min_half = std::max(std::min(p.rect[2], p.rect[3]) * 0.5f, 1.0f);
+        const float eff_refr = std::min(std::max(p.refraction_px, 0.0f), min_half * 0.65f);
+        const float disp_frac = std::clamp(p.dispersion_px, 0.0f, 0.14f);
+        float refr_pad = eff_refr * (1.0f + disp_frac) + 0.85f * dpi_scale_ + 1.0f;
+        if (p.ripple_strength > 0.001f) {
+            refr_pad += (4.0f * dpi_scale_ + std::max(p.refraction_px, 0.0f) * 0.25f) * (1.0f + disp_frac);
+        }
+
+        float sh_pad_x = 0.0f;
+        float sh_pad_b = 0.0f;
+        if (p.shadow_sigma > 0.25f && p.shadow_alpha > 0.001f) {
+            const float sh_off = std::max(p.shadow_sigma * 0.55f, 3.5f * dpi_scale_);
+            sh_pad_x = p.shadow_sigma * 3.0f;
+            sh_pad_b = p.shadow_sigma * 3.0f + sh_off;
+        }
+
+        const LONG pad_x = static_cast<LONG>(std::ceil(std::max(refr_pad, sh_pad_x) + smin_pad));
+        const LONG pad_t = static_cast<LONG>(std::ceil(refr_pad + smin_pad));
+        const LONG pad_b = static_cast<LONG>(std::ceil(std::max(refr_pad, sh_pad_b) + smin_pad));
+
+        out.x0 = std::clamp<LONG>(static_cast<LONG>(std::floor(min_x)) - pad_x, 0, max_w);
+        out.y0 = std::clamp<LONG>(static_cast<LONG>(std::floor(min_y)) - pad_t, 0, max_h);
+        out.x1 = std::clamp<LONG>(static_cast<LONG>(std::ceil(max_x)) + pad_x, 0, max_w);
+        out.y1 = std::clamp<LONG>(static_cast<LONG>(std::ceil(max_y)) + pad_b, 0, max_h);
+        return (out.x1 > out.x0 && out.y1 > out.y0);
+    };
+
+    auto is_rect_covered = [](const BlurCoverageRect& req,
+                              const BlurCoverageRect* cov, uint32_t cov_count) -> bool {
+        for (uint32_t i = 0u; i < cov_count; ++i) {
+            if (req.x0 >= cov[i].x0 && req.y0 >= cov[i].y0 &&
+                req.x1 <= cov[i].x1 && req.y1 <= cov[i].y1) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    bool force_full_viewport = false;
+    if (same_snapshot) {
+        bool all_covered = true;
+        for (const auto& p : prims_) {
+            BlurCoverageRect req{};
+            if (!compute_req_rect(p, req)) continue;
+            if (!is_rect_covered(req, covered_rects_, covered_rect_count_)) {
+                all_covered = false;
+                break;
+            }
+        }
+        if (all_covered) {
+            out_blur_reused = true;
+            return;
+        }
+        // One-shot full-viewport promotion on same-epoch coverage miss avoids repeated partial-ROI churn
+        // and cross-ROI luma_grid/border contamination when panels reveal or slide in.
+        force_full_viewport = true;
     }
 
     const float blend_zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -302,30 +382,37 @@ void SdfUiBatcher::ExecuteKawasePassIfNeeded(ID3D11Device* device,
 
     // Build up to 4 merged padded glass ROIs so dynamic zoom/pan only copies & blurs
     // the ~3-8% screen area actually covered by glass capsules instead of 100% of the viewport.
-    struct RoiPx { LONG x0, y0, x1, y1; };
-    RoiPx rois[4]{};
-    uint32_t roi_count = 0u;
-    const LONG pad = static_cast<LONG>(std::ceil(56.0f * dpi_scale_));
-    const LONG max_w = static_cast<LONG>(vp_w);
-    const LONG max_h = static_cast<LONG>(vp_h);
+    // Kawase multi-pass tap reach is (28.5 * k_scale + 7.5) full-res px for up_levels_[0] plus
+    // per-mip scissor quantization and luma_grid 1/16 bilinear margins.
+    const LONG apron_pad = static_cast<LONG>(
+        std::ceil(std::max(28.5f * k_scale + 28.0f, 8.5f * k_scale + 50.0f)));
 
-    auto add_roi = [&](const float r[4]) {
-        if (r[2] <= 0.5f || r[3] <= 0.5f) return;
-        RoiPx nr{
-            std::clamp<LONG>(static_cast<LONG>(std::floor(r[0])) - pad, 0, max_w),
-            std::clamp<LONG>(static_cast<LONG>(std::floor(r[1])) - pad, 0, max_h),
-            std::clamp<LONG>(static_cast<LONG>(std::ceil(r[0] + r[2])) + pad, 0, max_w),
-            std::clamp<LONG>(static_cast<LONG>(std::ceil(r[1] + r[3])) + pad, 0, max_h)
+    BlurCoverageRect rois[4]{};
+    uint32_t roi_count = 0u;
+
+    auto add_padded_roi = [&](const BlurCoverageRect& req) {
+        BlurCoverageRect nr{
+            std::clamp<LONG>(req.x0 - apron_pad, 0, max_w),
+            std::clamp<LONG>(req.y0 - apron_pad, 0, max_h),
+            std::clamp<LONG>(req.x1 + apron_pad, 0, max_w),
+            std::clamp<LONG>(req.y1 + apron_pad, 0, max_h)
         };
         if (nr.x1 <= nr.x0 || nr.y1 <= nr.y0) return;
-        for (uint32_t i = 0u; i < roi_count; ++i) {
-            if (nr.x0 <= rois[i].x1 && nr.x1 >= rois[i].x0 &&
-                nr.y0 <= rois[i].y1 && nr.y1 >= rois[i].y0) {
-                rois[i].x0 = std::min(rois[i].x0, nr.x0);
-                rois[i].y0 = std::min(rois[i].y0, nr.y0);
-                rois[i].x1 = std::max(rois[i].x1, nr.x1);
-                rois[i].y1 = std::max(rois[i].y1, nr.y1);
-                return;
+
+        bool merged = true;
+        while (merged) {
+            merged = false;
+            for (uint32_t i = 0u; i < roi_count; ++i) {
+                if (nr.x0 <= rois[i].x1 && nr.x1 >= rois[i].x0 &&
+                    nr.y0 <= rois[i].y1 && nr.y1 >= rois[i].y0) {
+                    nr.x0 = std::min(nr.x0, rois[i].x0);
+                    nr.y0 = std::min(nr.y0, rois[i].y0);
+                    nr.x1 = std::max(nr.x1, rois[i].x1);
+                    nr.y1 = std::max(nr.y1, rois[i].y1);
+                    rois[i] = rois[--roi_count];
+                    merged = true;
+                    break;
+                }
             }
         }
         if (roi_count < 4u) {
@@ -338,10 +425,12 @@ void SdfUiBatcher::ExecuteKawasePassIfNeeded(ID3D11Device* device,
         }
     };
 
-    for (const auto& p : prims_) {
-        if (p.glass_strength > 0.001f) {
-            add_roi(p.rect);
-            if (p.smin_k > 0.01f) add_roi(p.partner_rect);
+    if (!force_full_viewport) {
+        for (const auto& p : prims_) {
+            BlurCoverageRect req{};
+            if (compute_req_rect(p, req)) {
+                add_padded_roi(req);
+            }
         }
     }
 
@@ -350,8 +439,92 @@ void SdfUiBatcher::ExecuteKawasePassIfNeeded(ID3D11Device* device,
         roi_area += static_cast<uint64_t>(rois[i].x1 - rois[i].x0) *
                     static_cast<uint64_t>(rois[i].y1 - rois[i].y0);
     }
-    const bool use_roi = (roi_count > 0u) && rast_scissor_ &&
-                         (roi_area * 100ull < static_cast<uint64_t>(vp_w) * vp_h * 65ull);
+    bool use_roi = !force_full_viewport && (roi_count > 0u) && rast_scissor_ &&
+                   (roi_area * 100ull < static_cast<uint64_t>(vp_w) * vp_h * 65ull);
+
+    auto propagate_axis = [](LONG s0, LONG s1, uint32_t src_n, uint32_t dst_n,
+                             float tap_off, LONG& d0, LONG& d1) {
+        const float ratio = static_cast<float>(dst_n) / static_cast<float>(std::max<uint32_t>(1u, src_n));
+        const LONG dn = static_cast<LONG>(dst_n);
+        if (s0 <= 0) {
+            d0 = 0;
+        } else {
+            d0 = std::clamp<LONG>(
+                static_cast<LONG>(std::ceil((static_cast<float>(s0) + 0.5f + tap_off) * ratio - 0.5f + 1e-3f)),
+                0, dn);
+        }
+        if (s1 >= static_cast<LONG>(src_n)) {
+            d1 = dn;
+        } else {
+            d1 = std::clamp<LONG>(
+                static_cast<LONG>(std::floor((static_cast<float>(s1) - 0.5f - tap_off) * ratio + 0.5f - 1e-3f)),
+                0, dn);
+        }
+    };
+
+    auto propagate_scissor = [&](const D3D11_RECT& src, uint32_t src_w, uint32_t src_h,
+                                 uint32_t dst_w, uint32_t dst_h, float tap_off,
+                                 D3D11_RECT& dst) -> bool {
+        propagate_axis(src.left, src.right, src_w, dst_w, tap_off, dst.left, dst.right);
+        propagate_axis(src.top, src.bottom, src_h, dst_h, tap_off, dst.top, dst.bottom);
+        return (dst.right > dst.left && dst.bottom > dst.top);
+    };
+
+    D3D11_RECT sr_d0[4]{};
+    D3D11_RECT sr_d1[4]{};
+    D3D11_RECT sr_d2[4]{};
+    D3D11_RECT sr_lg[4]{};
+    D3D11_RECT sr_u0[4]{};
+    BlurCoverageRect valid_rects[4]{};
+
+    if (use_roi) {
+        for (uint32_t i = 0u; i < roi_count; ++i) {
+            const D3D11_RECT src_box{rois[i].x0, rois[i].y0, rois[i].x1, rois[i].y1};
+            if (!propagate_scissor(src_box, vp_w, vp_h, down_levels_[0].w, down_levels_[0].h,
+                                   std::max(1.0f * k_scale, 0.5f), sr_d0[i]) ||
+                !propagate_scissor(sr_d0[i], down_levels_[0].w, down_levels_[0].h,
+                                   down_levels_[1].w, down_levels_[1].h,
+                                   std::max(1.25f * k_scale, 0.5f), sr_d1[i]) ||
+                !propagate_scissor(sr_d1[i], down_levels_[1].w, down_levels_[1].h,
+                                   down_levels_[2].w, down_levels_[2].h,
+                                   std::max(1.25f * k_scale, 0.5f), sr_d2[i]) ||
+                !propagate_scissor(sr_d2[i], down_levels_[2].w, down_levels_[2].h,
+                                   luma_grid_.w, luma_grid_.h, 0.5f, sr_lg[i]) ||
+                !propagate_scissor(sr_d2[i], down_levels_[2].w, down_levels_[2].h,
+                                   up_levels_[0].w, up_levels_[0].h,
+                                   2.0f * std::max(1.25f * k_scale, 0.5f), sr_u0[i])) {
+                use_roi = false;
+                break;
+            }
+
+            D3D11_RECT uv_full{}, lg_full{};
+            (void)propagate_scissor(sr_u0[i], up_levels_[0].w, up_levels_[0].h, vp_w, vp_h, 0.0f, uv_full);
+            (void)propagate_scissor(sr_lg[i], luma_grid_.w, luma_grid_.h, vp_w, vp_h, 0.0f, lg_full);
+
+            const LONG sx0 = (rois[i].x0 <= 0) ? 0 : std::min(rois[i].x0 + 1, max_w);
+            const LONG sy0 = (rois[i].y0 <= 0) ? 0 : std::min(rois[i].y0 + 1, max_h);
+            const LONG sx1 = (rois[i].x1 >= max_w) ? max_w : std::max<LONG>(rois[i].x1 - 1, 0);
+            const LONG sy1 = (rois[i].y1 >= max_h) ? max_h : std::max<LONG>(rois[i].y1 - 1, 0);
+
+            valid_rects[i].x0 = std::max(sx0, std::max(uv_full.left, lg_full.left));
+            valid_rects[i].y0 = std::max(sy0, std::max(uv_full.top, lg_full.top));
+            valid_rects[i].x1 = std::min(sx1, std::min(uv_full.right, lg_full.right));
+            valid_rects[i].y1 = std::min(sy1, std::min(uv_full.bottom, lg_full.bottom));
+            if (valid_rects[i].x1 <= valid_rects[i].x0 || valid_rects[i].y1 <= valid_rects[i].y0) {
+                use_roi = false;
+                break;
+            }
+        }
+        if (use_roi) {
+            for (const auto& p : prims_) {
+                BlurCoverageRect req{};
+                if (compute_req_rect(p, req) && !is_rect_covered(req, valid_rects, roi_count)) {
+                    use_roi = false;
+                    break;
+                }
+            }
+        }
+    }
 
     if (use_roi) {
         for (uint32_t i = 0u; i < roi_count; ++i) {
@@ -366,55 +539,45 @@ void SdfUiBatcher::ExecuteKawasePassIfNeeded(ID3D11Device* device,
         ctx->CopyResource(scene_tex_.Get(), back_buf);
     }
 
-    auto build_scissors = [&](uint32_t dst_w, uint32_t dst_h, D3D11_RECT out_sr[4]) -> uint32_t {
-        if (!use_roi) return 0u;
-        const float sx = static_cast<float>(dst_w) / static_cast<float>(vp_w);
-        const float sy = static_cast<float>(dst_h) / static_cast<float>(vp_h);
-        for (uint32_t i = 0u; i < roi_count; ++i) {
-            out_sr[i].left   = std::clamp<LONG>(static_cast<LONG>(std::floor(rois[i].x0 * sx)) - 2, 0, static_cast<LONG>(dst_w));
-            out_sr[i].top    = std::clamp<LONG>(static_cast<LONG>(std::floor(rois[i].y0 * sy)) - 2, 0, static_cast<LONG>(dst_h));
-            out_sr[i].right  = std::clamp<LONG>(static_cast<LONG>(std::ceil(rois[i].x1 * sx)) + 2, 0, static_cast<LONG>(dst_w));
-            out_sr[i].bottom = std::clamp<LONG>(static_cast<LONG>(std::ceil(rois[i].y1 * sy)) + 2, 0, static_cast<LONG>(dst_h));
-        }
-        return roi_count;
-    };
-
-    const float k_scale = std::clamp((blur_radius_px_ / 18.0f) * dpi_scale_, 0.5f, 2.2f);
-    D3D11_RECT sr[4]{};
-    uint32_t sr_n = build_scissors(down_levels_[0].w, down_levels_[0].h, sr);
+    const uint32_t sr_n = use_roi ? roi_count : 0u;
     RunKawasePass(ctx, ps_kawase_down_.Get(), scene_srv_.Get(), vp_w, vp_h,
                   down_levels_[0].rtv.Get(), down_levels_[0].w, down_levels_[0].h, 1.0f * k_scale, true,
-                  sr_n ? sr : nullptr, sr_n);
+                  sr_n ? sr_d0 : nullptr, sr_n);
 
-    sr_n = build_scissors(down_levels_[1].w, down_levels_[1].h, sr);
     RunKawasePass(ctx, ps_kawase_down_.Get(),
                   down_levels_[0].srv.Get(), down_levels_[0].w, down_levels_[0].h,
                   down_levels_[1].rtv.Get(), down_levels_[1].w, down_levels_[1].h, 1.25f * k_scale, false,
-                  sr_n ? sr : nullptr, sr_n);
+                  sr_n ? sr_d1 : nullptr, sr_n);
 
-    sr_n = build_scissors(down_levels_[2].w, down_levels_[2].h, sr);
     RunKawasePass(ctx, ps_kawase_down_.Get(),
                   down_levels_[1].srv.Get(), down_levels_[1].w, down_levels_[1].h,
                   down_levels_[2].rtv.Get(), down_levels_[2].w, down_levels_[2].h, 1.25f * k_scale, false,
-                  sr_n ? sr : nullptr, sr_n);
+                  sr_n ? sr_d2 : nullptr, sr_n);
 
-    sr_n = build_scissors(luma_grid_.w, luma_grid_.h, sr);
     RunKawasePass(ctx, ps_kawase_luma_.Get(),
                   down_levels_[2].srv.Get(), down_levels_[2].w, down_levels_[2].h,
                   luma_grid_.rtv.Get(), luma_grid_.w, luma_grid_.h, 0.5f, false,
-                  sr_n ? sr : nullptr, sr_n);
+                  sr_n ? sr_lg : nullptr, sr_n);
 
-    sr_n = build_scissors(up_levels_[0].w, up_levels_[0].h, sr);
     RunKawasePass(ctx, ps_kawase_up_.Get(),
                   down_levels_[2].srv.Get(), down_levels_[2].w, down_levels_[2].h,
                   up_levels_[0].rtv.Get(), up_levels_[0].w, up_levels_[0].h, 1.25f * k_scale, false,
-                  sr_n ? sr : nullptr, sr_n);
+                  sr_n ? sr_u0 : nullptr, sr_n);
 
     if (use_roi) {
         ctx->RSSetState(rast_no_cull_.Get());
+        blur_snapshot_full_viewport_ = false;
+        covered_rect_count_ = roi_count;
+        for (uint32_t i = 0u; i < roi_count; ++i) {
+            covered_rects_[i] = valid_rects[i];
+        }
+    } else {
+        blur_snapshot_full_viewport_ = true;
+        covered_rect_count_ = 0u;
     }
 
     last_blurred_epoch_ = canvas_epoch;
+    last_blur_k_scale_ = k_scale;
     blur_snapshot_valid_ = true;
     out_blur_ran = true;
 }

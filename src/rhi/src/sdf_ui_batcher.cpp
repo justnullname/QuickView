@@ -183,8 +183,12 @@ void SdfUiBatcher::RecordDrawOp(DrawOpKind kind, uint32_t index) {
 }
 
 void SdfUiBatcher::SetGlassBlurEnabled(bool enabled, float blur_radius_px) noexcept {
+    const float clamped = std::clamp(blur_radius_px, 4.0f, 48.0f);
+    if (glass_blur_enabled_ != enabled || std::fabs(blur_radius_px_ - clamped) > 1e-4f) {
+        InvalidateBlurSnapshot();
+    }
     glass_blur_enabled_ = enabled;
-    blur_radius_px_ = std::clamp(blur_radius_px, 4.0f, 48.0f);
+    blur_radius_px_ = clamped;
 }
 
 void SdfUiBatcher::PushPrimitive(const SdfPrimitive& prim) {
@@ -348,6 +352,8 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
     const bool has_tex = !tex_quads_.empty() && (tex_pool != nullptr);
     const bool has_quads = !quads_.empty();
     if ((!has_prims && !has_tex && !has_quads) || !device || !ctx || !back_rtv || vp_w == 0u || vp_h == 0u) {
+        last_blur_ran_ = false;
+        last_blur_reused_ = false;
         if (timer) {
             timer->MarkBlurEnd(ctx, false, false);
             timer->MarkUiEnd(ctx, false);
@@ -365,6 +371,7 @@ void SdfUiBatcher::ExecutePasses(ID3D11Device* device,
     bool blur_reused = false;
     ExecuteKawasePassIfNeeded(device, ctx, back_buf, vp_w, vp_h, canvas_epoch, blur_ran, blur_reused);
     last_blur_ran_ = blur_ran;
+    last_blur_reused_ = blur_reused;
     if (timer) timer->MarkBlurEnd(ctx, blur_ran, blur_reused);
 
     ctx->OMSetRenderTargets(1, &back_rtv, nullptr);
