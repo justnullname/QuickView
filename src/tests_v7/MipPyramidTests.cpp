@@ -1,3 +1,4 @@
+#include "viewer_titan_bridge.h"
 #include "qv_codecs/decoder.h"
 #include "qv_core/memory_governor.h"
 #include "qv_core/mip_pyramid.h"
@@ -541,4 +542,57 @@ TEST(MipPyramidTests, TitanPolicyMemoryReserveSurvivalCircuitBreakerAndJpegMaste
     }
 }
 
+} // namespace
+
+namespace qv::app {
+struct ViewerTitanBridgeTestAccessor {
+    static void SetDec(ViewerTitanBridge& b, uint32_t v) noexcept { b.decoding_count_.store(v, std::memory_order_release); }
+    static uint32_t DecVal(const ViewerTitanBridge& b) noexcept { return b.decoding_count_.load(std::memory_order_acquire); }
+    static void Dec(ViewerTitanBridge& b) noexcept { b.DecrementDecodingCount(); }
+    static void SetTier(ViewerTitanBridge& b, TitanTier t) noexcept { b.tier_.store(t, std::memory_order_release); }
+    static void Start(ViewerTitanBridge& b, uint64_t g, qv::pal::IPlatform& p, qv::codecs::CodecRegistry& c) { b.path_utf8_ = "m.png"; b.logical_w_ = 64u; b.logical_h_ = 64u; b.generation_ = g; b.StartMasterBuildAsync(p, c, nullptr, 0u); }
+    static void Release(ViewerTitanBridge& b) noexcept { b.ReleaseMasterBuffer(); b.ReapFinishedMasters(true); }
+    static bool Failed(const ViewerTitanBridge& b) noexcept { return b.master_state_ && b.master_state_->failed.load(std::memory_order_acquire); }
+    static bool FrameValid(const ViewerTitanBridge& b) noexcept { std::lock_guard<std::mutex> lk(b.master_state_->mtx); return b.master_state_->frame.IsValid(); }
+};
+} // namespace qv::app
+
+namespace {
+TEST(MipPyramidTests, TitanBridgeDecodingCountAndMasterCompletionRaceSafety) {
+    using Acc = qv::app::ViewerTitanBridgeTestAccessor;
+    qv::app::ViewerTitanBridge bridge(nullptr);
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> workers;
+    for (int i = 0; i < 4; ++i) {
+        workers.emplace_back([&, i]() { while (!stop.load(std::memory_order_acquire)) { Acc::Dec(bridge); Acc::SetTier(bridge, (i & 1) ? qv::app::TitanTier::Tier2_FreqCrop : qv::app::TitanTier::Tier3_FullStream); (void)bridge.ActiveTier(); } });
+    }
+    for (int iter = 0; iter < 2000; ++iter) { Acc::SetDec(bridge, 3u); EXPECT_LE(Acc::DecVal(bridge), 3u); Acc::SetDec(bridge, 0u); EXPECT_LE(Acc::DecVal(bridge), 3u); }
+    stop.store(true, std::memory_order_release);
+    for (auto& w : workers) { w.join(); }
+    Acc::SetDec(bridge, 0u); Acc::Dec(bridge); EXPECT_EQ(Acc::DecVal(bridge), 0u);
+    struct DummySrc final : qv::core::IByteSource {
+        uint64_t Size() const noexcept override { return 16u; } bool IsMapped() const noexcept override { return false; }
+        std::span<const uint8_t> MappedView() const noexcept override { return {}; } size_t ReadAt(uint64_t, std::span<uint8_t>) noexcept override { return 0u; }
+    };
+    struct MockPlat final : qv::pal::IPlatform {
+        bool IsPackagedMsix() const noexcept override { return false; } bool IsPortableMode() const noexcept override { return true; }
+        std::string ExeDirUtf8() const override { return {}; } std::string ConfigPathUtf8() const override { return {}; }
+        std::unique_ptr<qv::core::IByteSource> OpenByteSource(std::string_view, bool) override { return std::make_unique<DummySrc>(); }
+        bool IsCloudPlaceholder(std::string_view) const noexcept override { return false; } void UpdateImeAnchor(void*, const qv::pal::ImeAnchor&) noexcept override {}
+        qv::rhi::IGlyphRasterizer& GlyphRasterizer() noexcept override { return *reinterpret_cast<qv::rhi::IGlyphRasterizer*>(1); }
+        qv::pal::IFallbackRasterizer& FallbackRasterizer() noexcept override { return *reinterpret_cast<qv::pal::IFallbackRasterizer*>(1); }
+    } plat;
+    struct MockCodecs final : qv::codecs::CodecRegistry {
+        std::atomic<bool> ok{true};
+        void RegisterDecoder(std::unique_ptr<qv::codecs::IDecoder>, int) override {} qv::codecs::ProbeInfo DetectAndProbe(qv::core::IByteSource&, std::string_view) override { return {}; }
+        std::expected<qv::core::PixelFrame, qv::codecs::DecodeError> DecodeAuto(qv::core::IByteSource&, std::string_view, const qv::codecs::DecodeRequest&) override { return ok.load(std::memory_order_acquire) ? std::expected<qv::core::PixelFrame, qv::codecs::DecodeError>(qv::core::AllocateBgra8Frame(64u, 64u)) : std::unexpected(qv::codecs::DecodeError::CorruptData); }
+        std::expected<std::unique_ptr<qv::codecs::IAnimationDecoder>, qv::codecs::DecodeError> CreateAnimationDecoder(qv::core::IByteSource&, std::string_view) override { return std::unexpected(qv::codecs::DecodeError::UnsupportedFormat); }
+    } codecs;
+    for (uint64_t r = 1u; r <= 40u; ++r) {
+        codecs.ok.store((r & 1u) == 0u, std::memory_order_release); Acc::Start(bridge, r, plat, codecs);
+        if ((r % 3u) == 0u) { std::this_thread::yield(); }
+        Acc::Release(bridge);
+        EXPECT_FALSE(bridge.IsMasterReady()); EXPECT_FALSE(bridge.IsMasterBuilding()); EXPECT_FALSE(Acc::Failed(bridge)); EXPECT_FALSE(Acc::FrameValid(bridge));
+    }
+}
 } // namespace

@@ -22,7 +22,7 @@ ScopedSystemMemoryWatchdog::ScopedSystemMemoryWatchdog(bool* target_cancel_flag,
         std::unique_lock<std::mutex> lk(mtx_);
         while (!stop_) {
             if (upstream_cancel_ &&
-                std::atomic_ref<const bool>(*upstream_cancel_).load(std::memory_order_acquire)) {
+                std::atomic_ref<bool>(*const_cast<bool*>(upstream_cancel_)).load(std::memory_order_acquire)) {
                 std::atomic_ref<bool>(*target_cancel_).store(true, std::memory_order_release);
                 break;
             }
@@ -164,6 +164,7 @@ void ViewerTitanBridge::StartMasterBuildAsync(qv::pal::IPlatform& platform,
         return;
     }
     if (!MasterFitsCommitBudget(logical_w_, logical_h_)) {
+        std::lock_guard<std::mutex> lk(master_state_->mtx);
         master_state_->failed.store(true, std::memory_order_release);
         return;
     }
@@ -180,10 +181,6 @@ void ViewerTitanBridge::StartMasterBuildAsync(qv::pal::IPlatform& platform,
     master_cancel_ = cancel_tok;
     auto state = master_state_;
     const uint64_t t_start = qv::pal::SteadyClockMs();
-    state->start_ms.store(t_start, std::memory_order_relaxed);
-    state->elapsed_ms.store(0u, std::memory_order_relaxed);
-    state->building.store(true, std::memory_order_release);
-
     std::string path_copy = path_utf8_;
     const uint64_t gen_copy = generation_;
     const uint32_t expect_w = logical_w_;
@@ -191,6 +188,9 @@ void ViewerTitanBridge::StartMasterBuildAsync(qv::pal::IPlatform& platform,
     {
         std::lock_guard<std::mutex> lk(state->mtx);
         state->generation = gen_copy;
+        state->start_ms.store(t_start, std::memory_order_relaxed);
+        state->elapsed_ms.store(0u, std::memory_order_relaxed);
+        state->building.store(true, std::memory_order_release);
     }
 
     master_thread_ = std::thread([state, cancel_tok, &platform, &codecs, notify_window, notify_msg_offset,
@@ -205,7 +205,8 @@ void ViewerTitanBridge::StartMasterBuildAsync(qv::pal::IPlatform& platform,
                    !state->bridge_alive.load(std::memory_order_acquire);
         };
         auto finish_fail = [&]() {
-            if (!is_cancelled()) {
+            std::lock_guard<std::mutex> lk(state->mtx);
+            if (!is_cancelled() && gen_copy == state->generation) {
                 state->building.store(false, std::memory_order_release);
                 state->failed.store(true, std::memory_order_release);
             }
@@ -260,10 +261,10 @@ void ViewerTitanBridge::StartMasterBuildAsync(qv::pal::IPlatform& platform,
             state->w = mw;
             state->h = mh;
             state->stride = mstride;
+            state->elapsed_ms.store(elapsed, std::memory_order_relaxed);
+            state->ready.store(true, std::memory_order_release);
+            state->building.store(false, std::memory_order_release);
         }
-        state->elapsed_ms.store(elapsed, std::memory_order_relaxed);
-        state->ready.store(true, std::memory_order_release);
-        state->building.store(false, std::memory_order_release);
 
         if (notify_window && state->bridge_alive.load(std::memory_order_acquire)) {
             notify_window->PostWindowAppMsg(notify_msg_offset, 1u, 0);
@@ -338,7 +339,7 @@ std::string ViewerTitanBridge::FormatWindowTitle(std::string_view file_name_utf8
     std::snprintf(buf, sizeof(buf), "%.*s — %ux%u | %d%% | T%u LOD%u | %u/%u | %s",
                   static_cast<int>(std::min<size_t>(file_name_utf8.size(), 80u)), file_name_utf8.data(),
                   logical_w, logical_h, pct,
-                  static_cast<unsigned>(tier_),
+                  static_cast<unsigned>(tier_.load(std::memory_order_acquire)),
                   static_cast<unsigned>(active_lod_.load(std::memory_order_relaxed)),
                   vis_rdy, vis_tot,
                   state_buf);
