@@ -6,27 +6,13 @@
 #include <mutex>
 
 // Undefine legacy Win32/windowsx.h macros that collide with pure C++23 method/enum identifiers.
-#ifdef IsMinimized
 #undef IsMinimized
-#endif
-#ifdef IsMaximized
 #undef IsMaximized
-#endif
-#ifdef PostAppMessage
 #undef PostAppMessage
-#endif
-#ifdef MOD_ALT
 #undef MOD_ALT
-#endif
-#ifdef MOD_CONTROL
 #undef MOD_CONTROL
-#endif
-#ifdef MOD_SHIFT
 #undef MOD_SHIFT
-#endif
-#ifdef MOD_WIN
 #undef MOD_WIN
-#endif
 
 namespace qv::pal {
 
@@ -360,6 +346,20 @@ private:
         cb_.on_input(cb_.user_ctx, ev);
     }
 
+    void ReleaseMouseCaptureIfIdle(HWND hwnd, WPARAM wp) noexcept {
+        if (!hwnd_ || ::GetCapture() != hwnd ||
+            (wp & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) != 0) {
+            return;
+        }
+        struct ScopedFlag {
+            bool& flag;
+            bool  prev;
+            explicit ScopedFlag(bool& f) noexcept : flag(f), prev(f) { flag = true; }
+            ~ScopedFlag() noexcept { flag = prev; }
+        } guard(releasing_capture_);
+        ::ReleaseCapture();
+    }
+
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept {
         if (msg >= WM_APP && msg < 0xBFFF) {
             if (cb_.on_app_message) {
@@ -481,35 +481,31 @@ private:
                 if (wp == VK_SPACE) break;
                 return 0;
             case WM_LBUTTONDOWN:
-                ::SetCapture(hwnd);
+                if (::GetCapture() != hwnd) ::SetCapture(hwnd);
                 window_active_ = !was_inactive_on_mouse_down_;
                 was_inactive_on_mouse_down_ = false;
                 EmitMouseInput(qv::core::InputEventType::MouseDown, qv::core::MouseButton::Left, lp);
                 window_active_ = true;
                 return 0;
-            case WM_LBUTTONUP:
-                ::ReleaseCapture();
-                EmitMouseInput(qv::core::InputEventType::MouseUp, qv::core::MouseButton::Left, lp);
-                return 0;
             case WM_LBUTTONDBLCLK:
                 EmitMouseInput(qv::core::InputEventType::MouseDblClick, qv::core::MouseButton::Left, lp);
                 return 0;
             case WM_RBUTTONDOWN:
-                ::SetCapture(hwnd);
-                EmitMouseInput(qv::core::InputEventType::MouseDown, qv::core::MouseButton::Right, lp);
-                return 0;
-            case WM_RBUTTONUP:
-                ::ReleaseCapture();
-                EmitMouseInput(qv::core::InputEventType::MouseUp, qv::core::MouseButton::Right, lp);
-                return 0;
             case WM_MBUTTONDOWN:
-                ::SetCapture(hwnd);
-                EmitMouseInput(qv::core::InputEventType::MouseDown, qv::core::MouseButton::Middle, lp);
+                if (::GetCapture() != hwnd) ::SetCapture(hwnd);
+                EmitMouseInput(qv::core::InputEventType::MouseDown,
+                               (msg == WM_RBUTTONDOWN) ? qv::core::MouseButton::Right : qv::core::MouseButton::Middle, lp);
                 return 0;
-            case WM_MBUTTONUP:
-                ::ReleaseCapture();
-                EmitMouseInput(qv::core::InputEventType::MouseUp, qv::core::MouseButton::Middle, lp);
+            case WM_LBUTTONUP:
+            case WM_RBUTTONUP:
+            case WM_MBUTTONUP: {
+                const auto btn = (msg == WM_LBUTTONUP) ? qv::core::MouseButton::Left :
+                                 (msg == WM_RBUTTONUP) ? qv::core::MouseButton::Right :
+                                                         qv::core::MouseButton::Middle;
+                EmitMouseInput(qv::core::InputEventType::MouseUp, btn, lp);
+                ReleaseMouseCaptureIfIdle(hwnd, wp);
                 return 0;
+            }
             case WM_XBUTTONDOWN:
                 EmitMouseInput(qv::core::InputEventType::MouseDown,
                                (HIWORD(wp) == XBUTTON1) ? qv::core::MouseButton::X1 : qv::core::MouseButton::X2, lp);
@@ -530,6 +526,7 @@ private:
                                static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / static_cast<float>(WHEEL_DELTA));
                 return 0;
             case WM_CAPTURECHANGED:
+                if (releasing_capture_ || reinterpret_cast<HWND>(lp) == hwnd) return 0;
                 if (cb_.on_input) {
                     qv::core::InputEvent ev{};
                     ev.type = qv::core::InputEventType::CaptureLost;
@@ -579,6 +576,7 @@ private:
     bool            was_maximized_before_fs_ = false;
     bool            window_active_ = true;
     bool            was_inactive_on_mouse_down_ = false;
+    bool            releasing_capture_ = false;
     bool            blur_behind_active_ = false;
     bool            theme_is_dark_ = true;
     uint32_t        theme_border_argb8_ = 0u;
