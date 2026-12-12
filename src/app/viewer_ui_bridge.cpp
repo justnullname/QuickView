@@ -2,6 +2,7 @@
 #include "viewer_color_bridge.h"
 #include "viewer_config_bridge.h"
 #include "viewer_gallery_bridge.h"
+#include "viewer_input_router.h"
 #include "viewer_media_bridge.h"
 #include "viewer_panel_sync.h"
 #include "viewer_session.h"
@@ -55,7 +56,8 @@ ViewerUiBridge* FindBridge(void* session_ctx) noexcept {
 ViewerUiBridge::ViewerUiBridge()
     : config_bridge_(std::make_unique<ViewerConfigBridge>()),
       panel_sync_(std::make_unique<ViewerPanelSync>()),
-      gallery_bridge_(std::make_unique<ViewerGalleryBridge>()) {
+      gallery_bridge_(std::make_unique<ViewerGalleryBridge>()),
+      input_router_(std::make_unique<ViewerInputRouter>()) {
     config_bridge_->LoadRuntimeEnvOverrides();
     std::string val;
     if (ReadEnvUtf8(L"QV7_HUD_OPEN", val) && val == "1") ui_root_.Hud().SetVisible(true);
@@ -87,7 +89,6 @@ ViewerUiBridge::~ViewerUiBridge() {
 
 void ViewerUiBridge::WrapWindowCallbacks(qv::pal::WindowCallbacks& io_cb) noexcept {
     orig_cb_ctx_ = io_cb.user_ctx;
-    orig_on_input_ = io_cb.on_input;
     orig_on_timer_ = io_cb.on_timer;
     orig_on_close_requested_ = io_cb.on_close_requested;
     io_cb.on_input = &ViewerUiBridge::OnInputThunk;
@@ -98,6 +99,7 @@ void ViewerUiBridge::WrapWindowCallbacks(qv::pal::WindowCallbacks& io_cb) noexce
 
 void ViewerUiBridge::AttachProviders(const UiTelemetryProviders& providers) noexcept {
     providers_ = providers;
+    auto* session = static_cast<ViewerSession*>(orig_cb_ctx_);
     if (config_bridge_ && providers_.services) {
         const float dpi = providers_.window ? providers_.window->DpiScale() : 1.0f;
         config_bridge_->Initialize(
@@ -108,13 +110,16 @@ void ViewerUiBridge::AttachProviders(const UiTelemetryProviders& providers) noex
         if (panel_sync_) {
             panel_sync_->SyncFromConfigStore(
                 providers_.services->config_store, ui_root_, ActiveLanguage(),
-                toolbar_pinned_, env_toolbar_pin_, gallery_bridge_->IsAllOpenDemoActive());
+                toolbar_pinned_, env_toolbar_pin_, gallery_bridge_->IsAllOpenDemoActive(),
+                session ? session->input_arbiter_.get() : nullptr,
+                static_cast<uint32_t>(::GetDoubleClickTime()));
         }
     }
     if (orig_cb_ctx_) {
         RegisterBinding(orig_cb_ctx_, this);
-        if (auto* session = static_cast<ViewerSession*>(orig_cb_ctx_)) {
+        if (session) {
             ViewerToolbarCommands::RegisterAll(*session, *this);
+            if (input_router_) input_router_->RegisterCommands(*session, *this);
         }
     }
 }
@@ -284,6 +289,12 @@ void ViewerUiBridge::HandleTimer(uint32_t timer_id) noexcept {
         if (providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
         return;
     }
+    if (timer_id == ViewerSession::kTimerInputArbiter) {
+        if (auto* session = static_cast<ViewerSession*>(orig_cb_ctx_); session && input_router_) {
+            input_router_->HandleArbiterTimer(*session, *this);
+        }
+        return;
+    }
     if (orig_on_timer_) {
         orig_on_timer_(orig_cb_ctx_, timer_id);
     }
@@ -292,48 +303,32 @@ void ViewerUiBridge::HandleTimer(uint32_t timer_id) noexcept {
 void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
     auto* session = static_cast<ViewerSession*>(orig_cb_ctx_);
     const uint64_t now_ms = (ev.timestamp_ms > 0) ? ev.timestamp_ms : qv::pal::SteadyClockMs();
+    if (!session) return;
 
-    if (ev.type == qv::core::InputEventType::KeyDown) {
-        if (session && gallery_bridge_ && gallery_bridge_->HandleKeyDown(*session, *this, ev, now_ms)) {
-            SyncUiAnimTimer(true);
-            return;
-        }
+    if (ev.type == qv::core::InputEventType::KeyDown ||
+        ev.type == qv::core::InputEventType::KeyUp ||
+        ev.type == qv::core::InputEventType::ImeStart ||
+        ev.type == qv::core::InputEventType::ImeEnd) {
+        if (input_router_) input_router_->HandleInput(*session, *this, ev, now_ms);
+        return;
     }
-    if (ev.type == qv::core::InputEventType::KeyDown && !ev.is_auto_repeat) {
-        if (ev.vk_code == VK_F12) {
-            ui_root_.Hud().ToggleVisible();
+
+    if (providers_.window) {
+        if (ev.type == qv::core::InputEventType::MouseLeave) {
+            ui_root_.HandlePointerLeave(now_ms);
+            SyncUiAnimTimer(true);
             if (providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
             return;
         }
-        if (session && session->cmd_bus_) {
-            const auto when_mask = ViewerToolbarCommands::ComputeWhenMask(*session);
-            qv::core::CommandContext cctx{0u, when_mask, {}, {}};
-            const bool shift = (ev.mods & qv::core::MOD_SHIFT) != 0;
-            const bool ctrl = (ev.mods & qv::core::MOD_CTRL) != 0;
-            const bool alt = (ev.mods & qv::core::MOD_ALT) != 0;
-            if (!ctrl && !alt) {
-                if (ev.vk_code == 'R') {
-                    (void)session->cmd_bus_->DispatchByKey(
-                        shift ? "transform.rotate_left" : "transform.rotate_right", cctx);
-                    return;
-                }
-                if (ev.vk_code == 'H') {
-                    (void)session->cmd_bus_->DispatchByKey("transform.flip_h", cctx);
-                    return;
-                }
-                if (ev.vk_code == 'Z') {
-                    (void)session->cmd_bus_->DispatchByKey("view.zoom_100", cctx);
-                    return;
-                }
-                if (ev.vk_code == 'F') {
-                    (void)session->cmd_bus_->DispatchByKey("view.fit", cctx);
-                    return;
-                }
-            }
+        if (ev.type == qv::core::InputEventType::FocusLost ||
+            ev.type == qv::core::InputEventType::CaptureLost) {
+            providers_.window->KillTimerId(ViewerSession::kTimerInputArbiter);
+            ui_root_.HandleFocusLost(now_ms, session->input_arbiter_.get());
+            SyncUiAnimTimer(true);
+            if (input_router_) input_router_->HandleInput(*session, *this, ev, now_ms);
+            return;
         }
-    }
 
-    if (providers_.window && session) {
         uint32_t cw = 0, ch = 0;
         providers_.window->GetClientSizePx(cw, ch);
         const float raw_dpi = providers_.window->DpiScale();
@@ -344,11 +339,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
         const auto panels = gallery_bridge_->PreparePanelsContext(*session, *this, false);
         qv::core::CommandContext cctx{0u, tb_state.active_when_mask, {}, {}};
 
-        if (ev.type == qv::core::InputEventType::FocusLost ||
-            ev.type == qv::core::InputEventType::CaptureLost) {
-            ui_root_.HandleFocusLost(now_ms, session->input_arbiter_.get());
-            SyncUiAnimTimer(true);
-        } else if (ev.type == qv::core::InputEventType::MouseMove) {
+        if (ev.type == qv::core::InputEventType::MouseMove) {
             const auto res = ui_root_.HandlePointerMove(
                 px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale,
                 tb_state, session->cmd_bus_.get(), &panels, session->input_arbiter_.get());
@@ -402,13 +393,8 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
         }
     }
 
-    const float prev_scale = session ? session->view_.scale : -1.0f;
-    if (orig_on_input_) {
-        orig_on_input_(orig_cb_ctx_, ev);
-    }
-    if (session && ev.type == qv::core::InputEventType::MouseWheel &&
-        std::fabs(session->view_.scale - prev_scale) > 0.002f) {
-        ViewerToolbarCommands::ShowZoomOsd(*session, *this, now_ms);
+    if (input_router_) {
+        input_router_->HandleInput(*session, *this, ev, now_ms);
     }
 }
 
@@ -469,7 +455,9 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
     const auto& tokens = config_bridge_->Tokens();
     if (panel_sync_) {
         panel_sync_->SyncFromConfigStore(providers_.services->config_store, ui_root_, tokens.resolved_language,
-                                         toolbar_pinned_, env_toolbar_pin_, gallery_bridge_->IsAllOpenDemoActive());
+                                         toolbar_pinned_, env_toolbar_pin_, gallery_bridge_->IsAllOpenDemoActive(),
+                                         session ? session->input_arbiter_.get() : nullptr,
+                                         static_cast<uint32_t>(::GetDoubleClickTime()));
     }
     const float dpi = tokens.dpi_scale;
     batcher.SetDpiScale(dpi);

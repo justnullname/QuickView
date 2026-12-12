@@ -2,6 +2,7 @@
 #include "viewer_config_bridge.h"
 #include "viewer_session.h"
 #include "viewer_ui_bridge.h"
+#include <algorithm>
 
 namespace qv::app {
 
@@ -24,13 +25,16 @@ void ViewerPanelSync::SyncFromConfigStore(qv::core::ConfigStore& store,
                                           qv::ui::Language resolved_lang,
                                           bool& io_toolbar_pinned,
                                           bool env_toolbar_pin,
-                                          bool env_all_open) noexcept {
+                                          bool env_all_open,
+                                          qv::core::InputArbiter* arbiter,
+                                          uint32_t sys_dblclick_ms) noexcept {
     const auto& cfg = store.Config();
     const uint32_t tb_ep = store.DomainEpoch(qv::core::kDomToolbar);
     const uint32_t in_ep = store.DomainEpoch(qv::core::kDomInfoPanel);
     const uint32_t mm_ep = store.DomainEpoch(qv::core::kDomMinimap);
     const uint32_t ga_ep = store.DomainEpoch(qv::core::kDomGallery);
     const uint32_t tk_ep = store.DomainEpoch(qv::core::kDomUiTokens);
+    const uint32_t ct_ep = store.DomainEpoch(qv::core::kDomControls);
 
     if (!initialized_ || tb_ep != last_toolbar_epoch_) {
         last_toolbar_epoch_ = tb_ep;
@@ -62,6 +66,24 @@ void ViewerPanelSync::SyncFromConfigStore(qv::core::ConfigStore& store,
     if (!initialized_ || tk_ep != last_tokens_epoch_) {
         last_tokens_epoch_ = tk_ep;
         root.Info().SetLanguage(resolved_lang);
+    }
+
+    if (arbiter && (!controls_synced_ || ct_ep != last_controls_epoch_)) {
+        controls_synced_ = true;
+        last_controls_epoch_ = ct_ep;
+        qv::core::InputArbiterConfig acfg{};
+        acfg.double_click_delay_ms = static_cast<uint32_t>(
+            std::clamp(cfg.split_nav_dblclick_delay_ms, 100, 500));
+        acfg.sys_dblclick_ms = (sys_dblclick_ms > 0u) ? sys_dblclick_ms : 500u;
+        acfg.gesture_sector_count = (cfg.gesture_wheel_mode == 1) ? 8u : 4u;
+        acfg.enable_gesture_wheel = true;
+        for (const auto& rule : cfg.mouse_gestures) {
+            if (rule.mod1 == 0 && rule.mod2 == 0 &&
+                (rule.action_id == "core.view.zoom" || rule.action_id == "view.zoom")) {
+                acfg.enable_gesture_wheel = false;
+            }
+        }
+        arbiter->SetConfig(acfg);
     }
 
     initialized_ = true;
