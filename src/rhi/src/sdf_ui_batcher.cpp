@@ -171,6 +171,7 @@ void SdfUiBatcher::ResetFrame() noexcept {
     adaptive_glyph_luma_ = false;
     has_adaptive_container_ = false;
     atlas_.BeginFrame();
+    frame_atlas_compaction_epoch_ = atlas_.CompactionEpoch();
 }
 
 void SdfUiBatcher::RecordDrawOp(DrawOpKind kind, uint32_t index) {
@@ -251,6 +252,8 @@ void SdfUiBatcher::PushTextRun(std::string_view utf8_text, float x, float y, flo
             if (c->self->atlas_.AcquireGlyphQuad(
                     key, bmp.pixels, bmp.width, bmp.height, bmp.stride, dx, dy, c->color, q)) {
                 c->self->PushGlyphQuad(q);
+                c->self->quads_.back().key = key;
+                c->self->quads_.back().has_key = true;
             }
         },
         &ectx);
@@ -275,6 +278,8 @@ bool SdfUiBatcher::PushVectorIcon(std::string_view icon_id, float x, float y, fl
     GlyphQuad q{};
     if (!atlas_.AcquireIconQuad(icon_id, x, y, size_px, color_rgba8, q)) return false;
     PushGlyphQuad(q);
+    quads_.back().key = GlyphIconAtlas::MakeIconKey(icon_id, size_px);
+    quads_.back().has_key = true;
     return true;
 }
 
@@ -436,6 +441,7 @@ void SdfUiBatcher::ExecutePasses(HWND native_hwnd,
 
     const bool quad_ready = has_quads && EnsureQuadBuffer(device, static_cast<uint32_t>(quads_.size()));
     if (quad_ready) {
+        const bool atlas_compacted = (atlas_.CompactionEpoch() != frame_atlas_compaction_epoch_);
         atlas_.SyncToGpu(ctx);
 
         D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -449,10 +455,17 @@ void SdfUiBatcher::ExecutePasses(HWND native_hwnd,
             for (size_t i = 0; i < quads_.size(); ++i) {
                 const auto& qq = quads_[i];
                 const auto& q = qq.quad;
+                float dst_w = q.dst_rect[2];
+                float dst_h = q.dst_rect[3];
+                float uv[4] = {q.uv_rect[0], q.uv_rect[1], q.uv_rect[2], q.uv_rect[3]};
+                if (atlas_compacted && qq.has_key && !atlas_.ResolveUvRect(qq.key, uv)) {
+                    dst_w = 0.0f;
+                    dst_h = 0.0f;
+                }
                 dst[i].dst_rect[0] = q.dst_rect[0]; dst[i].dst_rect[1] = q.dst_rect[1];
-                dst[i].dst_rect[2] = q.dst_rect[2]; dst[i].dst_rect[3] = q.dst_rect[3];
-                dst[i].uv_rect[0] = q.uv_rect[0]; dst[i].uv_rect[1] = q.uv_rect[1];
-                dst[i].uv_rect[2] = q.uv_rect[2]; dst[i].uv_rect[3] = q.uv_rect[3];
+                dst[i].dst_rect[2] = dst_w; dst[i].dst_rect[3] = dst_h;
+                dst[i].uv_rect[0] = uv[0]; dst[i].uv_rect[1] = uv[1];
+                dst[i].uv_rect[2] = uv[2]; dst[i].uv_rect[3] = uv[3];
                 dst[i].color_argb8 = q.color_rgba8;
                 dst[i].flags = q.is_lcd_cleartype;
                 if (qq.has_container) {
@@ -518,19 +531,15 @@ void SdfUiBatcher::ExecutePasses(HWND native_hwnd,
         ctx->PSSetShaderResources(0, 3, null_srvs);
     };
 
-    if (!has_tex) {
-        // Fast path: 1 SDF draw + 1 Glyph draw (identical to M3-B1).
-        flush_sdf(0u, static_cast<uint32_t>(prims_.size()));
-        flush_glyph(0u, static_cast<uint32_t>(quads_.size()));
-    } else {
-        for (const auto& op : draw_ops_) {
-            if (op.kind == DrawOpKind::Sdf) {
-                flush_sdf(op.start, op.count);
-            } else if (op.kind == DrawOpKind::Tex) {
+    for (const auto& op : draw_ops_) {
+        if (op.kind == DrawOpKind::Sdf) {
+            flush_sdf(op.start, op.count);
+        } else if (op.kind == DrawOpKind::Tex) {
+            if (tex_pool != nullptr) {
                 tex_pass_.DrawRange(ctx, tex_pool, tex_quads_.data() + op.start, op.count, vp_w, vp_h, is_hdr_scrgb);
-            } else {
-                flush_glyph(op.start, op.count);
             }
+        } else {
+            flush_glyph(op.start, op.count);
         }
     }
 

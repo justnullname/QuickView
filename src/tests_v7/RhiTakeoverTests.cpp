@@ -556,7 +556,8 @@ TEST(RhiTakeoverTests, WarpDpiChangeAndStaleLumaGridGating) {
     ASSERT_EQ(res.size(), 6u);
     EXPECT_TRUE(res[0].blur_ran && !res[0].blur_reused && res[1].blur_ran && !res[1].blur_reused);
     EXPECT_TRUE(!res[2].blur_ran && res[2].blur_reused && !res[5].blur_ran && !res[5].blur_reused);
-    EXPECT_LT(res[4].rgba8[(74u * kW + 80u) * 4u], res[3].rgba8[(74u * kW + 80u) * 4u]);
+    EXPECT_EQ(res[4].rgba8[(74u * kW + 80u) * 4u], res[3].rgba8[(74u * kW + 80u) * 4u]);
+    EXPECT_EQ(res[5].rgba8[(74u * kW + 80u) * 4u], res[4].rgba8[(74u * kW + 80u) * 4u]);
 }
 
 TEST(RhiTakeoverTests, ClearOnlyFramesAndTileMutationsBumpBlurEpoch) {

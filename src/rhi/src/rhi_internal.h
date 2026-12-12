@@ -333,6 +333,9 @@ public:
                           float bearing_x, float bearing_y,
                           uint32_t color_rgba8, GlyphQuad& out_quad) override;
     GlyphAtlasStats GetStats() const noexcept override;
+    uint64_t CompactionEpoch() const noexcept { return compaction_epoch_; }
+    static GlyphKey MakeIconKey(std::string_view icon_id, float size_px) noexcept;
+    bool ResolveUvRect(const GlyphKey& key, float out_uv_rect[4]) const noexcept;
 
 private:
     static constexpr uint32_t kGutterPx = 1u;
@@ -372,6 +375,7 @@ private:
     uint32_t                         height_ = 1024u;
     uint32_t                         next_shelf_y_ = 0u;
     uint64_t                         frame_tick_ = 1u;
+    uint64_t                         compaction_epoch_ = 0u;
     uint64_t                         eviction_count_ = 0u;
     uint64_t                         hit_count_ = 0u;
     uint64_t                         miss_count_ = 0u;
@@ -607,8 +611,10 @@ private:
 
     struct QueuedQuad {
         GlyphQuad quad{};
+        GlyphKey  key{};
         float     container_rect[4] = {};
         bool      has_container = false;
+        bool      has_key = false;
     };
 
     enum class DrawOpKind : uint8_t { Sdf = 0, Tex = 1, Glyph = 2 };
@@ -628,6 +634,7 @@ private:
     float                         blur_radius_px_ = 18.0f;
     float                         dpi_scale_ = 1.0f;
     uint32_t                      active_glass_count_ = 0u;
+    uint64_t                      frame_atlas_compaction_epoch_ = 0u;
     bool                          last_blur_ran_ = false;
     bool                          last_blur_reused_ = false;
 

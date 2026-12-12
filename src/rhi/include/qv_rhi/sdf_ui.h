@@ -263,4 +263,25 @@ bool RenderSdfUiSequenceOffscreenWarpForTesting(uint32_t width,
                                                 std::span<const WarpSdfUiFrameSpec> frames,
                                                 std::vector<WarpSdfUiFrameResult>& out_results);
 
+// Offscreen D3D11 WARP helper triggering mid-frame GlyphIconAtlas compaction after pushing
+// a text glyph and vector icon, verifying current-frame UV re-resolution before quad upload.
+bool RenderMidFrameAtlasCompactionOffscreenWarpForTesting(uint32_t width,
+                                                          uint32_t height,
+                                                          const uint8_t* bg_rgba8,
+                                                          std::vector<uint8_t>& out_rgba8);
+
+// Offscreen D3D11 WARP helper interleaving SDF0 -> Icon0 -> SDF1 -> Icon1 with zero textured quads
+// to verify strict painter's order without UiTexturedQuad / tex_pool.
+bool RenderOverlappingSdfGlyphNoTexOffscreenWarpForTesting(uint32_t width,
+                                                           uint32_t height,
+                                                           const uint8_t* bg_rgba8,
+                                                           const SdfPrimitive& lower_sdf,
+                                                           const IconPathDesc& icon,
+                                                           const float lower_icon_rect_px[4],
+                                                           uint32_t lower_icon_color_rgba8,
+                                                           const SdfPrimitive& upper_sdf,
+                                                           const float upper_icon_rect_px[4],
+                                                           uint32_t upper_icon_color_rgba8,
+                                                           std::vector<uint8_t>& out_rgba8);
+
 } // namespace qv::rhi

@@ -548,4 +548,155 @@ TEST(SdfAtlasTests, InterleavedTexturedQuadPreservesSubsequentSdfAndGlyphs) {
     EXPECT_GE(p_ic1[2], 240u);
 }
 
+TEST(SdfAtlasTests, MidFrameAtlasCompactionPinsCurrentFrameGlyphsAndReResolvesUvs) {
+    // 1) CPU atlas: entries touched in the current frame stay resident across mid-frame compaction.
+    auto atlas = qv::rhi::CreateCpuGlyphAtlasForTesting(128u, 128u);
+    ASSERT_NE(atlas, nullptr);
+    std::vector<uint8_t> glyph_bmp(24u * 24u, 220u);
+    qv::rhi::GlyphQuad quad{};
+
+    for (uint32_t i = 1u; i <= 18u; ++i) {
+        atlas->BeginFrame();
+        qv::rhi::GlyphKey k{0xAABBCCDDull, i, 96u, 0u, false};
+        ASSERT_TRUE(atlas->AcquireGlyphQuad(k, glyph_bmp.data(), 24u, 24u, 24u, 0.0f, 0.0f, 0xFFFFFFFFu, quad));
+    }
+
+    // Current frame inserts 12 new glyphs, overflowing 128x128 and triggering EvictLruAndCompact mid-frame.
+    atlas->BeginFrame();
+    for (uint32_t i = 101u; i <= 112u; ++i) {
+        qv::rhi::GlyphKey k{0xAABBCCDDull, i, 96u, 0u, false};
+        ASSERT_TRUE(atlas->AcquireGlyphQuad(k, glyph_bmp.data(), 24u, 24u, 24u, 0.0f, 0.0f, 0xFFFFFFFFu, quad));
+    }
+    EXPECT_GT(atlas->GetStats().eviction_count, 0ull);
+    for (uint32_t i = 101u; i <= 112u; ++i) {
+        const uint64_t hits_before = atlas->GetStats().hit_count;
+        qv::rhi::GlyphKey k{0xAABBCCDDull, i, 96u, 0u, false};
+        ASSERT_TRUE(atlas->AcquireGlyphQuad(k, glyph_bmp.data(), 24u, 24u, 24u, 0.0f, 0.0f, 0xFFFFFFFFu, quad));
+        EXPECT_EQ(atlas->GetStats().hit_count, hits_before + 1ull) << "Current-frame glyph " << i << " was evicted";
+    }
+
+    // 2) WARP end-to-end: text glyph (green) and vector icon (blue) pushed before mid-frame compaction
+    //    must re-resolve to their compacted UVs and render intact.
+    constexpr uint32_t kW = 256u;
+    constexpr uint32_t kH = 64u;
+    std::vector<uint8_t> black_bg(static_cast<size_t>(kW) * kH * 4u, 0u);
+    for (size_t i = 3; i < black_bg.size(); i += 4) black_bg[i] = 255u;
+
+    std::vector<uint8_t> out;
+    ASSERT_TRUE(qv::rhi::RenderMidFrameAtlasCompactionOffscreenWarpForTesting(kW, kH, black_bg.data(), out));
+    auto px = [&](uint32_t x, uint32_t y) -> const uint8_t* {
+        return &out[(static_cast<size_t>(y) * kW + x) * 4u];
+    };
+
+    const uint8_t* p_text = px(32u, 32u);
+    EXPECT_LE(p_text[0], 15u);
+    EXPECT_GE(p_text[1], 240u);
+    EXPECT_LE(p_text[2], 15u);
+
+    const uint8_t* p_icon = px(80u, 32u);
+    EXPECT_LE(p_icon[0], 15u);
+    EXPECT_LE(p_icon[1], 15u);
+    EXPECT_GE(p_icon[2], 240u);
+}
+
+TEST(SdfAtlasTests, OverlappingSdfAndGlyphPreservesPaintersOrderWithoutTexturedQuads) {
+    constexpr uint32_t kW = 256u;
+    constexpr uint32_t kH = 128u;
+    std::vector<uint8_t> black_bg(static_cast<size_t>(kW) * kH * 4u, 0u);
+    for (size_t i = 3; i < black_bg.size(); i += 4) black_bg[i] = 255u;
+
+    qv::rhi::SdfPrimitive lower_sdf{};
+    lower_sdf.rect[0] = 16.0f; lower_sdf.rect[1] = 16.0f;
+    lower_sdf.rect[2] = 128.0f; lower_sdf.rect[3] = 96.0f;
+    lower_sdf.fill_rgba8 = 0xFFD02020u;
+    lower_sdf.glass_strength = 0.0f;
+
+    qv::rhi::SdfPrimitive upper_sdf{};
+    upper_sdf.rect[0] = 32.0f; upper_sdf.rect[1] = 32.0f;
+    upper_sdf.rect[2] = 96.0f; upper_sdf.rect[3] = 64.0f;
+    upper_sdf.fill_rgba8 = 0xFF1060F0u;
+    upper_sdf.glass_strength = 0.0f;
+
+    const qv::rhi::IconPathDesc sq_icon{"test.zorder_sq", "M 0 0 H 24 V 24 H 0 Z", 24.0f};
+    const float lower_icon_r[4] = {40.0f, 48.0f, 32.0f, 32.0f}; // Covered by upper_sdf
+    const float upper_icon_r[4] = {84.0f, 52.0f, 24.0f, 24.0f}; // Drawn on top of upper_sdf
+
+    std::vector<uint8_t> out;
+    ASSERT_TRUE(qv::rhi::RenderOverlappingSdfGlyphNoTexOffscreenWarpForTesting(
+        kW, kH, black_bg.data(), lower_sdf, sq_icon, lower_icon_r, 0xFFFFFFFFu,
+        upper_sdf, upper_icon_r, 0xFF00FF00u, out));
+
+    auto px = [&](uint32_t x, uint32_t y) -> const uint8_t* {
+        return &out[(static_cast<size_t>(y) * kW + x) * 4u];
+    };
+
+    // Lower-Z white icon center (56, 64) must be occluded by higher-Z opaque blue SDF #1.
+    const uint8_t* p_covered = px(56u, 64u);
+    EXPECT_LE(p_covered[0], 30u);
+    EXPECT_GE(p_covered[1], 80u);
+    EXPECT_LE(p_covered[1], 115u);
+    EXPECT_GE(p_covered[2], 225u);
+
+    // Higher-Z green icon center (96, 64) must remain visible on top of SDF #1.
+    const uint8_t* p_top = px(96u, 64u);
+    EXPECT_LE(p_top[0], 20u);
+    EXPECT_GE(p_top[1], 235u);
+    EXPECT_LE(p_top[2], 20u);
+}
+
+TEST(SdfAtlasTests, NonGlassShadowIsConsistentOutsideGlassRoiAndWithPopulatedLumaGrid) {
+    constexpr uint32_t kW = 512u;
+    constexpr uint32_t kH = 256u;
+    std::vector<uint8_t> white_bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+
+    const qv::core::ThemePalette dark_pal{};
+    const auto tok = qv::ui::ResolveUiTokens(dark_pal, 1.0f, "en-us", true, 1.0f);
+    const qv::rhi::SdfPrimitive left_glass = tok.BuildSurfacePrimitive(
+        qv::ui::SurfaceVariant::ClearCapsule, qv::ui::Rect{16.0f, 32.0f, 64.0f, 40.0f}, 16.0f, 1.0f);
+
+    qv::rhi::SdfPrimitive right_non_glass{};
+    right_non_glass.rect[0] = 340.0f; right_non_glass.rect[1] = 32.0f;
+    right_non_glass.rect[2] = 140.0f; right_non_glass.rect[3] = 40.0f;
+    right_non_glass.corner_radius = 12.0f;
+    right_non_glass.squircle_n = 4.0f;
+    right_non_glass.fill_rgba8 = 0xFF20242Au;
+    right_non_glass.shadow_sigma = 8.0f;
+    right_non_glass.shadow_alpha = 0.80f;
+    right_non_glass.glass_strength = 0.0f;
+
+    // Reference: non-glass shadowed primitive rendered alone with blur disabled (no luma_grid).
+    std::vector<uint8_t> out_ref;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, white_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&right_non_glass, 1u),
+        1.0f, false, out_ref));
+
+    // Case A: glass ROI on far left + non-glass primitive outside ROI on far right.
+    const qv::rhi::SdfPrimitive pair_prims[2] = {left_glass, right_non_glass};
+    std::vector<uint8_t> out_roi;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, white_bg.data(), std::span<const qv::rhi::SdfPrimitive>(pair_prims, 2u),
+        1.0f, true, out_roi));
+
+    // Case B: persistent batcher where Frame 1 populates bright white luma_grid on the right side,
+    // and Frame 2 reuses the snapshot while rendering the non-glass primitive on the right.
+    const qv::rhi::SdfPrimitive right_glass = tok.BuildSurfacePrimitive(
+        qv::ui::SurfaceVariant::ClearCapsule, qv::ui::Rect{340.0f, 32.0f, 140.0f, 40.0f}, 16.0f, 1.0f);
+    const qv::rhi::SdfPrimitive frame1_prims[2] = {left_glass, right_glass};
+    const qv::rhi::WarpSdfUiFrameSpec seq[2] = {
+        {white_bg.data(), std::span<const qv::rhi::SdfPrimitive>(frame1_prims, 2u), 1u, 1.0f, true, 12.0f},
+        {white_bg.data(), std::span<const qv::rhi::SdfPrimitive>(pair_prims, 2u), 1u, 1.0f, true, 12.0f}
+    };
+    std::vector<qv::rhi::WarpSdfUiFrameResult> seq_out;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiSequenceOffscreenWarpForTesting(kW, kH, seq, seq_out));
+    ASSERT_EQ(seq_out.size(), 2u);
+
+    // Sample shadow 5px below right_non_glass (y = 77, x = 410): must be dark and pixel-identical across all 3 runs.
+    const size_t sh_idx = (77u * kW + 410u) * 4u;
+    EXPECT_LT(out_ref[sh_idx + 1], 235u);
+    for (int c = 0; c < 4; ++c) {
+        EXPECT_EQ(out_roi[sh_idx + c], out_ref[sh_idx + c]);
+        EXPECT_EQ(seq_out[1].rgba8[sh_idx + c], out_ref[sh_idx + c]);
+    }
+}
+
 } // namespace
