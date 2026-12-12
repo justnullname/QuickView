@@ -184,6 +184,7 @@ public:
     virtual uint32_t ActiveGlyphCount() const noexcept = 0;
     virtual bool LastBlurRan() const noexcept { return false; }
     virtual bool LastBlurReused() const noexcept { return false; }
+    virtual uint32_t BlurPyramidAllocCount() const noexcept { return 0u; }
     virtual void FlushUiPasses(void* native_hwnd) = 0;
 };
 

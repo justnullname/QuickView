@@ -100,6 +100,7 @@ private:
     UiTelemetryProviders     providers_{};
 
     void*                    orig_cb_ctx_ = nullptr;
+    void*                    registered_hwnd_ = nullptr;
     void (*orig_on_timer_)(void*, uint32_t) = nullptr;
     bool (*orig_on_close_requested_)(void*, void*) = nullptr;
 

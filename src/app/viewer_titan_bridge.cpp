@@ -103,10 +103,13 @@ qv::codecs::FormatKind InferFormatFromExt(std::string_view ext) noexcept {
     return qv::codecs::FormatKind::Unknown;
 }
 
+std::atomic<uint64_t> g_next_titan_owner_id{1u};
+
 } // namespace
 
 ViewerTitanBridge::ViewerTitanBridge(qv::core::MemoryBudgetGovernor* governor)
     : tile_scheduler_(qv::core::CreateTileScheduler(qv::core::CreateMipPyramid(governor, 128u))),
+      owner_id_(g_next_titan_owner_id.fetch_add(1u, std::memory_order_relaxed)),
       master_state_(std::make_shared<MasterSharedState>()) {}
 
 ViewerTitanBridge::~ViewerTitanBridge() {
@@ -161,8 +164,18 @@ void ViewerTitanBridge::Clear(qv::rhi::IRhiDevice* rhi) noexcept {
         cancelled_keys_.clear();
     }
     if (rhi) {
-        if (tile_scheduler_) EvictRetiredGpuTiles(*rhi);
-        rhi->ReleaseTileAtlas();
+        if (tile_scheduler_) {
+            EvictRetiredGpuTiles(*rhi);
+            std::vector<qv::core::ResidentTileSnapshot> resident;
+            tile_scheduler_->Pyramid().SnapshotGpuResidentTiles(resident);
+            for (const auto& r : resident) {
+                if (r.slot.valid) rhi->EvictTileSlot(r.slot);
+            }
+            if (active_ || !resident.empty()) {
+                tile_scheduler_->Reset(0u, 0u, ++generation_, 1.0f);
+            }
+        }
+        rhi->ReleaseTileIndirection(owner_id_);
     }
     active_ = false;
     has_resident_tiles_ = false;
@@ -525,7 +538,7 @@ bool ViewerTitanBridge::PumpUploadsAndRefreshIndirection(qv::rhi::IRhiDevice& rh
         if (t.gen_id != generation_ || !t.frame.IsValid()) continue;
         // Always flush retired slots before each upload so dynamic LRU eviction keeps slots available.
         EvictRetiredGpuTiles(rhi);
-        const auto slot = rhi.UploadTileToAtlas(t.frame, t.key);
+        const auto slot = rhi.UploadTileToAtlas(t.frame, t.key, owner_id_);
         if (slot.valid) {
             tile_scheduler_->Pyramid().MarkTileGpuResident(t.key, generation_, slot);
             resident_count_.fetch_add(1u, std::memory_order_relaxed);
@@ -558,7 +571,8 @@ bool ViewerTitanBridge::PumpUploadsAndRefreshIndirection(qv::rhi::IRhiDevice& rh
     }
 
     if (uploaded > 0u) {
-        tile_view_ = rhi.UpdateTileIndirection(logical_w_, logical_h_, base_min_lod_, tile_scheduler_->Pyramid());
+        tile_view_ = rhi.UpdateTileIndirection(logical_w_, logical_h_, base_min_lod_,
+                                               tile_scheduler_->Pyramid(), owner_id_);
         has_resident_tiles_ = (tile_view_.tile_atlas_tex != qv::rhi::kInvalidTexture &&
                                tile_view_.indirection_lut_tex != qv::rhi::kInvalidTexture);
         return true;
