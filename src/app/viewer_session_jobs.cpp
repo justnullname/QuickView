@@ -90,9 +90,51 @@ ViewerSession::~ViewerSession() {
     native_hwnd_ = nullptr;
 }
 
+void ViewerSession::TeardownActiveMediaAndJobs() noexcept {
+    if (window_) {
+        window_->KillTimerId(kTimerAnimFrame);
+        window_->KillTimerId(kTimerSvgRoi);
+        window_->KillTimerId(kTimerTitanDebounce);
+        window_->KillTimerId(kTimerRapidFlip);
+    }
+    uint64_t next_gen = 0;
+    if (services_.scheduler) {
+        next_gen = services_.scheduler->BumpGeneration(qv::core::JobLane::InteractiveDecode);
+        services_.scheduler->CancelLane(qv::core::JobLane::ComputeAndPlugin);
+        services_.scheduler->CancelLane(qv::core::JobLane::PrefetchAndMip);
+        services_.scheduler->CancelLane(qv::core::JobLane::ThumbnailAndIo);
+    } else {
+        next_gen = active_decode_gen_.load(std::memory_order_relaxed) + 1u;
+    }
+    {
+        std::lock_guard<std::mutex> lk(completed_mtx_);
+        active_decode_gen_.store(next_gen, std::memory_order_release);
+        latest_decode_.reset();
+    }
+    if (titan_bridge_ && titan_bridge_->IsActive()) titan_bridge_->Clear(services_.rhi.get());
+    if (media_bridge_) {
+        media_bridge_->StopAnimation();
+        media_bridge_->ClearSuppressNextActivation();
+    }
+    if (services_.rhi && window_) {
+        services_.rhi->SetWebViewVisualTransform(window_->NativeHandle(), false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
+    }
+    InvalidateSvgRoi();
+}
+
+bool ViewerSession::TryStoreDecodeResult(std::unique_ptr<AsyncDecodeResult> res) noexcept {
+    if (!res) return false;
+    std::lock_guard<std::mutex> lk(completed_mtx_);
+    const uint64_t active_gen = active_decode_gen_.load(std::memory_order_acquire);
+    if (res->generation != active_gen) return false;
+    if (latest_decode_ && res->generation <= latest_decode_->generation) return false;
+    latest_decode_ = std::move(res);
+    return true;
+}
+
 void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_utf8, bool allow_yuv) {
     const uint64_t gen = services_.scheduler->BumpGeneration(qv::core::JobLane::InteractiveDecode);
-    active_decode_gen_ = gen;
+    active_decode_gen_.store(gen, std::memory_order_release);
 
     struct DecodeTaskCtx {
         ViewerSession* session = nullptr;
@@ -192,11 +234,7 @@ void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_
         }
         if (cancel_flag && *cancel_flag) return;
 
-        {
-            std::lock_guard<std::mutex> lk(c->session->completed_mtx_);
-            c->session->latest_decode_ = std::move(res);
-        }
-        if (c->session->window_) {
+        if (c->session->TryStoreDecodeResult(std::move(res)) && c->session->window_) {
             c->session->window_->PostWindowAppMsg(kMsgDecodeReady, 0, 0);
         }
     };

@@ -31,10 +31,24 @@ struct ViewerSessionTestAccessor {
         s.window_ = std::move(win);
         s.native_hwnd_ = s.window_ ? s.window_->NativeHandle() : nullptr;
     }
-    static void ApplyFrame(ViewerSession& s, const qv::core::PixelFrame& frame,
+    static bool ApplyFrame(ViewerSession& s, const qv::core::PixelFrame& frame,
                            std::string_view path_utf8, bool adapt_window) {
-        s.ApplyFrameToViewAndPresent(frame, path_utf8, adapt_window);
+        return s.ApplyFrameToViewAndPresent(frame, path_utf8, adapt_window);
     }
+    static void SetActiveDecodeGen(ViewerSession& s, uint64_t g) noexcept { s.active_decode_gen_.store(g, std::memory_order_release); }
+    static uint64_t ActiveDecodeGen(const ViewerSession& s) noexcept { return s.active_decode_gen_.load(std::memory_order_acquire); }
+    static bool StoreDecodeResult(ViewerSession& s, uint64_t gen, std::string path) {
+        auto res = std::make_unique<ViewerSession::AsyncDecodeResult>();
+        res->generation = gen; res->path_utf8 = std::move(path); res->ok = true;
+        return s.TryStoreDecodeResult(std::move(res));
+    }
+    static uint64_t LatestDecodeGen(ViewerSession& s) noexcept {
+        std::lock_guard<std::mutex> lk(s.completed_mtx_);
+        return s.latest_decode_ ? s.latest_decode_->generation : 0u;
+    }
+    static void Teardown(ViewerSession& s) noexcept { s.TeardownActiveMediaAndJobs(); }
+    static void ActivateMedia(ViewerSession& s, std::string_view p, const qv::core::PixelFrame& f) { s.ActivateMediaForPath(p, f); }
+    static ViewerMediaBridge* MediaBridge(ViewerSession& s) noexcept { return s.media_bridge_.get(); }
     static qv::rhi::RhiTextureHandle PrimaryTex(const ViewerSession& s) noexcept {
         return s.primary_tex_;
     }
@@ -240,6 +254,7 @@ public:
 
     void ReleaseTexture(qv::rhi::RhiTextureHandle handle) noexcept override {
         ++release_calls;
+        if (fail_next_upload_after_release) force_upload_fail = true;
         auto it = live_textures_.find(handle);
         if (it != live_textures_.end()) {
             if (gov_) gov_->Release(qv::core::BudgetDomain::GpuVramPool, it->second);
@@ -280,6 +295,7 @@ public:
     }
 
     bool                      force_upload_fail = false;
+    bool                      fail_next_upload_after_release = false;
     bool                      takeover_committed = true;
     uint32_t                  upload_calls = 0;
     uint32_t                  release_calls = 0;
@@ -691,6 +707,71 @@ TEST(ThumbCacheAndPrimarySwapTests, SyncGalleryItemsRebuildsAcrossIdenticalHydra
     session.OpenPathInSession("C:/qv_sync_test/alpha_long_filename_0001.png", false);
     EXPECT_FALSE(ui->Root().Gallery().IsFullGrid());
     services.scheduler->WaitAllIdle();
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, DecodeSlotGenerationGatingAndTeardownCancelRapidFlip) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+    ViewerSession session(services);
+    auto mock_win = std::make_unique<MockWindow>();
+    MockWindow* win_ptr = mock_win.get();
+    ViewerSessionTestAccessor::SetWindow(session, std::move(mock_win));
+
+    ViewerSessionTestAccessor::SetActiveDecodeGen(session, 2u);
+    EXPECT_TRUE(ViewerSessionTestAccessor::StoreDecodeResult(session, 2u, "fast_b.png"));
+    EXPECT_FALSE(ViewerSessionTestAccessor::StoreDecodeResult(session, 1u, "slow_a.heic"));
+    EXPECT_FALSE(ViewerSessionTestAccessor::StoreDecodeResult(session, 2u, "dup_b.png"));
+    EXPECT_EQ(ViewerSessionTestAccessor::LatestDecodeGen(session), 2u);
+
+    // Teardown with null scheduler still bumps active_decode_gen_, clears latest_decode_, and kills kTimerRapidFlip.
+    win_ptr->killed_timers.clear();
+    ViewerSessionTestAccessor::Teardown(session);
+    EXPECT_GT(ViewerSessionTestAccessor::ActiveDecodeGen(session), 2u);
+    EXPECT_EQ(ViewerSessionTestAccessor::LatestDecodeGen(session), 0u);
+    EXPECT_NE(std::find(win_ptr->killed_timers.begin(), win_ptr->killed_timers.end(), ViewerSession::kTimerRapidFlip),
+              win_ptr->killed_timers.end());
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, FailedFallbackRetryClearsMetadataShowsFailureOsdAndSuppressesMedia) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.governor->ConfigureForHardware(16ull * 1024ull * 1024ull * 1024ull, 0ull);
+    services.platform = qv::pal::CreateWin32Platform();
+    services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    auto mock_rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+    MockRhiDevice* rhi_ptr = mock_rhi.get();
+    services.rhi = std::move(mock_rhi);
+
+    ViewerSession session(services);
+    ViewerSessionTestAccessor::SetWindow(session, std::make_unique<MockWindow>());
+    uint8_t dummy = 0;
+    auto giant1 = MakeLightweightFrame(6000u, 5964u, qv::core::PixelFormat::RGBA16F, &dummy);
+    ASSERT_TRUE(ViewerSessionTestAccessor::ApplyFrame(session, giant1, "g1.exr", false));
+    ASSERT_NE(ViewerSessionTestAccessor::PrimaryTex(session), qv::rhi::kInvalidTexture);
+
+    rhi_ptr->fail_next_upload_after_release = true;
+    const uint32_t draws_before = rhi_ptr->draw_calls;
+    auto giant2 = MakeLightweightFrame(8192u, 6432u, qv::core::PixelFormat::BGRA8, &dummy);
+    EXPECT_FALSE(ViewerSessionTestAccessor::ApplyFrame(session, giant2, "g2.dng", false));
+    EXPECT_EQ(ViewerSessionTestAccessor::PrimaryTex(session), qv::rhi::kInvalidTexture);
+    EXPECT_EQ(ViewerSessionTestAccessor::LogicalWidth(session), 0u);
+    EXPECT_EQ(ViewerSessionTestAccessor::LogicalHeight(session), 0u);
+    EXPECT_EQ(ViewerSessionTestAccessor::RawWidth(session), 0u);
+    EXPECT_EQ(ViewerSessionTestAccessor::RawHeight(session), 0u);
+    EXPECT_GT(rhi_ptr->draw_calls, draws_before);
+    if (auto* ui = ViewerSessionTestAccessor::UiBridge(session)) {
+        EXPECT_TRUE(ui->Root().Osd().IsShowingTransient());
+        EXPECT_NE(ui->Root().Osd().ActiveText().find("upload failed"), std::string_view::npos);
+        EXPECT_EQ(ui->Root().Osd().ActiveText().find("keeping previous"), std::string_view::npos);
+    }
+    auto* mb = ViewerSessionTestAccessor::MediaBridge(session);
+    ASSERT_NE(mb, nullptr);
+    const uint64_t gen_before = mb->ActiveGeneration();
+    ViewerSessionTestAccessor::ActivateMedia(session, "g2.dng", giant2);
+    EXPECT_EQ(mb->ActiveGeneration(), gen_before);
+    ViewerSessionTestAccessor::ActivateMedia(session, "g2.dng", giant2);
+    EXPECT_EQ(mb->ActiveGeneration(), gen_before + 1u);
 }
 
 } // namespace

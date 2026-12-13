@@ -131,9 +131,10 @@ private:
 
     void SubmitActiveDecode(int64_t nav_index, std::string_view path_utf8, bool allow_yuv);
     void ScheduleNeighborsPrefetch(int32_t last_step_dir);
-    void ApplyFrameToViewAndPresent(const qv::core::PixelFrame& frame,
+    bool ApplyFrameToViewAndPresent(const qv::core::PixelFrame& frame,
                                     std::string_view path_utf8,
                                     bool adapt_window);
+    bool TryStoreDecodeResult(std::unique_ptr<AsyncDecodeResult> res) noexcept;
     bool TrySwapPrimaryTexture(const qv::core::PixelFrame& frame) noexcept;
     void RenderCanvasGpu(bool vsync);
     void SyncWebViewVisualAtomic() noexcept;
@@ -181,7 +182,7 @@ private:
 
     uint32_t                                    client_w_ = 800;
     uint32_t                                    client_h_ = 600;
-    uint64_t                                    active_decode_gen_ = 0;
+    std::atomic<uint64_t>                       active_decode_gen_{0};
     int32_t                                     pending_coalesce_delta_ = 0;
     uint64_t                                    last_nav_tick_ms_ = 0;
     float                                       drag_last_x_dip_ = 0.0f;
