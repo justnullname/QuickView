@@ -489,6 +489,10 @@ void ViewerGalleryBridge::SyncGalleryItems(ViewerSession& session, ViewerUiBridg
     const uint64_t nav_gen = session.navigator_->Generation();
     if (nav_gen != gallery_synced_gen_) {
         gallery_synced_gen_ = nav_gen;
+        {
+            std::lock_guard<std::mutex> lk(thumb_mtx_);
+            failed_thumbs_.clear();
+        }
         const auto nav_items = session.navigator_->Items();
         gallery_ext_storage_.clear();
         gallery_ext_storage_.reserve(nav_items.size());

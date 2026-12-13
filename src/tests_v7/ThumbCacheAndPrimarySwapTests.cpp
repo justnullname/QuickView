@@ -1,6 +1,7 @@
 #include "viewer_gallery_bridge.h"
 #include "viewer_session.h"
 #include "viewer_ui_bridge.h"
+#include "qv_codecs/color_math.h"
 #include "qv_codecs/decoder.h"
 #include "qv_core/byte_source.h"
 #include "qv_core/file_navigator.h"
@@ -16,6 +17,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -344,21 +346,125 @@ TEST(ThumbCacheAndPrimarySwapTests, WorkerCpuDownscaleHandlesBgra8AndSkipsNonBgr
     EXPECT_EQ(bgra.source_width, 1600u);
     EXPECT_EQ(bgra.source_height, 800u);
 
-    // Non-BGRA8 frame (RGBA16F) must be skipped safely without OOB reads.
-    uint8_t dummy = 0;
-    qv::core::PixelFrame hdr = MakeLightweightFrame(800u, 400u, qv::core::PixelFormat::RGBA16F, &dummy);
-    ViewerGalleryBridge::DownscaleThumbnailFrameIfNeeded(hdr, 320u);
-    EXPECT_EQ(hdr.width, 800u);
-    EXPECT_EQ(hdr.height, 400u);
-    EXPECT_EQ(hdr.source_width, 800u);
-    EXPECT_EQ(hdr.source_height, 400u);
+    // Real RGBA8 buffer downscales and swizzles to BGRA8 while preserving source dims.
+    std::vector<uint8_t> rgba8_buf(800u * 400u * 4u);
+    for (size_t i = 0; i < 800u * 400u; ++i) {
+        rgba8_buf[i * 4u + 0u] = 200u; // R
+        rgba8_buf[i * 4u + 1u] = 100u; // G
+        rgba8_buf[i * 4u + 2u] = 50u;  // B
+        rgba8_buf[i * 4u + 3u] = 240u; // A
+    }
+    qv::core::PixelFrame rgba8 = MakeLightweightFrame(800u, 400u, qv::core::PixelFormat::RGBA8, rgba8_buf.data(), 1600u, 800u);
+    ViewerGalleryBridge::DownscaleThumbnailFrameIfNeeded(rgba8, 320u);
+    EXPECT_EQ(rgba8.format, qv::core::PixelFormat::BGRA8);
+    EXPECT_EQ(rgba8.width, 320u);
+    EXPECT_EQ(rgba8.height, 160u);
+    EXPECT_EQ(rgba8.source_width, 1600u);
+    EXPECT_EQ(rgba8.source_height, 800u);
+    EXPECT_EQ(rgba8.planes[0].ptr[0], 50u);
+    EXPECT_EQ(rgba8.planes[0].ptr[1], 100u);
+    EXPECT_EQ(rgba8.planes[0].ptr[2], 200u);
+    EXPECT_EQ(rgba8.planes[0].ptr[3], 240u);
 
-    // BGRA8 frame with invalid stride (< width * 4) must be skipped safely.
+    // Real RGBA16U buffer downscales to BGRA8 while preserving source dims.
+    std::vector<uint16_t> rgba16u_buf(800u * 400u * 4u);
+    for (size_t i = 0; i < 800u * 400u; ++i) {
+        rgba16u_buf[i * 4u + 0u] = 0xC800u; // R -> 200
+        rgba16u_buf[i * 4u + 1u] = 0x6400u; // G -> 100
+        rgba16u_buf[i * 4u + 2u] = 0x3200u; // B -> 50
+        rgba16u_buf[i * 4u + 3u] = 0xFFFFu; // A -> 255
+    }
+    qv::core::PixelFrame rgba16u = MakeLightweightFrame(
+        800u, 400u, qv::core::PixelFormat::RGBA16U, reinterpret_cast<uint8_t*>(rgba16u_buf.data()), 2400u, 1200u);
+    rgba16u.planes[0].stride = 800u * 8u;
+    ViewerGalleryBridge::DownscaleThumbnailFrameIfNeeded(rgba16u, 320u);
+    EXPECT_EQ(rgba16u.format, qv::core::PixelFormat::BGRA8);
+    EXPECT_EQ(rgba16u.width, 320u);
+    EXPECT_EQ(rgba16u.height, 160u);
+    EXPECT_EQ(rgba16u.source_width, 2400u);
+    EXPECT_EQ(rgba16u.source_height, 1200u);
+    EXPECT_EQ(rgba16u.planes[0].ptr[0], 50u);
+    EXPECT_EQ(rgba16u.planes[0].ptr[1], 100u);
+    EXPECT_EQ(rgba16u.planes[0].ptr[2], 200u);
+    EXPECT_EQ(rgba16u.planes[0].ptr[3], 255u);
+
+    // Real RGBA16F buffer downscales to sRGB BGRA8 while preserving source dims.
+    qv::core::PixelFrame hdr16 = qv::core::AllocateRgba16fFrame(800u, 400u);
+    ASSERT_TRUE(hdr16.IsValid());
+    hdr16.source_width = 3200u;
+    hdr16.source_height = 1600u;
+    const uint16_t h1 = qv::codecs::FloatToHalf(1.0f);
+    const uint16_t h0 = qv::codecs::FloatToHalf(0.0f);
+    for (uint32_t y = 0; y < 400u; ++y) {
+        auto* row = reinterpret_cast<uint16_t*>(hdr16.planes[0].ptr + static_cast<size_t>(y) * hdr16.planes[0].stride);
+        for (uint32_t x = 0; x < 800u; ++x) {
+            row[x * 4u + 0u] = h1; // R = 1.0 -> 255
+            row[x * 4u + 1u] = h0; // G = 0.0 -> 0
+            row[x * 4u + 2u] = h1; // B = 1.0 -> 255
+            row[x * 4u + 3u] = h1; // A = 1.0 -> 255
+        }
+    }
+    ViewerGalleryBridge::DownscaleThumbnailFrameIfNeeded(hdr16, 320u);
+    EXPECT_EQ(hdr16.format, qv::core::PixelFormat::BGRA8);
+    EXPECT_EQ(hdr16.width, 320u);
+    EXPECT_EQ(hdr16.height, 160u);
+    EXPECT_EQ(hdr16.source_width, 3200u);
+    EXPECT_EQ(hdr16.source_height, 1600u);
+    EXPECT_EQ(hdr16.color.transfer, qv::core::TransferFn::SRGB);
+    EXPECT_EQ(hdr16.planes[0].ptr[0], 255u);
+    EXPECT_EQ(hdr16.planes[0].ptr[1], 0u);
+    EXPECT_EQ(hdr16.planes[0].ptr[2], 255u);
+    EXPECT_EQ(hdr16.planes[0].ptr[3], 255u);
+
+    // Real RGBA32F buffer (including NaN/Inf channels) downscales safely to BGRA8.
+    std::vector<float> rgba32f_buf(800u * 400u * 4u);
+    for (size_t i = 0; i < 800u * 400u; ++i) {
+        rgba32f_buf[i * 4u + 0u] = std::numeric_limits<float>::quiet_NaN(); // R -> 0
+        rgba32f_buf[i * 4u + 1u] = 1.5f;                                    // G -> 255
+        rgba32f_buf[i * 4u + 2u] = -0.25f;                                  // B -> 0
+        rgba32f_buf[i * 4u + 3u] = std::numeric_limits<float>::quiet_NaN(); // A -> 255
+    }
+    qv::core::PixelFrame hdr32 = MakeLightweightFrame(
+        800u, 400u, qv::core::PixelFormat::RGBA32F, reinterpret_cast<uint8_t*>(rgba32f_buf.data()), 4000u, 2000u);
+    hdr32.planes[0].stride = 800u * 16u;
+    ViewerGalleryBridge::DownscaleThumbnailFrameIfNeeded(hdr32, 320u);
+    EXPECT_EQ(hdr32.format, qv::core::PixelFormat::BGRA8);
+    EXPECT_EQ(hdr32.width, 320u);
+    EXPECT_EQ(hdr32.height, 160u);
+    EXPECT_EQ(hdr32.source_width, 4000u);
+    EXPECT_EQ(hdr32.source_height, 2000u);
+    EXPECT_EQ(hdr32.color.transfer, qv::core::TransferFn::SRGB);
+    EXPECT_EQ(hdr32.planes[0].ptr[0], 0u);
+    EXPECT_EQ(hdr32.planes[0].ptr[1], 255u);
+    EXPECT_EQ(hdr32.planes[0].ptr[2], 0u);
+    EXPECT_EQ(hdr32.planes[0].ptr[3], 255u);
+
+    // Unsupported format (GRAY8) and invalid strides must be skipped safely without OOB reads.
+    uint8_t dummy = 0;
+    qv::core::PixelFrame gray = MakeLightweightFrame(800u, 400u, qv::core::PixelFormat::GRAY8, &dummy);
+    ViewerGalleryBridge::DownscaleThumbnailFrameIfNeeded(gray, 320u);
+    EXPECT_EQ(gray.width, 800u);
+    EXPECT_EQ(gray.height, 400u);
+    EXPECT_EQ(gray.source_width, 800u);
+    EXPECT_EQ(gray.source_height, 400u);
+
     qv::core::PixelFrame bad_stride = MakeLightweightFrame(800u, 400u, qv::core::PixelFormat::BGRA8, &dummy);
     bad_stride.planes[0].stride = 100u;
     ViewerGalleryBridge::DownscaleThumbnailFrameIfNeeded(bad_stride, 320u);
     EXPECT_EQ(bad_stride.width, 800u);
     EXPECT_EQ(bad_stride.height, 400u);
+
+    qv::core::PixelFrame bad_hdr16_stride = MakeLightweightFrame(800u, 400u, qv::core::PixelFormat::RGBA16F, &dummy);
+    bad_hdr16_stride.planes[0].stride = 800u * 4u; // < width * 8
+    ViewerGalleryBridge::DownscaleThumbnailFrameIfNeeded(bad_hdr16_stride, 320u);
+    EXPECT_EQ(bad_hdr16_stride.width, 800u);
+    EXPECT_EQ(bad_hdr16_stride.height, 400u);
+
+    qv::core::PixelFrame bad_hdr32_stride = MakeLightweightFrame(800u, 400u, qv::core::PixelFormat::RGBA32F, &dummy);
+    bad_hdr32_stride.planes[0].stride = 800u * 8u; // < width * 16
+    ViewerGalleryBridge::DownscaleThumbnailFrameIfNeeded(bad_hdr32_stride, 320u);
+    EXPECT_EQ(bad_hdr32_stride.width, 800u);
+    EXPECT_EQ(bad_hdr32_stride.height, 400u);
 }
 
 TEST(ThumbCacheAndPrimarySwapTests, AccuratePerFormatGpuByteAccounting) {
@@ -772,6 +878,289 @@ TEST(ThumbCacheAndPrimarySwapTests, FailedFallbackRetryClearsMetadataShowsFailur
     EXPECT_EQ(mb->ActiveGeneration(), gen_before);
     ViewerSessionTestAccessor::ActivateMedia(session, "g2.dng", giant2);
     EXPECT_EQ(mb->ActiveGeneration(), gen_before + 1u);
+}
+
+class MockThumbPlatform final : public qv::pal::IPlatform {
+public:
+    MockThumbPlatform() : inner_(qv::pal::CreateWin32Platform()) {}
+
+    bool IsPackagedMsix() const noexcept override { return inner_->IsPackagedMsix(); }
+    bool IsPortableMode() const noexcept override { return inner_->IsPortableMode(); }
+    std::string ExeDirUtf8() const override { return inner_->ExeDirUtf8(); }
+    std::string ConfigPathUtf8() const override { return inner_->ConfigPathUtf8(); }
+    qv::rhi::IGlyphRasterizer& GlyphRasterizer() noexcept override { return inner_->GlyphRasterizer(); }
+    qv::pal::IFallbackRasterizer& FallbackRasterizer() noexcept override { return inner_->FallbackRasterizer(); }
+    void UpdateImeAnchor(void* hwnd, const qv::pal::ImeAnchor& a) noexcept override { inner_->UpdateImeAnchor(hwnd, a); }
+
+    bool IsCloudPlaceholder(std::string_view path_utf8) const noexcept override {
+        std::lock_guard<std::mutex> lk(mtx_);
+        return cloud_paths_.find(std::string(path_utf8)) != cloud_paths_.end();
+    }
+
+    std::unique_ptr<qv::core::IByteSource> OpenByteSource(std::string_view path_utf8, bool) override {
+        std::string key(path_utf8);
+        {
+            std::unique_lock<std::mutex> lk(mtx_);
+            ++open_counts_[key];
+            if (gate_enabled_ && key == gate_path_) {
+                gate_entered_ = true;
+                gate_cv_.notify_all();
+                gate_cv_.wait(lk, [&]() { return gate_release_; });
+                if (gate_return_null_) return nullptr;
+            }
+            auto it = files_.find(key);
+            if (it == files_.end()) return nullptr;
+            return std::make_unique<MemoryByteSource>(it->second);
+        }
+    }
+
+    void SetFile(std::string path_utf8, std::vector<uint8_t> bytes) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        files_[std::move(path_utf8)] = std::move(bytes);
+    }
+
+    uint32_t OpenCount(const std::string& path_utf8) const {
+        std::lock_guard<std::mutex> lk(mtx_);
+        auto it = open_counts_.find(path_utf8);
+        return (it != open_counts_.end()) ? it->second : 0u;
+    }
+
+    void ArmGate(std::string path_utf8, bool return_null_on_release) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        gate_path_ = std::move(path_utf8);
+        gate_enabled_ = true;
+        gate_entered_ = false;
+        gate_release_ = false;
+        gate_return_null_ = return_null_on_release;
+    }
+
+    bool WaitGateEntered() {
+        std::unique_lock<std::mutex> lk(mtx_);
+        return gate_cv_.wait_for(lk, std::chrono::seconds(2), [&]() { return gate_entered_; });
+    }
+
+    void ReleaseGate() {
+        std::lock_guard<std::mutex> lk(mtx_);
+        gate_release_ = true;
+        gate_enabled_ = false;
+        gate_cv_.notify_all();
+    }
+
+private:
+    std::unique_ptr<qv::pal::IPlatform>                  inner_;
+    mutable std::mutex                                   mtx_;
+    std::condition_variable                              gate_cv_;
+    std::unordered_map<std::string, std::vector<uint8_t>> files_;
+    std::unordered_map<std::string, uint32_t>            open_counts_;
+    std::unordered_map<std::string, bool>                cloud_paths_;
+    std::string                                          gate_path_;
+    bool                                                 gate_enabled_ = false;
+    bool                                                 gate_entered_ = false;
+    bool                                                 gate_release_ = false;
+    bool                                                 gate_return_null_ = false;
+};
+
+TEST(ThumbCacheAndPrimarySwapTests, NegativeCacheStopsCorruptDecodeStormAndResetsOnEvictAndDirSync) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.scheduler = qv::core::CreateJobScheduler(1);
+    auto plat = std::make_unique<MockThumbPlatform>();
+    MockThumbPlatform* plat_ptr = plat.get();
+    plat_ptr->SetFile("C:/qv_neg/corrupt.png", {0x00u, 0x01u, 0x02u, 0x03u});
+    services.platform = std::move(plat);
+    services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    auto fs = std::make_unique<MockThumbFileSystem>();
+    fs->entries = {
+        {"corrupt.png", "C:/qv_neg/corrupt.png", 4u, 10u, false, false},
+        {"missing.png", "C:/qv_neg/missing.png", 100u, 20u, false, false},
+    };
+    services.file_system = std::move(fs);
+    auto rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+    MockRhiDevice* rhi_ptr = rhi.get();
+    services.rhi = std::move(rhi);
+
+    ViewerSession session(services);
+    ViewerSessionTestAccessor::SetWindow(session, std::make_unique<MockWindow>());
+    auto* nav = ViewerSessionTestAccessor::Navigator(session);
+    auto* ui = ViewerSessionTestAccessor::UiBridge(session);
+    auto* gb = ViewerSessionTestAccessor::GalleryBridge(session);
+    ASSERT_TRUE(nav->OpenDirectory("C:/qv_neg"));
+    ui->Root().Gallery().Open(qv::ui::GalleryMode::FullGrid, 0, 1000u);
+
+    const auto panels = gb->PreparePanelsContext(session, *ui, true);
+    panels.gallery->notify_visible_range(panels.gallery->user_ctx, 0u, 1u, 0u, 320u);
+    services.scheduler->WaitAllIdle();
+    EXPECT_FALSE(gb->HasActiveThumbWork());
+    EXPECT_EQ(plat_ptr->OpenCount("C:/qv_neg/corrupt.png"), 1u);
+    EXPECT_EQ(plat_ptr->OpenCount("C:/qv_neg/missing.png"), 1u);
+
+    // Subsequent 60 Hz ticks must not resubmit negative-cached failures.
+    for (int tick = 0; tick < 3; ++tick) {
+        panels.gallery->notify_visible_range(panels.gallery->user_ctx, 0u, 1u, 0u, 320u);
+        EXPECT_FALSE(gb->HasActiveThumbWork());
+    }
+    EXPECT_EQ(plat_ptr->OpenCount("C:/qv_neg/corrupt.png"), 1u);
+    EXPECT_EQ(plat_ptr->OpenCount("C:/qv_neg/missing.png"), 1u);
+
+    // EvictAllThumbnails clears negative cache and allows a fresh retry.
+    gb->EvictAllThumbnails(rhi_ptr);
+    panels.gallery->notify_visible_range(panels.gallery->user_ctx, 0u, 1u, 0u, 320u);
+    services.scheduler->WaitAllIdle();
+    EXPECT_EQ(plat_ptr->OpenCount("C:/qv_neg/corrupt.png"), 2u);
+    EXPECT_FALSE(gb->HasActiveThumbWork());
+
+    // Directory generation change clears negative cache in SyncGalleryItems.
+    ASSERT_TRUE(nav->HydrateDirectory());
+    const auto panels2 = gb->PreparePanelsContext(session, *ui, true);
+    panels2.gallery->notify_visible_range(panels2.gallery->user_ctx, 0u, 1u, 0u, 320u);
+    services.scheduler->WaitAllIdle();
+    EXPECT_EQ(plat_ptr->OpenCount("C:/qv_neg/corrupt.png"), 3u);
+    EXPECT_FALSE(gb->HasActiveThumbWork());
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, NegativeCachePreventsFourFailingItemsFromStarvingValidThumbs) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.scheduler = qv::core::CreateJobScheduler(1);
+    auto plat = std::make_unique<MockThumbPlatform>();
+    MockThumbPlatform* plat_ptr = plat.get();
+    const std::vector<uint8_t> valid_png = MakeSyntheticRgba8Png(64u, 64u);
+    for (int i = 0; i < 4; ++i) {
+        plat_ptr->SetFile("C:/qv_starve/bad_" + std::to_string(i) + ".png", {0xDEu, 0xADu, 0xBEu, 0xEFu});
+    }
+    plat_ptr->SetFile("C:/qv_starve/good_0.png", valid_png);
+    plat_ptr->SetFile("C:/qv_starve/good_1.png", valid_png);
+    services.platform = std::move(plat);
+    services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    auto fs = std::make_unique<MockThumbFileSystem>();
+    for (int i = 0; i < 4; ++i) {
+        const std::string name = "bad_" + std::to_string(i) + ".png";
+        fs->entries.push_back(qv::core::DirEntry{name, "C:/qv_starve/" + name, 4u, 10u, false, false});
+    }
+    fs->entries.push_back(qv::core::DirEntry{"good_0.png", "C:/qv_starve/good_0.png", valid_png.size(), 20u, false, false});
+    fs->entries.push_back(qv::core::DirEntry{"good_1.png", "C:/qv_starve/good_1.png", valid_png.size(), 30u, false, false});
+    services.file_system = std::move(fs);
+    services.rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+
+    ViewerSession session(services);
+    ViewerSessionTestAccessor::SetWindow(session, std::make_unique<MockWindow>());
+    auto* nav = ViewerSessionTestAccessor::Navigator(session);
+    auto* ui = ViewerSessionTestAccessor::UiBridge(session);
+    auto* gb = ViewerSessionTestAccessor::GalleryBridge(session);
+    ASSERT_TRUE(nav->OpenDirectory("C:/qv_starve"));
+    ui->Root().Gallery().Open(qv::ui::GalleryMode::FullGrid, 0, 1000u);
+
+    // Wave 1 saturates kMaxInFlightThumbs = 4 with bad_0..bad_3.
+    const auto panels = gb->PreparePanelsContext(session, *ui, true);
+    panels.gallery->notify_visible_range(panels.gallery->user_ctx, 0u, 5u, 0u, 320u);
+    services.scheduler->WaitAllIdle();
+
+    // Wave 2 skips negative-cached bad_0..bad_3 and decodes good_0 and good_1.
+    panels.gallery->notify_visible_range(panels.gallery->user_ctx, 0u, 5u, 0u, 320u);
+    services.scheduler->WaitAllIdle();
+    const auto panels2 = gb->PreparePanelsContext(session, *ui, true);
+
+    EXPECT_EQ(gb->ThumbCacheEntryCount(), 2u);
+    EXPECT_NE(panels2.gallery->lookup_thumb(panels2.gallery->user_ctx, 4u, 320u).tex_handle, qv::rhi::kInvalidTexture);
+    EXPECT_NE(panels2.gallery->lookup_thumb(panels2.gallery->user_ctx, 5u, 320u).tex_handle, qv::rhi::kInvalidTexture);
+    EXPECT_FALSE(gb->HasActiveThumbWork());
+
+    // Wave 3 stays idle with no additional decode attempts.
+    panels2.gallery->notify_visible_range(panels2.gallery->user_ctx, 0u, 5u, 0u, 320u);
+    EXPECT_FALSE(gb->HasActiveThumbWork());
+    EXPECT_EQ(plat_ptr->OpenCount("C:/qv_starve/bad_0.png"), 1u);
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, UploadRejectionNegativeCachesTierAndAllowsSmallerTierRetry) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.scheduler = qv::core::CreateJobScheduler(1);
+    auto plat = std::make_unique<MockThumbPlatform>();
+    MockThumbPlatform* plat_ptr = plat.get();
+    const std::vector<uint8_t> valid_png = MakeSyntheticRgba8Png(64u, 64u);
+    plat_ptr->SetFile("C:/qv_upload/a.png", valid_png);
+    services.platform = std::move(plat);
+    services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    auto fs = std::make_unique<MockThumbFileSystem>();
+    fs->entries = {{"a.png", "C:/qv_upload/a.png", valid_png.size(), 10u, false, false}};
+    services.file_system = std::move(fs);
+    auto rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+    MockRhiDevice* rhi_ptr = rhi.get();
+    rhi_ptr->force_upload_fail = true;
+    services.rhi = std::move(rhi);
+
+    ViewerSession session(services);
+    ViewerSessionTestAccessor::SetWindow(session, std::make_unique<MockWindow>());
+    auto* nav = ViewerSessionTestAccessor::Navigator(session);
+    auto* ui = ViewerSessionTestAccessor::UiBridge(session);
+    auto* gb = ViewerSessionTestAccessor::GalleryBridge(session);
+    ASSERT_TRUE(nav->OpenDirectory("C:/qv_upload"));
+    ui->Root().Gallery().Open(qv::ui::GalleryMode::FullGrid, 0, 1000u);
+
+    const auto panels = gb->PreparePanelsContext(session, *ui, true);
+    panels.gallery->notify_visible_range(panels.gallery->user_ctx, 0u, 0u, 0u, 320u);
+    services.scheduler->WaitAllIdle();
+    // Pump upload -> CacheThumbnailFrame returns false -> records {path, 320}.
+    (void)gb->PreparePanelsContext(session, *ui, true);
+    EXPECT_EQ(gb->ThumbCacheEntryCount(), 0u);
+    EXPECT_FALSE(gb->HasActiveThumbWork());
+    EXPECT_EQ(plat_ptr->OpenCount("C:/qv_upload/a.png"), 1u);
+
+    // Same tier (320) and higher tier (512) are skipped.
+    rhi_ptr->force_upload_fail = false;
+    panels.gallery->notify_visible_range(panels.gallery->user_ctx, 0u, 0u, 0u, 320u);
+    panels.gallery->notify_visible_range(panels.gallery->user_ctx, 0u, 0u, 0u, 512u);
+    EXPECT_FALSE(gb->HasActiveThumbWork());
+    EXPECT_EQ(plat_ptr->OpenCount("C:/qv_upload/a.png"), 1u);
+
+    // Smaller tier (160 < 320) is allowed and succeeds.
+    panels.gallery->notify_visible_range(panels.gallery->user_ctx, 0u, 0u, 0u, 160u);
+    services.scheduler->WaitAllIdle();
+    (void)gb->PreparePanelsContext(session, *ui, true);
+    EXPECT_EQ(plat_ptr->OpenCount("C:/qv_upload/a.png"), 2u);
+    EXPECT_EQ(gb->ThumbCacheEntryCount(), 1u);
+    EXPECT_FALSE(gb->HasActiveThumbWork());
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, MidDecodeCancellationDoesNotPoisonNegativeCache) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.scheduler = qv::core::CreateJobScheduler(1);
+    auto plat = std::make_unique<MockThumbPlatform>();
+    MockThumbPlatform* plat_ptr = plat.get();
+    const std::vector<uint8_t> valid_png = MakeSyntheticRgba8Png(64u, 64u);
+    plat_ptr->SetFile("C:/qv_cancel/a.png", valid_png);
+    plat_ptr->ArmGate("C:/qv_cancel/a.png", true);
+    services.platform = std::move(plat);
+    services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    auto fs = std::make_unique<MockThumbFileSystem>();
+    fs->entries = {{"a.png", "C:/qv_cancel/a.png", valid_png.size(), 10u, false, false}};
+    services.file_system = std::move(fs);
+    services.rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+
+    ViewerSession session(services);
+    ViewerSessionTestAccessor::SetWindow(session, std::make_unique<MockWindow>());
+    auto* nav = ViewerSessionTestAccessor::Navigator(session);
+    auto* ui = ViewerSessionTestAccessor::UiBridge(session);
+    auto* gb = ViewerSessionTestAccessor::GalleryBridge(session);
+    ASSERT_TRUE(nav->OpenDirectory("C:/qv_cancel"));
+    ui->Root().Gallery().Open(qv::ui::GalleryMode::FullGrid, 0, 1000u);
+
+    const auto panels = gb->PreparePanelsContext(session, *ui, true);
+    panels.gallery->notify_visible_range(panels.gallery->user_ctx, 0u, 0u, 0u, 320u);
+    ASSERT_TRUE(plat_ptr->WaitGateEntered());
+    services.scheduler->CancelLane(qv::core::JobLane::ThumbnailAndIo);
+    plat_ptr->ReleaseGate();
+    services.scheduler->WaitAllIdle();
+    EXPECT_FALSE(gb->HasActiveThumbWork());
+    EXPECT_EQ(gb->ThumbCacheEntryCount(), 0u);
+
+    // Retry after cancellation must NOT be blocked by failed_thumbs_.
+    panels.gallery->notify_visible_range(panels.gallery->user_ctx, 0u, 0u, 0u, 320u);
+    services.scheduler->WaitAllIdle();
+    (void)gb->PreparePanelsContext(session, *ui, true);
+    EXPECT_EQ(gb->ThumbCacheEntryCount(), 1u);
+    EXPECT_FALSE(gb->HasActiveThumbWork());
 }
 
 } // namespace

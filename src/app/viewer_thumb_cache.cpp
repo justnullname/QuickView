@@ -2,54 +2,63 @@
 #include "viewer_media_bridge.h"
 #include "viewer_session.h"
 #include "viewer_ui_bridge.h"
+#include "qv_codecs/color_math.h"
 #include "qv_codecs/simd_pixel_ops.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 namespace qv::app {
+
+namespace {
+
+inline uint8_t FloatToSrgbU8(float v) noexcept {
+    return static_cast<uint8_t>(qv::codecs::LinearToSrgb(v) * 255.0f + 0.5f);
+}
+inline uint8_t FloatAlphaToU8(float a) noexcept {
+    return static_cast<uint8_t>(std::clamp(qv::codecs::SanitizeFiniteFloat(a, 1.0f), 0.0f, 1.0f) * 255.0f + 0.5f);
+}
+void ReadNonBgra8Pixel(const uint8_t* row, uint32_t x, qv::core::PixelFormat fmt, uint8_t out[4]) noexcept {
+    using PF = qv::core::PixelFormat;
+    if (fmt == PF::RGBA8) {
+        const uint8_t* p = row + static_cast<size_t>(x) * 4u;
+        out[0] = p[2]; out[1] = p[1]; out[2] = p[0]; out[3] = p[3];
+    } else if (fmt == PF::RGBA16U) {
+        uint16_t p[4]{}; std::memcpy(p, row + static_cast<size_t>(x) * 8u, sizeof(p));
+        out[0] = static_cast<uint8_t>(p[2] >> 8u); out[1] = static_cast<uint8_t>(p[1] >> 8u);
+        out[2] = static_cast<uint8_t>(p[0] >> 8u); out[3] = static_cast<uint8_t>(p[3] >> 8u);
+    } else if (fmt == PF::RGBA16F) {
+        uint16_t h[4]{}; std::memcpy(h, row + static_cast<size_t>(x) * 8u, sizeof(h));
+        out[0] = FloatToSrgbU8(qv::codecs::HalfToFloat(h[2])); out[1] = FloatToSrgbU8(qv::codecs::HalfToFloat(h[1]));
+        out[2] = FloatToSrgbU8(qv::codecs::HalfToFloat(h[0])); out[3] = FloatAlphaToU8(qv::codecs::HalfToFloat(h[3]));
+    } else {
+        float p[4]{}; std::memcpy(p, row + static_cast<size_t>(x) * 16u, sizeof(p));
+        out[0] = FloatToSrgbU8(p[2]); out[1] = FloatToSrgbU8(p[1]);
+        out[2] = FloatToSrgbU8(p[0]); out[3] = FloatAlphaToU8(p[3]);
+    }
+}
+
+} // namespace
 
 size_t ViewerGalleryBridge::EstimateDimensionsGpuBytes(uint32_t width, uint32_t height,
                                                        qv::core::PixelFormat fmt) noexcept {
     if (width == 0u || height == 0u) return 0u;
-    const uint64_t w = width;
-    const uint64_t h = height;
-    const uint64_t px = w * h;
-    const uint64_t half_w = (w + 1ull) / 2ull;
-    const uint64_t half_h = (h + 1ull) / 2ull;
-    uint64_t bytes = 0u;
+    const uint64_t px = static_cast<uint64_t>(width) * height;
+    const uint64_t half_px = ((static_cast<uint64_t>(width) + 1ull) / 2ull) *
+                             ((static_cast<uint64_t>(height) + 1ull) / 2ull);
+    using PF = qv::core::PixelFormat;
     switch (fmt) {
-        case qv::core::PixelFormat::GRAY8:
-            bytes = px;
-            break;
-        case qv::core::PixelFormat::NV12:
-        case qv::core::PixelFormat::YUV420P8:
-            bytes = px + (half_w * half_h * 2ull);
-            break;
-        case qv::core::PixelFormat::P010:
-            bytes = (px * 2ull) + (half_w * half_h * 4ull);
-            break;
-        case qv::core::PixelFormat::YUV444P8:
-            bytes = px * 3ull;
-            break;
-        case qv::core::PixelFormat::YUV444P10:
-            bytes = px * 6ull;
-            break;
-        case qv::core::PixelFormat::RGBA16U:
-        case qv::core::PixelFormat::RGBA16F:
-            bytes = px * 8ull;
-            break;
-        case qv::core::PixelFormat::RGBA32F:
-            bytes = px * 16ull;
-            break;
-        case qv::core::PixelFormat::BGRA8:
-        case qv::core::PixelFormat::BGRX8:
-        case qv::core::PixelFormat::RGBA8:
-        case qv::core::PixelFormat::Unknown:
-        default:
-            bytes = px * 4ull;
-            break;
+        case PF::GRAY8:     return static_cast<size_t>(px);
+        case PF::NV12:
+        case PF::YUV420P8:  return static_cast<size_t>(px + half_px * 2ull);
+        case PF::P010:      return static_cast<size_t>(px * 2ull + half_px * 4ull);
+        case PF::YUV444P8:  return static_cast<size_t>(px * 3ull);
+        case PF::YUV444P10: return static_cast<size_t>(px * 6ull);
+        case PF::RGBA16U:
+        case PF::RGBA16F:   return static_cast<size_t>(px * 8ull);
+        case PF::RGBA32F:   return static_cast<size_t>(px * 16ull);
+        default:            return static_cast<size_t>(px * 4ull);
     }
-    return static_cast<size_t>(bytes);
 }
 
 size_t ViewerGalleryBridge::EstimatePixelFrameGpuBytes(const qv::core::PixelFrame& frame) noexcept {
@@ -93,44 +102,90 @@ void ViewerGalleryBridge::DownscaleThumbnailFrameIfNeeded(qv::core::PixelFrame& 
 
     if (frame.width <= max_edge && frame.height <= max_edge) return;
 
-    // Safely skip non-BGRA8/BGRX8 or invalid-stride frames without OOB reads.
-    if (frame.format != qv::core::PixelFormat::BGRA8 &&
-        frame.format != qv::core::PixelFormat::BGRX8) {
-        return;
-    }
-    const uint64_t min_stride = static_cast<uint64_t>(frame.width) * 4ull;
-    if (!frame.planes[0].ptr || static_cast<uint64_t>(frame.planes[0].stride) < min_stride) {
+    // Safely validate per-format minimum row stride and skip unsupported formats without OOB reads.
+    using PF = qv::core::PixelFormat;
+    const bool is_bgra = (frame.format == PF::BGRA8 || frame.format == PF::BGRX8);
+    uint64_t bpp = 0u;
+    if (is_bgra || frame.format == PF::RGBA8) bpp = 4ull;
+    else if (frame.format == PF::RGBA16U || frame.format == PF::RGBA16F) bpp = 8ull;
+    else if (frame.format == PF::RGBA32F) bpp = 16ull;
+    else return;
+    if (!frame.planes[0].ptr ||
+        static_cast<uint64_t>(frame.planes[0].stride) < static_cast<uint64_t>(frame.width) * bpp) {
         return;
     }
 
-    uint32_t dst_w = frame.width;
-    uint32_t dst_h = frame.height;
+    uint32_t dst_w = max_edge;
+    uint32_t dst_h = max_edge;
     if (frame.width >= frame.height) {
-        dst_w = max_edge;
-        dst_h = std::max<uint32_t>(
-            1u, static_cast<uint32_t>((static_cast<uint64_t>(frame.height) * max_edge) / frame.width));
+        dst_h = std::max<uint32_t>(1u, static_cast<uint32_t>((static_cast<uint64_t>(frame.height) * max_edge) / frame.width));
     } else {
-        dst_h = max_edge;
-        dst_w = std::max<uint32_t>(
-            1u, static_cast<uint32_t>((static_cast<uint64_t>(frame.width) * max_edge) / frame.height));
+        dst_w = std::max<uint32_t>(1u, static_cast<uint32_t>((static_cast<uint64_t>(frame.width) * max_edge) / frame.height));
     }
 
     qv::core::PixelFrame dst = qv::core::AllocateBgra8Frame(dst_w, dst_h);
     if (!dst.IsValid()) return;
 
-    qv::codecs::simd::ResizeBilinearBgra(
-        frame.planes[0].ptr, frame.width, frame.height, frame.planes[0].stride,
-        dst.planes[0].ptr, dst_w, dst_h, dst.planes[0].stride);
-    dst.format = frame.format;
-    dst.source_width = orig_w;
-    dst.source_height = orig_h;
-    dst.exif_orientation = frame.exif_orientation;
-    dst.is_partial_preview = true;
+    if (is_bgra) {
+        qv::codecs::simd::ResizeBilinearBgra(
+            frame.planes[0].ptr, frame.width, frame.height, frame.planes[0].stride,
+            dst.planes[0].ptr, dst_w, dst_h, dst.planes[0].stride);
+        dst.format = frame.format;
+    } else {
+        struct XTap { uint32_t i0, i1, w0, w1; };
+        std::vector<XTap> xtaps(dst_w);
+        const double sx = static_cast<double>(frame.width) / static_cast<double>(dst_w);
+        const double sy = static_cast<double>(frame.height) / static_cast<double>(dst_h);
+        for (uint32_t dx = 0; dx < dst_w; ++dx) {
+            const double fx = std::clamp((static_cast<double>(dx) + 0.5) * sx - 0.5, 0.0, static_cast<double>(frame.width - 1u));
+            const uint32_t i0 = static_cast<uint32_t>(fx), w1 = static_cast<uint32_t>((fx - static_cast<double>(i0)) * 256.0 + 0.5);
+            xtaps[dx] = XTap{i0, std::min(i0 + 1u, frame.width - 1u), 256u - w1, w1};
+        }
+        for (uint32_t dy = 0; dy < dst_h; ++dy) {
+            const double fy = std::clamp((static_cast<double>(dy) + 0.5) * sy - 0.5, 0.0, static_cast<double>(frame.height - 1u));
+            const uint32_t y0 = static_cast<uint32_t>(fy), y1 = std::min(y0 + 1u, frame.height - 1u);
+            const uint32_t wy1 = static_cast<uint32_t>((fy - static_cast<double>(y0)) * 256.0 + 0.5), wy0 = 256u - wy1;
+            const uint8_t* r0 = frame.planes[0].ptr + static_cast<size_t>(y0) * frame.planes[0].stride;
+            const uint8_t* r1 = frame.planes[0].ptr + static_cast<size_t>(y1) * frame.planes[0].stride;
+            uint8_t* out = dst.planes[0].ptr + static_cast<size_t>(dy) * dst.planes[0].stride;
+            for (uint32_t dx = 0; dx < dst_w; ++dx) {
+                const auto& cx = xtaps[dx];
+                uint8_t p00[4], p01[4], p10[4], p11[4];
+                ReadNonBgra8Pixel(r0, cx.i0, frame.format, p00); ReadNonBgra8Pixel(r0, cx.i1, frame.format, p01);
+                ReadNonBgra8Pixel(r1, cx.i0, frame.format, p10); ReadNonBgra8Pixel(r1, cx.i1, frame.format, p11);
+                for (int c = 0; c < 4; ++c) {
+                    const uint32_t top = p00[c] * cx.w0 + p01[c] * cx.w1, bot = p10[c] * cx.w0 + p11[c] * cx.w1;
+                    out[dx * 4u + static_cast<uint32_t>(c)] = static_cast<uint8_t>((top * wy0 + bot * wy1 + 32768u) >> 16);
+                }
+            }
+        }
+        dst.format = PF::BGRA8;
+    }
+    dst.source_width = orig_w; dst.source_height = orig_h;
+    dst.exif_orientation = frame.exif_orientation; dst.is_partial_preview = true;
     dst.color = frame.color;
-    dst.color.icc_bytes = nullptr;
-    dst.color.icc_size = 0u;
-    dst.color.icc_hash64 = 0u;
+    if (!is_bgra) {
+        dst.color.nominal_bits = 8u; dst.color.is_premultiplied = false;
+        if (frame.format == PF::RGBA16F || frame.format == PF::RGBA32F) dst.color.transfer = qv::core::TransferFn::SRGB;
+    }
+    dst.color.icc_bytes = nullptr; dst.color.icc_size = 0u; dst.color.icc_hash64 = 0u;
     frame = std::move(dst);
+}
+
+void ViewerGalleryBridge::RecordFailedThumbLocked(std::string_view path_utf8, uint32_t tier_px) noexcept {
+    if (path_utf8.empty()) return;
+    for (auto& e : failed_thumbs_) {
+        if (e.path_utf8 == path_utf8) {
+            if (tier_px == 0u || (e.min_failed_tier_px != 0u && tier_px < e.min_failed_tier_px)) {
+                e.min_failed_tier_px = tier_px;
+            }
+            return;
+        }
+    }
+    if (failed_thumbs_.size() >= kMaxFailedThumbEntries) {
+        failed_thumbs_.erase(failed_thumbs_.begin());
+    }
+    failed_thumbs_.push_back(FailedThumbEntry{std::string(path_utf8), tier_px});
 }
 
 void ViewerGalleryBridge::EvictAllThumbnails(qv::rhi::IRhiDevice* rhi) noexcept {
@@ -147,6 +202,7 @@ void ViewerGalleryBridge::EvictAllThumbnails(qv::rhi::IRhiDevice* rhi) noexcept 
     thumb_cache_bytes_ = 0u;
     std::lock_guard<std::mutex> lk(thumb_mtx_);
     pending_uploads_.clear();
+    failed_thumbs_.clear();
 }
 
 qv::ui::GalleryThumbInfo ViewerGalleryBridge::LookupThumb(size_t item_index,
@@ -210,14 +266,22 @@ void ViewerGalleryBridge::RequestVisibleThumbs(size_t first_idx, size_t last_idx
         {
             std::lock_guard<std::mutex> lk(thumb_mtx_);
             if (in_flight_.size() >= kMaxInFlightThumbs) break;
-            bool busy = false;
-            for (const auto& f : in_flight_) {
-                if (f.path_utf8 == item->full_path_utf8 && f.tier_px >= desired_tier_px) {
-                    busy = true;
+            bool skip = false;
+            for (const auto& f : failed_thumbs_) {
+                if (f.path_utf8 == item->full_path_utf8 &&
+                    (f.min_failed_tier_px == 0u || desired_tier_px >= f.min_failed_tier_px)) {
+                    skip = true;
                     break;
                 }
             }
-            if (busy) continue;
+            if (skip) continue;
+            for (const auto& f : in_flight_) {
+                if (f.path_utf8 == item->full_path_utf8 && f.tier_px >= desired_tier_px) {
+                    skip = true;
+                    break;
+                }
+            }
+            if (skip) continue;
             in_flight_.push_back(InFlightKey{item->full_path_utf8, desired_tier_px});
         }
 
@@ -255,6 +319,7 @@ void ViewerGalleryBridge::RequestVisibleThumbs(size_t first_idx, size_t last_idx
             auto* c = static_cast<ThumbJobCtx*>(raw);
             qv::core::PixelFrame frame;
             bool ok = false;
+            bool record_failure = false;
             const bool cancelled = (cancel_flag && *cancel_flag);
             if (!cancelled && c->alive->load(std::memory_order_acquire) &&
                 c->epoch == c->self->thumb_epoch_.load(std::memory_order_acquire) &&
@@ -272,7 +337,11 @@ void ViewerGalleryBridge::RequestVisibleThumbs(size_t first_idx, size_t last_idx
                         frame = std::move(*r);
                         DownscaleThumbnailFrameIfNeeded(frame, c->tier_px);
                         ok = true;
+                    } else if (!(cancel_flag && *cancel_flag)) {
+                        record_failure = true;
                     }
+                } else if (!(cancel_flag && *cancel_flag)) {
+                    record_failure = true;
                 }
             }
             if (c->alive->load(std::memory_order_acquire)) {
@@ -282,9 +351,13 @@ void ViewerGalleryBridge::RequestVisibleThumbs(size_t first_idx, size_t last_idx
                     return k.path_utf8 == c->path_utf8 && k.tier_px == c->tier_px;
                 }), infl.end());
                 c->in_flight_released = true;
-                if (ok && c->epoch == c->self->thumb_epoch_.load(std::memory_order_acquire)) {
+                const bool same_epoch = (c->epoch == c->self->thumb_epoch_.load(std::memory_order_acquire));
+                const bool cancelled_now = (cancel_flag && *cancel_flag);
+                if (ok && same_epoch && !cancelled_now) {
                     c->self->pending_uploads_.push_back(PendingThumbUpload{
                         std::move(c->path_utf8), c->tier_px, std::move(frame)});
+                } else if (record_failure && same_epoch && !cancelled_now) {
+                    c->self->RecordFailedThumbLocked(c->path_utf8, 0u);
                 }
             }
         };
@@ -385,8 +458,11 @@ bool ViewerGalleryBridge::PumpPendingThumbUploads(qv::rhi::IRhiDevice* rhi,
 
     bool uploaded_any = false;
     for (auto& item : batch) {
-        if (CacheThumbnailFrame(rhi, std::move(item.path_utf8), item.tier_px, item.frame)) {
+        if (CacheThumbnailFrame(rhi, item.path_utf8, item.tier_px, item.frame)) {
             uploaded_any = true;
+        } else {
+            std::lock_guard<std::mutex> lk(thumb_mtx_);
+            RecordFailedThumbLocked(item.path_utf8, item.tier_px);
         }
     }
     return uploaded_any;
