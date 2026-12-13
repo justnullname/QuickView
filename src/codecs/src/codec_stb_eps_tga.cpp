@@ -74,8 +74,8 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeWuffsLeaf(
 
     const uint32_t w = wuffs_base__pixel_config__width(&ic.pixcfg);
     const uint32_t h = wuffs_base__pixel_config__height(&ic.pixcfg);
-    if (w == 0u || h == 0u || w > 65536u || h > 65536u) return std::unexpected(DecodeError::CorruptData);
-    if (req.is_thumbnail && internal::ExceedsThumbnailBudget(w, h, 4u)) {
+    if (w == 0u || h == 0u) return std::unexpected(DecodeError::CorruptData);
+    if (w > 65536u || h > 65536u || internal::ExceedsFrameBudget(w, h, 4u, req)) {
         return std::unexpected(DecodeError::BudgetExceeded);
     }
 
@@ -149,14 +149,12 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodePcx(
 
     const uint32_t w = static_cast<uint32_t>(xmax - xmin) + 1u;
     const uint32_t h = static_cast<uint32_t>(ymax - ymin) + 1u;
-    if (w == 0u || h == 0u || w > kMaxPcxEdge || h > kMaxPcxEdge) {
+    if (w == 0u || h == 0u || w > kMaxPcxEdge || h > kMaxPcxEdge ||
+        internal::ExceedsFrameBudget(w, h, 4u, req)) {
         return std::unexpected(DecodeError::BudgetExceeded);
     }
     if (bpp != 8u || (planes != 1u && planes != 3u) || bytes_per_line < w) {
         return std::unexpected(DecodeError::Declined);
-    }
-    if (req.is_thumbnail && internal::ExceedsThumbnailBudget(w, h, 4u)) {
-        return std::unexpected(DecodeError::BudgetExceeded);
     }
 
     const uint8_t* pal256 = nullptr;
@@ -434,7 +432,7 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodePnm16Fallback(
     }
     if (pos >= data.size()) return std::unexpected(DecodeError::CorruptData);
     ++pos; // single whitespace delimiter after maxval
-    if (req.is_thumbnail && internal::ExceedsThumbnailBudget(w, h, 4u)) {
+    if (internal::ExceedsFrameBudget(w, h, 4u, req)) {
         return std::unexpected(DecodeError::BudgetExceeded);
     }
     const size_t ch = is_rgb ? 3u : 1u;
@@ -527,7 +525,7 @@ public:
         // Generic stb_image fallback (e.g. PIC)
         int w = 0, h = 0, c = 0;
         if (stbi_info_from_memory(data.data(), static_cast<int>(data.size()), &w, &h, &c) && w > 0 && h > 0) {
-            if (req.is_thumbnail && internal::ExceedsThumbnailBudget(static_cast<uint32_t>(w), static_cast<uint32_t>(h), 4u)) {
+            if (internal::ExceedsFrameBudget(static_cast<uint32_t>(w), static_cast<uint32_t>(h), 4u, req)) {
                 return std::unexpected(DecodeError::BudgetExceeded);
             }
             unsigned char* px = stbi_load_from_memory(data.data(), static_cast<int>(data.size()), &w, &h, &c, 4);

@@ -379,7 +379,7 @@ std::unique_ptr<CodecRegistry> CreateDefaultCodecRegistry() {
     auto reg = std::make_unique<CodecRegistryImpl>();
     reg->RegisterDecoder(CreateJpegDecoder(), 100);
     reg->RegisterDecoder(CreateWuffsDecoder(), 90);
-    reg->RegisterDecoder(CreateJxlDecoder(), 88);
+    reg->RegisterDecoder(CreateGuardedJxlDecoder(CreateJxlDecoder()), 88);
     reg->RegisterDecoder(CreateAvifDecoder(), 86);
     reg->RegisterDecoder(CreateWebPDecoder(), 85);
     reg->RegisterDecoder(CreateTiffDecoder(), 80);

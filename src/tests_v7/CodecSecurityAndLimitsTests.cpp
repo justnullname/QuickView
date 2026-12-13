@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "../codecs/src/codec_internal.h"
 #include "qv_codecs/decoder.h"
 #include "qv_codecs/exif_parser.h"
 #include "qv_codecs/image_metadata.h"
@@ -747,6 +748,399 @@ TEST(CodecSecurityAndLimitsTests, Icc128Int32MinAndMetadataWraparoundGuards) {
         EXPECT_TRUE(qv::codecs::ParseExifTiffBody(tiff, exif));
         EXPECT_FALSE(exif.has_thumbnail);
     }
+}
+
+namespace {
+
+// Minimal LSB-first bit writer for crafting sub-1 KiB JXL codestream headers.
+struct BitWriter {
+    std::vector<uint8_t> bytes;
+    uint64_t acc = 0;
+    int bits = 0;
+    void Write(uint64_t val, int n) {
+        acc |= (val & ((1ull << n) - 1ull)) << bits;
+        bits += n;
+        while (bits >= 8) {
+            bytes.push_back(static_cast<uint8_t>(acc & 0xFFu));
+            acc >>= 8;
+            bits -= 8;
+        }
+    }
+    void Flush() {
+        if (bits > 0) {
+            bytes.push_back(static_cast<uint8_t>(acc & 0xFFu));
+            acc = 0;
+            bits = 0;
+        }
+    }
+};
+
+std::vector<uint8_t> MakeJxlHeaderBomb(uint32_t dim) {
+    BitWriter bw;
+    bw.Write(0xFFu, 8);
+    bw.Write(0x0Au, 8);
+    bw.Write(0u, 1);         // div8 = 0
+    bw.Write(3u, 2);         // U32 selector 3 -> 1 + u(30)
+    bw.Write(dim - 1u, 30);  // ysize
+    bw.Write(1u, 3);         // ratio = 1 (1:1 square -> xsize = ysize)
+    bw.Write(1u, 1);         // ImageMetadata all_default = 1
+    bw.Flush();
+    bw.bytes.resize(32u, 0u);
+    return bw.bytes;
+}
+
+std::vector<uint8_t> MakePngInterlacedBomb(uint32_t w, uint32_t h) {
+    std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    auto push_chunk = [&](const char tag[4], const std::vector<uint8_t>& body) {
+        PushU32BE(png, static_cast<uint32_t>(body.size()));
+        const size_t crc_start = png.size();
+        png.insert(png.end(), tag, tag + 4);
+        png.insert(png.end(), body.begin(), body.end());
+        const uint32_t c = static_cast<uint32_t>(
+            crc32(0u, png.data() + crc_start, static_cast<uInt>(png.size() - crc_start)));
+        PushU32BE(png, c);
+    };
+    std::vector<uint8_t> ihdr;
+    PushU32BE(ihdr, w);
+    PushU32BE(ihdr, h);
+    ihdr.insert(ihdr.end(), {8u, 6u, 0u, 0u, 1u}); // 8-bit RGBA, Adam7 interlaced
+    push_chunk("IHDR", ihdr);
+    push_chunk("IDAT", {0x78u, 0x9Cu, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u, 0x01u});
+    push_chunk("IEND", {});
+    return png;
+}
+
+std::vector<uint8_t> MakeBmpBomb(uint32_t w, uint32_t h) {
+    std::vector<uint8_t> b = {'B', 'M'};
+    PushU32LE(b, 70u); PushU32LE(b, 0u); PushU32LE(b, 54u);
+    PushU32LE(b, 40u); PushU32LE(b, w); PushU32LE(b, h);
+    PushU16LE(b, 1u);  PushU16LE(b, 24u);
+    PushU32LE(b, 0u);  PushU32LE(b, 0u);
+    PushU32LE(b, 0u);  PushU32LE(b, 0u);
+    PushU32LE(b, 0u);  PushU32LE(b, 0u);
+    b.resize(70u, 0u);
+    return b;
+}
+
+std::vector<uint8_t> MakeGifBomb(uint16_t w, uint16_t h) {
+    std::vector<uint8_t> g = {'G', 'I', 'F', '8', '9', 'a'};
+    PushU16LE(g, w); PushU16LE(g, h);
+    g.push_back(0x80u); g.push_back(0u); g.push_back(0u);
+    g.insert(g.end(), {0u, 0u, 0u, 255u, 255u, 255u}); // 2-entry GCT
+    g.push_back(0x2Cu);
+    PushU16LE(g, 0u); PushU16LE(g, 0u); PushU16LE(g, w); PushU16LE(g, h);
+    g.push_back(0u);
+    g.push_back(2u); g.push_back(0u); g.push_back(0x3Bu);
+    return g;
+}
+
+std::vector<uint8_t> MakeExrBomb(uint32_t w, uint32_t h) {
+    // Version 2 + tiled bit (0x200): 1 tile of (w x h) requires only an 8-byte offset table (<300B total).
+    std::vector<uint8_t> e = {0x76u, 0x2Fu, 0x31u, 0x01u, 2u, 2u, 0u, 0u};
+    auto push_str = [&](const char* s) {
+        while (*s) e.push_back(static_cast<uint8_t>(*s++));
+        e.push_back(0u);
+    };
+    auto push_attr = [&](const char* name, const char* type, const std::vector<uint8_t>& val) {
+        push_str(name); push_str(type);
+        PushU32LE(e, static_cast<uint32_t>(val.size()));
+        e.insert(e.end(), val.begin(), val.end());
+    };
+    std::vector<uint8_t> chlist;
+    for (const char* cn : {"B", "G", "R"}) {
+        chlist.push_back(static_cast<uint8_t>(cn[0])); chlist.push_back(0u);
+        PushU32LE(chlist, 1u); // HALF
+        chlist.insert(chlist.end(), {0u, 0u, 0u, 0u});
+        PushU32LE(chlist, 1u); PushU32LE(chlist, 1u);
+    }
+    chlist.push_back(0u);
+    push_attr("channels", "chlist", chlist);
+    push_attr("compression", "compression", {0u});
+    std::vector<uint8_t> box;
+    PushU32LE(box, 0u); PushU32LE(box, 0u); PushU32LE(box, w - 1u); PushU32LE(box, h - 1u);
+    push_attr("dataWindow", "box2i", box);
+    push_attr("displayWindow", "box2i", box);
+    push_attr("lineOrder", "lineOrder", {0u});
+    std::vector<uint8_t> f1(4u);
+    const float one = 1.0f;
+    std::memcpy(f1.data(), &one, 4u);
+    push_attr("pixelAspectRatio", "float", f1);
+    push_attr("screenWindowCenter", "v2f", std::vector<uint8_t>(8u, 0u));
+    push_attr("screenWindowWidth", "float", f1);
+    std::vector<uint8_t> tiles;
+    PushU32LE(tiles, w); PushU32LE(tiles, h); tiles.push_back(0u);
+    push_attr("tiles", "tiledesc", tiles);
+    e.push_back(0u);
+    // 1-entry 64-bit tile offset table pointing past metadata + 1 trailing payload byte
+    const uint64_t tile_off = e.size() + 8u;
+    for (int i = 0; i < 8; ++i) e.push_back(static_cast<uint8_t>((tile_off >> (i * 8)) & 0xFFu));
+    e.push_back(0u);
+    return e;
+}
+
+std::vector<uint8_t> MakeWebpVp8lBomb(uint32_t w, uint32_t h) {
+    std::vector<uint8_t> d = {'R', 'I', 'F', 'F'};
+    PushU32LE(d, 20u);
+    d.insert(d.end(), {'W', 'E', 'B', 'P', 'V', 'P', '8', 'L'});
+    PushU32LE(d, 8u);
+    d.push_back(0x2Fu);
+    const uint32_t bits = ((w - 1u) & 0x3FFFu) | (((h - 1u) & 0x3FFFu) << 14);
+    PushU32LE(d, bits);
+    d.insert(d.end(), {0u, 0u, 0u});
+    return d;
+}
+
+class FakeHugeSource final : public qv::core::IByteSource {
+public:
+    explicit FakeHugeSource(uint64_t fake_size) : fake_size_(fake_size) {}
+    uint64_t Size() const noexcept override { return fake_size_; }
+    bool IsMapped() const noexcept override { return false; }
+    std::span<const uint8_t> MappedView() const noexcept override { return {}; }
+    size_t ReadAt(uint64_t, std::span<uint8_t>) noexcept override { return 0u; }
+private:
+    uint64_t fake_size_;
+};
+
+class CountingStubDecoder final : public qv::codecs::IDecoder {
+public:
+    int* decode_calls = nullptr;
+    int* region_calls = nullptr;
+    std::string_view Name() const noexcept override { return "StubJxl"; }
+    bool Probe(qv::core::IByteSource&, std::string_view, qv::codecs::ProbeInfo&) override { return true; }
+    std::expected<qv::core::PixelFrame, qv::codecs::DecodeError> Decode(
+        qv::core::IByteSource&, const qv::codecs::DecodeRequest&) override {
+        if (decode_calls) ++(*decode_calls);
+        return qv::core::AllocateBgra8Frame(4u, 4u);
+    }
+    std::expected<qv::core::PixelFrame, qv::codecs::DecodeError> DecodeRegion(
+        qv::core::IByteSource&, const qv::codecs::RegionRequest& req) override {
+        if (region_calls) ++(*region_calls);
+        return qv::core::AllocateBgra8Frame(req.dst_width, req.dst_height);
+    }
+};
+
+} // namespace
+
+TEST(CodecSecurityAndLimitsTests, SharedBudgetHelpersAndGainMapOverflow) {
+    using namespace qv::codecs::internal;
+
+    qv::codecs::DecodeRequest std_req{};
+    EXPECT_FALSE(ExceedsFrameBudget(4096u, 4096u, 4u, std_req)); // 64 MiB <= 512 MiB
+    EXPECT_TRUE(ExceedsFrameBudget(16384u, 16384u, 4u, std_req)); // 1 GiB > 512 MiB
+    EXPECT_TRUE(ExceedsFrameBudget(0x40000001u, 1u, 4u, std_req)); // 32-bit stride overflow
+
+    qv::codecs::DecodeRequest thumb_req{};
+    thumb_req.is_thumbnail = true;
+    EXPECT_FALSE(ExceedsFrameBudget(4096u, 4096u, 4u, thumb_req)); // 64 MiB <= 256 MiB
+    EXPECT_TRUE(ExceedsFrameBudget(32769u, 1u, 4u, thumb_req));    // > 32768 edge
+    EXPECT_TRUE(ExceedsFrameBudget(10000u, 10000u, 4u, thumb_req)); // 400 MiB > 256 MiB
+
+    bool guard_allow = true;
+    qv::codecs::DecodeRequest giant_req{};
+    giant_req.allow_giant_master = true;
+    giant_req.memory_guard_fn = [](void* ctx) -> bool { return *static_cast<bool*>(ctx); };
+    giant_req.memory_guard_ctx = &guard_allow;
+    EXPECT_FALSE(ExceedsFrameBudget(21057u, 17915u, 4u, giant_req)); // 1.51 GiB <= 4 GiB
+    EXPECT_TRUE(ExceedsFrameBudget(65536u, 65536u, 4u, giant_req));  // 16 GiB > 4 GiB
+    guard_allow = false;
+    EXPECT_TRUE(ExceedsFrameBudget(21057u, 17915u, 4u, giant_req));  // RAM guard tripped
+
+    // Region budget checks
+    EXPECT_FALSE(ExceedsRegionBudget(21057u, 17915u, 512u, 512u, kMaxJxlAxis));
+    EXPECT_TRUE(ExceedsRegionBudget(kMaxJxlAxis + 1u, 1024u, 512u, 512u, kMaxJxlAxis));
+    EXPECT_TRUE(ExceedsRegionBudget(4096u, 4096u, 16384u, 16384u, kMaxJxlAxis));
+
+    // GainMap 32-bit stride overflow and 64 MiB cap
+    EXPECT_FALSE(ExceedsGainMapBudget(2048u, 2048u, 4u)); // 16 MiB
+    EXPECT_TRUE(ExceedsGainMapBudget(0x40000001u, 1u, 4u)); // 32-bit stride wraps to 4
+    EXPECT_TRUE(ExceedsGainMapBudget(4097u, 4096u, 4u));    // > 64 MiB
+    EXPECT_TRUE(ExceedsGainMapBudget(0u, 100u, 1u));
+
+    // RAR5 window cap
+    EXPECT_TRUE(ValidateRarWindowSize(qv::codecs::kMaxRarWinSizeBytes));
+    EXPECT_FALSE(ValidateRarWindowSize(qv::codecs::kMaxRarWinSizeBytes + 1ull));
+    EXPECT_FALSE(ValidateRarWindowSize(1024ull * 1024ull * 1024ull));
+}
+
+TEST(CodecSecurityAndLimitsTests, CraftedBombHeadersRejectedBeforeAllocation) {
+    qv::codecs::DecodeRequest req{};
+
+    // 1. Wuffs: BMP, GIF, and interlaced PNG bombs
+    {
+        auto wuffs = qv::codecs::CreateWuffsDecoder();
+        auto bmp = MakeBmpBomb(65536u, 65536u);
+        MemByteSource s_bmp(bmp);
+        auto r_bmp = wuffs->Decode(s_bmp, req);
+        ASSERT_FALSE(r_bmp.has_value());
+        EXPECT_EQ(r_bmp.error(), qv::codecs::DecodeError::BudgetExceeded);
+
+        auto gif = MakeGifBomb(65535u, 65535u);
+        MemByteSource s_gif(gif);
+        auto r_gif = wuffs->Decode(s_gif, req);
+        ASSERT_FALSE(r_gif.has_value());
+        EXPECT_EQ(r_gif.error(), qv::codecs::DecodeError::BudgetExceeded);
+
+        auto png = MakePngInterlacedBomb(65536u, 65536u);
+        MemByteSource s_png(png);
+        auto r_png = wuffs->Decode(s_png, req);
+        ASSERT_FALSE(r_png.has_value());
+        EXPECT_EQ(r_png.error(), qv::codecs::DecodeError::BudgetExceeded);
+
+        qv::codecs::DecodeRequest thumb_req{};
+        thumb_req.is_thumbnail = true;
+        auto r_png_t = wuffs->Decode(s_png, thumb_req);
+        ASSERT_FALSE(r_png_t.has_value());
+        EXPECT_EQ(r_png_t.error(), qv::codecs::DecodeError::BudgetExceeded);
+    }
+
+    // 2. EXR and Radiance HDR bombs (non-thumbnail and thumbnail)
+    {
+        auto exr_hdr = qv::codecs::CreateExrHdrDecoder();
+        auto exr = MakeExrBomb(65536u, 65536u);
+        MemByteSource s_exr(exr);
+        auto r_exr = exr_hdr->Decode(s_exr, req);
+        ASSERT_FALSE(r_exr.has_value());
+        EXPECT_EQ(r_exr.error(), qv::codecs::DecodeError::BudgetExceeded);
+
+        const std::string hdr_str = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 65536 +X 65536\n";
+        std::vector<uint8_t> hdr(hdr_str.begin(), hdr_str.end());
+        MemByteSource s_hdr(hdr);
+        auto r_hdr = exr_hdr->Decode(s_hdr, req);
+        ASSERT_FALSE(r_hdr.has_value());
+        EXPECT_EQ(r_hdr.error(), qv::codecs::DecodeError::BudgetExceeded);
+    }
+
+    // 3. TGA, QOI, PNM, WBMP, PCX bombs
+    {
+        auto leg = qv::codecs::CreateStbEpsTgaDecoder();
+
+        std::vector<uint8_t> tga(18u, 0u);
+        tga[2] = 2u; tga[12] = 0xFFu; tga[13] = 0xFFu; tga[14] = 0xFFu; tga[15] = 0xFFu; tga[16] = 24u;
+        MemByteSource s_tga(tga);
+        auto r_tga = leg->Decode(s_tga, req);
+        ASSERT_FALSE(r_tga.has_value());
+        EXPECT_EQ(r_tga.error(), qv::codecs::DecodeError::BudgetExceeded);
+
+        std::vector<uint8_t> qoi = {'q', 'o', 'i', 'f'};
+        PushU32BE(qoi, 65536u); PushU32BE(qoi, 65536u);
+        qoi.insert(qoi.end(), {4u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u});
+        MemByteSource s_qoi(qoi);
+        auto r_qoi = leg->Decode(s_qoi, req);
+        ASSERT_FALSE(r_qoi.has_value());
+        EXPECT_EQ(r_qoi.error(), qv::codecs::DecodeError::BudgetExceeded);
+
+        const std::string pnm_str = "P6\n65536 65536\n255\n";
+        std::vector<uint8_t> pnm(pnm_str.begin(), pnm_str.end());
+        MemByteSource s_pnm(pnm);
+        auto r_pnm = leg->Decode(s_pnm, req);
+        ASSERT_FALSE(r_pnm.has_value());
+        EXPECT_EQ(r_pnm.error(), qv::codecs::DecodeError::BudgetExceeded);
+
+        std::vector<uint8_t> wbmp = {0x00u, 0x00u, 0x84u, 0x80u, 0x00u, 0x84u, 0x80u, 0x00u, 0x00u};
+        MemByteSource s_wbmp(wbmp);
+        auto r_wbmp = leg->Decode(s_wbmp, req);
+        ASSERT_FALSE(r_wbmp.has_value());
+        EXPECT_EQ(r_wbmp.error(), qv::codecs::DecodeError::BudgetExceeded);
+
+        std::vector<uint8_t> pcx(128u, 0u);
+        pcx[0] = 0x0Au; pcx[1] = 5u; pcx[2] = 1u; pcx[3] = 8u;
+        pcx[8] = 0xFFu; pcx[9] = 0x7Fu;   // xmax = 32767 -> w = 32768
+        pcx[10] = 0xFFu; pcx[11] = 0x7Fu; // ymax = 32767 -> h = 32768 (4 GiB)
+        pcx[65] = 3u;
+        pcx[66] = 0x00u; pcx[67] = 0x80u; // bytes_per_line = 32768
+        MemByteSource s_pcx(pcx);
+        auto r_pcx = leg->Decode(s_pcx, req);
+        ASSERT_FALSE(r_pcx.has_value());
+        EXPECT_EQ(r_pcx.error(), qv::codecs::DecodeError::BudgetExceeded);
+    }
+
+    // 4. WebP bomb (16384x16384 = 1 GiB > 512 MiB) & DecodeRegion oversized dst
+    {
+        auto webp = qv::codecs::CreateWebPDecoder();
+        auto wb = MakeWebpVp8lBomb(16384u, 16384u);
+        MemByteSource s_wb(wb);
+        auto r_wb = webp->Decode(s_wb, req);
+        ASSERT_FALSE(r_wb.has_value());
+        EXPECT_EQ(r_wb.error(), qv::codecs::DecodeError::BudgetExceeded);
+
+        qv::codecs::RegionRequest rreq{};
+        rreq.dst_width = 16384u;
+        rreq.dst_height = 16384u;
+        auto r_reg = webp->DecodeRegion(s_wb, rreq);
+        ASSERT_FALSE(r_reg.has_value());
+        EXPECT_EQ(r_reg.error(), qv::codecs::DecodeError::BudgetExceeded);
+    }
+
+    // 5. AVIF and animated loaders: >512 MiB source rejected with BudgetExceeded before resize
+    {
+        FakeHugeSource huge(qv::codecs::internal::kMaxInMemorySourceBytes + 1024ull);
+        auto avif = qv::codecs::CreateAvifDecoder();
+        auto r_avif = avif->Decode(huge, req);
+        ASSERT_FALSE(r_avif.has_value());
+        EXPECT_EQ(r_avif.error(), qv::codecs::DecodeError::BudgetExceeded);
+
+        auto a_avif = qv::codecs::CreateAvifAnimationDecoder(huge);
+        ASSERT_FALSE(a_avif.has_value());
+        EXPECT_EQ(a_avif.error(), qv::codecs::DecodeError::BudgetExceeded);
+
+        auto a_jxl = qv::codecs::CreateJxlAnimationDecoder(huge);
+        ASSERT_FALSE(a_jxl.has_value());
+        EXPECT_EQ(a_jxl.error(), qv::codecs::DecodeError::BudgetExceeded);
+
+        auto a_webp = qv::codecs::CreateWebPAnimationDecoder(huge);
+        ASSERT_FALSE(a_webp.has_value());
+        EXPECT_EQ(a_webp.error(), qv::codecs::DecodeError::BudgetExceeded);
+    }
+}
+
+TEST(CodecSecurityAndLimitsTests, GuardedJxlDecoderBlocksBombsAndAllowsValidRegion) {
+    int decode_calls = 0;
+    int region_calls = 0;
+    auto stub = std::make_unique<CountingStubDecoder>();
+    stub->decode_calls = &decode_calls;
+    stub->region_calls = &region_calls;
+    auto guarded = qv::codecs::CreateGuardedJxlDecoder(std::move(stub));
+
+    // 1. 262144x262144 JXL bomb rejected in full-res and preview modes without delegating.
+    auto jxl_256k = MakeJxlHeaderBomb(262144u);
+    MemByteSource s_256k(jxl_256k, /*mapped=*/false);
+    auto r_full = guarded->Decode(s_256k, qv::codecs::DecodeRequest{});
+    ASSERT_FALSE(r_full.has_value());
+    EXPECT_EQ(r_full.error(), qv::codecs::DecodeError::BudgetExceeded);
+
+    qv::codecs::DecodeRequest thumb_req{};
+    thumb_req.is_thumbnail = true;
+    auto r_thumb = guarded->Decode(s_256k, thumb_req);
+    ASSERT_FALSE(r_thumb.has_value());
+    EXPECT_EQ(r_thumb.error(), qv::codecs::DecodeError::BudgetExceeded);
+    EXPECT_EQ(decode_calls, 0);
+
+    // 2. DecodeRegion rejects out-of-range source axis (> 262144) and oversized dst buffer.
+    auto jxl_oob = MakeJxlHeaderBomb(262145u);
+    MemByteSource s_oob(jxl_oob, /*mapped=*/false);
+    qv::codecs::RegionRequest valid_rreq{};
+    valid_rreq.dst_width = 256u;
+    valid_rreq.dst_height = 256u;
+    auto r_oob = guarded->DecodeRegion(s_oob, valid_rreq);
+    ASSERT_FALSE(r_oob.has_value());
+    EXPECT_EQ(r_oob.error(), qv::codecs::DecodeError::BudgetExceeded);
+
+    auto jxl_ok = MakeJxlHeaderBomb(4096u);
+    MemByteSource s_ok(jxl_ok, /*mapped=*/false);
+    qv::codecs::RegionRequest big_dst{};
+    big_dst.dst_width = 16384u;
+    big_dst.dst_height = 16384u;
+    auto r_big = guarded->DecodeRegion(s_ok, big_dst);
+    ASSERT_FALSE(r_big.has_value());
+    EXPECT_EQ(r_big.error(), qv::codecs::DecodeError::BudgetExceeded);
+    EXPECT_EQ(region_calls, 0);
+
+    // 3. Valid JXL region crop delegates cleanly to inner decoder.
+    auto r_good = guarded->DecodeRegion(s_ok, valid_rreq);
+    ASSERT_TRUE(r_good.has_value());
+    EXPECT_EQ(r_good->width, 256u);
+    EXPECT_EQ(r_good->height, 256u);
+    EXPECT_EQ(region_calls, 1);
 }
 
 } // namespace

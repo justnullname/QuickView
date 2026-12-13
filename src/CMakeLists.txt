@@ -193,6 +193,7 @@ add_library(qv_codecs STATIC
     codecs/src/codec_wuffs.cpp
     codecs/src/codec_webp.cpp
     codecs/src/codec_jxl.cpp
+    codecs/src/codec_jxl_guard.cpp
     codecs/src/codec_avif.cpp
     codecs/src/anim_webp.cpp
     codecs/src/anim_avif.cpp
@@ -209,6 +210,7 @@ add_library(qv_codecs STATIC
     codecs/src/svg_classifier.cpp
     codecs/src/codec_svg.cpp
     codecs/src/archive_vfs.cpp
+    codecs/src/archive_vfs_path.cpp
     codecs/src/color_math.cpp
     codecs/src/hdr_peak_scan.cpp
     codecs/src/color_pipeline.cpp
@@ -250,6 +252,8 @@ qv7_apply_common_flags(qv_codecs SPEED)
 if(ENABLE_LTO AND (MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
     set_source_files_properties(
         codecs/src/archive_vfs.cpp
+        codecs/src/archive_vfs_path.cpp
+        codecs/src/codec_jxl_guard.cpp
         codecs/src/exif_gps.cpp
         codecs/src/metadata_probe.cpp
         codecs/src/metadata_isobmff.cpp

@@ -184,7 +184,7 @@ std::expected<PreviewResult, DecodeError> ExtractFastPreview(
         return ExtractPngPreview(src, req);
     }
     if (kind == FormatKind::Jxl) {
-        auto dec = CreateJxlDecoder();
+        auto dec = CreateGuardedJxlDecoder(CreateJxlDecoder());
         DecodeRequest dreq{};
         dreq.target_max_edge = req.target_max_edge;
         dreq.is_thumbnail = true;

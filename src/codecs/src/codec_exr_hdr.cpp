@@ -270,14 +270,15 @@ public:
 
         if (kind == FormatKind::Hdr) {
             int w = 0, h = 0, c = 0;
-            if (req.is_thumbnail) {
-                if (!stbi_info_from_memory(data.data(), static_cast<int>(data.size()), &w, &h, &c) ||
-                    w <= 0 || h <= 0 || static_cast<uint32_t>(w) > kMaxHdrEdge || static_cast<uint32_t>(h) > kMaxHdrEdge) {
-                    return std::unexpected(DecodeError::CorruptData);
-                }
-                if (internal::ExceedsThumbnailBudget(static_cast<uint32_t>(w), static_cast<uint32_t>(h), 8u)) {
-                    return std::unexpected(DecodeError::BudgetExceeded);
-                }
+            if (!stbi_info_from_memory(data.data(), static_cast<int>(data.size()), &w, &h, &c) ||
+                w <= 0 || h <= 0) {
+                return std::unexpected(DecodeError::CorruptData);
+            }
+            const uint32_t info_w = static_cast<uint32_t>(w);
+            const uint32_t info_h = static_cast<uint32_t>(h);
+            if (info_w > kMaxHdrEdge || info_h > kMaxHdrEdge ||
+                internal::ExceedsFrameBudget(info_w, info_h, 16u, req)) {
+                return std::unexpected(DecodeError::BudgetExceeded);
             }
             float* stbi_px = stbi_loadf_from_memory(data.data(), static_cast<int>(data.size()), &w, &h, &c, 4);
             if (!stbi_px || w <= 0 || h <= 0 || static_cast<uint32_t>(w) > kMaxHdrEdge || static_cast<uint32_t>(h) > kMaxHdrEdge) {
@@ -341,12 +342,15 @@ public:
 
         const int64_t iw = static_cast<int64_t>(hdr->data_window.max_x) - hdr->data_window.min_x + 1;
         const int64_t ih = static_cast<int64_t>(hdr->data_window.max_y) - hdr->data_window.min_y + 1;
-        if (iw <= 0 || ih <= 0 || iw > kMaxHdrEdge || ih > kMaxHdrEdge) {
+        if (iw <= 0 || ih <= 0) {
+            return std::unexpected(DecodeError::CorruptData);
+        }
+        if (iw > kMaxHdrEdge || ih > kMaxHdrEdge) {
             return std::unexpected(DecodeError::BudgetExceeded);
         }
         const uint32_t w = static_cast<uint32_t>(iw);
         const uint32_t h = static_cast<uint32_t>(ih);
-        if (req.is_thumbnail && internal::ExceedsThumbnailBudget(w, h, 8u)) {
+        if (internal::ExceedsFrameBudget(w, h, 16u, req)) {
             return std::unexpected(DecodeError::BudgetExceeded);
         }
 

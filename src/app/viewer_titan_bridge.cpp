@@ -432,7 +432,7 @@ void ViewerTitanBridge::OnViewportSettled(const qv::core::ViewState& view,
             else if (kind == qv::codecs::FormatKind::WebP) dec = qv::codecs::CreateWebPDecoder();
             else if (kind == qv::codecs::FormatKind::Svg) dec = qv::codecs::CreateSvgDecoder();
             else if (kind == qv::codecs::FormatKind::Jpeg) dec = qv::codecs::CreateJpegDecoder();
-            else if (kind == qv::codecs::FormatKind::Jxl) dec = qv::codecs::CreateJxlDecoder();
+            else if (kind == qv::codecs::FormatKind::Jxl) dec = qv::codecs::CreateGuardedJxlDecoder(qv::codecs::CreateJxlDecoder());
             if (!dec) { finish_abort(); return; }
 
             auto region = dec->DecodeRegion(*src, rreq);

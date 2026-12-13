@@ -1,3 +1,4 @@
+#include "codec_internal.h"
 #include "qv_codecs/decoder.h"
 #include "qv_codecs/simd_pixel_ops.h"
 #include "qv_core/pixel_frame.h"
@@ -23,11 +24,15 @@ public:
     ~JxlAnimationDecoder() override = default;
 
     DecodeError Init(qv::core::IByteSource& src) {
-        const uint64_t sz = src.Size();
-        if (sz < 2u) return DecodeError::CorruptData;
-        bytes_.resize(static_cast<size_t>(sz));
-        const size_t got = src.ReadAt(0, std::span<uint8_t>(bytes_));
-        bytes_.resize(got);
+        if (src.Size() > internal::kMaxInMemorySourceBytes) return DecodeError::BudgetExceeded;
+        std::span<const uint8_t> view;
+        if (!internal::LoadSourceBytesBounded(src, internal::kMaxInMemorySourceBytes, view, bytes_)) {
+            return DecodeError::CorruptData;
+        }
+        if (bytes_.empty()) {
+            bytes_.assign(view.begin(), view.end());
+        }
+        if (bytes_.size() < 2u) return DecodeError::CorruptData;
 
         // Zero-pixel header/frame scan to reject single-frame fake animations (Audit 02 #9).
         auto scan = JxlDecoderMake(nullptr);
@@ -48,9 +53,12 @@ public:
                     return DecodeError::CorruptData;
                 }
                 if (!basic_info_.have_animation) return DecodeError::UnsupportedFormat;
-                if (basic_info_.xsize == 0u || basic_info_.ysize == 0u ||
-                    basic_info_.xsize > kMaxAnimCanvasAxis || basic_info_.ysize > kMaxAnimCanvasAxis) {
+                if (basic_info_.xsize == 0u || basic_info_.ysize == 0u) {
                     return DecodeError::CorruptData;
+                }
+                if (basic_info_.xsize > kMaxAnimCanvasAxis || basic_info_.ysize > kMaxAnimCanvasAxis ||
+                    internal::ExceedsAnimCanvasBudget(basic_info_.xsize, basic_info_.ysize)) {
+                    return DecodeError::BudgetExceeded;
                 }
                 have_basic = true;
                 loop_count_ = basic_info_.animation.num_loops;

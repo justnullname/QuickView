@@ -1,3 +1,4 @@
+#include "codec_internal.h"
 #include "qv_codecs/decoder.h"
 #include "qv_codecs/color_math.h"
 #include "qv_core/pixel_frame.h"
@@ -11,20 +12,6 @@
 namespace qv::codecs {
 
 namespace {
-
-constexpr uint64_t kMiB = 1024ull * 1024ull;
-constexpr uint64_t kThumbBudgetBytes = 256ull * kMiB;
-constexpr uint32_t kThumbMaxAxis = 32768u;
-constexpr size_t   kMaxIccBytes = 4u * 1024u * 1024u;
-
-uint64_t HashFnv1a64(const uint8_t* data, size_t size) noexcept {
-    uint64_t h = 14695981039346656037ull;
-    for (size_t i = 0; i < size; ++i) {
-        h ^= data[i];
-        h *= 1099511628211ull;
-    }
-    return h;
-}
 
 float SignedFractionToFloat(avifSignedFraction f, float fallback = 0.0f) noexcept {
     if (f.d == 0u) return fallback;
@@ -82,7 +69,7 @@ void PopulateAvifColorMeta(const avifImage* img, qv::core::PixelFrame& frame) {
         frame.color.max_fall_nits = static_cast<float>(img->clli.maxPALL);
     }
 
-    if (img->icc.data && img->icc.size >= 128u && img->icc.size <= kMaxIccBytes &&
+    if (img->icc.data && img->icc.size >= 128u && img->icc.size <= internal::kMaxIccBytes &&
         std::memcmp(img->icc.data + 36, "acsp", 4) == 0) {
         uint8_t* icc_buf = qv::core::AllocFrameBytes(img->icc.size);
         if (icc_buf) {
@@ -90,7 +77,7 @@ void PopulateAvifColorMeta(const avifImage* img, qv::core::PixelFrame& frame) {
             frame.owned_icc_buf = icc_buf;
             frame.color.icc_bytes = icc_buf;
             frame.color.icc_size = static_cast<uint32_t>(img->icc.size);
-            frame.color.icc_hash64 = HashFnv1a64(icc_buf, img->icc.size);
+            frame.color.icc_hash64 = internal::Fnv1a64(std::span<const uint8_t>(icc_buf, img->icc.size));
             if (frame.color.primaries == qv::core::ColorPrimaries::Unknown ||
                 frame.color.transfer == qv::core::TransferFn::Unknown) {
                 qv::core::ColorPrimaries icc_prim = qv::core::ColorPrimaries::Unknown;
@@ -118,6 +105,7 @@ void ExtractAvifGainMap(const avifImage* img, qv::core::PixelFrame& frame, int m
 
     const bool is_mono = (gimg->yuvFormat == AVIF_PIXEL_FORMAT_YUV400);
     const uint8_t channels = is_mono ? 1u : 4u;
+    if (internal::ExceedsGainMapBudget(gimg->width, gimg->height, channels)) return;
     const uint32_t stride = gimg->width * channels;
     const size_t byte_size = static_cast<size_t>(stride) * gimg->height;
     uint8_t* dst = qv::core::AllocFrameBytes(byte_size);
@@ -317,20 +305,6 @@ void DownsampleBgraBox(const uint8_t* src, uint32_t sw, uint32_t sh, uint32_t ss
     }
 }
 
-bool LoadAllBytes(qv::core::IByteSource& src, std::vector<uint8_t>& owned, std::span<const uint8_t>& out_view) {
-    if (src.IsMapped()) {
-        out_view = src.MappedView();
-        return !out_view.empty();
-    }
-    const uint64_t sz = src.Size();
-    if (sz == 0) return false;
-    owned.resize(static_cast<size_t>(sz));
-    const size_t got = src.ReadAt(0, std::span<uint8_t>(owned));
-    owned.resize(got);
-    out_view = owned;
-    return !out_view.empty();
-}
-
 class AvifDecoderImpl final : public IDecoder {
 public:
     std::string_view Name() const noexcept override { return "libavif-dav1d"; }
@@ -340,7 +314,7 @@ public:
 
         std::vector<uint8_t> owned;
         std::span<const uint8_t> view;
-        if (!LoadAllBytes(src, owned, view)) return false;
+        if (!internal::LoadSourceBytesBounded(src, internal::kMaxInMemorySourceBytes, view, owned)) return false;
 
         avifDecoder* dec = avifDecoderCreate();
         if (!dec) return false;
@@ -375,7 +349,12 @@ public:
 
         std::vector<uint8_t> owned;
         std::span<const uint8_t> view;
-        if (!LoadAllBytes(src, owned, view)) return std::unexpected(DecodeError::CorruptData);
+        if (src.Size() > internal::kMaxInMemorySourceBytes) {
+            return std::unexpected(DecodeError::BudgetExceeded);
+        }
+        if (!internal::LoadSourceBytesBounded(src, internal::kMaxInMemorySourceBytes, view, owned)) {
+            return std::unexpected(DecodeError::CorruptData);
+        }
 
         avifDecoder* dec = avifDecoderCreate();
         if (!dec) return std::unexpected(DecodeError::OutOfMemory);
@@ -400,13 +379,9 @@ public:
         const uint32_t h = dec->image->height;
         if (w == 0 || h == 0) return std::unexpected(DecodeError::CorruptData);
 
-        // Audit 02 #1: 256 MiB pixel budget fuse for thumbnails (4B/px -> 64MP, 8B/px -> 32MP, axis <= 32768).
-        if (req.is_thumbnail) {
-            const uint64_t bpp = (dec->image->depth > 8u) ? 8ull : 4ull;
-            const uint64_t est = static_cast<uint64_t>(w) * h * bpp;
-            if (w > kThumbMaxAxis || h > kThumbMaxAxis || est > kThumbBudgetBytes) {
-                return std::unexpected(DecodeError::BudgetExceeded);
-            }
+        const uint32_t bpp_est = (dec->image->depth > 8u) ? 8u : 4u;
+        if (internal::ExceedsFrameBudget(w, h, bpp_est, req)) {
+            return std::unexpected(DecodeError::BudgetExceeded);
         }
 
         const uint32_t target_idx = (dec->imageCount > 1 && req.page_index < static_cast<uint32_t>(dec->imageCount))
@@ -417,6 +392,10 @@ public:
         if (req.cancel_flag && *req.cancel_flag) return std::unexpected(DecodeError::Cancelled);
 
         const avifImage* img = dec->image;
+        const uint32_t post_bpp = (img->depth > 8u) ? 8u : 4u;
+        if (internal::ExceedsFrameBudget(img->width, img->height, post_bpp, req)) {
+            return std::unexpected(DecodeError::BudgetExceeded);
+        }
         qv::core::PixelFrame frame{};
         frame.width = img->width;
         frame.height = img->height;
