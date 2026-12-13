@@ -332,6 +332,13 @@ public:
                           uint32_t w, uint32_t h, uint32_t stride,
                           float bearing_x, float bearing_y,
                           uint32_t color_rgba8, GlyphQuad& out_quad) override;
+    bool TryAcquireCachedGlyphQuad(const GlyphKey& key, float origin_x, float origin_y,
+                                   uint32_t color_rgba8, GlyphQuad& out_quad) noexcept;
+    bool AcquireGlyphQuadWithBearing(const GlyphKey& key, const uint8_t* alpha_pixels,
+                                     uint32_t w, uint32_t h, uint32_t stride,
+                                     float origin_x, float origin_y,
+                                     float glyph_bearing_x, float glyph_bearing_y,
+                                     uint32_t color_rgba8, GlyphQuad& out_quad);
     GlyphAtlasStats GetStats() const noexcept override;
     uint64_t CompactionEpoch() const noexcept { return compaction_epoch_; }
     static GlyphKey MakeIconKey(std::string_view icon_id, float size_px) noexcept;
@@ -352,6 +359,8 @@ private:
         uint32_t y = 0;
         uint32_t w = 0;
         uint32_t h = 0;
+        float    bearing_x = 0.0f;
+        float    bearing_y = 0.0f;
         uint64_t last_used_frame = 0;
     };
 

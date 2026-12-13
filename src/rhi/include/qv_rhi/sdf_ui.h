@@ -105,6 +105,8 @@ struct GpuFrameTimings {
 // so qv_rhi never depends on qv_pal_win32 (strict DAG).
 class IGlyphRasterizer {
 public:
+    using TryHitCachedGlyphFn = bool (*)(void* ctx, uint64_t font_hash, uint32_t glyph_id,
+                                         float x_px, float y_px);
     virtual ~IGlyphRasterizer() = default;
     virtual bool RasterizeTextLayout(
         std::string_view utf8_text, float max_w_dip, float max_h_dip,
@@ -112,6 +114,17 @@ public:
         void (*on_glyph)(void* ctx, uint64_t font_hash, uint32_t glyph_id,
                          float x_px, float y_px, const GlyphBitmapOut& bmp),
         void* ctx) = 0;
+    virtual bool RasterizeTextLayoutCached(
+        std::string_view utf8_text, float max_w_dip, float max_h_dip,
+        float font_size_dip, std::string_view locale_bcp47, bool bold,
+        TryHitCachedGlyphFn try_hit_cached,
+        void (*on_glyph)(void* ctx, uint64_t font_hash, uint32_t glyph_id,
+                         float x_px, float y_px, const GlyphBitmapOut& bmp),
+        void* ctx) {
+        (void)try_hit_cached;
+        return RasterizeTextLayout(utf8_text, max_w_dip, max_h_dip, font_size_dip,
+                                   locale_bcp47, bold, on_glyph, ctx);
+    }
     virtual float MeasureTextWidthDip(
         std::string_view utf8_text, float font_size_dip,
         std::string_view locale_bcp47, bool bold) {

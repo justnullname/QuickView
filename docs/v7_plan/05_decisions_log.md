@@ -105,3 +105,12 @@
   - 画廊缩略图对 PNG 启用流式降采样并对超大 BGRA8 帧在 Worker 线程安全 CPU 降采样（保留原始 `source_width/height`），缓存受 `96 项 / 32 MiB` 精确分格式 VRAM 硬顶约束且关闭画廊立即在 UI 线程释放并递增 `thumb_epoch_`；`TrySwapPrimaryTexture` 先上传后替换，首传失败清缩略图重试，再遇容量瓶颈且 Governor 数学确认释放旧主纹理可满足预算时才回退释放旧纹理重传，杜绝画廊爆显存永久黑屏与双巨图切换假失败。
 - **工程务实原则（防过度修复）**：优先投入真实崩溃/UAF、交互与视觉短板、性能与体积回血；拒绝脱离真实桌面看图场景的过度防御性编码，避免为极低概率死路平白引入代码复杂度、锁开销与二进制膨胀。
 - **当前实证基线（`v7-dev @ 228ccef`）**：`Debug-ASan` 全量 **197 / 197 PASSED**（30 测试套件），`check_gates.py` 208 源文件 **0 错误 0 警告**，PE 静态 IAT 稳守 **3 DLL**（`KERNEL32.dll`, `USER32.dll`, `GDI32.dll`），`Release-LTO` 体积 **`8,282,624 B`（`7.899 MiB`）**，距 `8.50 MiB` 红线仍余 `~615 KiB`，`gui_chaos_gate.py --seed 2026` 与全套 `bench/run_bench.py` 零性能退化通过。
+
+## 20. 字形图集与 DirectWrite 渲染加固及后续低优打磨备忘
+- **零裸指针哈希不变量（根治跨字体串字与笔画错位）**：`Win32DWriteRasterizer` 严禁对临时 `IDWriteFontFace*` 堆地址做哈希作为图集永久键（DirectWrite 内部 LRU 驱逐后会复用旧堆地址给其他字体，导致 `Segoe UI` 与 `Consolas` 在同字号下 `glyph_id 16..26` 互换串字）。统一采用 **方案 B（零哈希）**：`FontPinCache`（1 槽 MRU + 64 槽位 SoA `AddRef` 保活 + 永不复用的单调递增 `uint32_t` ID，第 63 位恒为 0 自动避开矢量图标命名空间），析构时在 `IDWriteFactory::Release()` 前统一释放。
+- **先查图集再光栅化热路径**：`GlyphIconAtlas::Entry` 持久化存储 `bearing_x` / `bearing_y`，`SdfUiBatcher::PushTextRun` 通过 `IGlyphRasterizer::RasterizeTextLayoutCached` 在 `CreateGlyphRunAnalysis` 之前优先查询图集；`Win32DWriteRasterizer` 维护 32 槽 `EmptyGlyphCache` 跳过空格等无轮廓字形，稳态 60Hz 刷帧时 DirectWrite 光栅化 CPU 开销归零。
+- **顺便发现的后续低优打磨备忘（不阻塞当前主线，待体验细化 / 设置页阶段按需处理）**：
+  1. **DirectWrite 字体回退语区（`src/pal_win32/src/win_dwrite_rasterizer.cpp`）**：`CreateTextFormat` 当前写死 `L"en-US"`，后续多语言细化时改为传入真实 `locale_bcp47`（如 `zh-CN` / `ja-JP`），确保中/日/繁异体字回退精准。
+  2. **OpenType 等宽数字特性（`tnum`）**：后续设置页滑块数值与 InfoPanel 动态尺寸若需数字变动不左右抖动，保持系统默认 `Segoe UI` 并开启 OpenType `tnum`（Tabular Figures），无需切换 `Consolas`。
+  3. **Debug HUD 与 InfoPanel 默认左上角避让（`src/ui/src/ui_root.cpp`）**：F12 Debug HUD 与 InfoPanel 默认均锚定左上角，后续可按需在 `ComputeTopInsetPx` 增加对 Debug HUD 高度的避让。
+  4. **长按方向键 Warp 反馈与双层节流收口（`viewer_session.cpp` / `viewer_input_router.cpp`）**：无边框窗口下 Warp 跃迁仅 `SetTitle` 不可见，且 `viewer_session.cpp:451`（75ms 合并阀）与 `input_arbiter.cpp`（45ms Warp 阀）存在两层重叠节流；后续体验打磨阶段统一补齐轻量 Warp 文件名/序号 OSD 并收口节流逻辑。

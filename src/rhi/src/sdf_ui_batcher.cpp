@@ -234,8 +234,26 @@ void SdfUiBatcher::PushTextRun(std::string_view utf8_text, float x, float y, flo
         color_rgba8
     };
 
-    (void)rasterizer_->RasterizeTextLayout(
+    (void)rasterizer_->RasterizeTextLayoutCached(
         utf8_text, max_w, font_size_dip * 2.5f, font_size_dip, locale_bcp47, bold,
+        [](void* vctx, uint64_t font_hash, uint32_t glyph_id,
+           float gx_px, float gy_px) -> bool {
+            auto* c = static_cast<EmitCtx*>(vctx);
+            GlyphKey key{};
+            key.font_face_hash = font_hash;
+            key.glyph_id = glyph_id;
+            key.font_size_px_x4 = c->size_x4;
+            key.is_cleartype = false;
+            GlyphQuad q{};
+            if (!c->self->atlas_.TryAcquireCachedGlyphQuad(
+                    key, c->origin_x + gx_px, c->origin_y + gy_px, c->color, q)) {
+                return false;
+            }
+            c->self->PushGlyphQuad(q);
+            c->self->quads_.back().key = key;
+            c->self->quads_.back().has_key = true;
+            return true;
+        },
         [](void* vctx, uint64_t font_hash, uint32_t glyph_id,
            float gx_px, float gy_px, const GlyphBitmapOut& bmp) {
             auto* c = static_cast<EmitCtx*>(vctx);
@@ -247,10 +265,10 @@ void SdfUiBatcher::PushTextRun(std::string_view utf8_text, float x, float y, flo
             key.is_cleartype = bmp.is_cleartype_rgb;
 
             GlyphQuad q{};
-            const float dx = std::floor(c->origin_x + gx_px + bmp.bearing_x + 0.5f);
-            const float dy = std::floor(c->origin_y + gy_px + bmp.bearing_y + 0.5f);
-            if (c->self->atlas_.AcquireGlyphQuad(
-                    key, bmp.pixels, bmp.width, bmp.height, bmp.stride, dx, dy, c->color, q)) {
+            if (c->self->atlas_.AcquireGlyphQuadWithBearing(
+                    key, bmp.pixels, bmp.width, bmp.height, bmp.stride,
+                    c->origin_x + gx_px, c->origin_y + gy_px,
+                    bmp.bearing_x, bmp.bearing_y, c->color, q)) {
                 c->self->PushGlyphQuad(q);
                 c->self->quads_.back().key = key;
                 c->self->quads_.back().has_key = true;

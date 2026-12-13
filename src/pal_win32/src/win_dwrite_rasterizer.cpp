@@ -14,24 +14,117 @@ namespace {
 
 using PFN_DWriteCreateFactory = HRESULT(WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
 
-uint64_t HashFontFacePtr(IDWriteFontFace* face) noexcept {
-    const uintptr_t p = reinterpret_cast<uintptr_t>(face);
-    uint64_t h = static_cast<uint64_t>(p) ^ 14695981039346656037ull;
-    h ^= (h >> 33u);
-    h *= 0xff51afd7ed558ccdull;
-    h ^= (h >> 33u);
-    return h;
-}
+// Option B (zero-hash): 1-slot MRU + 64-slot SoA AddRef pin table + monotonic non-reusable ID.
+// Prevents DirectWrite internal LRU eviction and heap address reuse from aliasing different fonts
+// inside GlyphIconAtlas (low 32-bit IDs also keep bit 63 = 0, disjoint from vector icon hashes).
+struct FontPinCache {
+    static constexpr uint32_t kMaxSlots = 64u;
+    IDWriteFontFace* faces[kMaxSlots]{};
+    uint32_t         ids[kMaxSlots]{};
+    uint32_t         count = 0u;
+    uint32_t         next_id = 1u;
+    uint32_t         evict_cursor = 0u;
+    IDWriteFontFace* last_face = nullptr;
+    uint32_t         last_id = 0u;
+
+    void Clear() noexcept {
+        for (uint32_t i = 0u; i < count; ++i) {
+            if (faces[i]) {
+                faces[i]->Release();
+                faces[i] = nullptr;
+            }
+            ids[i] = 0u;
+        }
+        count = 0u;
+        evict_cursor = 0u;
+        last_face = nullptr;
+        last_id = 0u;
+    }
+
+    uint64_t ResolveId(IDWriteFontFace* face) noexcept {
+        if (!face) return 0u;
+        if (face == last_face) return static_cast<uint64_t>(last_id);
+        for (uint32_t i = 0u; i < count; ++i) {
+            if (faces[i] == face) {
+                last_face = face;
+                last_id = ids[i];
+                return static_cast<uint64_t>(last_id);
+            }
+        }
+        face->AddRef();
+        const uint32_t id = next_id++;
+        if (next_id == 0u) next_id = 1u;
+        if (count < kMaxSlots) {
+            faces[count] = face;
+            ids[count] = id;
+            ++count;
+        } else {
+            const uint32_t slot = evict_cursor;
+            evict_cursor = (evict_cursor + 1u) % kMaxSlots;
+            if (faces[slot]) {
+                if (faces[slot] == last_face) {
+                    last_face = nullptr;
+                    last_id = 0u;
+                }
+                faces[slot]->Release();
+            }
+            faces[slot] = face;
+            ids[slot] = id;
+        }
+        last_face = face;
+        last_id = id;
+        return static_cast<uint64_t>(id);
+    }
+};
+
+// Small ring cache of invisible/empty-bounds glyphs (e.g. spaces) so steady-state frames skip
+// CreateGlyphRunAnalysis without polluting GlyphIconAtlas entries.
+struct EmptyGlyphCache {
+    static constexpr uint32_t kMaxSlots = 32u;
+    uint64_t keys[kMaxSlots]{};
+    uint32_t count = 0u;
+    uint32_t cursor = 0u;
+
+    static uint64_t Pack(uint64_t font_id, uint32_t glyph_id) noexcept {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(font_id)) << 32u) |
+               static_cast<uint64_t>(glyph_id);
+    }
+
+    bool Contains(uint64_t font_id, uint32_t glyph_id) const noexcept {
+        const uint64_t k = Pack(font_id, glyph_id);
+        for (uint32_t i = 0u; i < count; ++i) {
+            if (keys[i] == k) return true;
+        }
+        return false;
+    }
+
+    void Insert(uint64_t font_id, uint32_t glyph_id) noexcept {
+        const uint64_t k = Pack(font_id, glyph_id);
+        for (uint32_t i = 0u; i < count; ++i) {
+            if (keys[i] == k) return;
+        }
+        if (count < kMaxSlots) {
+            keys[count++] = k;
+        } else {
+            keys[cursor] = k;
+            cursor = (cursor + 1u) % kMaxSlots;
+        }
+    }
+};
 
 class GlyphCollectorRenderer final : public IDWriteTextRenderer {
 public:
+    using TryHitFn = qv::rhi::IGlyphRasterizer::TryHitCachedGlyphFn;
     using EmitFn = void (*)(void* ctx, uint64_t font_hash, uint32_t glyph_id,
                             float x_px, float y_px, const qv::rhi::GlyphBitmapOut& bmp);
 
-    GlyphCollectorRenderer(IDWriteFactory* factory, EmitFn fn, void* ctx,
+    GlyphCollectorRenderer(IDWriteFactory* factory, FontPinCache& font_pins,
+                           EmptyGlyphCache& empty_glyphs,
+                           TryHitFn try_hit_fn, EmitFn fn, void* ctx,
                            std::vector<uint8_t>& rgb_scratch,
                            std::vector<uint8_t>& alpha_scratch) noexcept
-        : factory_(factory), fn_(fn), ctx_(ctx),
+        : factory_(factory), font_pins_(font_pins), empty_glyphs_(empty_glyphs),
+          try_hit_fn_(try_hit_fn), fn_(fn), ctx_(ctx),
           rgb_scratch_(rgb_scratch), alpha_scratch_(alpha_scratch) {}
 
     ULONG STDMETHODCALLTYPE AddRef() override { return 1u; }
@@ -75,7 +168,7 @@ public:
             return S_OK;
         }
 
-        const uint64_t font_hash = HashFontFacePtr(run->fontFace);
+        const uint64_t font_hash = font_pins_.ResolveId(run->fontFace);
         float pen_x = baseline_x;
 
         for (UINT32 i = 0; i < run->glyphCount; ++i) {
@@ -88,6 +181,13 @@ public:
             const float gx = pen_x + off.advanceOffset;
             const float gy = baseline_y - off.ascenderOffset;
             pen_x += adv;
+
+            if (empty_glyphs_.Contains(font_hash, gid)) {
+                continue;
+            }
+            if (try_hit_fn_ && try_hit_fn_(ctx_, font_hash, gid, gx, gy)) {
+                continue;
+            }
 
             DWRITE_GLYPH_RUN single{};
             single.fontFace = run->fontFace;
@@ -115,6 +215,7 @@ public:
                 tex_type = DWRITE_TEXTURE_ALIASED_1x1;
                 if (FAILED(analysis->GetAlphaTextureBounds(tex_type, &bounds)) ||
                     bounds.right <= bounds.left || bounds.bottom <= bounds.top) {
+                    empty_glyphs_.Insert(font_hash, gid);
                     analysis->Release();
                     continue;
                 }
@@ -177,6 +278,9 @@ public:
 
 private:
     IDWriteFactory*       factory_ = nullptr;
+    FontPinCache&         font_pins_;
+    EmptyGlyphCache&      empty_glyphs_;
+    TryHitFn              try_hit_fn_ = nullptr;
     EmitFn                fn_ = nullptr;
     void*                 ctx_ = nullptr;
     std::vector<uint8_t>& rgb_scratch_;
@@ -186,6 +290,7 @@ private:
 class Win32DWriteRasterizer final : public qv::rhi::IGlyphRasterizer {
 public:
     ~Win32DWriteRasterizer() override {
+        font_pins_.Clear();
         for (auto& c : format_cache_) {
             if (c.fmt) c.fmt->Release();
         }
@@ -199,6 +304,18 @@ public:
     bool RasterizeTextLayout(
         std::string_view utf8_text, float max_w_dip, float max_h_dip,
         float font_size_dip, std::string_view locale_bcp47, bool bold,
+        void (*on_glyph)(void* ctx, uint64_t font_hash, uint32_t glyph_id,
+                         float x_px, float y_px, const qv::rhi::GlyphBitmapOut& bmp),
+        void* ctx) override {
+        return RasterizeTextLayoutCached(utf8_text, max_w_dip, max_h_dip,
+                                         font_size_dip, locale_bcp47, bold,
+                                         nullptr, on_glyph, ctx);
+    }
+
+    bool RasterizeTextLayoutCached(
+        std::string_view utf8_text, float max_w_dip, float max_h_dip,
+        float font_size_dip, std::string_view locale_bcp47, bool bold,
+        TryHitCachedGlyphFn try_hit_cached,
         void (*on_glyph)(void* ctx, uint64_t font_hash, uint32_t glyph_id,
                          float x_px, float y_px, const qv::rhi::GlyphBitmapOut& bmp),
         void* ctx) override {
@@ -224,7 +341,9 @@ public:
             return false;
         }
 
-        GlyphCollectorRenderer renderer(factory_, on_glyph, ctx, rgb_scratch_, alpha_scratch_);
+        GlyphCollectorRenderer renderer(factory_, font_pins_, empty_glyphs_,
+                                        try_hit_cached, on_glyph, ctx,
+                                        rgb_scratch_, alpha_scratch_);
         const HRESULT hr = layout->Draw(nullptr, &renderer, 0.0f, 0.0f);
         layout->Release();
         return SUCCEEDED(hr);
@@ -313,6 +432,8 @@ private:
     std::mutex                mtx_;
     bool                      init_attempted_ = false;
     IDWriteFactory*           factory_ = nullptr;
+    FontPinCache              font_pins_{};
+    EmptyGlyphCache           empty_glyphs_{};
     std::vector<CachedFormat> format_cache_;
     std::vector<uint8_t>      rgb_scratch_;
     std::vector<uint8_t>      alpha_scratch_;

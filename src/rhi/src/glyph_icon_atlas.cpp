@@ -162,6 +162,37 @@ bool GlyphIconAtlas::AcquireIconQuad(std::string_view icon_id, float x, float y,
     return AcquireGlyphQuad(key, alpha.data(), px_dim, px_dim, px_dim, x, y, color_rgba8, out_quad);
 }
 
+bool GlyphIconAtlas::TryAcquireCachedGlyphQuad(const GlyphKey& key,
+                                               float origin_x, float origin_y,
+                                               uint32_t color_rgba8,
+                                               GlyphQuad& out_quad) noexcept {
+    if (const Entry* existing = FindAndTouch(key)) {
+        const float dx = std::floor(origin_x + existing->bearing_x + 0.5f);
+        const float dy = std::floor(origin_y + existing->bearing_y + 0.5f);
+        FillQuad(*existing, dx, dy, color_rgba8, out_quad);
+        return true;
+    }
+    return false;
+}
+
+bool GlyphIconAtlas::AcquireGlyphQuadWithBearing(const GlyphKey& key, const uint8_t* alpha_pixels,
+                                                 uint32_t w, uint32_t h, uint32_t stride,
+                                                 float origin_x, float origin_y,
+                                                 float glyph_bearing_x, float glyph_bearing_y,
+                                                 uint32_t color_rgba8, GlyphQuad& out_quad) {
+    const float dx = std::floor(origin_x + glyph_bearing_x + 0.5f);
+    const float dy = std::floor(origin_y + glyph_bearing_y + 0.5f);
+    const uint64_t misses_before = miss_count_;
+    if (!AcquireGlyphQuad(key, alpha_pixels, w, h, stride, dx, dy, color_rgba8, out_quad)) {
+        return false;
+    }
+    if (miss_count_ > misses_before && !entries_.empty() && entries_.back().key == key) {
+        entries_.back().bearing_x = glyph_bearing_x;
+        entries_.back().bearing_y = glyph_bearing_y;
+    }
+    return true;
+}
+
 bool GlyphIconAtlas::AcquireGlyphQuad(const GlyphKey& key, const uint8_t* alpha_pixels,
                                       uint32_t w, uint32_t h, uint32_t stride,
                                       float bearing_x, float bearing_y,

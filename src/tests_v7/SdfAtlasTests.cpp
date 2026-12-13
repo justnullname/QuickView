@@ -699,4 +699,82 @@ TEST(SdfAtlasTests, NonGlassShadowIsConsistentOutsideGlassRoiAndWithPopulatedLum
     }
 }
 
+TEST(SdfAtlasTests, DirectWritePinnedFontIdsPreventCrossFontAliasingAndSkipCachedRasterization) {
+    auto platform = qv::pal::CreateWin32Platform();
+    ASSERT_NE(platform, nullptr);
+    auto& rast = platform->GlyphRasterizer();
+
+    auto collect_first_font_id = [&](std::string_view text, float size_dip,
+                                     std::string_view locale, bool bold) -> uint64_t {
+        uint64_t fid = 0u;
+        (void)rast.RasterizeTextLayout(
+            text, 400.0f, 40.0f, size_dip, locale, bold,
+            [](void* ctx, uint64_t font_hash, uint32_t, float, float, const qv::rhi::GlyphBitmapOut&) {
+                auto* out = static_cast<uint64_t*>(ctx);
+                if (*out == 0u && font_hash != 0u) *out = font_hash;
+            },
+            &fid);
+        return fid;
+    };
+
+    const uint64_t ui_reg = collect_first_font_id("Test_Image.svg 21/21 559x1628", 12.0f, "zh-CN", false);
+    const uint64_t ui_bold = collect_first_font_id("125%", 14.0f, "zh-CN", true);
+    const uint64_t mono_reg = collect_first_font_id("FPS: 35.7 | GPU: 0.00ms", 12.0f, "mono", false);
+    const uint64_t mono_bold = collect_first_font_id("Grid: OFF", 11.0f, "mono", true);
+
+    ASSERT_NE(ui_reg, 0u);
+    ASSERT_NE(ui_bold, 0u);
+    ASSERT_NE(mono_reg, 0u);
+    ASSERT_NE(mono_bold, 0u);
+    EXPECT_EQ(ui_reg & 0x8000000000000000ull, 0ull);
+    EXPECT_EQ(mono_reg & 0x8000000000000000ull, 0ull);
+    EXPECT_NE(ui_reg, mono_reg);
+    EXPECT_NE(ui_reg, ui_bold);
+    EXPECT_NE(mono_reg, mono_bold);
+
+    // Interleave CJK/English/Mono/Bold layouts across 40 frames to pressure DirectWrite's internal cache.
+    for (int i = 0; i < 40; ++i) {
+        (void)collect_first_font_id("\xE6\xB5\x8B\xE8\xAF\x95\xE5\x9B\xBE\xE7\x89\x87 100%", 12.0f, "zh-CN", false);
+        EXPECT_EQ(collect_first_font_id("559x1628 (0.9MP)@12%", 12.0f, "zh-CN", false), ui_reg);
+        EXPECT_EQ(collect_first_font_id("Swap: BGRA8 SDR | Peak:80nits", 12.0f, "mono", false), mono_reg);
+        EXPECT_EQ(collect_first_font_id("125%", 14.0f, "zh-CN", true), ui_bold);
+        EXPECT_EQ(collect_first_font_id("Grid: OFF", 11.0f, "mono", true), mono_bold);
+    }
+
+    // Verify RasterizeTextLayoutCached skips on_glyph rasterization when try_hit_cached returns true.
+    struct CacheProbeCtx {
+        std::vector<std::pair<uint64_t, uint32_t>> cached;
+        uint32_t hit_calls = 0u;
+        uint32_t raster_calls = 0u;
+    } probe{};
+
+    auto try_hit = [](void* vctx, uint64_t fh, uint32_t gid, float, float) -> bool {
+        auto* p = static_cast<CacheProbeCtx*>(vctx);
+        for (const auto& kv : p->cached) {
+            if (kv.first == fh && kv.second == gid) {
+                ++p->hit_calls;
+                return true;
+            }
+        }
+        return false;
+    };
+    auto on_miss = [](void* vctx, uint64_t fh, uint32_t gid, float, float, const qv::rhi::GlyphBitmapOut&) {
+        auto* p = static_cast<CacheProbeCtx*>(vctx);
+        ++p->raster_calls;
+        p->cached.emplace_back(fh, gid);
+    };
+
+    ASSERT_TRUE(rast.RasterizeTextLayoutCached("FPS: 35.7 | 21/21", 400.0f, 40.0f, 12.0f, "mono", false,
+                                               try_hit, on_miss, &probe));
+    const uint32_t first_misses = probe.raster_calls;
+    ASSERT_GT(first_misses, 5u);
+
+    probe.hit_calls = 0u;
+    probe.raster_calls = 0u;
+    ASSERT_TRUE(rast.RasterizeTextLayoutCached("FPS: 35.7 | 21/21", 400.0f, 40.0f, 12.0f, "mono", false,
+                                               try_hit, on_miss, &probe));
+    EXPECT_EQ(probe.raster_calls, 0u);
+    EXPECT_GE(probe.hit_calls, first_misses);
+}
+
 } // namespace
