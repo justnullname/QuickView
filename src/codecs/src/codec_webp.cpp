@@ -1,3 +1,4 @@
+#include "codec_internal.h"
 #include "qv_codecs/decoder.h"
 #include "qv_codecs/exif_parser.h"
 #include <webp/decode.h>
@@ -10,34 +11,6 @@
 namespace qv::codecs {
 
 namespace {
-
-uint64_t Fnv1a64(std::span<const uint8_t> data) noexcept {
-    uint64_t h = 14695981039346656037ull;
-    for (uint8_t b : data) {
-        h ^= b;
-        h *= 1099511628211ull;
-    }
-    return h;
-}
-
-bool LoadAllBytes(qv::core::IByteSource& src, std::span<const uint8_t>& out_view, std::vector<uint8_t>& owned) {
-    if (src.IsMapped()) {
-        out_view = src.MappedView();
-        return !out_view.empty();
-    }
-    const uint64_t sz = src.Size();
-    if (sz == 0 || sz > 512ull * 1024ull * 1024ull) return false;
-    owned.resize(static_cast<size_t>(sz));
-    size_t off = 0;
-    while (off < owned.size()) {
-        const size_t rd = src.ReadAt(off, std::span<uint8_t>(owned.data() + off, owned.size() - off));
-        if (rd == 0) break;
-        off += rd;
-    }
-    owned.resize(off);
-    out_view = owned;
-    return !out_view.empty();
-}
 
 void ExtractWebPIccAndExif(std::span<const uint8_t> data, qv::core::PixelFrame& frame) noexcept {
     WebPData wp_data{data.data(), data.size()};
@@ -55,7 +28,7 @@ void ExtractWebPIccAndExif(std::span<const uint8_t> data, qv::core::PixelFrame& 
                 frame.owned_icc_buf = buf;
                 frame.color.icc_bytes = buf;
                 frame.color.icc_size = static_cast<uint32_t>(iter.chunk.size);
-                frame.color.icc_hash64 = Fnv1a64(std::span<const uint8_t>(buf, iter.chunk.size));
+                frame.color.icc_hash64 = internal::Fnv1a64(std::span<const uint8_t>(buf, iter.chunk.size));
             }
         }
         WebPDemuxReleaseChunkIterator(&iter);
@@ -98,7 +71,10 @@ public:
 
         std::span<const uint8_t> data;
         std::vector<uint8_t> owned_bytes;
-        if (!LoadAllBytes(src, data, owned_bytes) || data.size() < 16u) {
+        if (src.Size() > internal::kMaxInMemorySourceBytes) {
+            return std::unexpected(DecodeError::BudgetExceeded);
+        }
+        if (!internal::LoadSourceBytesBounded(src, internal::kMaxInMemorySourceBytes, data, owned_bytes) || data.size() < 16u) {
             return std::unexpected(DecodeError::CorruptData);
         }
 
@@ -115,6 +91,9 @@ public:
 
         const uint32_t src_w = static_cast<uint32_t>(config.input.width);
         const uint32_t src_h = static_cast<uint32_t>(config.input.height);
+        if (internal::ExceedsFrameBudget(src_w, src_h, 4u, req)) {
+            return std::unexpected(DecodeError::BudgetExceeded);
+        }
         uint32_t dst_w = src_w;
         uint32_t dst_h = src_h;
 
@@ -131,6 +110,9 @@ public:
             config.options.use_scaling = 1;
             config.options.scaled_width = static_cast<int>(dst_w);
             config.options.scaled_height = static_cast<int>(dst_h);
+        }
+        if (internal::ExceedsFrameBudget(dst_w, dst_h, 4u, req)) {
+            return std::unexpected(DecodeError::BudgetExceeded);
         }
 
         // MODE_BGRA is Straight Alpha (non-premultiplied) in libwebp (MODE_bgrA is premultiplied).
@@ -236,7 +218,10 @@ public:
 
         std::span<const uint8_t> data;
         std::vector<uint8_t> owned_bytes;
-        if (!LoadAllBytes(src, data, owned_bytes) || data.size() < 16u) {
+        if (src.Size() > internal::kMaxInMemorySourceBytes) {
+            return std::unexpected(DecodeError::BudgetExceeded);
+        }
+        if (!internal::LoadSourceBytesBounded(src, internal::kMaxInMemorySourceBytes, data, owned_bytes) || data.size() < 16u) {
             return std::unexpected(DecodeError::CorruptData);
         }
 
@@ -249,6 +234,9 @@ public:
 
         const uint32_t src_w = static_cast<uint32_t>(config.input.width);
         const uint32_t src_h = static_cast<uint32_t>(config.input.height);
+        if (internal::ExceedsRegionBudget(src_w, src_h, req.dst_width, req.dst_height, 16384u)) {
+            return std::unexpected(DecodeError::BudgetExceeded);
+        }
         const float l = std::clamp(req.norm_rect[0], 0.0f, 1.0f);
         const float t = std::clamp(req.norm_rect[1], 0.0f, 1.0f);
         const float r = std::clamp(req.norm_rect[2], l, 1.0f);

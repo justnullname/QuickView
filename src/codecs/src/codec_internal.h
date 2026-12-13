@@ -1,9 +1,11 @@
 #pragma once
+#include "qv_codecs/archive_vfs.h"
 #include "qv_codecs/decoder.h"
 #include "qv_core/byte_source.h"
 #include "qv_core/pixel_frame.h"
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -11,6 +13,12 @@ namespace qv::codecs::internal {
 
 inline constexpr uint64_t kThumbBudgetBytes = 256ull * 1024ull * 1024ull;
 inline constexpr uint32_t kThumbMaxEdge = 32768u;
+inline constexpr uint64_t kStandardFrameBudgetBytes = 512ull * 1024ull * 1024ull;
+inline constexpr uint64_t kGiantFrameBudgetBytes = 4ull * 1024ull * 1024ull * 1024ull;
+inline constexpr uint64_t kAnimCanvasBudgetBytes = 256ull * 1024ull * 1024ull;
+inline constexpr uint64_t kGainMapBudgetBytes = 64ull * 1024ull * 1024ull;
+inline constexpr uint64_t kMaxInMemorySourceBytes = 512ull * 1024ull * 1024ull;
+inline constexpr uint32_t kMaxJxlAxis = 262144u;
 inline constexpr size_t   kMaxIccBytes = 4u * 1024u * 1024u;
 
 inline uint64_t Fnv1a64(std::span<const uint8_t> data) noexcept {
@@ -24,11 +32,68 @@ inline uint64_t Fnv1a64(std::span<const uint8_t> data) noexcept {
 
 // Audit 02 #1: Unified thumbnail pixel budget fuse (256 MiB / 64MP@4Bpp / 32MP@8Bpp / 32768px edge).
 inline bool ExceedsThumbnailBudget(uint32_t w, uint32_t h, uint32_t bytes_per_pixel) noexcept {
-    if (w == 0u || h == 0u) return true;
+    if (w == 0u || h == 0u || bytes_per_pixel == 0u) return true;
     if (w > kThumbMaxEdge || h > kThumbMaxEdge) return true;
+    const uint64_t stride = static_cast<uint64_t>(w) * static_cast<uint64_t>(bytes_per_pixel);
+    if (stride > std::numeric_limits<uint32_t>::max()) return true;
     const uint64_t pixels = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
     const uint64_t total = pixels * static_cast<uint64_t>(bytes_per_pixel);
     return total > kThumbBudgetBytes;
+}
+
+// Unified pre-allocation frame budget policy across all built-in decoders.
+inline bool ExceedsFrameBudget(uint32_t w, uint32_t h, uint32_t bpp, const DecodeRequest& req) noexcept {
+    if (w == 0u || h == 0u || bpp == 0u) return true;
+    if (req.is_thumbnail) {
+        return ExceedsThumbnailBudget(w, h, bpp);
+    }
+    const uint64_t stride = static_cast<uint64_t>(w) * static_cast<uint64_t>(bpp);
+    if (stride > std::numeric_limits<uint32_t>::max()) return true;
+    const uint64_t pixels = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+    const uint64_t max_bytes = req.allow_giant_master ? kGiantFrameBudgetBytes : kStandardFrameBudgetBytes;
+    if (pixels > std::numeric_limits<uint64_t>::max() / static_cast<uint64_t>(bpp)) return true;
+    if (pixels * static_cast<uint64_t>(bpp) > max_bytes) return true;
+    if (req.allow_giant_master && req.memory_guard_fn && !req.memory_guard_fn(req.memory_guard_ctx)) {
+        return true;
+    }
+    return false;
+}
+
+// Unified region-decode source axis and destination buffer budget check (BGRA8 output).
+inline bool ExceedsRegionBudget(uint32_t src_w, uint32_t src_h,
+                                uint32_t dst_w, uint32_t dst_h,
+                                uint32_t max_src_axis) noexcept {
+    if (src_w == 0u || src_h == 0u || dst_w == 0u || dst_h == 0u) return true;
+    if (max_src_axis > 0u && (src_w > max_src_axis || src_h > max_src_axis)) return true;
+    const uint64_t dst_stride = static_cast<uint64_t>(dst_w) * 4ull;
+    if (dst_stride > std::numeric_limits<uint32_t>::max()) return true;
+    const uint64_t dst_pixels = static_cast<uint64_t>(dst_w) * static_cast<uint64_t>(dst_h);
+    return (dst_pixels > kStandardFrameBudgetBytes / 4ull);
+}
+
+// Overflow-safe GainMap pixel buffer budget check (64-bit stride check + 64 MiB cap).
+inline bool ExceedsGainMapBudget(uint32_t w, uint32_t h, uint8_t channels) noexcept {
+    if (w == 0u || h == 0u || channels == 0u) return true;
+    const uint64_t ch = static_cast<uint64_t>(channels);
+    const uint64_t stride = static_cast<uint64_t>(w) * ch;
+    if (stride > std::numeric_limits<uint32_t>::max()) return true;
+    const uint64_t pixels = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+    if (pixels > std::numeric_limits<uint64_t>::max() / ch) return true;
+    return (pixels * ch) > kGainMapBudgetBytes;
+}
+
+// Animated decoder canvas budget check (BGRA8, 256 MiB cap).
+inline bool ExceedsAnimCanvasBudget(uint32_t w, uint32_t h) noexcept {
+    if (w == 0u || h == 0u) return true;
+    const uint64_t stride = static_cast<uint64_t>(w) * 4ull;
+    if (stride > std::numeric_limits<uint32_t>::max()) return true;
+    const uint64_t pixels = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+    return (pixels > kAnimCanvasBudgetBytes / 4ull);
+}
+
+// RAR5 dictionary window size ceiling check (128 MiB cap).
+inline bool ValidateRarWindowSize(uint64_t win_size) noexcept {
+    return win_size <= kMaxRarWinSizeBytes;
 }
 
 // Audit 02 #10: Strict ICC validation (min 128 bytes, 'acsp' at offset 36, tag table in bounds).

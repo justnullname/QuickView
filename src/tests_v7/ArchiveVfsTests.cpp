@@ -405,6 +405,63 @@ TEST(ArchiveVfsTests, Rar64BitSizeBoundsAndCorruptSolidGuards) {
             EXPECT_FALSE(ex.has_value());
         }
     }
+
+    // 4. RAR5 entry declaring 1 GiB dictionary WinSize must be rejected with BudgetExceeded before Unpack::Init.
+    {
+        auto push_vint = [](std::vector<uint8_t>& out, uint64_t v) {
+            do {
+                uint8_t b = static_cast<uint8_t>(v & 0x7Fu);
+                v >>= 7;
+                if (v != 0u) b |= 0x80u;
+                out.push_back(b);
+            } while (v != 0u);
+        };
+        auto append_rar5_block = [&](std::vector<uint8_t>& arc, const std::vector<uint8_t>& body) {
+            std::vector<uint8_t> framed;
+            push_vint(framed, body.size());
+            framed.insert(framed.end(), body.begin(), body.end());
+            const uint32_t c = static_cast<uint32_t>(crc32(0u, framed.data(), static_cast<uInt>(framed.size())));
+            PushU32(arc, c);
+            arc.insert(arc.end(), framed.begin(), framed.end());
+        };
+
+        std::vector<uint8_t> rar5 = {0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00};
+        // Main archive header (type=1, flags=0, archive_flags=0)
+        {
+            std::vector<uint8_t> mh;
+            push_vint(mh, 1u);
+            push_vint(mh, 0u);
+            push_vint(mh, 0u);
+            append_rar5_block(rar5, mh);
+        }
+        // File header (type=2, flags=0x02 data area, data_size=4, unp_size=4, method=3, dict=13 => 1 GiB)
+        {
+            std::vector<uint8_t> fh;
+            push_vint(fh, 2u);
+            push_vint(fh, 0x02u); // HFL_DATA
+            push_vint(fh, 4u);    // data_size
+            push_vint(fh, 0u);    // file_flags
+            push_vint(fh, 4u);    // unpacked_size
+            push_vint(fh, 0x20u); // attributes
+            const uint64_t comp_info = (3ull << 7) | (13ull << 10); // method=3, dict=128KiB<<13 = 1 GiB
+            push_vint(fh, comp_info);
+            push_vint(fh, 0u);    // host_os = Windows
+            push_vint(fh, 5u);    // name_len
+            fh.insert(fh.end(), {'a', '.', 'b', 'i', 'n'});
+            append_rar5_block(rar5, fh);
+            rar5.insert(rar5.end(), {0x00u, 0x00u, 0x00u, 0x00u}); // 4-byte packed payload
+        }
+
+        MemSrc src(rar5);
+        auto arc = qv::codecs::OpenArchive(src);
+        ASSERT_TRUE(arc.has_value());
+        EXPECT_EQ((*arc)->Format(), qv::codecs::ArchiveFormat::Rar);
+        ASSERT_EQ((*arc)->EntryCount(), 1u);
+        uint8_t dst[4]{};
+        auto ex = (*arc)->ExtractEntry(0u, dst);
+        ASSERT_FALSE(ex.has_value());
+        EXPECT_EQ(ex.error(), qv::codecs::ArchiveError::BudgetExceeded);
+    }
 }
 
 } // namespace

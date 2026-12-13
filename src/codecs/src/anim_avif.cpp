@@ -1,3 +1,4 @@
+#include "codec_internal.h"
 #include "qv_codecs/decoder.h"
 #include "qv_core/pixel_frame.h"
 #include <avif/avif.h>
@@ -19,11 +20,15 @@ public:
     }
 
     DecodeError Init(qv::core::IByteSource& src) {
-        const uint64_t sz = src.Size();
-        if (sz < 16u) return DecodeError::CorruptData;
-        bytes_.resize(static_cast<size_t>(sz));
-        const size_t got = src.ReadAt(0, std::span<uint8_t>(bytes_));
-        bytes_.resize(got);
+        if (src.Size() > internal::kMaxInMemorySourceBytes) return DecodeError::BudgetExceeded;
+        std::span<const uint8_t> view;
+        if (!internal::LoadSourceBytesBounded(src, internal::kMaxInMemorySourceBytes, view, bytes_)) {
+            return DecodeError::CorruptData;
+        }
+        if (bytes_.empty()) {
+            bytes_.assign(view.begin(), view.end());
+        }
+        if (bytes_.size() < 16u) return DecodeError::CorruptData;
 
         dec_ = avifDecoderCreate();
         if (!dec_) return DecodeError::OutOfMemory;
@@ -43,6 +48,12 @@ public:
             }
         }
         if (dec_->imageCount <= 1) return DecodeError::UnsupportedFormat;
+        if (!dec_->image || dec_->image->width == 0u || dec_->image->height == 0u) {
+            return DecodeError::CorruptData;
+        }
+        if (internal::ExceedsAnimCanvasBudget(dec_->image->width, dec_->image->height)) {
+            return DecodeError::BudgetExceeded;
+        }
 
         total_frames_ = static_cast<uint32_t>(dec_->imageCount);
         loop_count_ = (dec_->repetitionCount < 0) ? 0u : static_cast<uint32_t>(dec_->repetitionCount);
@@ -87,6 +98,7 @@ public:
 private:
     bool EnsureRgbBuffer() {
         if (!dec_ || !dec_->image) return false;
+        if (internal::ExceedsAnimCanvasBudget(dec_->image->width, dec_->image->height)) return false;
         if (rgb_.pixels && rgb_.width == dec_->image->width && rgb_.height == dec_->image->height) {
             return true;
         }

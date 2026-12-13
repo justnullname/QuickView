@@ -45,25 +45,6 @@ uint32_t ReadU32BE(const uint8_t* p) noexcept {
            static_cast<uint32_t>(p[3]);
 }
 
-bool LoadAllBytes(qv::core::IByteSource& src, std::span<const uint8_t>& out_view, std::vector<uint8_t>& owned) {
-    if (src.IsMapped()) {
-        out_view = src.MappedView();
-        return !out_view.empty();
-    }
-    const uint64_t sz = src.Size();
-    if (sz == 0 || sz > 512ull * 1024ull * 1024ull) return false;
-    owned.resize(static_cast<size_t>(sz));
-    size_t off = 0;
-    while (off < owned.size()) {
-        const size_t rd = src.ReadAt(off, std::span<uint8_t>(owned.data() + off, owned.size() - off));
-        if (rd == 0) break;
-        off += rd;
-    }
-    owned.resize(off);
-    out_view = owned;
-    return !out_view.empty();
-}
-
 inline bool IsCancelled(const bool* flag) noexcept {
     return flag && std::atomic_ref<const bool>(*flag).load(std::memory_order_acquire);
 }
@@ -89,8 +70,11 @@ std::expected<qv::core::PixelFrame, DecodeError> DecodeSingleWithWuffs(
 
     const uint32_t w = wuffs_base__pixel_config__width(&img_cfg.pixcfg);
     const uint32_t h = wuffs_base__pixel_config__height(&img_cfg.pixcfg);
-    if (w == 0u || h == 0u || w > 65536u || h > 65536u) {
+    if (w == 0u || h == 0u) {
         return std::unexpected(DecodeError::CorruptData);
+    }
+    if (internal::ExceedsFrameBudget(w, h, 4u, req) || w > 65536u || h > 65536u) {
+        return std::unexpected(DecodeError::BudgetExceeded);
     }
 
     const bool is_opaque =
@@ -282,7 +266,10 @@ public:
 
         std::span<const uint8_t> data;
         std::vector<uint8_t> owned_bytes;
-        if (!LoadAllBytes(src, data, owned_bytes)) {
+        if (src.Size() > internal::kMaxInMemorySourceBytes) {
+            return std::unexpected(DecodeError::BudgetExceeded);
+        }
+        if (!internal::LoadSourceBytesBounded(src, internal::kMaxInMemorySourceBytes, data, owned_bytes)) {
             return std::unexpected(DecodeError::CorruptData);
         }
 

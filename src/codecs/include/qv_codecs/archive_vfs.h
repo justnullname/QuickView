@@ -49,6 +49,7 @@ inline constexpr size_t   kZipExtractMaxEntries = 4096u;
 inline constexpr uint64_t kZipExtractMaxSingleBytes = 512ull * 1024ull * 1024ull;
 inline constexpr uint64_t kZipExtractMaxTotalBytes = 1024ull * 1024ull * 1024ull;
 inline constexpr size_t   kRarSolidMaxSkipEntries = 10000u;
+inline constexpr uint64_t kMaxRarWinSizeBytes = 128ull * 1024ull * 1024ull;
 
 class IArchive {
 public:

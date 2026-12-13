@@ -142,6 +142,7 @@ std::unique_ptr<IDecoder> CreateJpegDecoder();
 std::unique_ptr<IDecoder> CreateWuffsDecoder();
 std::unique_ptr<IDecoder> CreateWebPDecoder();
 std::unique_ptr<IDecoder> CreateJxlDecoder();
+std::unique_ptr<IDecoder> CreateGuardedJxlDecoder(std::unique_ptr<IDecoder> inner = nullptr);
 std::unique_ptr<IDecoder> CreateAvifDecoder();
 std::unique_ptr<IDecoder> CreateTiffDecoder();
 std::unique_ptr<IDecoder> CreatePsdDecoder();

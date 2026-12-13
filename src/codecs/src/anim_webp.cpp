@@ -1,3 +1,4 @@
+#include "codec_internal.h"
 #include "qv_codecs/decoder.h"
 #include "qv_core/pixel_frame.h"
 #include <webp/decode.h>
@@ -94,11 +95,15 @@ public:
     }
 
     DecodeError Init(qv::core::IByteSource& src) {
-        const uint64_t sz = src.Size();
-        if (sz < 16u) return DecodeError::CorruptData;
-        bytes_.resize(static_cast<size_t>(sz));
-        const size_t got = src.ReadAt(0, std::span<uint8_t>(bytes_));
-        bytes_.resize(got);
+        if (src.Size() > internal::kMaxInMemorySourceBytes) return DecodeError::BudgetExceeded;
+        std::span<const uint8_t> view;
+        if (!internal::LoadSourceBytesBounded(src, internal::kMaxInMemorySourceBytes, view, bytes_)) {
+            return DecodeError::CorruptData;
+        }
+        if (bytes_.empty()) {
+            bytes_.assign(view.begin(), view.end());
+        }
+        if (bytes_.size() < 16u) return DecodeError::CorruptData;
 
         WebPData wd{bytes_.data(), bytes_.size()};
         demux_ = WebPDemux(&wd);
@@ -111,8 +116,12 @@ public:
         }
         width_ = WebPDemuxGetI(demux_, WEBP_FF_CANVAS_WIDTH);
         height_ = WebPDemuxGetI(demux_, WEBP_FF_CANVAS_HEIGHT);
-        if (width_ == 0u || height_ == 0u || width_ > kMaxAnimCanvasAxis || height_ > kMaxAnimCanvasAxis) {
+        if (width_ == 0u || height_ == 0u) {
             return DecodeError::CorruptData;
+        }
+        if (width_ > kMaxAnimCanvasAxis || height_ > kMaxAnimCanvasAxis ||
+            internal::ExceedsAnimCanvasBudget(width_, height_)) {
+            return DecodeError::BudgetExceeded;
         }
         loop_count_ = WebPDemuxGetI(demux_, WEBP_FF_LOOP_COUNT);
         has_alpha_ = (flags & ALPHA_FLAG) != 0u;
