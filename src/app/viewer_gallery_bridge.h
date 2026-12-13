@@ -24,6 +24,7 @@ class ViewerGalleryBridge {
 public:
     static constexpr size_t   kMaxThumbCacheEntries = 96u;
     static constexpr size_t   kMaxThumbCacheBytes = 32ull * 1024ull * 1024ull;
+    static constexpr size_t   kMaxFailedThumbEntries = 512u;
     static constexpr size_t   kMaxInFlightThumbs = 4u;
     static constexpr uint32_t kMaxUploadsPerFrame = 3u;
 
@@ -41,7 +42,7 @@ public:
     static size_t EstimateDimensionsGpuBytes(uint32_t width, uint32_t height,
                                              qv::core::PixelFormat fmt) noexcept;
     static size_t EstimatePixelFrameGpuBytes(const qv::core::PixelFrame& frame) noexcept;
-    // Safely downscales BGRA8/BGRX8 frames exceeding max_edge while preserving source_width/source_height.
+    // Safely downscales BGRA8/BGRX8/RGBA8/RGBA16U/RGBA16F/RGBA32F frames exceeding max_edge while preserving source_width/source_height.
     static void DownscaleThumbnailFrameIfNeeded(qv::core::PixelFrame& frame, uint32_t max_edge) noexcept;
 
     size_t ThumbCacheEntryCount() const noexcept { return thumb_cache_.size(); }
@@ -99,6 +100,11 @@ private:
         uint32_t    tier_px = 0;
     };
 
+    struct FailedThumbEntry {
+        std::string path_utf8;
+        uint32_t    min_failed_tier_px = 0;
+    };
+
     static qv::ui::GalleryThumbInfo LookupThumbThunk(void* ctx, size_t item_index, uint32_t desired_tier_px);
     static void NotifyVisibleRangeThunk(void* ctx, size_t first_idx, size_t last_idx,
                                         size_t center_idx, uint32_t desired_tier_px);
@@ -107,6 +113,7 @@ private:
     void RequestVisibleThumbs(size_t first_idx, size_t last_idx, size_t center_idx,
                               uint32_t desired_tier_px) noexcept;
     bool PumpPendingThumbUploads(qv::rhi::IRhiDevice* rhi, ViewerUiBridge& ui_bridge) noexcept;
+    void RecordFailedThumbLocked(std::string_view path_utf8, uint32_t tier_px) noexcept;
     void EvictOldestThumbIfNeeded(qv::rhi::IRhiDevice* rhi, size_t incoming_bytes) noexcept;
     void SyncGalleryItems(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept;
     void UpdateInfoPanelData(ViewerSession& session, ViewerUiBridge& ui_bridge,
@@ -154,6 +161,7 @@ private:
     mutable std::mutex                 thumb_mtx_;
     std::vector<InFlightKey>           in_flight_;
     std::vector<PendingThumbUpload>    pending_uploads_;
+    std::vector<FailedThumbEntry>      failed_thumbs_;
 };
 
 } // namespace qv::app
