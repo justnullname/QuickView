@@ -36,9 +36,11 @@ Texture2D<float4>                 t_scene     : register(t3); // Sharp backdrop 
 SamplerState                      s_linear    : register(s0);
 
 struct VSOut {
-    float4 pos       : SV_Position;
-    float2 px_pos    : TEXCOORD0;
-    nointerpolation uint inst_id : TEXCOORD1;
+    float4 pos                          : SV_Position;
+    float2 px_pos                       : TEXCOORD0;
+    nointerpolation uint   inst_id      : TEXCOORD1;
+    nointerpolation float4 corner_profs : TEXCOORD2; // xy = primary (reach, a), zw = partner (reach, a)
+    nointerpolation float2 la_container : TEXCOORD3; // hoisted 3-tap container luma average (luma, alpha)
 };
 
 static const float2 kQuadCorners[6] = {
@@ -46,25 +48,65 @@ static const float2 kQuadCorners[6] = {
     float2(1.0f, 0.0f), float2(1.0f, 1.0f), float2(0.0f, 1.0f)
 };
 
+// Atrium G3 continuous-curvature corner profile (k = dk/ds = 0 at straight joins).
+float2 CornerProfileG3(float2 b, float r) {
+    r = clamp(r, 0.0f, min(b.x, b.y));
+    float reach = min(r * 1.6f, min(b.x, b.y));
+    float v = 1.0f - 0.2928932188f * r / max(reach, 1e-6f);
+    float v2 = v * v;
+    float a = (abs(b.x - b.y) < 0.25f && abs(r - b.x) < 0.25f)
+                  ? 0.0f
+                  : max(0.02f, (2.0f * v2 * v2 - v2) / max(1.0f - v2, 1e-6f));
+    return float2(reach, a);
+}
+
 VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     uint idx = base_instance + iid;
     SdfPrimitiveGpu p = b_prims[idx];
     float sh_sig = max(p.params0.w, 0.0f);
-    float sh_off = (sh_sig > 0.25f) ? max(sh_sig * 0.55f, 3.5f * dpi_scale) : 0.0f;
-    float pad = ceil(sh_sig * 3.0f + sh_off + max(p.params0.z, 0.0f) + 4.0f * dpi_scale);
+    bool  has_shadow = (sh_sig > 0.25f && saturate(p.params1.x) > 0.001f);
+    float sh_off = has_shadow ? max(sh_sig * 0.55f, 3.5f * dpi_scale) : 0.0f;
+    float base_pad = ceil(max(p.params0.z, 0.0f) + 4.0f * dpi_scale);
     float2 min_xy = p.rect.xy;
     float2 max_xy = p.rect.xy + p.rect.zw;
-    if (p.params2.z > 0.01f && p.partner_rect.z > 0.5f && p.partner_rect.w > 0.5f) {
+    bool has_partner = (p.params2.z > 0.01f && p.partner_rect.z > 0.5f && p.partner_rect.w > 0.5f);
+    if (has_partner) {
         min_xy = min(min_xy, p.partner_rect.xy);
         max_xy = max(max_xy, p.partner_rect.xy + p.partner_rect.zw);
-        pad += ceil(p.params2.z * 0.5f);
+        base_pad += ceil(p.params2.z * 0.5f);
     }
+    // Directional shadow padding: shadow only renders downward, so omit shadow expansion on the top
+    // edge and omit vertical sh_off on side edges while keeping smin_k partner padding on all sides.
+    float pad_top = base_pad;
+    float pad_side = base_pad + (has_shadow ? ceil(sh_sig * 3.0f) : 0.0f);
+    float pad_bottom = base_pad + (has_shadow ? ceil(sh_sig * 3.0f + sh_off) : 0.0f);
+    float2 quad_min = min_xy - float2(pad_side, pad_top);
+    float2 quad_max = max_xy + float2(pad_side, pad_bottom);
     float2 c = kQuadCorners[vid];
-    float2 px = min_xy - pad + c * ((max_xy - min_xy) + pad * 2.0f);
+    float2 px = quad_min + c * (quad_max - quad_min);
+
+    float n_exp = abs(p.params0.y);
+    float2 prof1 = (n_exp > 2.05f) ? CornerProfileG3(p.rect.zw * 0.5f, p.params0.x) : float2(0.0f, 0.0f);
+    float2 prof2 = (n_exp > 2.05f && has_partner)
+                       ? CornerProfileG3(p.partner_rect.zw * 0.5f, p.params2.w)
+                       : float2(0.0f, 0.0f);
+
+    float2 la_container = float2(0.0f, 0.0f);
+    if (saturate(p.params1.y) > 0.001f && p.params0.y >= 0.0f) {
+        float cy_uv = saturate((p.rect.y + p.rect.w * 0.5f) * inv_viewport_size.y);
+        float u0 = saturate((p.rect.x + p.rect.z * 0.20f) * inv_viewport_size.x);
+        float u1 = saturate((p.rect.x + p.rect.z * 0.50f) * inv_viewport_size.x);
+        float u2 = saturate((p.rect.x + p.rect.z * 0.80f) * inv_viewport_size.x);
+        la_container = (t_luma_grid.SampleLevel(s_linear, float2(u0, cy_uv), 0.0f) +
+                        t_luma_grid.SampleLevel(s_linear, float2(u1, cy_uv), 0.0f) +
+                        t_luma_grid.SampleLevel(s_linear, float2(u2, cy_uv), 0.0f)) * (1.0f / 3.0f);
+    }
 
     VSOut o;
     o.px_pos = px;
     o.inst_id = idx;
+    o.corner_profs = float4(prof1, prof2);
+    o.la_container = la_container;
     float2 ndc = float2(
         (px.x * inv_viewport_size.x) * 2.0f - 1.0f,
         1.0f - (px.y * inv_viewport_size.y) * 2.0f);
@@ -78,18 +120,6 @@ float4 UnpackArgb8(uint argb) {
     float g = float((argb >> 8u)  & 0xFFu) * (1.0f / 255.0f);
     float b = float(argb & 0xFFu)          * (1.0f / 255.0f);
     return float4(r, g, b, a);
-}
-
-// Atrium G3 continuous-curvature corner profile (k = dk/ds = 0 at straight joins).
-float2 CornerProfileG3(float2 b, float r) {
-    r = clamp(r, 0.0f, min(b.x, b.y));
-    float reach = min(r * 1.6f, min(b.x, b.y));
-    float v = 1.0f - 0.2928932188f * r / max(reach, 1e-6f);
-    float v2 = v * v;
-    float a = (abs(b.x - b.y) < 0.25f && abs(r - b.x) < 0.25f)
-                  ? 0.0f
-                  : max(0.02f, (2.0f * v2 * v2 - v2) / max(1.0f - v2, 1e-6f));
-    return float2(reach, a);
 }
 
 float SdCornerG3(float2 q, float r, float a) {
@@ -109,7 +139,7 @@ float SdCornerG3(float2 q, float r, float a) {
     return (n - r) * dot(v, deriv) / max(length(deriv), 1e-5f);
 }
 
-float SdfRoundedBox(float2 p, float2 half_size, float radius, float n_exp) {
+float SdfRoundedBox(float2 p, float2 half_size, float radius, float n_exp, float2 prof_g3) {
     float r = clamp(radius, 0.0f, min(half_size.x, half_size.y));
     float2 ap = abs(p);
     if (r <= 0.5f) {
@@ -117,9 +147,8 @@ float SdfRoundedBox(float2 p, float2 half_size, float radius, float n_exp) {
         return length(max(d_box, 0.0f)) + min(max(d_box.x, d_box.y), 0.0f);
     }
     if (n_exp > 2.05f) {
-        float2 prof = CornerProfileG3(half_size, r);
-        float2 q = ap - half_size + prof.x;
-        return SdCornerG3(q, prof.x, prof.y);
+        float2 q = ap - half_size + prof_g3.x;
+        return SdCornerG3(q, prof_g3.x, prof_g3.y);
     }
     float2 inner = max(half_size - r, 0.0f);
     float2 q = ap - inner;
@@ -139,16 +168,16 @@ float SminC3(float a, float b, float k) {
     return (a + b) * 0.5f - k * poly;
 }
 
-float SdfScene(float2 px, SdfPrimitiveGpu p) {
+float SdfScene(float2 px, SdfPrimitiveGpu p, float4 corner_profs) {
     float2 half_size = p.rect.zw * 0.5f;
     float2 center = p.rect.xy + half_size;
     float n_exp = abs(p.params0.y);
-    float d = SdfRoundedBox(px - center, half_size, p.params0.x, n_exp);
+    float d = SdfRoundedBox(px - center, half_size, p.params0.x, n_exp, corner_profs.xy);
     float smin_k = p.params2.z;
     if (smin_k > 0.01f && p.partner_rect.z > 0.5f && p.partner_rect.w > 0.5f) {
         float2 p2_half = p.partner_rect.zw * 0.5f;
         float2 p2_center = p.partner_rect.xy + p2_half;
-        float d2 = SdfRoundedBox(px - p2_center, p2_half, p.params2.w, n_exp);
+        float d2 = SdfRoundedBox(px - p2_center, p2_half, p.params2.w, n_exp, corner_profs.zw);
         d = SminC3(d, d2, smin_k);
     }
     return d;
@@ -189,7 +218,7 @@ float4 PSMain(VSOut inp) : SV_Target {
         }
     }
 
-    float d = SdfScene(inp.px_pos, p);
+    float d = SdfScene(inp.px_pos, p, inp.corner_profs);
     float fill_cov = saturate(0.5f - d);
     float border_w = max(p.params0.z, 0.0f);
     float shadow_sigma = max(p.params0.w, 0.0f);
@@ -206,17 +235,19 @@ float4 PSMain(VSOut inp) : SV_Target {
     // On ultra-bright backdrops (luma > 0.72), smoothly attenuate shadow by ~35% to eliminate muddy dark halos on white images.
     float outer_shadow_a = 0.0f;
     if (d > 0.0f && shadow_sigma > 0.25f && shadow_alpha > 0.001f) {
-        float sh_off_y = max(shadow_sigma * 0.55f, 3.5f * dpi_scale);
-        float d_sh = SdfScene(inp.px_pos - float2(0.0f, sh_off_y), p);
-        float dist = max(d_sh, 0.0f) / shadow_sigma;
         float bottom_mask = smoothstep(-0.35f, 0.25f, (inp.px_pos.y - center.y) / max(half_size.y, 1.0f));
-        float sh_atten = 1.0f;
-        if (glass_strength > 0.001f) {
-            float2 sh_luma = t_luma_grid.SampleLevel(s_linear, saturate(inp.px_pos * inv_viewport_size), 0.0f);
-            float bright_sh_t = smoothstep(0.72f, 0.96f, sh_luma.x) * smoothstep(0.35f, 0.80f, sh_luma.y);
-            sh_atten = lerp(1.0f, 0.65f, bright_sh_t);
+        if (bottom_mask > 0.001f) {
+            float sh_off_y = max(shadow_sigma * 0.55f, 3.5f * dpi_scale);
+            float d_sh = SdfScene(inp.px_pos - float2(0.0f, sh_off_y), p, inp.corner_profs);
+            float dist = max(d_sh, 0.0f) / shadow_sigma;
+            float sh_atten = 1.0f;
+            if (glass_strength > 0.001f) {
+                float2 sh_luma = t_luma_grid.SampleLevel(s_linear, saturate(inp.px_pos * inv_viewport_size), 0.0f);
+                float bright_sh_t = smoothstep(0.72f, 0.96f, sh_luma.x) * smoothstep(0.35f, 0.80f, sh_luma.y);
+                sh_atten = lerp(1.0f, 0.65f, bright_sh_t);
+            }
+            outer_shadow_a = shadow_alpha * sh_atten * exp(-dist * (0.95f + 0.35f * dist)) * bottom_mask * (1.0f - fill_cov);
         }
-        outer_shadow_a = shadow_alpha * sh_atten * exp(-dist * (0.95f + 0.35f * dist)) * bottom_mask * (1.0f - fill_cov);
     }
 
     // Subtle 1px outer contour for crisp glass silhouette on pure white backdrops.
@@ -245,13 +276,18 @@ float4 PSMain(VSOut inp) : SV_Target {
         float t = saturate(1.0f - depth / edge_w); // 1 at rim, 0 at inner edge of bevel
 
         // Wide-step central difference normal + medial-axis seam suppression (axisFade).
-        float eps = clamp(edge_w * 0.22f, 1.0f, 8.0f);
-        float2 g = float2(
-            SdfScene(inp.px_pos + float2(eps, 0.0f), p) - SdfScene(inp.px_pos - float2(eps, 0.0f), p),
-            SdfScene(inp.px_pos + float2(0.0f, eps), p) - SdfScene(inp.px_pos - float2(0.0f, eps), p));
-        float g_len = length(g);
-        float2 nrm = g / max(g_len, 1e-5f);
-        float axis_fade = smoothstep(0.15f, 0.80f, g_len / (2.0f * eps));
+        // Skip all 4 SDF normal taps on flat interior pixels beyond the bevel + rim highlight band.
+        float2 nrm = float2(0.0f, -1.0f);
+        float axis_fade = 0.0f;
+        if (depth < max(edge_w * 1.35f, 1.6f * dpi_scale)) {
+            float eps = clamp(edge_w * 0.22f, 1.0f, 8.0f);
+            float2 g = float2(
+                SdfScene(inp.px_pos + float2(eps, 0.0f), p, inp.corner_profs) - SdfScene(inp.px_pos - float2(eps, 0.0f), p, inp.corner_profs),
+                SdfScene(inp.px_pos + float2(0.0f, eps), p, inp.corner_profs) - SdfScene(inp.px_pos - float2(0.0f, eps), p, inp.corner_profs));
+            float g_len = length(g);
+            nrm = g / max(g_len, 1e-5f);
+            axis_fade = smoothstep(0.15f, 0.80f, g_len / (2.0f * eps));
+        }
 
         // Atrium spherical lens cross-section + omnidirectional dome bend + subtle convex pull:
         // Strictly zero shift in center flat zone (t == 0) so text/icons stay distortion-free.
@@ -329,18 +365,10 @@ float4 PSMain(VSOut inp) : SV_Target {
         bool is_droplet = (p.params3.x < 0.12f);
         bool ambient_dimmer = (p.params0.y >= 0.0f);
 
-        float cy_uv = saturate((p.rect.y + p.rect.w * 0.5f) * inv_viewport_size.y);
-        float u0 = saturate((p.rect.x + p.rect.z * 0.20f) * inv_viewport_size.x);
-        float u1 = saturate((p.rect.x + p.rect.z * 0.50f) * inv_viewport_size.x);
-        float u2 = saturate((p.rect.x + p.rect.z * 0.80f) * inv_viewport_size.x);
-        float2 la_container = (t_luma_grid.SampleLevel(s_linear, float2(u0, cy_uv), 0.0f) +
-                               t_luma_grid.SampleLevel(s_linear, float2(u1, cy_uv), 0.0f) +
-                               t_luma_grid.SampleLevel(s_linear, float2(u2, cy_uv), 0.0f)) * (1.0f / 3.0f);
-        float2 la_local = t_luma_grid.SampleLevel(s_linear, saturate(inp.px_pos * inv_viewport_size), 0.0f);
-        float2 la = lerp(la_container, la_local, 0.50f);
-
         float spec_boost = 1.0f;
         if (ambient_dimmer) {
+            float2 la_local = t_luma_grid.SampleLevel(s_linear, saturate(inp.px_pos * inv_viewport_size), 0.0f);
+            float2 la = lerp(inp.la_container, la_local, 0.50f);
             if (is_dark_glass) {
                 float bright_t = smoothstep(0.52f, 0.98f, la.x) * smoothstep(0.45f, 0.85f, la.y);
                 bg_rgb *= lerp(1.0f, 0.63f, bright_t);
@@ -408,9 +436,10 @@ float4 PSMain(VSOut inp) : SV_Target {
     }
 
     // Composite premultiplied interior over hollow outer shadow + subtle outer contour.
-    float3 out_premul_rgb = SrgbToScRgbIfNeeded(body_rgb) * (body_a * fill_cov);
-    float  out_a = body_a * fill_cov;
+    float  interior_a = body_a * fill_cov;
     float  outside_a = saturate(outer_shadow_a + outer_contour_a);
-    out_a = out_a + outside_a * (1.0f - out_a);
+    float  out_a = interior_a + outside_a * (1.0f - interior_a);
+    if (out_a <= 0.0005f) discard;
+    float3 out_premul_rgb = SrgbToScRgbIfNeeded(body_rgb) * interior_a;
     return float4(out_premul_rgb, saturate(out_a));
 }

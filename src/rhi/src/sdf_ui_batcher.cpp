@@ -48,7 +48,7 @@ struct alignas(16) GlyphQuadGpu {
     float    uv_rect[4];
     uint32_t color_argb8;
     uint32_t flags;
-    uint32_t container_uv_packed[2];
+    uint32_t _pad[2];
 };
 static_assert(sizeof(GlyphQuadGpu) == 48);
 
@@ -169,7 +169,6 @@ void SdfUiBatcher::ResetFrame() noexcept {
     draw_ops_.clear();
     active_glass_count_ = 0u;
     adaptive_glyph_luma_ = false;
-    has_adaptive_container_ = false;
     atlas_.BeginFrame();
     frame_atlas_compaction_epoch_ = atlas_.CompactionEpoch();
 }
@@ -207,10 +206,6 @@ void SdfUiBatcher::PushGlyphQuad(const GlyphQuad& quad) {
     qq.quad = quad;
     if (adaptive_glyph_luma_) {
         qq.quad.is_lcd_cleartype |= 0x2u;
-        if (has_adaptive_container_) {
-            std::memcpy(qq.container_rect, adaptive_container_rect_, sizeof(qq.container_rect));
-            qq.has_container = true;
-        }
     }
     RecordDrawOp(DrawOpKind::Glyph, static_cast<uint32_t>(quads_.size()));
     quads_.push_back(qq);
@@ -454,7 +449,7 @@ void SdfUiBatcher::ExecutePasses(HWND native_hwnd,
     gu.inv_viewport_size[1] = 1.0f / static_cast<float>(vp_h);
     gu.is_hdr_scrgb = is_hdr_scrgb ? 1.0f : 0.0f;
     gu.paper_white_scrgb = 1.0f;
-    gu.has_luma_grid = snapshot_fresh ? 1.0f : 0.0f;
+    gu.has_luma_grid = 0.0f;
     gu.inv_atlas_h = 1.0f / static_cast<float>(std::max<uint32_t>(1u, atlas_.GetStats().height));
 
     const bool quad_ready = has_quads && EnsureQuadBuffer(device, static_cast<uint32_t>(quads_.size()));
@@ -465,11 +460,6 @@ void SdfUiBatcher::ExecutePasses(HWND native_hwnd,
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(ctx->Map(quad_buf_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
             auto* dst = static_cast<GlyphQuadGpu*>(mapped.pData);
-            const float inv_w = 1.0f / static_cast<float>(vp_w);
-            const float inv_h = 1.0f / static_cast<float>(vp_h);
-            auto pack_u16 = [](float v) -> uint32_t {
-                return static_cast<uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 65535.0f)) & 0xFFFFu;
-            };
             for (size_t i = 0; i < quads_.size(); ++i) {
                 const auto& qq = quads_[i];
                 const auto& q = qq.quad;
@@ -486,17 +476,8 @@ void SdfUiBatcher::ExecutePasses(HWND native_hwnd,
                 dst[i].uv_rect[2] = uv[2]; dst[i].uv_rect[3] = uv[3];
                 dst[i].color_argb8 = q.color_rgba8;
                 dst[i].flags = q.is_lcd_cleartype;
-                if (qq.has_container) {
-                    const uint32_t u0 = pack_u16(qq.container_rect[0] * inv_w);
-                    const uint32_t u1 = pack_u16((qq.container_rect[0] + qq.container_rect[2]) * inv_w);
-                    const uint32_t v0 = pack_u16(qq.container_rect[1] * inv_h);
-                    const uint32_t v1 = pack_u16((qq.container_rect[1] + qq.container_rect[3]) * inv_h);
-                    dst[i].container_uv_packed[0] = u0 | (u1 << 16u);
-                    dst[i].container_uv_packed[1] = v0 | (v1 << 16u);
-                } else {
-                    dst[i].container_uv_packed[0] = 0u;
-                    dst[i].container_uv_packed[1] = 0u;
-                }
+                dst[i]._pad[0] = 0u;
+                dst[i]._pad[1] = 0u;
             }
             ctx->Unmap(quad_buf_.Get(), 0);
         }
@@ -509,20 +490,27 @@ void SdfUiBatcher::ExecutePasses(HWND native_hwnd,
         ID3D11Buffer* cbs[1] = {cb_sdf_.Get()};
         ctx->VSSetConstantBuffers(0, 1, cbs);
         ctx->PSSetConstantBuffers(0, 1, cbs);
+        ctx->VSSetSamplers(0, 1, samps);
         ctx->VSSetShader(vs_sdf_.Get(), nullptr, 0);
         ctx->PSSetShader(ps_sdf_.Get(), nullptr, 0);
-        ID3D11ShaderResourceView* vs_srvs[1] = {prim_srv_.Get()};
+        ID3D11ShaderResourceView* vs_srvs[3] = {
+            prim_srv_.Get(),
+            nullptr,
+            snapshot_fresh ? blur_slot->luma_grid.srv.Get() : nullptr
+        };
         ID3D11ShaderResourceView* ps_srvs[4] = {
             prim_srv_.Get(),
             snapshot_fresh ? blur_slot->up_levels[0].srv.Get() : nullptr,
             snapshot_fresh ? blur_slot->luma_grid.srv.Get() : nullptr,
             snapshot_fresh ? blur_slot->scene_srv.Get() : nullptr
         };
-        ctx->VSSetShaderResources(0, 1, vs_srvs);
+        ctx->VSSetShaderResources(0, 3, vs_srvs);
         ctx->PSSetShaderResources(0, 4, ps_srvs);
         ctx->DrawInstanced(6, count, 0, 0);
         ID3D11ShaderResourceView* null_srvs[4] = {};
-        ctx->VSSetShaderResources(0, 1, null_srvs);
+        ID3D11SamplerState* null_samps[1] = {nullptr};
+        ctx->VSSetShaderResources(0, 3, null_srvs);
+        ctx->VSSetSamplers(0, 1, null_samps);
         ctx->PSSetShaderResources(0, 4, null_srvs);
     };
 
@@ -536,17 +524,13 @@ void SdfUiBatcher::ExecutePasses(HWND native_hwnd,
         ctx->VSSetShader(vs_glyph_.Get(), nullptr, 0);
         ctx->PSSetShader(ps_glyph_.Get(), nullptr, 0);
         ID3D11ShaderResourceView* vs_srvs[1] = {quad_srv_.Get()};
-        ID3D11ShaderResourceView* ps_srvs[3] = {
-            nullptr,
-            atlas_.Srv(),
-            snapshot_fresh ? blur_slot->luma_grid.srv.Get() : nullptr
-        };
+        ID3D11ShaderResourceView* ps_srvs[2] = {nullptr, atlas_.Srv()};
         ctx->VSSetShaderResources(0, 1, vs_srvs);
-        ctx->PSSetShaderResources(0, 3, ps_srvs);
+        ctx->PSSetShaderResources(0, 2, ps_srvs);
         ctx->DrawInstanced(6, count, 0, 0);
-        ID3D11ShaderResourceView* null_srvs[3] = {};
+        ID3D11ShaderResourceView* null_srvs[2] = {};
         ctx->VSSetShaderResources(0, 1, null_srvs);
-        ctx->PSSetShaderResources(0, 3, null_srvs);
+        ctx->PSSetShaderResources(0, 2, null_srvs);
     };
 
     for (const auto& op : draw_ops_) {
