@@ -564,15 +564,7 @@ public:
     }
     void SetAdaptiveGlyphLuma(bool enabled, const float* container_rect_px = nullptr) noexcept override {
         adaptive_glyph_luma_ = enabled;
-        if (enabled && container_rect_px) {
-            adaptive_container_rect_[0] = container_rect_px[0];
-            adaptive_container_rect_[1] = container_rect_px[1];
-            adaptive_container_rect_[2] = container_rect_px[2];
-            adaptive_container_rect_[3] = container_rect_px[3];
-            has_adaptive_container_ = true;
-        } else {
-            has_adaptive_container_ = false;
-        }
+        (void)container_rect_px;
     }
     void PushPrimitive(const SdfPrimitive& prim) override;
     void PushTexturedQuad(const UiTexturedQuad& quad) override;
@@ -621,8 +613,6 @@ private:
     struct QueuedQuad {
         GlyphQuad quad{};
         GlyphKey  key{};
-        float     container_rect[4] = {};
-        bool      has_container = false;
         bool      has_key = false;
     };
 
@@ -638,8 +628,6 @@ private:
     GlyphIconAtlas                atlas_{1024u, 1024u};
     bool                          glass_blur_enabled_ = true;
     bool                          adaptive_glyph_luma_ = false;
-    bool                          has_adaptive_container_ = false;
-    float                         adaptive_container_rect_[4] = {};
     float                         blur_radius_px_ = 18.0f;
     float                         dpi_scale_ = 1.0f;
     uint32_t                      active_glass_count_ = 0u;
