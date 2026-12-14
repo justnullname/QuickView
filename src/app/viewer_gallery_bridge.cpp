@@ -83,7 +83,8 @@ void ViewerGalleryBridge::OnImageActivated(ViewerSession& session, ViewerUiBridg
     hist_cached_tex_ = qv::rhi::kInvalidTexture;
     hist_cached_valid_ = false;
     info_data_.has_histogram = false;
-    (void)session;
+    const qv::core::NavItem* cur = session.navigator_ ? session.navigator_->CurrentItem() : nullptr;
+    metadata_bridge_.OnImageChanged(cur ? std::string_view(cur->full_path_utf8) : std::string_view{}, active_codec_name_);
     (void)ui_bridge;
 }
 
@@ -315,30 +316,9 @@ void ViewerGalleryBridge::SyncPinnedFilmstripCanvasShift(ViewerSession& session,
 }
 
 void ViewerGalleryBridge::ParseExifHeaderCached(ViewerSession& session, std::string_view path_utf8,
-                                                bool is_cloud_placeholder) noexcept {
-    if (exif_cached_path_ == path_utf8) return;
-    exif_cached_path_.assign(path_utf8);
-    exif_cached_ = qv::codecs::ExifData{};
-    meta_cached_ = qv::codecs::ImageMetadata{};
-    header_bytes_cached_.clear();
-    if (path_utf8.empty() || is_cloud_placeholder || !session.services_.platform) return;
-    if (session.services_.platform->IsCloudPlaceholder(path_utf8)) return;
-
-    auto src = session.services_.platform->OpenByteSource(path_utf8, false);
-    if (!src || src->Size() < 16u) return;
-    const size_t read_len = static_cast<size_t>(std::min<uint64_t>(src->Size(), 65536u));
-    header_bytes_cached_.resize(read_len);
-    const size_t got = src->ReadAt(0, header_bytes_cached_);
-    header_bytes_cached_.resize(got);
-    if (got >= 16u) {
-        qv::codecs::MetadataProbeOptions opts{};
-        opts.loader_name = active_codec_name_;
-        opts.file_path_utf8 = path_utf8;
-        opts.pixel_format = session.img_pix_fmt_;
-        meta_cached_ = qv::codecs::ProbeImageMetadata(
-            header_bytes_cached_.data(), got, qv::codecs::FormatKind::Unknown, opts);
-        exif_cached_ = meta_cached_.exif;
-    }
+                                                bool is_full_mode, bool is_cloud_placeholder) noexcept {
+    metadata_bridge_.OnImageChanged(path_utf8, active_codec_name_);
+    metadata_bridge_.EnsureRequested(session, is_full_mode, is_cloud_placeholder);
 }
 
 void ViewerGalleryBridge::UpdateInfoPanelData(ViewerSession& session, ViewerUiBridge& ui_bridge,
@@ -362,24 +342,20 @@ void ViewerGalleryBridge::UpdateInfoPanelData(ViewerSession& session, ViewerUiBr
     info_data_.zoom_scale = session.view_.scale;
     info_data_.file_size_bytes = cur ? cur->size_bytes : 0u;
 
-    ParseExifHeaderCached(session, info_data_.full_path_utf8, cur ? cur->is_cloud_placeholder : false);
-    ApplyExifToInfoPanelData(exif_cached_, info_data_);
-    info_data_.gps_utf8 = meta_cached_.gps_formatted_utf8;
-    if (exif_cached_.has_gps) {
-        char gbuf[64]{};
-        std::snprintf(gbuf, sizeof(gbuf), "%.6f, %.6f", exif_cached_.gps_latitude, exif_cached_.gps_longitude);
-        info_data_.gps_copy_utf8 = gbuf;
-    } else {
-        info_data_.gps_copy_utf8.clear();
-    }
-    info_data_.rating_stars = meta_cached_.rating_stars;
+    const bool is_full_mode = ui_bridge.Root().Info().IsFull();
+    ParseExifHeaderCached(session, info_data_.full_path_utf8, is_full_mode, cur ? cur->is_cloud_placeholder : false);
+    metadata_bridge_.ApplyToInfoPanelData(info_data_.full_path_utf8, info_data_);
+
+    const bool has_ready_meta = (info_data_.metadata_state == qv::ui::MetadataLoadState::Ready);
+    const auto& ready_meta = metadata_bridge_.CachedMetadata();
+    const uint16_t exif_cs = has_ready_meta ? ready_meta.exif.color_space : 0u;
     if (session.media_bridge_ && session.media_bridge_->IsAnimationActive() &&
         session.media_bridge_->AnimFrameCount() > 1u) {
         info_data_.page_index = session.media_bridge_->AnimFrameIndex() + 1u;
         info_data_.page_total = session.media_bridge_->AnimFrameCount();
-    } else if (meta_cached_.page_total > 1u) {
-        info_data_.page_index = meta_cached_.page_index + 1u;
-        info_data_.page_total = meta_cached_.page_total;
+    } else if (has_ready_meta && ready_meta.page_total > 1u) {
+        info_data_.page_index = ready_meta.page_index + 1u;
+        info_data_.page_total = ready_meta.page_total;
     } else {
         info_data_.page_index = 1u;
         info_data_.page_total = 1u;
@@ -388,18 +364,18 @@ void ViewerGalleryBridge::UpdateInfoPanelData(ViewerSession& session, ViewerUiBr
     if (session.color_bridge_) {
         const auto& cm = session.color_bridge_->FrameColorMeta();
         info_data_.color_profile_utf8 = BuildColorProfileUtf8(
-            session.color_bridge_->FrameIccBytes(), cm, exif_cached_.color_space,
+            session.color_bridge_->FrameIccBytes(), cm, exif_cs,
             session.color_bridge_->HasLut3D());
         const bool is_hdr_content =
             session.color_bridge_->IsHdrOutputActive() ||
-            meta_cached_.is_hdr ||
+            (has_ready_meta && ready_meta.is_hdr) ||
             session.img_pix_fmt_ == qv::core::PixelFormat::RGBA16F ||
             session.img_pix_fmt_ == qv::core::PixelFormat::RGBA32F ||
             cm.transfer == qv::core::TransferFn::PQ ||
             cm.transfer == qv::core::TransferFn::HLG;
         if (is_hdr_content) {
-            const float cll = (cm.max_cll_nits > 0.0f) ? cm.max_cll_nits : meta_cached_.max_cll_nits;
-            const float fall = (cm.max_fall_nits > 0.0f) ? cm.max_fall_nits : meta_cached_.max_fall_nits;
+            const float cll = (cm.max_cll_nits > 0.0f) ? cm.max_cll_nits : (has_ready_meta ? ready_meta.max_cll_nits : 0.0f);
+            const float fall = (cm.max_fall_nits > 0.0f) ? cm.max_fall_nits : (has_ready_meta ? ready_meta.max_fall_nits : 0.0f);
             char hbuf[96]{};
             if (cll > 0.0f && fall > 0.0f) {
                 std::snprintf(hbuf, sizeof(hbuf), "HDR (%.0f nits \xC2\xB7 CLL %.0f / FALL %.0f)",
@@ -419,13 +395,13 @@ void ViewerGalleryBridge::UpdateInfoPanelData(ViewerSession& session, ViewerUiBr
         }
     } else {
         info_data_.color_profile_utf8 = BuildColorProfileUtf8(
-            {}, qv::core::ColorMeta{}, exif_cached_.color_space, false);
+            {}, qv::core::ColorMeta{}, exif_cs, false);
         info_data_.hdr_summary_utf8.clear();
     }
 
-    info_data_.format_details_utf8 = !meta_cached_.format_details_utf8.empty()
-                                         ? meta_cached_.format_details_utf8
-                                         : BuildFormatDetailsUtf8(header_bytes_cached_, active_codec_name_,
+    info_data_.format_details_utf8 = (has_ready_meta && !ready_meta.format_details_utf8.empty())
+                                         ? ready_meta.format_details_utf8
+                                         : BuildFormatDetailsUtf8({}, active_codec_name_,
                                                                   info_data_.full_path_utf8, session.img_pix_fmt_);
 
     // On-demand 256-bin GPU histogram ONLY when Full panel is expanded and canvas texture changed

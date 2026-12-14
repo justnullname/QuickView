@@ -1,7 +1,9 @@
 #pragma once
 #include "qv_codecs/decoder.h"
 #include "qv_codecs/exif_parser.h"
+#include "qv_core/byte_source.h"
 #include "qv_core/pixel_frame.h"
+#include "qv_core/seekable_byte_reader.h"
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -49,6 +51,14 @@ struct ImageMetadata {
     std::string              paired_raw_path_utf8;
 };
 
+enum class MetadataProbeStatus : uint8_t {
+    Ok = 0,
+    Partial,        // Header probed, EXIF skipped or truncated by budget
+    Cancelled,      // Aborted via MetadataProbeOptions::cancel_flag
+    BudgetExceeded, // Hit max_read_bytes or max_read_ops
+    Unsupported
+};
+
 struct MetadataProbeOptions {
     std::string_view         loader_name{};
     std::string_view         file_path_utf8{};
@@ -58,6 +68,12 @@ struct MetadataProbeOptions {
     bool                     has_lut3d = false;
     uint32_t                 page_index = 0;
     uint32_t                 page_total = 1;
+    // L2 chunk-skipping controls:
+    const bool*              cancel_flag = nullptr;
+    uint32_t                 max_read_bytes = 2u * 1024u * 1024u;
+    uint32_t                 max_read_ops = 64u;
+    uint32_t                 max_exif_payload_bytes = 512u * 1024u;
+    bool                     want_exif = true;
 };
 
 // Extracts human-readable profile description from ICC v2 ('desc') or v4 ('mluc').
@@ -71,6 +87,17 @@ std::string FormatColorProfileUtf8(std::span<const uint8_t> icc_bytes,
 
 // Multi-container EXIF extraction: JPEG (APP1), PNG (eXIf), WebP (EXIF),
 // TIFF/RAW (direct TIFF header), AVIF/HEIF/JXL (ISOBMFF/box Exif).
+bool ExtractExifFromContainer(qv::core::IByteSource& src,
+                              FormatKind kind,
+                              ExifData& out_exif,
+                              const MetadataProbeOptions& opts = {}) noexcept;
+
+ImageMetadata ProbeImageMetadata(qv::core::IByteSource& src,
+                                 FormatKind kind,
+                                 const MetadataProbeOptions& opts = {},
+                                 MetadataProbeStatus* out_status = nullptr);
+
+// Existing slice overloads remain unchanged for unit tests and in-memory callers.
 bool ExtractExifFromContainer(std::span<const uint8_t> head, FormatKind kind, ExifData& out_exif) noexcept;
 
 // Unified metadata probe across containers (zero OS dependencies).

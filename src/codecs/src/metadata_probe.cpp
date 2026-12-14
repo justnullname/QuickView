@@ -9,6 +9,24 @@ namespace qv::codecs {
 
 namespace detail {
 bool ExtractExifFromIsobmffOrJxl(std::span<const uint8_t> head, ExifData& out) noexcept;
+bool ExtractExifFromIsobmffOrJxlSeekable(qv::core::SeekableByteReader& reader,
+                                         const MetadataProbeOptions& opts,
+                                         ExifData& out,
+                                         bool& out_oversized) noexcept;
+bool ParseExifTiffSeekable(qv::core::SeekableByteReader& reader, uint64_t tiff_base, ExifData& out) noexcept;
+bool ExtractExifFromJpegSeekable(qv::core::SeekableByteReader& reader,
+                                 const MetadataProbeOptions& opts,
+                                 ExifData& out,
+                                 bool& out_oversized) noexcept;
+bool ExtractExifFromPngSeekable(qv::core::SeekableByteReader& reader,
+                                const MetadataProbeOptions& opts,
+                                ExifData& out,
+                                bool& out_oversized) noexcept;
+bool ExtractExifFromWebPSeekable(qv::core::SeekableByteReader& reader,
+                                 const MetadataProbeOptions& opts,
+                                 ExifData& out,
+                                 bool& out_oversized) noexcept;
+void ProbeJpegStructureSeekable(qv::core::SeekableByteReader& reader, ImageMetadata& out);
 } // namespace detail
 
 namespace {
@@ -444,6 +462,96 @@ ImageMetadata ProbeImageMetadata(const uint8_t* head, size_t head_len, FormatKin
     if (!opts.icc_bytes.empty()) out.icc_description_utf8 = ExtractIccDescriptionUtf8(opts.icc_bytes);
     out.color_profile_utf8 = FormatColorProfileUtf8(opts.icc_bytes, opts.color_meta, out.exif.color_space, opts.has_lut3d);
     if (out.exif.has_gps) out.gps_formatted_utf8 = FormatGpsCoordinatesUtf8(out.exif);
+    return out;
+}
+
+namespace {
+
+bool DispatchSeekableExif(qv::core::SeekableByteReader& reader, FormatKind eff,
+                          const MetadataProbeOptions& opts, ExifData& out_exif,
+                          bool& out_oversized, bool& out_supported) noexcept {
+    out_supported = true;
+    switch (eff) {
+        case FormatKind::Jpeg: return detail::ExtractExifFromJpegSeekable(reader, opts, out_exif, out_oversized);
+        case FormatKind::Png:  return detail::ExtractExifFromPngSeekable(reader, opts, out_exif, out_oversized);
+        case FormatKind::WebP: return detail::ExtractExifFromWebPSeekable(reader, opts, out_exif, out_oversized);
+        case FormatKind::Tiff:
+        case FormatKind::Raw:  return detail::ParseExifTiffSeekable(reader, 0u, out_exif);
+        case FormatKind::Avif:
+        case FormatKind::Heif:
+        case FormatKind::Jxl:  return detail::ExtractExifFromIsobmffOrJxlSeekable(reader, opts, out_exif, out_oversized);
+        default:               out_supported = false; return false;
+    }
+}
+
+} // namespace
+
+bool ExtractExifFromContainer(qv::core::IByteSource& src, FormatKind kind,
+                              ExifData& out_exif, const MetadataProbeOptions& opts) noexcept {
+    out_exif = ExifData{};
+    if (src.Size() < 8u) return false;
+    qv::core::SeekableByteReader reader(src, {opts.cancel_flag, opts.max_read_bytes, opts.max_read_ops});
+    FormatKind eff = kind;
+    if (eff == FormatKind::Unknown) {
+        uint8_t head[16]{};
+        const size_t n = static_cast<size_t>(std::min<uint64_t>(src.Size(), sizeof(head)));
+        if (!reader.ReadExactAt(0u, std::span<uint8_t>(head, n))) return false;
+        eff = InferFormatFromHead(std::span<const uint8_t>(head, n));
+    }
+    bool oversized = false, supported = true;
+    return DispatchSeekableExif(reader, eff, opts, out_exif, oversized, supported);
+}
+
+ImageMetadata ProbeImageMetadata(qv::core::IByteSource& src, FormatKind kind,
+                                 const MetadataProbeOptions& opts, MetadataProbeStatus* out_status) {
+    ImageMetadata out{};
+    out.page_index = opts.page_index; out.page_total = std::max<uint32_t>(1u, opts.page_total);
+    out.primaries = opts.color_meta.primaries; out.transfer = opts.color_meta.transfer;
+    out.max_cll_nits = opts.color_meta.max_cll_nits; out.max_fall_nits = opts.color_meta.max_fall_nits;
+    out.is_hdr = (opts.pixel_format == qv::core::PixelFormat::RGBA16F || opts.pixel_format == qv::core::PixelFormat::RGBA32F ||
+                  opts.color_meta.transfer == qv::core::TransferFn::PQ || opts.color_meta.transfer == qv::core::TransferFn::HLG);
+
+    MetadataProbeStatus status = MetadataProbeStatus::Ok;
+    qv::core::SeekableByteReader reader(src, {opts.cancel_flag, opts.max_read_bytes, opts.max_read_ops});
+    if (reader.IsCancelled()) {
+        status = MetadataProbeStatus::Cancelled;
+    } else if (src.Size() >= 8u) {
+        uint8_t head[64]{};
+        const size_t hlen = static_cast<size_t>(std::min<uint64_t>(src.Size(), sizeof(head)));
+        if (reader.ReadExactAt(0u, std::span<uint8_t>(head, hlen))) {
+            const std::span<const uint8_t> hview(head, hlen);
+            out.format = (kind == FormatKind::Unknown) ? InferFormatFromHead(hview) : kind;
+            if (out.format == FormatKind::Jpeg) detail::ProbeJpegStructureSeekable(reader, out);
+            else if (out.format == FormatKind::Png) ProbePngStructure(hview, out);
+            else if (out.format == FormatKind::WebP) ProbeWebpStructure(hview, out);
+
+            bool oversized = false, supported = true;
+            if (opts.want_exif && !reader.IsCancelled()) {
+                (void)DispatchSeekableExif(reader, out.format, opts, out.exif, oversized, supported);
+                if (!supported) status = MetadataProbeStatus::Unsupported;
+            }
+            if (reader.LastStatus() == qv::core::ByteReadStatus::Cancelled) status = MetadataProbeStatus::Cancelled;
+            else if (reader.LastStatus() == qv::core::ByteReadStatus::BudgetExceeded) status = MetadataProbeStatus::BudgetExceeded;
+            else if (oversized || !opts.want_exif) status = MetadataProbeStatus::Partial;
+        } else if (reader.LastStatus() == qv::core::ByteReadStatus::Cancelled) status = MetadataProbeStatus::Cancelled;
+        else if (reader.LastStatus() == qv::core::ByteReadStatus::BudgetExceeded) status = MetadataProbeStatus::BudgetExceeded;
+    } else {
+        out.format = kind; status = MetadataProbeStatus::Unsupported;
+    }
+
+    if (out.format_details_utf8.empty()) {
+        std::string base = (!opts.loader_name.empty() && opts.loader_name != "N/A" && opts.loader_name != "Unknown")
+                               ? std::string(opts.loader_name)
+                               : (out.format != FormatKind::Unknown ? std::string(FormatKindName(out.format)) : UppercaseExtFromPath(opts.file_path_utf8));
+        if (base.empty()) base = "Image";
+        if (const char* pf = PixelFormatDetailLabel(opts.pixel_format); pf && pf[0] != '\0') { base += ' '; base += pf; }
+        out.format_details_utf8 = std::move(base);
+    }
+    if (out.bit_depth == 0u && opts.color_meta.nominal_bits > 0u) out.bit_depth = opts.color_meta.nominal_bits;
+    if (!opts.icc_bytes.empty()) out.icc_description_utf8 = ExtractIccDescriptionUtf8(opts.icc_bytes);
+    out.color_profile_utf8 = FormatColorProfileUtf8(opts.icc_bytes, opts.color_meta, out.exif.color_space, opts.has_lut3d);
+    if (out.exif.has_gps) out.gps_formatted_utf8 = FormatGpsCoordinatesUtf8(out.exif);
+    if (out_status) *out_status = status;
     return out;
 }
 

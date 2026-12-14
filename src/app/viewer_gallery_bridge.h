@@ -4,6 +4,7 @@
 #include "qv_core/input_arbiter.h"
 #include "qv_rhi/rhi_device.h"
 #include "qv_ui/ui_root.h"
+#include "viewer_metadata_bridge.h"
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -27,6 +28,7 @@ public:
     static constexpr size_t   kMaxFailedThumbEntries = 512u;
     static constexpr size_t   kMaxInFlightThumbs = 4u;
     static constexpr uint32_t kMaxUploadsPerFrame = 3u;
+    static constexpr uint32_t kMsgMetadataReady = ViewerMetadataBridge::kMsgMetadataReady;
 
     ViewerGalleryBridge();
     ~ViewerGalleryBridge();
@@ -75,6 +77,10 @@ public:
     bool IsAllOpenDemoActive() const noexcept { return env_m3b2_all_open_; }
     bool HasPendingUploads() const noexcept;
     bool HasActiveThumbWork() const noexcept;
+    bool OnMetadataReadyMessage(uint64_t generation) noexcept {
+        return metadata_bridge_.OnMetadataReadyMessage(generation);
+    }
+    ViewerMetadataBridge& MetadataBridge() noexcept { return metadata_bridge_; }
 
     static bool CopyUtf8ToClipboard(std::string_view text_utf8) noexcept;
 
@@ -121,7 +127,7 @@ private:
     void UpdateMinimapInput(ViewerSession& session) noexcept;
     void SyncPinnedFilmstripCanvasShift(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept;
     void ParseExifHeaderCached(ViewerSession& session, std::string_view path_utf8,
-                               bool is_cloud_placeholder) noexcept;
+                               bool is_full_mode, bool is_cloud_placeholder) noexcept;
 
     void UploadHistogramTexture(qv::rhi::IRhiDevice* rhi, bool is_dark) noexcept;
 
@@ -132,12 +138,9 @@ private:
     bool                               applied_demo_init_ = false;
     float                              last_pinned_inset_px_ = 0.0f;
 
-    // Cached InfoPanelData + EXIF + 64KiB header bytes + on-demand 256-bin histogram state
+    // Cached InfoPanelData + async L2 metadata bridge + on-demand 256-bin histogram state
     qv::ui::InfoPanelData              info_data_{};
-    std::string                        exif_cached_path_;
-    std::vector<uint8_t>               header_bytes_cached_;
-    qv::codecs::ExifData               exif_cached_{};
-    qv::codecs::ImageMetadata          meta_cached_{};
+    ViewerMetadataBridge               metadata_bridge_{};
     qv::rhi::RhiTextureHandle          hist_cached_tex_ = qv::rhi::kInvalidTexture;
     qv::rhi::RhiTextureHandle          hist_gpu_tex_ = qv::rhi::kInvalidTexture;
     bool                               hist_cached_valid_ = false;

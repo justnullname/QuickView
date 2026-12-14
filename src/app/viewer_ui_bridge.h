@@ -88,6 +88,7 @@ public:
 private:
     static void OnInputThunk(void* ctx, const qv::core::InputEvent& ev);
     static void OnTimerThunk(void* ctx, uint32_t timer_id);
+    static void OnAppMessageThunk(void* ctx, uint32_t msg_offset, uint64_t wparam, int64_t lparam);
     static void OnThemeChangedThunk(void* ctx, void* native_hwnd);
     static bool OnCloseRequestedThunk(void* ctx, void* native_hwnd);
     static void OnUiOverlayThunk(void* ctx, void* native_hwnd, qv::rhi::ISdfUiBatcher& batcher);
@@ -110,6 +111,7 @@ private:
     void*                    orig_cb_ctx_ = nullptr;
     void*                    registered_hwnd_ = nullptr;
     void (*orig_on_timer_)(void*, uint32_t) = nullptr;
+    void (*orig_on_app_message_)(void*, uint32_t, uint64_t, int64_t) = nullptr;
     bool (*orig_on_close_requested_)(void*, void*) = nullptr;
 
     std::string              active_codec_name_ = "N/A";
