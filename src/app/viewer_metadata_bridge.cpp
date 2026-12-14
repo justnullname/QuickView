@@ -101,6 +101,21 @@ void ViewerMetadataBridge::EnsureRequestedWithServices(qv::pal::IPlatform* platf
         state_ = qv::ui::MetadataLoadState::Idle;
         return;
     }
+    if (state_ == qv::ui::MetadataLoadState::Pending && shared_) {
+        std::lock_guard<std::mutex> lk(shared_->result_mtx);
+        if (shared_->has_pending_result &&
+            shared_->pending_gen == generation_ &&
+            shared_->pending_path_utf8 == active_path_utf8_) {
+            cached_meta_ = std::move(shared_->pending_meta);
+            state_ = shared_->pending_state;
+            shared_->has_pending_result = false;
+            return;
+        }
+        if (!shared_->in_flight || shared_->in_flight_gen != generation_) {
+            // Prior job was cancelled/dropped externally (e.g. CancelLane on ThumbnailAndIo); resubmit cleanly.
+            state_ = qv::ui::MetadataLoadState::Idle;
+        }
+    }
     if (state_ != qv::ui::MetadataLoadState::Idle) {
         return; // Already Pending, Ready, SkippedCloud, or Unavailable for this image.
     }
@@ -111,11 +126,6 @@ void ViewerMetadataBridge::EnsureRequestedWithServices(qv::pal::IPlatform* platf
     if (!platform || !scheduler || !shared_) {
         state_ = qv::ui::MetadataLoadState::Unavailable;
         return;
-    }
-
-    {
-        std::lock_guard<std::mutex> lk(shared_->result_mtx);
-        shared_->window = window;
     }
 
     auto cancel_token = std::make_shared<std::atomic<bool>>(false);
@@ -135,12 +145,21 @@ void ViewerMetadataBridge::EnsureRequestedWithServices(qv::pal::IPlatform* platf
         return;
     }
 
+    {
+        std::lock_guard<std::mutex> lk(shared_->result_mtx);
+        shared_->window = window;
+        shared_->in_flight = true;
+        shared_->in_flight_gen = generation_;
+    }
+
     active_cancel_ = std::move(cancel_token);
     state_ = qv::ui::MetadataLoadState::Pending;
 
     qv::core::JobDesc job{};
     job.lane = qv::core::JobLane::ThumbnailAndIo;
-    job.generation_id = generation_;
+    // generation_id = 0u: ThumbnailAndIo lane_gen_ is bumped independently by CancelLane()
+    // on navigation/open; per-image staleness is enforced via cancel_token + generation_.
+    job.generation_id = 0u;
     job.priority = 10;
     job.requires_disk_io = true;
     job.run_fn = &ViewerMetadataBridge::RunProbeJob;
@@ -269,7 +288,14 @@ void ViewerMetadataBridge::RunProbeJob(void* raw_ctx, const bool* lane_cancel_fl
 }
 
 void ViewerMetadataBridge::CleanupProbeJob(void* raw_ctx) noexcept {
-    delete static_cast<JobContext*>(raw_ctx);
+    auto* c = static_cast<JobContext*>(raw_ctx);
+    if (c && c->shared) {
+        std::lock_guard<std::mutex> lk(c->shared->result_mtx);
+        if (c->shared->in_flight_gen == c->generation) {
+            c->shared->in_flight = false;
+        }
+    }
+    delete c;
 }
 
 } // namespace qv::app

@@ -205,6 +205,7 @@ void ViewerUiBridge::DetachFromRhi() noexcept {
     SyncUiAnimTimer(false);
     UnregisterBinding(this);
     if (gallery_bridge_) {
+        gallery_bridge_->MetadataBridge().DetachWindow();
         gallery_bridge_->ReleaseGpuResources(providers_.services ? providers_.services->rhi.get() : nullptr);
     }
     void* hwnd = registered_hwnd_ ? registered_hwnd_

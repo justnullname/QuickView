@@ -1764,4 +1764,141 @@ TEST(CodecSecurityAndLimitsTests, AsyncL2MetadataBridgeDestroyUafSafetyAndCancel
     }
 }
 
+TEST(CodecSecurityAndLimitsTests, ViewerMetadataBridgeSurvivesCancelLaneAndRealCameraSamples) {
+    // 1. Regression: TeardownActiveMediaAndJobs calls CancelLane(ThumbnailAndIo) on every switch/open,
+    //    bumping lane_gen_ ahead of ViewerMetadataBridge::generation_. Submit must still succeed (generation_id = 0).
+    {
+        const auto tiff = BuildDeepTiffExifPayload(0u);
+        const auto png = BuildMultiChunkPngWithExif(tiff, 2u, 4096u);
+        auto scheduler = qv::core::CreateJobScheduler(2u);
+        ASSERT_NE(scheduler, nullptr);
+
+        for (int i = 0; i < 6; ++i) {
+            scheduler->CancelLane(qv::core::JobLane::ThumbnailAndIo);
+        }
+
+        MockMetadataPlatform platform(png);
+        MockMetadataWindow window;
+        qv::app::ViewerMetadataBridge bridge;
+
+        bridge.OnImageChanged("after_cancel_lane.png", "PNG");
+        bridge.EnsureRequestedWithServices(&platform, scheduler.get(), &window,
+                                           "after_cancel_lane.png", "PNG", qv::core::PixelFormat::BGRA8,
+                                           qv::core::ColorMeta{}, false, /*is_full_mode=*/true, false);
+        EXPECT_EQ(bridge.State(), qv::ui::MetadataLoadState::Pending);
+        scheduler->WaitAllIdle();
+
+        ASSERT_EQ(window.post_count.load(std::memory_order_acquire), 1u);
+        EXPECT_TRUE(bridge.OnMetadataReadyMessage(window.last_wparam.load(std::memory_order_acquire)));
+        EXPECT_EQ(bridge.State(), qv::ui::MetadataLoadState::Ready);
+        qv::ui::InfoPanelData panel{};
+        bridge.ApplyToInfoPanelData("after_cancel_lane.png", panel);
+        EXPECT_FALSE(panel.camera_utf8.empty());
+        EXPECT_FALSE(panel.gps_copy_utf8.empty());
+    }
+
+    // 2. Regression: if CancelLane cancels an in-flight probe for the current image, a subsequent
+    //    EnsureRequested recovers from Pending instead of hanging forever.
+    {
+        const auto tiff = BuildDeepTiffExifPayload(0u);
+        const auto png = BuildMultiChunkPngWithExif(tiff, 8u, 4096u);
+        auto scheduler = qv::core::CreateJobScheduler(2u);
+        ASSERT_NE(scheduler, nullptr);
+
+        auto gate = std::make_shared<ProbeGateState>();
+        GatedSlowPlatform platform(png, gate);
+        MockMetadataWindow window;
+        qv::app::ViewerMetadataBridge bridge;
+
+        bridge.OnImageChanged("recover_cancel.png", "PNG");
+        bridge.EnsureRequestedWithServices(&platform, scheduler.get(), &window,
+                                           "recover_cancel.png", "PNG", qv::core::PixelFormat::BGRA8,
+                                           qv::core::ColorMeta{}, false, /*is_full_mode=*/true, false);
+        {
+            std::unique_lock<std::mutex> lk(gate->mtx);
+            ASSERT_TRUE(gate->cv.wait_for(lk, std::chrono::seconds(5), [&]() { return gate->entered; }));
+        }
+        scheduler->CancelLane(qv::core::JobLane::ThumbnailAndIo);
+        {
+            std::lock_guard<std::mutex> lk(gate->mtx);
+            gate->released = true;
+        }
+        gate->cv.notify_all();
+        scheduler->WaitAllIdle();
+
+        // Resubmit on same path must recover and succeed.
+        bridge.EnsureRequestedWithServices(&platform, scheduler.get(), &window,
+                                           "recover_cancel.png", "PNG", qv::core::PixelFormat::BGRA8,
+                                           qv::core::ColorMeta{}, false, /*is_full_mode=*/true, false);
+        scheduler->WaitAllIdle();
+        ASSERT_GE(window.post_count.load(std::memory_order_acquire), 1u);
+        EXPECT_TRUE(bridge.OnMetadataReadyMessage(window.last_wparam.load(std::memory_order_acquire)));
+        EXPECT_EQ(bridge.State(), qv::ui::MetadataLoadState::Ready);
+    }
+
+    // 3. Real local camera corpus verification (optional when Local-Files/test_img is present).
+#ifdef QV_TEST_IMG_DIR
+    {
+        auto plat = qv::pal::CreateWin32Platform();
+        ASSERT_NE(plat, nullptr);
+        const std::string base = QV_TEST_IMG_DIR;
+
+        // 3a. IMG_5195.HEIC: EXIF + GPS + WIC embedded Display P3 ICC profile.
+        const std::string heic_path = base + "/exif/heic/IMG_5195.HEIC";
+        if (auto src = plat->OpenByteSource(heic_path, false)) {
+            qv::codecs::MetadataProbeOptions opts{};
+            opts.file_path_utf8 = heic_path;
+            qv::codecs::MetadataProbeStatus st = qv::codecs::MetadataProbeStatus::Unsupported;
+            const auto meta = qv::codecs::ProbeImageMetadata(*src, qv::codecs::FormatKind::Unknown, opts, &st);
+            EXPECT_EQ(st, qv::codecs::MetadataProbeStatus::Ok);
+            EXPECT_TRUE(meta.exif.valid);
+            EXPECT_NE(meta.exif.model.find("iPhone"), std::string::npos);
+            EXPECT_EQ(meta.exif.iso_speed, 32u);
+            EXPECT_TRUE(meta.exif.has_gps);
+            EXPECT_NEAR(meta.exif.gps_latitude, 39.05134, 0.01);
+            EXPECT_NEAR(meta.exif.gps_longitude, -94.28877, 0.01);
+
+            qv::core::PixelFrame pf{};
+            if (plat->FallbackRasterizer().RasterizeWicFallback(*src, 0u, pf, nullptr)) {
+                EXPECT_GT(pf.color.icc_size, 128u);
+                ASSERT_NE(pf.color.icc_bytes, nullptr);
+                const std::string desc = qv::codecs::ExtractIccDescriptionUtf8(
+                    std::span<const uint8_t>(pf.color.icc_bytes, pf.color.icc_size));
+                EXPECT_NE(desc.find("Display P3"), std::string::npos) << "Got ICC desc: " << desc;
+            }
+        }
+
+        // 3b. DSC_0211.JPG: EXIF + JPEG 4:2:2 Q~97.
+        const std::string jpg_path = base + "/raw \xE9\x85\x8D\xE5\xAF\xB9\xE6\xB5\x8B\xE8\xAF\x95/DSC_0211.JPG";
+        if (auto src = plat->OpenByteSource(jpg_path, false)) {
+            qv::codecs::MetadataProbeOptions opts{};
+            opts.file_path_utf8 = jpg_path;
+            qv::codecs::MetadataProbeStatus st = qv::codecs::MetadataProbeStatus::Unsupported;
+            const auto meta = qv::codecs::ProbeImageMetadata(*src, qv::codecs::FormatKind::Unknown, opts, &st);
+            EXPECT_EQ(st, qv::codecs::MetadataProbeStatus::Ok);
+            EXPECT_TRUE(meta.exif.valid);
+            EXPECT_NE(meta.exif.model.find("D5300"), std::string::npos);
+            EXPECT_EQ(meta.exif.iso_speed, 100u);
+            EXPECT_NE(meta.format_details_utf8.find("4:2:2"), std::string::npos) << meta.format_details_utf8;
+            EXPECT_GE(meta.estimated_quality, 95);
+            EXPECT_LE(meta.estimated_quality, 99);
+            EXPECT_NE(meta.format_details_utf8.find("Q~"), std::string::npos) << meta.format_details_utf8;
+        }
+
+        // 3c. DSC_0211.NEF: Seekable TIFF/RAW EXIF (IFD0 + ExifIFD + GPS past 64 KiB).
+        const std::string nef_path = base + "/raw \xE9\x85\x8D\xE5\xAF\xB9\xE6\xB5\x8B\xE8\xAF\x95/DSC_0211.NEF";
+        if (auto src = plat->OpenByteSource(nef_path, false)) {
+            qv::codecs::MetadataProbeOptions opts{};
+            opts.file_path_utf8 = nef_path;
+            qv::codecs::MetadataProbeStatus st = qv::codecs::MetadataProbeStatus::Unsupported;
+            const auto meta = qv::codecs::ProbeImageMetadata(*src, qv::codecs::FormatKind::Unknown, opts, &st);
+            EXPECT_EQ(st, qv::codecs::MetadataProbeStatus::Ok);
+            EXPECT_TRUE(meta.exif.valid);
+            EXPECT_NE(meta.exif.model.find("D5300"), std::string::npos);
+            EXPECT_EQ(meta.exif.iso_speed, 100u);
+        }
+    }
+#endif
+}
+
 } // namespace

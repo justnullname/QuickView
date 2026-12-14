@@ -97,6 +97,68 @@ bool IsWicHighDynamicOrWideFormat(const WICPixelFormatGUID& fmt) noexcept {
            fmt == GUID_WICPixelFormat48bppBGR;
 }
 
+// Extract embedded ICC color profile (or EXIF color space hint) from a WIC frame so
+// wide-gamut WIC-decoded images (e.g. Display P3 HEIC) enter the 3D LUT CMS pipeline.
+uint64_t Fnv1a64Icc(const uint8_t* data, size_t size) noexcept {
+    uint64_t h = 14695981039346656037ull;
+    for (size_t i = 0; i < size; ++i) {
+        h ^= data[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+void AttachWicColorContext(IWICImagingFactory* factory,
+                           IWICBitmapFrameDecode* frame,
+                           qv::core::PixelFrame& pf) noexcept {
+    if (!factory || !frame) return;
+    UINT count = 0;
+    if (FAILED(frame->GetColorContexts(0, nullptr, &count)) || count == 0u) return;
+    const UINT capped = std::min<UINT>(count, 8u);
+    ComPtr<IWICColorContext> ctx_holders[8]{};
+    IWICColorContext* raw_ctxs[8]{};
+    for (UINT i = 0; i < capped; ++i) {
+        if (FAILED(factory->CreateColorContext(&ctx_holders[i])) || !ctx_holders[i]) return;
+        raw_ctxs[i] = ctx_holders[i].Get();
+    }
+    UINT actual = 0;
+    if (FAILED(frame->GetColorContexts(capped, raw_ctxs, &actual)) || actual == 0u) return;
+
+    for (UINT i = 0; i < std::min<UINT>(actual, capped); ++i) {
+        WICColorContextType ctype = WICColorContextUninitialized;
+        if (FAILED(raw_ctxs[i]->GetType(&ctype))) continue;
+        if (ctype == WICColorContextProfile) {
+            UINT cb = 0;
+            if (FAILED(raw_ctxs[i]->GetProfileBytes(0, nullptr, &cb))) continue;
+            if (cb < 128u || cb > 16u * 1024u * 1024u) continue;
+            uint8_t* buf = qv::core::AllocFrameBytes(cb);
+            if (!buf) continue;
+            UINT got = 0;
+            if (SUCCEEDED(raw_ctxs[i]->GetProfileBytes(cb, buf, &got)) &&
+                got >= 128u && std::memcmp(buf + 36u, "acsp", 4u) == 0) {
+                pf.owned_icc_buf = buf;
+                pf.color.icc_bytes = buf;
+                pf.color.icc_size = got;
+                pf.color.icc_hash64 = Fnv1a64Icc(buf, got);
+                return;
+            }
+            qv::core::FreeFrameBytes(nullptr, buf);
+        } else if (ctype == WICColorContextExifColorSpace &&
+                   pf.color.primaries == qv::core::ColorPrimaries::Unknown) {
+            UINT cs = 0;
+            if (SUCCEEDED(raw_ctxs[i]->GetExifColorSpace(&cs))) {
+                if (cs == 1u) {
+                    pf.color.primaries = qv::core::ColorPrimaries::SRGB;
+                    pf.color.transfer = qv::core::TransferFn::SRGB;
+                } else if (cs == 2u) {
+                    pf.color.primaries = qv::core::ColorPrimaries::AdobeRGB;
+                    pf.color.transfer = qv::core::TransferFn::Gamma22;
+                }
+            }
+        }
+    }
+}
+
 bool DecodeWicFrame(IWICImagingFactory* factory,
                     IWICBitmapDecoder* decoder,
                     uint32_t target_max_edge,
@@ -193,6 +255,7 @@ bool DecodeWicFrame(IWICImagingFactory* factory,
     pf.source_height = h;
     pf.color.is_premultiplied = false;
     pf.color.has_alpha = true;
+    AttachWicColorContext(factory, frame.Get(), pf);
     out_frame = std::move(pf);
     return true;
 }

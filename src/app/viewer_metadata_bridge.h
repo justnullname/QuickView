@@ -66,6 +66,8 @@ private:
         mutable std::mutex          result_mtx;
         std::atomic<bool>           alive{true};
         qv::pal::IWindow*           window = nullptr;
+        uint64_t                    in_flight_gen = 0;
+        bool                        in_flight = false;
         uint64_t                    pending_gen = 0;
         std::string                 pending_path_utf8;
         qv::codecs::ImageMetadata   pending_meta{};
