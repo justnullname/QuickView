@@ -594,4 +594,234 @@ TEST(MemoryGovernorTests, BumpGenerationAndSubmitPreserveNewGenerationOrdering) 
     }
 }
 
+TEST(MemoryGovernorTests, PriorityLanesOrderByPriorityAndFifoTieBreak) {
+    // 1 heavy thread guarantees deterministic sequential pop order from priority heaps.
+    auto sched = qv::core::CreateJobScheduler(1);
+
+    const qv::core::JobLane lanes[2] = {
+        qv::core::JobLane::ThumbnailAndIo,
+        qv::core::JobLane::ComputeAndPlugin,
+    };
+
+    for (const qv::core::JobLane lane : lanes) {
+        // Bump generation on ThumbnailAndIo to verify generation_id == 0u is never rejected as stale.
+        sched->CancelLane(lane);
+
+        struct Gate {
+            std::mutex              mu;
+            std::condition_variable cv;
+            bool                    entered = false;
+            bool                    release = false;
+        };
+        Gate gate{};
+
+        qv::core::JobDesc blocker{};
+        blocker.lane = qv::core::JobLane::InteractiveDecode;
+        blocker.is_heavy_format = true;
+        blocker.ctx = &gate;
+        blocker.run_fn = [](void* p, const bool*) {
+            auto* g = static_cast<Gate*>(p);
+            {
+                std::lock_guard<std::mutex> lk(g->mu);
+                g->entered = true;
+            }
+            g->cv.notify_one();
+            std::unique_lock<std::mutex> lk(g->mu);
+            g->cv.wait(lk, [&]() { return g->release; });
+        };
+        ASSERT_TRUE(sched->Submit(blocker));
+        {
+            std::unique_lock<std::mutex> lk(gate.mu);
+            ASSERT_TRUE(gate.cv.wait_for(lk, std::chrono::seconds(2), [&]() { return gate.entered; }));
+        }
+
+        struct OrderCtx {
+            int               id = 0;
+            std::vector<int>* order = nullptr;
+            std::atomic<int>* cleaned = nullptr;
+        };
+        std::vector<int> order;
+        std::atomic<int> cleaned{0};
+
+        struct Spec { int id; int32_t priority; };
+        const Spec specs[] = {
+            {1, 5}, {2, 10}, {3, 5}, {4, 10}, {5, 1}, {6, 5}, {7, 10}
+        };
+        for (const auto& sp : specs) {
+            qv::core::JobDesc job{};
+            job.lane = lane;
+            job.generation_id = 0;
+            job.priority = sp.priority;
+            job.ctx = new OrderCtx{sp.id, &order, &cleaned};
+            job.run_fn = [](void* p, const bool*) {
+                auto* c = static_cast<OrderCtx*>(p);
+                c->order->push_back(c->id);
+            };
+            job.cleanup_fn = [](void* p) {
+                auto* c = static_cast<OrderCtx*>(p);
+                c->cleaned->fetch_add(1, std::memory_order_relaxed);
+                delete c;
+            };
+            ASSERT_TRUE(sched->Submit(job));
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(gate.mu);
+            gate.release = true;
+        }
+        gate.cv.notify_one();
+        sched->WaitAllIdle();
+
+        const std::vector<int> expected = {2, 4, 7, 1, 3, 6, 5};
+        EXPECT_EQ(order, expected);
+        EXPECT_EQ(cleaned.load(std::memory_order_acquire), 7);
+    }
+}
+
+TEST(MemoryGovernorTests, WaitAllIdleWaitsUntilCleanupJobCompletes) {
+    auto sched = qv::core::CreateJobScheduler(2);
+    struct CleanupGate {
+        std::mutex              mu;
+        std::condition_variable cv;
+        bool                    cleanup_entered = false;
+        bool                    release_cleanup = false;
+        std::atomic<bool>       cleanup_finished{false};
+    };
+    CleanupGate gate{};
+
+    qv::core::JobDesc job{};
+    job.lane = qv::core::JobLane::ThumbnailAndIo;
+    job.ctx = &gate;
+    job.run_fn = [](void*, const bool*) {};
+    job.cleanup_fn = [](void* p) {
+        auto* g = static_cast<CleanupGate*>(p);
+        {
+            std::lock_guard<std::mutex> lk(g->mu);
+            g->cleanup_entered = true;
+        }
+        g->cv.notify_one();
+        {
+            std::unique_lock<std::mutex> lk(g->mu);
+            g->cv.wait(lk, [&]() { return g->release_cleanup; });
+        }
+        g->cleanup_finished.store(true, std::memory_order_release);
+    };
+    ASSERT_TRUE(sched->Submit(job));
+
+    {
+        std::unique_lock<std::mutex> lk(gate.mu);
+        ASSERT_TRUE(gate.cv.wait_for(lk, std::chrono::seconds(2), [&]() { return gate.cleanup_entered; }));
+    }
+
+    std::atomic<bool> wait_returned{false};
+    std::thread waiter([&]() {
+        sched->WaitAllIdle();
+        wait_returned.store(true, std::memory_order_release);
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    EXPECT_FALSE(wait_returned.load(std::memory_order_acquire));
+
+    {
+        std::lock_guard<std::mutex> lk(gate.mu);
+        gate.release_cleanup = true;
+    }
+    gate.cv.notify_one();
+
+    waiter.join();
+    EXPECT_TRUE(gate.cleanup_finished.load(std::memory_order_acquire));
+    EXPECT_TRUE(wait_returned.load(std::memory_order_acquire));
+}
+
+TEST(MemoryGovernorTests, PrefetchAndMipUnblocksWhenLane0Finishes) {
+    auto sched = qv::core::CreateJobScheduler(2);
+    sched->SetStorageIsSsd('c', true);
+    sched->SetStorageIsSsd('D', false);
+
+    struct Lane0Gate {
+        std::mutex              mu;
+        std::condition_variable cv;
+        bool                    entered = false;
+        bool                    release = false;
+    };
+    Lane0Gate gate{};
+
+    qv::core::JobDesc fast_job{};
+    fast_job.lane = qv::core::JobLane::InteractiveDecode;
+    fast_job.is_heavy_format = false;
+    fast_job.is_titan_format = false;
+    fast_job.ctx = &gate;
+    fast_job.run_fn = [](void* p, const bool*) {
+        auto* g = static_cast<Lane0Gate*>(p);
+        {
+            std::lock_guard<std::mutex> lk(g->mu);
+            g->entered = true;
+        }
+        g->cv.notify_one();
+        std::unique_lock<std::mutex> lk(g->mu);
+        g->cv.wait(lk, [&]() { return g->release; });
+    };
+    ASSERT_TRUE(sched->Submit(fast_job));
+
+    {
+        std::unique_lock<std::mutex> lk(gate.mu);
+        ASSERT_TRUE(gate.cv.wait_for(lk, std::chrono::seconds(2), [&]() { return gate.entered; }));
+    }
+
+    struct PrefetchState {
+        std::mutex              mu;
+        std::condition_variable cv;
+        std::vector<int>        order;
+        std::atomic<int>        started{0};
+        std::atomic<int>        cleaned{0};
+    };
+    PrefetchState pref_state{};
+    struct PrefetchItem {
+        int            id;
+        PrefetchState* st;
+    };
+
+    for (int id = 1; id <= 2; ++id) {
+        qv::core::JobDesc pref{};
+        pref.lane = qv::core::JobLane::PrefetchAndMip;
+        pref.ctx = new PrefetchItem{id, &pref_state};
+        pref.run_fn = [](void* p, const bool*) {
+            auto* item = static_cast<PrefetchItem*>(p);
+            item->st->started.fetch_add(1, std::memory_order_acq_rel);
+            {
+                std::lock_guard<std::mutex> lk(item->st->mu);
+                item->st->order.push_back(item->id);
+            }
+            item->st->cv.notify_all();
+        };
+        pref.cleanup_fn = [](void* p) {
+            auto* item = static_cast<PrefetchItem*>(p);
+            item->st->cleaned.fetch_add(1, std::memory_order_relaxed);
+            delete item;
+        };
+        ASSERT_TRUE(sched->Submit(pref));
+    }
+
+    // While Lane 0 is inflight, PrefetchAndMip jobs must remain blocked.
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(pref_state.started.load(std::memory_order_acquire), 0);
+
+    {
+        std::lock_guard<std::mutex> lk(gate.mu);
+        gate.release = true;
+    }
+    gate.cv.notify_one();
+
+    {
+        std::unique_lock<std::mutex> lk(pref_state.mu);
+        ASSERT_TRUE(pref_state.cv.wait_for(lk, std::chrono::seconds(2),
+                                           [&]() { return pref_state.order.size() == 2u; }));
+    }
+    sched->WaitAllIdle();
+
+    const std::vector<int> expected = {1, 2};
+    EXPECT_EQ(pref_state.order, expected);
+    EXPECT_EQ(pref_state.cleaned.load(std::memory_order_acquire), 2);
+}
+
 } // namespace
