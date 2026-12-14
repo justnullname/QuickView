@@ -103,12 +103,31 @@ struct TextureEntry {
     size_t                           vram_bytes = 0;
 };
 
+class TexturePremultiplyPass {
+public:
+    bool Run(ID3D11Device* device, ID3D11DeviceContext* ctx,
+             uint32_t w, uint32_t h, DXGI_FORMAT fmt,
+             const void* pixels, uint32_t stride,
+             ComRef<ID3D11Texture2D>& out_tex,
+             ComRef<ID3D11ShaderResourceView>& out_srv) noexcept;
+    void Reset() noexcept;
+
+private:
+    bool EnsureInitialized(ID3D11Device* device) noexcept;
+
+    ComRef<ID3D11VertexShader>    vs_;
+    ComRef<ID3D11PixelShader>     ps_;
+    ComRef<ID3D11BlendState>      blend_copy_;
+    ComRef<ID3D11RasterizerState> rast_no_cull_;
+};
+
 class TexturePool {
 public:
     explicit TexturePool(qv::core::MemoryBudgetGovernor* governor) noexcept;
     ~TexturePool();
 
-    RhiTextureHandle UploadFrame(ID3D11Device* device, uint32_t max_tex_extent,
+    RhiTextureHandle UploadFrame(ID3D11Device* device, ID3D11DeviceContext* ctx,
+                                 uint32_t max_tex_extent,
                                  const qv::core::PixelFrame& frame, bool gen_mips);
     RhiTextureHandle CreateOrUpdateLut3D(ID3D11Device* device, uint32_t dim, const uint16_t* rgba16f);
     const TextureEntry* Find(RhiTextureHandle handle) const noexcept;
@@ -131,6 +150,7 @@ private:
     qv::core::MemoryBudgetGovernor* governor_ = nullptr;
     std::vector<Slot>               slots_;
     std::vector<uint32_t>           free_slots_;
+    TexturePremultiplyPass          premul_pass_{};
 };
 
 class TileAtlasPool {
