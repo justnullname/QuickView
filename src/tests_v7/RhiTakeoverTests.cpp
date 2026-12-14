@@ -154,21 +154,91 @@ TEST(RhiTakeoverTests, OddAnd1x1YuvPlusPremultipliedUploadAndDeviceLostRecovery)
     ASSERT_TRUE(rhi->IsGpuReady());
     EXPECT_GE(rhi->MaxTextureExtent(), 8192u);
 
-    // 1. Straight-alpha BGRA8 -> must be premultiplied on upload (Safeguard #3).
-    qv::core::PixelFrame alpha_frame{};
-    alpha_frame.width = 4;
-    alpha_frame.height = 4;
-    alpha_frame.format = qv::core::PixelFormat::BGRA8;
-    alpha_frame.color.has_alpha = true;
-    alpha_frame.color.is_premultiplied = false;
-    alpha_frame.free_fn = &FreeTestPixels;
-    auto* abuf = static_cast<uint8_t*>(std::calloc(4 * 4 * 4, 1));
-    alpha_frame.planes[0] = {abuf, 4, 4, 16};
-    alpha_frame.total_cpu_bytes = 64;
+    // 1. Straight-alpha BGRA8 & RGBA8 -> GPU premultiply pass with a=0/128/255 & padded stride.
+    auto verify_straight_alpha_upload = [&](qv::core::PixelFormat fmt) {
+        constexpr uint32_t kW = 4u;
+        constexpr uint32_t kH = 2u;
+        constexpr uint32_t kStride = 32u; // 16B pixel row + 16B sentinel padding
+        const bool is_bgra = (fmt == qv::core::PixelFormat::BGRA8);
 
-    const auto alpha_tex = rhi->UploadPixelFrame(alpha_frame, false);
-    ASSERT_NE(alpha_tex, qv::rhi::kInvalidTexture);
-    EXPECT_TRUE(rhi->IsTexturePremultiplied(alpha_tex));
+        struct PixelCase {
+            uint8_t r, g, b, a;
+            uint8_t exp_r, exp_g, exp_b, exp_a;
+            int tol;
+        };
+        const PixelCase cases[kH][kW] = {
+            {
+                {200u, 100u,  50u,   0u,   0u,   0u,   0u,   0u, 0},
+                {200u, 100u,  50u, 128u, 100u,  50u,  25u, 128u, 2},
+                {200u, 100u,  50u, 255u, 200u, 100u,  50u, 255u, 0},
+                { 60u, 180u, 240u, 128u,  30u,  90u, 120u, 128u, 2},
+            },
+            {
+                {255u,   0u, 128u,   0u,   0u,   0u,   0u,   0u, 0},
+                {240u, 120u,  60u, 128u, 120u,  60u,  30u, 128u, 2},
+                { 40u, 160u, 220u, 255u,  40u, 160u, 220u, 255u, 0},
+                {  0u, 255u,   0u, 255u,   0u, 255u,   0u, 255u, 0},
+            },
+        };
+
+        auto* abuf = static_cast<uint8_t*>(std::malloc(kStride * kH));
+        ASSERT_NE(abuf, nullptr);
+        std::memset(abuf, 0xA5, kStride * kH);
+        for (uint32_t y = 0; y < kH; ++y) {
+            uint8_t* row = abuf + y * kStride;
+            for (uint32_t x = 0; x < kW; ++x) {
+                const auto& c = cases[y][x];
+                row[x * 4u + 0u] = is_bgra ? c.b : c.r;
+                row[x * 4u + 1u] = c.g;
+                row[x * 4u + 2u] = is_bgra ? c.r : c.b;
+                row[x * 4u + 3u] = c.a;
+            }
+        }
+        std::vector<uint8_t> before(abuf, abuf + kStride * kH);
+
+        qv::core::PixelFrame alpha_frame{};
+        alpha_frame.width = kW;
+        alpha_frame.height = kH;
+        alpha_frame.format = fmt;
+        alpha_frame.color.has_alpha = true;
+        alpha_frame.color.is_premultiplied = false;
+        alpha_frame.free_fn = &FreeTestPixels;
+        alpha_frame.planes[0] = {abuf, kW, kH, kStride};
+        alpha_frame.total_cpu_bytes = kStride * kH;
+
+        const auto alpha_tex = rhi->UploadPixelFrame(alpha_frame, false);
+        ASSERT_NE(alpha_tex, qv::rhi::kInvalidTexture);
+        EXPECT_TRUE(rhi->IsTexturePremultiplied(alpha_tex));
+        EXPECT_EQ(std::memcmp(abuf, before.data(), before.size()), 0);
+
+        qv::rhi::UberCanvasUniforms pu{};
+        pu.viewport_size[0] = static_cast<float>(kW);
+        pu.viewport_size[1] = static_cast<float>(kH);
+        pu.image_size[0] = static_cast<float>(kW);
+        pu.image_size[1] = static_cast<float>(kH);
+        pu.zoom_scale = 1.0f;
+        pu.filter_mode = static_cast<uint32_t>(qv::rhi::SampleFilterMode::Point);
+        pu.input_pix_fmt = static_cast<uint32_t>(fmt);
+        pu.bg_mode = static_cast<uint32_t>(qv::rhi::CanvasBgMode::TransparentMica);
+
+        std::vector<uint8_t> out_rgba(kW * kH * 4u, 0xCCu);
+        ASSERT_TRUE(rhi->RenderCanvasToRgba8ForTesting(
+            kW, kH, alpha_tex, qv::rhi::kInvalidTexture, qv::rhi::kInvalidTexture,
+            nullptr, pu, out_rgba.data()));
+        for (uint32_t y = 0; y < kH; ++y) {
+            for (uint32_t x = 0; x < kW; ++x) {
+                const auto& c = cases[y][x];
+                const size_t idx = (y * kW + x) * 4u;
+                EXPECT_NEAR(static_cast<int>(out_rgba[idx + 0u]), static_cast<int>(c.exp_r), c.tol);
+                EXPECT_NEAR(static_cast<int>(out_rgba[idx + 1u]), static_cast<int>(c.exp_g), c.tol);
+                EXPECT_NEAR(static_cast<int>(out_rgba[idx + 2u]), static_cast<int>(c.exp_b), c.tol);
+                EXPECT_NEAR(static_cast<int>(out_rgba[idx + 3u]), static_cast<int>(c.exp_a), c.tol);
+            }
+        }
+        rhi->ReleaseTexture(alpha_tex);
+    };
+    verify_straight_alpha_upload(qv::core::PixelFormat::BGRA8);
+    verify_straight_alpha_upload(qv::core::PixelFormat::RGBA8);
 
     // 2. Odd-dimension YUV420P8 (65x33 with padded 68x34 Y and 36x18 U/V) + 1x1 YUV420P8!
     auto make_yuv420 = [](uint32_t w, uint32_t h) {
@@ -231,6 +301,9 @@ TEST(RhiTakeoverTests, OddAnd1x1YuvPlusPremultipliedUploadAndDeviceLostRecovery)
     rhi->DrawCanvas(recovered_tex, qv::rhi::kInvalidTexture, qv::rhi::kInvalidTexture, nullptr, u);
     rhi->EndFrameAndPresent(hwnd, false);
     rhi->ReleaseTexture(recovered_tex);
+
+    // Verify GPU premultiply shader/states are cleanly recreated on the recovered device.
+    verify_straight_alpha_upload(qv::core::PixelFormat::BGRA8);
 }
 
 TEST(RhiTakeoverTests, NonNoRedirectionTransparentAndMicaGreenScreenPassthrough) {
