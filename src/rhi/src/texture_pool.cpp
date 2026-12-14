@@ -13,6 +13,20 @@ struct ScopedFrameBuf {
     ~ScopedFrameBuf() { qv::core::FreeFrameBytes(nullptr, ptr); }
 };
 
+struct ScopedVramLease {
+    qv::core::MemoryBudgetGovernor* gov = nullptr;
+    size_t bytes = 0;
+    void Commit() noexcept {
+        gov = nullptr;
+        bytes = 0;
+    }
+    ~ScopedVramLease() {
+        if (gov && bytes > 0) {
+            gov->Release(qv::core::BudgetDomain::GpuVramPool, bytes);
+        }
+    }
+};
+
 uint8_t* DownsamplePacked(const uint8_t* src, uint32_t src_w, uint32_t src_h,
                           uint32_t src_stride, uint32_t dst_w, uint32_t dst_h, size_t bpp) noexcept {
     uint8_t* out = qv::core::AllocFrameBytes(static_cast<size_t>(dst_w) * dst_h * bpp);
@@ -320,17 +334,15 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
         qv::core::PixelFormat eff_fmt = frame.format;
         DXGI_FORMAT dxgi_fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
         size_t bpp = 4u;
-        ScopedFrameBuf conv16_buf{};
+        enum class DownconvertKind : uint8_t { None = 0, Rgba32f, Rgba16f, Rgba16u };
+        DownconvertKind downconvert = DownconvertKind::None;
 
         if (frame.format == qv::core::PixelFormat::RGBA32F) {
             if (SupportsTex2DFormat(device, DXGI_FORMAT_R32G32B32A32_FLOAT)) {
                 dxgi_fmt = DXGI_FORMAT_R32G32B32A32_FLOAT;
                 bpp = 16u;
             } else {
-                conv16_buf.ptr = DownconvertRgba32fToBgra8(up_ptr, up_w, up_h, up_stride);
-                if (!conv16_buf.ptr) return kInvalidTexture;
-                up_ptr = conv16_buf.ptr;
-                up_stride = up_w * 4u;
+                downconvert = DownconvertKind::Rgba32f;
                 eff_fmt = qv::core::PixelFormat::BGRA8;
             }
         } else if (frame.format == qv::core::PixelFormat::RGBA16F) {
@@ -339,10 +351,7 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
                 bpp = 8u;
             } else {
                 // Hardware fallback to 8-bit when 16-bit float is unsupported (audit 02#13)
-                conv16_buf.ptr = DownconvertRgba16ToBgra8(up_ptr, up_w, up_h, up_stride, true);
-                if (!conv16_buf.ptr) return kInvalidTexture;
-                up_ptr = conv16_buf.ptr;
-                up_stride = up_w * 4u;
+                downconvert = DownconvertKind::Rgba16f;
                 eff_fmt = qv::core::PixelFormat::BGRA8;
             }
         } else if (frame.format == qv::core::PixelFormat::RGBA16U) {
@@ -350,10 +359,7 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
                 dxgi_fmt = DXGI_FORMAT_R16G16B16A16_UNORM;
                 bpp = 8u;
             } else {
-                conv16_buf.ptr = DownconvertRgba16ToBgra8(up_ptr, up_w, up_h, up_stride, false);
-                if (!conv16_buf.ptr) return kInvalidTexture;
-                up_ptr = conv16_buf.ptr;
-                up_stride = up_w * 4u;
+                downconvert = DownconvertKind::Rgba16u;
                 eff_fmt = qv::core::PixelFormat::BGRA8;
             }
         } else if (eff_fmt == qv::core::PixelFormat::RGBA8) {
@@ -364,17 +370,44 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
         }
         entry.src_format = eff_fmt;
 
-        ScopedFrameBuf scaled_buf{};
-        if ((up_w > limit || up_h > limit) && eff_fmt != qv::core::PixelFormat::GRAY8) {
+        const bool need_downsample =
+            (up_w > limit || up_h > limit) && eff_fmt != qv::core::PixelFormat::GRAY8;
+        uint32_t target_w = up_w;
+        uint32_t target_h = up_h;
+        if (need_downsample) {
             const double ratio = std::min(static_cast<double>(limit) / up_w,
                                           static_cast<double>(limit) / up_h);
-            const uint32_t dw = std::max<uint32_t>(1u, static_cast<uint32_t>(up_w * ratio));
-            const uint32_t dh = std::max<uint32_t>(1u, static_cast<uint32_t>(up_h * ratio));
-            scaled_buf.ptr = DownsamplePacked(up_ptr, up_w, up_h, up_stride, dw, dh, bpp);
+            target_w = std::max<uint32_t>(1u, static_cast<uint32_t>(up_w * ratio));
+            target_h = std::max<uint32_t>(1u, static_cast<uint32_t>(up_h * ratio));
+        }
+
+        const size_t vram = static_cast<size_t>(target_w) * target_h * bpp;
+        if (governor_ && !governor_->TryAcquire(qv::core::BudgetDomain::GpuVramPool, vram)) {
+            return kInvalidTexture;
+        }
+        ScopedVramLease vram_lease{governor_, vram};
+
+        ScopedFrameBuf conv16_buf{};
+        if (downconvert == DownconvertKind::Rgba32f) {
+            conv16_buf.ptr = DownconvertRgba32fToBgra8(up_ptr, up_w, up_h, up_stride);
+        } else if (downconvert == DownconvertKind::Rgba16f) {
+            conv16_buf.ptr = DownconvertRgba16ToBgra8(up_ptr, up_w, up_h, up_stride, true);
+        } else if (downconvert == DownconvertKind::Rgba16u) {
+            conv16_buf.ptr = DownconvertRgba16ToBgra8(up_ptr, up_w, up_h, up_stride, false);
+        }
+        if (downconvert != DownconvertKind::None) {
+            if (!conv16_buf.ptr) return kInvalidTexture;
+            up_ptr = conv16_buf.ptr;
+            up_stride = up_w * 4u;
+        }
+
+        ScopedFrameBuf scaled_buf{};
+        if (need_downsample) {
+            scaled_buf.ptr = DownsamplePacked(up_ptr, up_w, up_h, up_stride, target_w, target_h, bpp);
             if (!scaled_buf.ptr) return kInvalidTexture;
-            up_w = dw;
-            up_h = dh;
-            up_stride = static_cast<uint32_t>(dw * bpp);
+            up_w = target_w;
+            up_h = target_h;
+            up_stride = static_cast<uint32_t>(target_w * bpp);
             up_ptr = scaled_buf.ptr;
         }
 
@@ -389,15 +422,11 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
             premul = true;
         }
 
-        size_t vram = static_cast<size_t>(up_w) * up_h * bpp;
-        if (governor_ && !governor_->TryAcquire(qv::core::BudgetDomain::GpuVramPool, vram)) {
-            return kInvalidTexture;
-        }
         if (!CreateImmutableTex2D(device, up_w, up_h, dxgi_fmt, up_ptr, up_stride,
                                   entry.textures[0], entry.srvs[0])) {
-            if (governor_) governor_->Release(qv::core::BudgetDomain::GpuVramPool, vram);
             return kInvalidTexture;
         }
+        vram_lease.Commit();
         entry.tex_width = up_w;
         entry.tex_height = up_h;
         entry.plane_count = 1;
@@ -418,9 +447,7 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
         }
     }
 
-    entry.handle = next_handle_++;
-    entries_.push_back(std::move(entry));
-    return entries_.back().handle;
+    return InsertEntry(std::move(entry));
 }
 
 RhiTextureHandle TexturePool::CreateOrUpdateLut3D(ID3D11Device* device, uint32_t dim,
@@ -471,42 +498,74 @@ RhiTextureHandle TexturePool::CreateOrUpdateLut3D(ID3D11Device* device, uint32_t
         return kInvalidTexture;
     }
 
-    entry.handle = next_handle_++;
-    entries_.push_back(std::move(entry));
-    return entries_.back().handle;
+    return InsertEntry(std::move(entry));
+}
+
+RhiTextureHandle TexturePool::InsertEntry(TextureEntry&& entry) {
+    if (!free_slots_.empty()) {
+        const uint32_t idx = free_slots_.back();
+        free_slots_.pop_back();
+        Slot& slot = slots_[idx];
+        if (slot.generation == 0u) slot.generation = 1u;
+        const RhiTextureHandle handle = MakeHandle(idx, slot.generation);
+        entry.handle = handle;
+        slot.entry = std::move(entry);
+        slot.occupied = true;
+        return handle;
+    }
+
+    const uint32_t idx = static_cast<uint32_t>(slots_.size());
+    Slot slot{};
+    slot.generation = 1u;
+    slot.occupied = true;
+    const RhiTextureHandle handle = MakeHandle(idx, slot.generation);
+    entry.handle = handle;
+    slot.entry = std::move(entry);
+    slots_.push_back(std::move(slot));
+    return handle;
 }
 
 const TextureEntry* TexturePool::Find(RhiTextureHandle handle) const noexcept {
     if (handle == kInvalidTexture) return nullptr;
-    for (const auto& e : entries_) {
-        if (e.handle == handle) return &e;
-    }
-    return nullptr;
+    const uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFull);
+    const uint32_t gen = static_cast<uint32_t>(handle >> 32u);
+    if (gen == 0u || idx >= slots_.size()) return nullptr;
+    const Slot& slot = slots_[idx];
+    if (!slot.occupied || slot.generation != gen) return nullptr;
+    return &slot.entry;
 }
 
-void TexturePool::Release(RhiTextureHandle handle) noexcept {
-    if (handle == kInvalidTexture) return;
-    for (size_t i = 0; i < entries_.size(); ++i) {
-        if (entries_[i].handle == handle) {
-            if (governor_ && entries_[i].vram_bytes > 0) {
-                governor_->Release(qv::core::BudgetDomain::GpuVramPool, entries_[i].vram_bytes);
-            }
-            entries_[i] = std::move(entries_.back());
-            entries_.pop_back();
-            return;
-        }
+bool TexturePool::Release(RhiTextureHandle handle) noexcept {
+    if (handle == kInvalidTexture) return false;
+    const uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFull);
+    const uint32_t gen = static_cast<uint32_t>(handle >> 32u);
+    if (gen == 0u || idx >= slots_.size()) return false;
+    Slot& slot = slots_[idx];
+    if (!slot.occupied || slot.generation != gen) return false;
+
+    if (governor_ && slot.entry.vram_bytes > 0) {
+        governor_->Release(qv::core::BudgetDomain::GpuVramPool, slot.entry.vram_bytes);
     }
+    slot.entry = TextureEntry{};
+    slot.occupied = false;
+    ++slot.generation;
+    if (slot.generation == 0u) slot.generation = 1u;
+    free_slots_.push_back(idx);
+    return true;
 }
 
 void TexturePool::ReleaseAll() noexcept {
-    if (governor_) {
-        for (const auto& e : entries_) {
-            if (e.vram_bytes > 0) {
-                governor_->Release(qv::core::BudgetDomain::GpuVramPool, e.vram_bytes);
+    for (auto& slot : slots_) {
+        if (slot.occupied) {
+            if (governor_ && slot.entry.vram_bytes > 0) {
+                governor_->Release(qv::core::BudgetDomain::GpuVramPool, slot.entry.vram_bytes);
             }
+            slot.entry = TextureEntry{};
+            slot.occupied = false;
         }
     }
-    entries_.clear();
+    slots_.clear();
+    free_slots_.clear();
 }
 
 } // namespace qv::rhi::detail

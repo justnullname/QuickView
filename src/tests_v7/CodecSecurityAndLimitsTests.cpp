@@ -1305,6 +1305,21 @@ public:
     std::atomic<uint32_t> post_count{0u};
 };
 
+class DummyMetadataGlyphRasterizer final : public qv::rhi::IGlyphRasterizer {
+public:
+    bool RasterizeTextLayout(std::string_view, float, float, float, std::string_view, bool,
+                             void (*)(void*, uint64_t, uint32_t, float, float, const qv::rhi::GlyphBitmapOut&),
+                             void*) override { return false; }
+};
+
+class DummyMetadataFallbackRasterizer final : public qv::pal::IFallbackRasterizer {
+public:
+    bool RasterizePdfPageFallback(qv::core::IByteSource&, uint32_t, uint32_t, qv::core::PixelFrame&) override { return false; }
+    bool RasterizePdfPageRoiFallback(qv::core::IByteSource&, uint32_t, const float[4], uint32_t, uint32_t, qv::core::PixelFrame&) override { return false; }
+    bool RasterizeMetafileFallback(qv::core::IByteSource&, uint32_t, qv::core::PixelFrame&) override { return false; }
+    bool RasterizeWicFallback(qv::core::IByteSource&, uint32_t, qv::core::PixelFrame&, const bool*) override { return false; }
+};
+
 class MockMetadataPlatform final : public qv::pal::IPlatform {
 public:
     explicit MockMetadataPlatform(std::vector<uint8_t> payload) : payload_(std::move(payload)) {}
@@ -1317,13 +1332,15 @@ public:
         return std::make_unique<CountingByteSource>(payload_, false);
     }
     bool IsCloudPlaceholder(std::string_view) const noexcept override { return is_cloud; }
-    qv::rhi::IGlyphRasterizer& GlyphRasterizer() noexcept override { return *static_cast<qv::rhi::IGlyphRasterizer*>(nullptr); }
-    qv::pal::IFallbackRasterizer& FallbackRasterizer() noexcept override { return *static_cast<qv::pal::IFallbackRasterizer*>(nullptr); }
+    qv::rhi::IGlyphRasterizer& GlyphRasterizer() noexcept override { return glyph_rast_; }
+    qv::pal::IFallbackRasterizer& FallbackRasterizer() noexcept override { return fallback_rast_; }
     void UpdateImeAnchor(void*, const qv::pal::ImeAnchor&) noexcept override {}
 
     std::vector<uint8_t> payload_;
     bool is_cloud = false;
     std::atomic<uint32_t> open_calls{0u};
+    DummyMetadataGlyphRasterizer glyph_rast_{};
+    DummyMetadataFallbackRasterizer fallback_rast_{};
 };
 
 } // namespace
@@ -1628,16 +1645,18 @@ public:
     }
     bool IsCloudPlaceholder(std::string_view) const noexcept override { return false; }
     qv::rhi::IGlyphRasterizer& GlyphRasterizer() noexcept override {
-        return *static_cast<qv::rhi::IGlyphRasterizer*>(nullptr);
+        return glyph_rast_;
     }
     qv::pal::IFallbackRasterizer& FallbackRasterizer() noexcept override {
-        return *static_cast<qv::pal::IFallbackRasterizer*>(nullptr);
+        return fallback_rast_;
     }
     void UpdateImeAnchor(void*, const qv::pal::ImeAnchor&) noexcept override {}
 
 private:
     std::vector<uint8_t> payload_;
     std::shared_ptr<ProbeGateState> gate_;
+    DummyMetadataGlyphRasterizer glyph_rast_{};
+    DummyMetadataFallbackRasterizer fallback_rast_{};
 };
 
 std::vector<uint8_t> BuildMultiChunkPngWithExif(const std::vector<uint8_t>& tiff,

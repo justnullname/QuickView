@@ -90,6 +90,7 @@ public:
         (void)presenter_.EnsureSwapChain(
             factory_.Get(), device_.Get(), static_cast<HWND>(native_hwnd), width, height, hdr_scrgb);
         if (context_) context_->Flush();
+        pending_release_flush_ = false;
         if (dcomp_device_) (void)dcomp_device_->Commit();
     }
 
@@ -139,12 +140,14 @@ public:
     RhiTextureHandle UploadPixelFrame(const qv::core::PixelFrame& frame, bool gen_mips) override {
         if (!IsGpuReady()) return kInvalidTexture;
         std::lock_guard<std::mutex> lk(mtx_);
+        FlushPendingReleasesLocked();
         return tex_pool_.UploadFrame(device_.Get(), MaxTextureExtent(), frame, gen_mips);
     }
 
     RhiTextureHandle CreateOrUpdateLut3D(uint32_t dim, const uint16_t* rgba16f) override {
         if (!IsGpuReady()) return kInvalidTexture;
         std::lock_guard<std::mutex> lk(mtx_);
+        FlushPendingReleasesLocked();
         return tex_pool_.CreateOrUpdateLut3D(device_.Get(), dim, rgba16f);
     }
 
@@ -192,12 +195,14 @@ public:
         tile_atlas_.ReleaseAll();
         window_state_.BumpAllCanvasEpochs();
         if (context_) context_->Flush();
+        pending_release_flush_ = false;
     }
 
     void ReleaseTexture(RhiTextureHandle handle) noexcept override {
         std::lock_guard<std::mutex> lk(mtx_);
-        tex_pool_.Release(handle);
-        if (context_) context_->Flush();
+        if (tex_pool_.Release(handle)) {
+            pending_release_flush_ = true;
+        }
     }
 
     void BeginFrame(void* native_hwnd, uint32_t clear_rgba8) override {
@@ -265,6 +270,7 @@ public:
                 RecoverFromDeviceLostLocked(hwnd);
             }
         }
+        pending_release_flush_ = false;
         if (dcomp_device_ && presenter_.IsTakeoverCommitted(hwnd)) {
             (void)dcomp_device_->Commit();
         }
@@ -381,9 +387,17 @@ private:
         }
     }
 
+    void FlushPendingReleasesLocked() noexcept {
+        if (pending_release_flush_) {
+            if (context_) context_->Flush();
+            pending_release_flush_ = false;
+        }
+    }
+
     void ShutdownGpuLocked() noexcept {
         gpu_ready_.store(false, std::memory_order_release);
         active_frame_hwnd_ = nullptr;
+        pending_release_flush_ = false;
         window_state_.ResetCanvasTrackingForAll();
         gpu_timer_.Shutdown();
         ui_batcher_.Shutdown();
@@ -562,6 +576,7 @@ private:
     detail::DCompPresenter               presenter_;
     detail::RhiWindowStateTable          window_state_;
     HWND                                 active_frame_hwnd_ = nullptr;
+    bool                                 pending_release_flush_ = false;
     bool                                 debug_tile_borders_override_ = false;
     GpuFrameTimings                      last_gpu_timings_{};
 };
