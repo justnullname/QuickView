@@ -184,6 +184,7 @@ add_library(qv_codecs STATIC
     codecs/src/simd_float_ops.cpp
     codecs/src/exif_parser.cpp
     codecs/src/exif_gps.cpp
+    codecs/src/exif_seekable.cpp
     codecs/src/metadata_probe.cpp
     codecs/src/metadata_isobmff.cpp
     codecs/src/codec_registry.cpp
@@ -255,6 +256,7 @@ if(ENABLE_LTO AND (MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
         codecs/src/archive_vfs_path.cpp
         codecs/src/codec_jxl_guard.cpp
         codecs/src/exif_gps.cpp
+        codecs/src/exif_seekable.cpp
         codecs/src/metadata_probe.cpp
         codecs/src/metadata_isobmff.cpp
         codecs/src/color_pipeline.cpp
@@ -487,6 +489,7 @@ add_executable(QuickView7 WIN32
     app/viewer_media_bridge.cpp
     app/viewer_toolbar_commands.cpp
     app/viewer_gallery_bridge.cpp
+    app/viewer_metadata_bridge.cpp
     app/viewer_info_meta.cpp
     app/viewer_thumb_cache.cpp
     app/viewer_config_bridge.cpp
@@ -583,6 +586,7 @@ if(TARGET GTest::gtest_main)
         app/viewer_media_bridge.cpp
         app/viewer_toolbar_commands.cpp
         app/viewer_gallery_bridge.cpp
+        app/viewer_metadata_bridge.cpp
         app/viewer_info_meta.cpp
         app/viewer_thumb_cache.cpp
         app/viewer_config_bridge.cpp
@@ -601,6 +605,7 @@ if(TARGET GTest::gtest_main)
         app/viewer_media_bridge.cpp
         app/viewer_toolbar_commands.cpp
         app/viewer_gallery_bridge.cpp
+        app/viewer_metadata_bridge.cpp
         app/viewer_info_meta.cpp
         app/viewer_thumb_cache.cpp
         app/viewer_config_bridge.cpp

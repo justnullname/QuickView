@@ -95,13 +95,9 @@ ViewerUiBridge::~ViewerUiBridge() {
 }
 
 void ViewerUiBridge::WrapWindowCallbacks(qv::pal::WindowCallbacks& io_cb) noexcept {
-    orig_cb_ctx_ = io_cb.user_ctx;
-    orig_on_timer_ = io_cb.on_timer;
-    orig_on_close_requested_ = io_cb.on_close_requested;
-    io_cb.on_input = &ViewerUiBridge::OnInputThunk;
-    io_cb.on_timer = &ViewerUiBridge::OnTimerThunk;
-    io_cb.on_theme_changed = &ViewerUiBridge::OnThemeChangedThunk;
-    io_cb.on_close_requested = &ViewerUiBridge::OnCloseRequestedThunk;
+    orig_cb_ctx_ = io_cb.user_ctx; orig_on_timer_ = io_cb.on_timer; orig_on_app_message_ = io_cb.on_app_message; orig_on_close_requested_ = io_cb.on_close_requested;
+    io_cb.on_input = &ViewerUiBridge::OnInputThunk; io_cb.on_timer = &ViewerUiBridge::OnTimerThunk; io_cb.on_app_message = &ViewerUiBridge::OnAppMessageThunk;
+    io_cb.on_theme_changed = &ViewerUiBridge::OnThemeChangedThunk; io_cb.on_close_requested = &ViewerUiBridge::OnCloseRequestedThunk;
 }
 
 void ViewerUiBridge::AttachProviders(const UiTelemetryProviders& providers) noexcept {
@@ -254,6 +250,11 @@ bool ViewerUiBridge::ToggleAnimPlaying() noexcept {
 
 void ViewerUiBridge::OnInputThunk(void* ctx, const qv::core::InputEvent& ev) { if (auto* s = FindBridge(ctx)) s->HandleInput(ev); }
 void ViewerUiBridge::OnTimerThunk(void* ctx, uint32_t id) { if (auto* s = FindBridge(ctx)) s->HandleTimer(id); }
+void ViewerUiBridge::OnAppMessageThunk(void* ctx, uint32_t msg, uint64_t wp, int64_t lp) {
+    if (auto* s = FindBridge(ctx)) {
+        if (msg == ViewerGalleryBridge::kMsgMetadataReady) { if (s->gallery_bridge_ && s->gallery_bridge_->OnMetadataReadyMessage(wp) && s->providers_.request_redraw) s->providers_.request_redraw(s->providers_.redraw_ctx); } else if (s->orig_on_app_message_) s->orig_on_app_message_(s->orig_cb_ctx_, msg, wp, lp);
+    }
+}
 void ViewerUiBridge::OnThemeChangedThunk(void* ctx, void*) {
     if (auto* s = FindBridge(ctx)) { s->RefreshSystemTheme(); if (s->providers_.request_redraw) s->providers_.request_redraw(s->providers_.redraw_ctx); }
 }

@@ -384,6 +384,9 @@ void InfoPanel::BuildRows(const InfoPanelData& data,
         };
         for (const auto& t : kFallback) emit_token(t);
     }
+    if (data.metadata_state == MetadataLoadState::Pending) {
+        push_row("view.info", "EXIF", "Loading...");
+    }
 }
 
 } // namespace qv::ui

@@ -18,6 +18,14 @@ enum class InfoPanelMode : uint8_t {
     Full    = 2  // Expanded frosted panel with EXIF & 256-bin histogram (I)
 };
 
+enum class MetadataLoadState : uint8_t {
+    Idle = 0,         // Compact or Hidden mode: L2 probe not requested
+    Pending = 1,      // Background JobLane::ThumbnailAndIo probe in flight
+    Ready = 2,        // L2 probe completed (EXIF fields populated if present)
+    SkippedCloud = 3, // Cloud placeholder skipped to prevent hydration
+    Unavailable = 4   // Cancelled, budget exceeded, or unsupported container
+};
+
 struct InfoPanelData {
     std::string file_name_utf8;
     std::string full_path_utf8;
@@ -52,6 +60,7 @@ struct InfoPanelData {
     std::string gps_copy_utf8;        // Clean decimal coordinate string for clipboard
     std::string raw_status_utf8;      // Optional RAW / paired RAW status
     uint8_t     rating_stars = 0;     // 0..5 star rating
+    MetadataLoadState metadata_state = MetadataLoadState::Idle;
 
     // On-demand 256-bin GPU histogram (populated only when Full mode is open).
     // hist_tex is a single 256x64 RGBA8 texture rendered once per image change for 1-quad GPU draw.

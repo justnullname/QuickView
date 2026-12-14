@@ -1,9 +1,12 @@
 #include "qv_codecs/exif_parser.h"
+#include "qv_codecs/image_metadata.h"
+#include "qv_core/seekable_byte_reader.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <span>
+#include <vector>
 
 namespace qv::codecs::detail {
 
@@ -194,6 +197,101 @@ bool ExtractExifFromIsobmffOrJxl(std::span<const uint8_t> head, ExifData& out) n
         FindItemExtentInIloc(iloc_span, exif_id, ext_off, ext_len) &&
         ext_off <= head.size() && ext_len <= head.size() - ext_off) {
         return ParseExifBoxPayload(head.subspan(static_cast<size_t>(ext_off), static_cast<size_t>(ext_len)), out);
+    }
+    return false;
+}
+
+bool ParseIsobmffBoxHeaderSeekable(qv::core::SeekableByteReader& reader, uint64_t pos, uint64_t limit_end,
+                                   uint8_t out_type[4], uint64_t& out_payload_off, uint64_t& out_end) noexcept {
+    if (pos > limit_end || limit_end - pos < 8u) return false;
+    if (!reader.Seek(pos)) return false;
+    uint32_t sz32 = 0;
+    if (!reader.ReadU32BE(sz32) || !reader.ReadExact(std::span<uint8_t>(out_type, 4u))) return false;
+    uint64_t sz = sz32;
+    uint64_t hdr = 8u;
+    if (sz == 1u) {
+        if (limit_end - pos < 16u || !reader.ReadU64BE(sz)) return false;
+        hdr = 16u;
+    } else if (sz == 0u) {
+        sz = limit_end - pos;
+    }
+    if (sz < hdr || sz > limit_end - pos) return false;
+    out_payload_off = pos + hdr;
+    out_end = pos + sz;
+    return true;
+}
+
+bool ExtractExifFromIsobmffOrJxlSeekable(qv::core::SeekableByteReader& reader,
+                                         const MetadataProbeOptions& opts,
+                                         ExifData& out,
+                                         bool& out_oversized) noexcept {
+    out = ExifData{};
+    const uint64_t total = reader.Size();
+    uint64_t pos = 0u;
+    std::vector<uint8_t> iinf_buf;
+    std::vector<uint8_t> iloc_buf;
+    static constexpr uint64_t kMaxMetaChildBytes = 256u * 1024u;
+
+    for (uint32_t box_idx = 0; box_idx < 1024u && pos < total; ++box_idx) {
+        uint8_t btype[4]{};
+        uint64_t poff = 0, bend = 0;
+        if (!ParseIsobmffBoxHeaderSeekable(reader, pos, total, btype, poff, bend)) break;
+        pos = bend;
+
+        if (std::memcmp(btype, "Exif", 4u) == 0) {
+            const uint64_t plen = bend - poff;
+            if (plen > opts.max_exif_payload_bytes) {
+                out_oversized = true;
+                return false;
+            }
+            std::vector<uint8_t> payload(static_cast<size_t>(plen));
+            if (reader.Seek(poff) && reader.ReadExact(payload) && ParseExifBoxPayload(payload, out)) {
+                return true;
+            }
+        } else if (std::memcmp(btype, "meta", 4u) == 0 && bend - poff >= 12u) {
+            uint64_t cpos = poff + 4u; // FullBox version + flags
+            for (uint32_t child_idx = 0; child_idx < 512u && cpos < bend; ++child_idx) {
+                uint8_t ctype[4]{};
+                uint64_t cpoff = 0, cbend = 0;
+                if (!ParseIsobmffBoxHeaderSeekable(reader, cpos, bend, ctype, cpoff, cbend)) break;
+                cpos = cbend;
+                const uint64_t clen = cbend - cpoff;
+
+                if (std::memcmp(ctype, "iinf", 4u) == 0 && clen <= kMaxMetaChildBytes) {
+                    iinf_buf.resize(static_cast<size_t>(clen));
+                    if (!reader.Seek(cpoff) || !reader.ReadExact(iinf_buf)) iinf_buf.clear();
+                } else if (std::memcmp(ctype, "iloc", 4u) == 0 && clen <= kMaxMetaChildBytes) {
+                    iloc_buf.resize(static_cast<size_t>(clen));
+                    if (!reader.Seek(cpoff) || !reader.ReadExact(iloc_buf)) iloc_buf.clear();
+                } else if (std::memcmp(ctype, "Exif", 4u) == 0) {
+                    if (clen > opts.max_exif_payload_bytes) {
+                        out_oversized = true;
+                        return false;
+                    }
+                    std::vector<uint8_t> payload(static_cast<size_t>(clen));
+                    if (reader.Seek(cpoff) && reader.ReadExact(payload) && ParseExifBoxPayload(payload, out)) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    uint32_t exif_id = 0;
+    uint64_t ext_off = 0, ext_len = 0;
+    if (!iinf_buf.empty() && !iloc_buf.empty() &&
+        FindExifItemIdInIinf(iinf_buf, exif_id) &&
+        FindItemExtentInIloc(iloc_buf, exif_id, ext_off, ext_len)) {
+        if (ext_len > opts.max_exif_payload_bytes) {
+            out_oversized = true;
+            return false;
+        }
+        if (ext_off <= total && ext_len <= total - ext_off) {
+            std::vector<uint8_t> payload(static_cast<size_t>(ext_len));
+            if (reader.Seek(ext_off) && reader.ReadExact(payload)) {
+                return ParseExifBoxPayload(payload, out);
+            }
+        }
     }
     return false;
 }

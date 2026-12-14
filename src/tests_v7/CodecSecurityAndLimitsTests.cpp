@@ -5,14 +5,21 @@
 #include "qv_codecs/image_metadata.h"
 #include "qv_codecs/preview_extractor.h"
 #include "qv_core/byte_source.h"
+#include "qv_core/memory_governor.h"
+#include "qv_core/seekable_byte_reader.h"
+#include "qv_pal/platform.h"
+#include "qv_ui/info_panel.h"
+#include "viewer_metadata_bridge.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1141,6 +1148,620 @@ TEST(CodecSecurityAndLimitsTests, GuardedJxlDecoderBlocksBombsAndAllowsValidRegi
     EXPECT_EQ(r_good->width, 256u);
     EXPECT_EQ(r_good->height, 256u);
     EXPECT_EQ(region_calls, 1);
+}
+
+namespace {
+
+class CountingByteSource final : public qv::core::IByteSource {
+public:
+    CountingByteSource(std::span<const uint8_t> data, bool mapped)
+        : data_(data), mapped_(mapped) {}
+    uint64_t Size() const noexcept override { return data_.size(); }
+    bool IsMapped() const noexcept override { return mapped_; }
+    std::span<const uint8_t> MappedView() const noexcept override {
+        return mapped_ ? data_ : std::span<const uint8_t>{};
+    }
+    size_t ReadAt(uint64_t off, std::span<uint8_t> dst) noexcept override {
+        read_at_calls.fetch_add(1u, std::memory_order_relaxed);
+        if (off >= data_.size()) return 0u;
+        const size_t n = std::min<size_t>(dst.size(), static_cast<size_t>(data_.size() - off));
+        std::memcpy(dst.data(), data_.data() + off, n);
+        return n;
+    }
+    std::atomic<uint32_t> read_at_calls{0u};
+
+private:
+    std::span<const uint8_t> data_;
+    bool mapped_ = false;
+};
+
+void PatchBe32(std::vector<uint8_t>& v, size_t off, uint32_t x) {
+    v[off] = static_cast<uint8_t>((x >> 24u) & 0xFFu);
+    v[off + 1u] = static_cast<uint8_t>((x >> 16u) & 0xFFu);
+    v[off + 2u] = static_cast<uint8_t>((x >> 8u) & 0xFFu);
+    v[off + 3u] = static_cast<uint8_t>(x & 0xFFu);
+}
+
+void PatchLe32(std::vector<uint8_t>& v, size_t off, uint32_t x) {
+    v[off] = static_cast<uint8_t>(x & 0xFFu);
+    v[off + 1u] = static_cast<uint8_t>((x >> 8u) & 0xFFu);
+    v[off + 2u] = static_cast<uint8_t>((x >> 16u) & 0xFFu);
+    v[off + 3u] = static_cast<uint8_t>((x >> 24u) & 0xFFu);
+}
+
+std::vector<uint8_t> BuildDeepTiffExifPayload(size_t pad_before_ifd0) {
+    std::vector<uint8_t> t;
+    t.push_back('I'); t.push_back('I');
+    PushU16LE(t, 42u);
+    const size_t ifd0_ptr_pos = t.size();
+    PushU32LE(t, 8u);
+    if (pad_before_ifd0 > 0u) {
+        t.resize(t.size() + pad_before_ifd0, 0xAAu);
+    }
+    PatchLe32(t, ifd0_ptr_pos, static_cast<uint32_t>(t.size()));
+
+    auto add_entry = [&](uint16_t tag, uint16_t type, uint32_t count, uint32_t val_or_off) -> size_t {
+        PushU16LE(t, tag); PushU16LE(t, type); PushU32LE(t, count);
+        const size_t pos = t.size();
+        PushU32LE(t, val_or_off);
+        return pos;
+    };
+    auto append_str = [&](const char* s, size_t patch_pos) {
+        PatchLe32(t, patch_pos, static_cast<uint32_t>(t.size()));
+        t.insert(t.end(), s, s + std::strlen(s) + 1u);
+    };
+
+    PushU16LE(t, 4u);
+    const size_t off_make = add_entry(0x010Fu, 2u, 5u, 0u);
+    const size_t off_model = add_entry(0x0110u, 2u, 9u, 0u);
+    const size_t off_exif = add_entry(0x8769u, 4u, 1u, 0u);
+    const size_t off_gps = add_entry(0x8825u, 4u, 1u, 0u);
+    PushU32LE(t, 0u);
+
+    append_str("Sony", off_make);
+    append_str("ILCE-7M4", off_model);
+
+    PatchLe32(t, off_exif, static_cast<uint32_t>(t.size()));
+    PushU16LE(t, 2u);
+    const size_t off_exp = add_entry(0x829Au, 5u, 1u, 0u);
+    const size_t off_lens = add_entry(0xA434u, 2u, 16u, 0u);
+    PushU32LE(t, 0u);
+    PatchLe32(t, off_exp, static_cast<uint32_t>(t.size()));
+    PushU32LE(t, 1u); PushU32LE(t, 125u);
+    append_str("FE 50mm F1.4 GM", off_lens);
+
+    PatchLe32(t, off_gps, static_cast<uint32_t>(t.size()));
+    PushU16LE(t, 6u);
+    (void)add_entry(0x0001u, 2u, 2u, static_cast<uint32_t>('N'));
+    const size_t off_lat = add_entry(0x0002u, 5u, 3u, 0u);
+    (void)add_entry(0x0003u, 2u, 2u, static_cast<uint32_t>('E'));
+    const size_t off_lon = add_entry(0x0004u, 5u, 3u, 0u);
+    (void)add_entry(0x0005u, 1u, 1u, 0u);
+    const size_t off_alt = add_entry(0x0006u, 5u, 1u, 0u);
+    PushU32LE(t, 0u);
+
+    PatchLe32(t, off_lat, static_cast<uint32_t>(t.size()));
+    PushU32LE(t, 35u); PushU32LE(t, 1u); PushU32LE(t, 40u); PushU32LE(t, 1u); PushU32LE(t, 5232u); PushU32LE(t, 100u);
+    PatchLe32(t, off_lon, static_cast<uint32_t>(t.size()));
+    PushU32LE(t, 139u); PushU32LE(t, 1u); PushU32LE(t, 46u); PushU32LE(t, 1u); PushU32LE(t, 156u); PushU32LE(t, 100u);
+    PatchLe32(t, off_alt, static_cast<uint32_t>(t.size()));
+    PushU32LE(t, 420u); PushU32LE(t, 10u);
+    return t;
+}
+
+std::vector<uint8_t> BuildPngWithExifAfterIdat(const std::vector<uint8_t>& tiff, size_t idat_bytes) {
+    std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    auto add_chunk = [&](const char tag[4], std::span<const uint8_t> data) {
+        PushU32BE(png, static_cast<uint32_t>(data.size()));
+        png.insert(png.end(), tag, tag + 4);
+        png.insert(png.end(), data.begin(), data.end());
+        PushU32BE(png, 0u);
+    };
+    std::vector<uint8_t> ihdr;
+    PushU32BE(ihdr, 640u); PushU32BE(ihdr, 480u);
+    ihdr.insert(ihdr.end(), {8u, 6u, 0u, 0u, 0u});
+    add_chunk("IHDR", ihdr);
+    std::vector<uint8_t> idat(idat_bytes, 0x55u);
+    add_chunk("IDAT", idat);
+    add_chunk("eXIf", tiff);
+    add_chunk("IEND", {});
+    return png;
+}
+
+class MockMetadataWindow final : public qv::pal::IWindow {
+public:
+    void* NativeHandle() const noexcept override { return nullptr; }
+    void ShowAndPresentInitial(bool) noexcept override {}
+    bool IsVisible() const noexcept override { return true; }
+    void Invalidate() noexcept override {}
+    void SetTitle(std::string_view) override {}
+    void SetWindowRectPx(int32_t, int32_t, int32_t, int32_t, bool) noexcept override {}
+    void GetWindowRectPx(int32_t out[4]) const noexcept override { out[0] = out[1] = out[2] = out[3] = 0; }
+    void GetNormalRestoreRectPx(int32_t out[4]) const noexcept override { out[0] = out[1] = out[2] = out[3] = 0; }
+    void GetClientSizePx(uint32_t& w, uint32_t& h) const noexcept override { w = 800u; h = 600u; }
+    void GetMonitorWorkAreaPx(int32_t out[4]) const noexcept override { out[0] = out[1] = 0; out[2] = 1920; out[3] = 1080; }
+    float DpiScale() const noexcept override { return 1.0f; }
+    void SetAlwaysOnTop(bool) noexcept override {}
+    bool IsAlwaysOnTop() const noexcept override { return false; }
+    void SetFullscreen(bool) noexcept override {}
+    bool IsFullscreen() const noexcept override { return false; }
+    bool IsMinimized() const noexcept override { return false; }
+    bool IsMaximized() const noexcept override { return false; }
+    void ApplyPostFrame0Hydration(bool) noexcept override {}
+    bool SetBackdropStyle(qv::pal::BackdropStyle) noexcept override { return false; }
+    qv::pal::BackdropStyle GetBackdropStyle() const noexcept override { return qv::pal::BackdropStyle::Opaque; }
+    void ApplyThemeChrome(bool, uint32_t) noexcept override {}
+    void PostWindowAppMsg(uint32_t msg_offset, uint64_t wparam, int64_t) noexcept override {
+        last_msg.store(msg_offset, std::memory_order_release);
+        last_wparam.store(wparam, std::memory_order_release);
+        post_count.fetch_add(1u, std::memory_order_release);
+    }
+    void SetTimerMs(uint32_t, uint32_t) noexcept override {}
+    void KillTimerId(uint32_t) noexcept override {}
+    void Close() noexcept override {}
+
+    std::atomic<uint32_t> last_msg{0u};
+    std::atomic<uint64_t> last_wparam{0u};
+    std::atomic<uint32_t> post_count{0u};
+};
+
+class DummyMetadataGlyphRasterizer final : public qv::rhi::IGlyphRasterizer {
+public:
+    bool RasterizeTextLayout(std::string_view, float, float, float, std::string_view, bool,
+                             void (*)(void*, uint64_t, uint32_t, float, float, const qv::rhi::GlyphBitmapOut&),
+                             void*) override { return false; }
+};
+
+class DummyMetadataFallbackRasterizer final : public qv::pal::IFallbackRasterizer {
+public:
+    bool RasterizePdfPageFallback(qv::core::IByteSource&, uint32_t, uint32_t, qv::core::PixelFrame&) override { return false; }
+    bool RasterizePdfPageRoiFallback(qv::core::IByteSource&, uint32_t, const float[4], uint32_t, uint32_t, qv::core::PixelFrame&) override { return false; }
+    bool RasterizeMetafileFallback(qv::core::IByteSource&, uint32_t, qv::core::PixelFrame&) override { return false; }
+    bool RasterizeWicFallback(qv::core::IByteSource&, uint32_t, qv::core::PixelFrame&, const bool*) override { return false; }
+};
+
+class MockMetadataPlatform final : public qv::pal::IPlatform {
+public:
+    explicit MockMetadataPlatform(std::vector<uint8_t> payload) : payload_(std::move(payload)) {}
+    bool IsPackagedMsix() const noexcept override { return false; }
+    bool IsPortableMode() const noexcept override { return true; }
+    std::string ExeDirUtf8() const override { return "."; }
+    std::string ConfigPathUtf8() const override { return "config.json"; }
+    std::unique_ptr<qv::core::IByteSource> OpenByteSource(std::string_view, bool) override {
+        open_calls.fetch_add(1u, std::memory_order_relaxed);
+        return std::make_unique<CountingByteSource>(payload_, false);
+    }
+    bool IsCloudPlaceholder(std::string_view) const noexcept override { return is_cloud; }
+    qv::rhi::IGlyphRasterizer& GlyphRasterizer() noexcept override { return glyph_rast_; }
+    qv::pal::IFallbackRasterizer& FallbackRasterizer() noexcept override { return fallback_rast_; }
+    void UpdateImeAnchor(void*, const qv::pal::ImeAnchor&) noexcept override {}
+
+    std::vector<uint8_t> payload_;
+    bool is_cloud = false;
+    std::atomic<uint32_t> open_calls{0u};
+    DummyMetadataGlyphRasterizer glyph_rast_{};
+    DummyMetadataFallbackRasterizer fallback_rast_{};
+};
+
+} // namespace
+
+TEST(CodecSecurityAndLimitsTests, SeekableByteReaderZeroCopyBudgetAndCancellation) {
+    std::vector<uint8_t> buf(16384u);
+    for (size_t i = 0; i < buf.size(); ++i) buf[i] = static_cast<uint8_t>(i & 0xFFu);
+
+    // 1. Mapped fast path: zero ReadAt syscalls.
+    {
+        CountingByteSource src(buf, /*mapped=*/true);
+        qv::core::SeekableByteReader r(src);
+        uint32_t v = 0;
+        ASSERT_TRUE(r.Seek(8192u));
+        ASSERT_TRUE(r.ReadU32BE(v));
+        EXPECT_EQ(r.ReadOpCount(), 0u);
+        EXPECT_EQ(r.BytesReadTotal(), 0u);
+        EXPECT_EQ(src.read_at_calls.load(), 0u);
+    }
+
+    // 2. Unmapped 4 KiB window coalescing.
+    {
+        CountingByteSource src(buf, /*mapped=*/false);
+        qv::core::SeekableByteReader r(src);
+        uint16_t a = 0, b = 0;
+        uint32_t c = 0;
+        ASSERT_TRUE(r.ReadU16LE(a));
+        ASSERT_TRUE(r.ReadU16BE(b));
+        ASSERT_TRUE(r.ReadU32LE(c));
+        EXPECT_EQ(r.ReadOpCount(), 1u);
+        EXPECT_EQ(src.read_at_calls.load(), 1u);
+    }
+
+    // 3. Cancellation flag honored immediately.
+    {
+        CountingByteSource src(buf, /*mapped=*/false);
+        bool cancel = true;
+        qv::core::SeekableByteReader r(src, qv::core::ByteReadBudget{&cancel, 65536u, 16u});
+        uint8_t tmp[4]{};
+        EXPECT_FALSE(r.ReadExact(tmp));
+        EXPECT_EQ(r.LastStatus(), qv::core::ByteReadStatus::Cancelled);
+        EXPECT_EQ(src.read_at_calls.load(), 0u);
+    }
+
+    // 4. max_total_bytes and max_read_ops caps enforced.
+    {
+        CountingByteSource src(buf, /*mapped=*/false);
+        qv::core::SeekableByteReader r(src, qv::core::ByteReadBudget{nullptr, 4096u, 16u});
+        uint8_t tmp[4]{};
+        ASSERT_TRUE(r.ReadExactAt(0u, tmp));
+        EXPECT_FALSE(r.ReadExactAt(8192u, tmp));
+        EXPECT_EQ(r.LastStatus(), qv::core::ByteReadStatus::BudgetExceeded);
+    }
+    {
+        CountingByteSource src(buf, /*mapped=*/false);
+        qv::core::SeekableByteReader r(src, qv::core::ByteReadBudget{nullptr, 65536u, 1u});
+        uint8_t tmp[4]{};
+        ASSERT_TRUE(r.ReadExactAt(0u, tmp));
+        EXPECT_FALSE(r.ReadExactAt(8192u, tmp));
+        EXPECT_EQ(r.LastStatus(), qv::core::ByteReadStatus::BudgetExceeded);
+    }
+}
+
+TEST(CodecSecurityAndLimitsTests, Post64KibExifAndGpsExtractionAcrossContainers) {
+    const auto tiff = BuildDeepTiffExifPayload(0u);
+    auto verify_exif = [](const qv::codecs::ExifData& ex) {
+        ASSERT_TRUE(ex.valid);
+        EXPECT_EQ(ex.make, "Sony");
+        EXPECT_EQ(ex.model, "ILCE-7M4");
+        EXPECT_EQ(ex.lens_model, "FE 50mm F1.4 GM");
+        EXPECT_NEAR(ex.exposure_time, 1.0 / 125.0, 1e-6);
+        ASSERT_TRUE(ex.has_gps);
+        EXPECT_NEAR(ex.gps_latitude, 35.6812, 1e-4);
+        EXPECT_NEAR(ex.gps_longitude, 139.7671, 1e-4);
+        ASSERT_TRUE(ex.has_gps_altitude);
+        EXPECT_NEAR(ex.gps_altitude, 42.0, 1e-4);
+    };
+
+    // 1. PNG: eXIf after 256 KiB IDAT
+    {
+        const auto png = BuildPngWithExifAfterIdat(tiff, 256u * 1024u);
+        CountingByteSource src(png, /*mapped=*/false);
+        qv::codecs::MetadataProbeStatus st = qv::codecs::MetadataProbeStatus::Unsupported;
+        const auto meta = qv::codecs::ProbeImageMetadata(src, qv::codecs::FormatKind::Unknown, {}, &st);
+        EXPECT_EQ(st, qv::codecs::MetadataProbeStatus::Ok);
+        EXPECT_EQ(meta.format, qv::codecs::FormatKind::Png);
+        EXPECT_EQ(meta.width, 640u);
+        EXPECT_EQ(meta.height, 480u);
+        verify_exif(meta.exif);
+        EXPECT_FALSE(meta.gps_formatted_utf8.empty());
+        EXPECT_LE(src.read_at_calls.load(), 8u);
+    }
+
+    // 2. WebP: EXIF after 256 KiB "VP8 " chunk
+    {
+        std::vector<uint8_t> webp;
+        webp.insert(webp.end(), {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P'});
+        webp.insert(webp.end(), {'V', 'P', '8', ' '});
+        PushU32LE(webp, 256u * 1024u);
+        webp.resize(webp.size() + 256u * 1024u, 0x33u);
+        webp.insert(webp.end(), {'E', 'X', 'I', 'F'});
+        PushU32LE(webp, static_cast<uint32_t>(tiff.size()));
+        webp.insert(webp.end(), tiff.begin(), tiff.end());
+        if (tiff.size() & 1u) webp.push_back(0u);
+        PatchLe32(webp, 4u, static_cast<uint32_t>(webp.size() - 8u));
+
+        CountingByteSource src(webp, /*mapped=*/false);
+        qv::codecs::ExifData ex{};
+        ASSERT_TRUE(qv::codecs::ExtractExifFromContainer(src, qv::codecs::FormatKind::Unknown, ex));
+        verify_exif(ex);
+    }
+
+    // 3. ISOBMFF/HEIF: iloc extent past 256 KiB mdat
+    {
+        std::vector<uint8_t> heif;
+        PushU32BE(heif, 16u);
+        heif.insert(heif.end(), {'f', 't', 'y', 'p', 'h', 'e', 'i', 'c', 0, 0, 0, 0});
+
+        std::vector<uint8_t> infe;
+        PushU32BE(infe, 20u);
+        infe.insert(infe.end(), {'i', 'n', 'f', 'e', 2u, 0u, 0u, 0u});
+        PushU16BE(infe, 7u); PushU16BE(infe, 0u);
+        infe.insert(infe.end(), {'E', 'x', 'i', 'f'});
+
+        std::vector<uint8_t> iinf;
+        PushU32BE(iinf, static_cast<uint32_t>(14u + infe.size()));
+        iinf.insert(iinf.end(), {'i', 'i', 'n', 'f', 0u, 0u, 0u, 0u});
+        PushU16BE(iinf, 1u);
+        iinf.insert(iinf.end(), infe.begin(), infe.end());
+
+        std::vector<uint8_t> iloc;
+        PushU32BE(iloc, 32u);
+        iloc.insert(iloc.end(), {'i', 'l', 'o', 'c', 1u, 0u, 0u, 0u, 0x44u, 0x00u});
+        PushU16BE(iloc, 1u); PushU16BE(iloc, 7u); PushU16BE(iloc, 0u); PushU16BE(iloc, 0u); PushU16BE(iloc, 1u);
+        const size_t iloc_off_patch = iloc.size();
+        PushU32BE(iloc, 0u);
+        PushU32BE(iloc, static_cast<uint32_t>(4u + tiff.size()));
+
+        PushU32BE(heif, static_cast<uint32_t>(12u + iinf.size() + iloc.size()));
+        heif.insert(heif.end(), {'m', 'e', 't', 'a', 0u, 0u, 0u, 0u});
+        heif.insert(heif.end(), iinf.begin(), iinf.end());
+        const size_t iloc_global_off = heif.size();
+        heif.insert(heif.end(), iloc.begin(), iloc.end());
+
+        const size_t mdat_pad = 256u * 1024u;
+        PushU32BE(heif, static_cast<uint32_t>(8u + mdat_pad + 4u + tiff.size()));
+        heif.insert(heif.end(), {'m', 'd', 'a', 't'});
+        heif.resize(heif.size() + mdat_pad, 0x77u);
+        const uint32_t exif_off = static_cast<uint32_t>(heif.size());
+        PushU32BE(heif, 0u);
+        heif.insert(heif.end(), tiff.begin(), tiff.end());
+        PatchBe32(heif, iloc_global_off + iloc_off_patch, exif_off);
+
+        CountingByteSource src(heif, /*mapped=*/false);
+        qv::codecs::ExifData ex{};
+        ASSERT_TRUE(qv::codecs::ExtractExifFromContainer(src, qv::codecs::FormatKind::Unknown, ex));
+        verify_exif(ex);
+    }
+
+    // 4. JPEG: APP1 Exif after 128 KiB XMP (two 64 KiB APP1 segments)
+    {
+        std::vector<uint8_t> jpg = {0xFFu, 0xD8u};
+        for (int i = 0; i < 2; ++i) {
+            jpg.push_back(0xFFu); jpg.push_back(0xE1u);
+            PushU16BE(jpg, 65002u);
+            jpg.insert(jpg.end(), {'h', 't', 't', 'p', ':', '/', '/'});
+            jpg.resize(jpg.size() + (65000u - 7u), 0x20u);
+        }
+        jpg.push_back(0xFFu); jpg.push_back(0xE1u);
+        PushU16BE(jpg, static_cast<uint16_t>(2u + 6u + tiff.size()));
+        jpg.insert(jpg.end(), {'E', 'x', 'i', 'f', 0u, 0u});
+        jpg.insert(jpg.end(), tiff.begin(), tiff.end());
+        jpg.push_back(0xFFu); jpg.push_back(0xD9u);
+
+        CountingByteSource src(jpg, /*mapped=*/false);
+        qv::codecs::ExifData ex{};
+        ASSERT_TRUE(qv::codecs::ExtractExifFromContainer(src, qv::codecs::FormatKind::Jpeg, ex));
+        verify_exif(ex);
+    }
+
+    // 5. TIFF: IFD0 and GPS SubIFD past 128 KiB
+    {
+        const auto deep_tiff = BuildDeepTiffExifPayload(128u * 1024u);
+        CountingByteSource src(deep_tiff, /*mapped=*/false);
+        qv::codecs::ExifData ex{};
+        ASSERT_TRUE(qv::codecs::ExtractExifFromContainer(src, qv::codecs::FormatKind::Tiff, ex));
+        verify_exif(ex);
+    }
+}
+
+TEST(CodecSecurityAndLimitsTests, AsyncL2MetadataBridgeZeroUiIoCompactSkipCloudAndCancel) {
+    const auto tiff = BuildDeepTiffExifPayload(0u);
+    const auto png = BuildPngWithExifAfterIdat(tiff, 256u * 1024u);
+
+    MockMetadataPlatform platform(png);
+    MockMetadataWindow window;
+    auto scheduler = qv::core::CreateJobScheduler(2u);
+    qv::app::ViewerMetadataBridge bridge;
+
+    // 1. Compact mode triggers zero OpenByteSource calls and stays Idle.
+    bridge.EnsureRequestedWithServices(&platform, scheduler.get(), &window,
+                                       "photo.png", "PNG", qv::core::PixelFormat::BGRA8,
+                                       qv::core::ColorMeta{}, false, /*is_full_mode=*/false, false);
+    scheduler->WaitAllIdle();
+    EXPECT_EQ(platform.open_calls.load(), 0u);
+    EXPECT_EQ(bridge.State(), qv::ui::MetadataLoadState::Idle);
+
+    // 2. Cloud placeholder skips disk I/O and reports SkippedCloud.
+    bridge.OnImageChanged("cloud.png", "PNG");
+    bridge.EnsureRequestedWithServices(&platform, scheduler.get(), &window,
+                                       "cloud.png", "PNG", qv::core::PixelFormat::BGRA8,
+                                       qv::core::ColorMeta{}, false, /*is_full_mode=*/true, true);
+    scheduler->WaitAllIdle();
+    EXPECT_EQ(platform.open_calls.load(), 0u);
+    EXPECT_EQ(bridge.State(), qv::ui::MetadataLoadState::SkippedCloud);
+
+    // 3. Full mode transitions to Pending (with loading row in InfoPanel), probes on ThumbnailAndIo,
+    //    posts kMsgMetadataReady (8u), and populates EXIF + GPS upon OnMetadataReadyMessage.
+    bridge.OnImageChanged("deep_256k.png", "PNG");
+    bridge.EnsureRequestedWithServices(&platform, scheduler.get(), &window,
+                                       "deep_256k.png", "PNG", qv::core::PixelFormat::BGRA8,
+                                       qv::core::ColorMeta{}, false, /*is_full_mode=*/true, false);
+    qv::ui::InfoPanelData pending_data{};
+    bridge.ApplyToInfoPanelData("deep_256k.png", pending_data);
+    EXPECT_EQ(pending_data.metadata_state, qv::ui::MetadataLoadState::Pending);
+    {
+        qv::ui::InfoPanel panel;
+        panel.SetMode(qv::ui::InfoPanelMode::Full);
+        panel.BuildRows(pending_data, 200.0f, 11.0f, nullptr, 1.0f);
+        bool found_loading = false;
+        for (const auto& r : panel.Rows()) {
+            if (r.label == "EXIF" && r.value == "Loading...") found_loading = true;
+        }
+        EXPECT_TRUE(found_loading);
+    }
+
+    scheduler->WaitAllIdle();
+    ASSERT_GE(window.post_count.load(), 1u);
+    EXPECT_EQ(window.last_msg.load(), qv::app::ViewerMetadataBridge::kMsgMetadataReady);
+    const uint64_t ready_gen = window.last_wparam.load();
+    ASSERT_TRUE(bridge.OnMetadataReadyMessage(ready_gen));
+
+    qv::ui::InfoPanelData ready_data{};
+    bridge.ApplyToInfoPanelData("deep_256k.png", ready_data);
+    EXPECT_EQ(ready_data.metadata_state, qv::ui::MetadataLoadState::Ready);
+    EXPECT_EQ(ready_data.camera_utf8, "Sony ILCE-7M4");
+    EXPECT_EQ(ready_data.lens_utf8, "FE 50mm F1.4 GM");
+    EXPECT_FALSE(ready_data.gps_utf8.empty());
+    EXPECT_FALSE(ready_data.gps_copy_utf8.empty());
+
+    // 4. Stale generation message after OnImageChanged is ignored.
+    bridge.OnImageChanged("next.png", "PNG");
+    EXPECT_FALSE(bridge.OnMetadataReadyMessage(ready_gen));
+}
+
+namespace {
+
+struct ProbeGateState {
+    std::mutex mtx;
+    std::condition_variable cv;
+    bool entered = false;
+    bool released = false;
+    std::atomic<uint32_t> read_at_calls{0u};
+};
+
+class GatedSlowByteSource final : public qv::core::IByteSource {
+public:
+    GatedSlowByteSource(std::span<const uint8_t> data, std::shared_ptr<ProbeGateState> gate)
+        : data_(data), gate_(std::move(gate)) {}
+    uint64_t Size() const noexcept override { return data_.size(); }
+    bool IsMapped() const noexcept override { return false; }
+    std::span<const uint8_t> MappedView() const noexcept override { return {}; }
+    size_t ReadAt(uint64_t off, std::span<uint8_t> dst) noexcept override {
+        const uint32_t call_idx = gate_->read_at_calls.fetch_add(1u, std::memory_order_acq_rel);
+        if (call_idx == 0u) {
+            std::unique_lock<std::mutex> lk(gate_->mtx);
+            gate_->entered = true;
+            gate_->cv.notify_all();
+            gate_->cv.wait_for(lk, std::chrono::seconds(5), [&]() { return gate_->released; });
+        }
+        if (off >= data_.size()) return 0u;
+        const size_t n = std::min<size_t>(dst.size(), static_cast<size_t>(data_.size() - off));
+        std::memcpy(dst.data(), data_.data() + off, n);
+        return n;
+    }
+
+private:
+    std::span<const uint8_t> data_;
+    std::shared_ptr<ProbeGateState> gate_;
+};
+
+class GatedSlowPlatform final : public qv::pal::IPlatform {
+public:
+    GatedSlowPlatform(std::vector<uint8_t> payload, std::shared_ptr<ProbeGateState> gate)
+        : payload_(std::move(payload)), gate_(std::move(gate)) {}
+    bool IsPackagedMsix() const noexcept override { return false; }
+    bool IsPortableMode() const noexcept override { return true; }
+    std::string ExeDirUtf8() const override { return "."; }
+    std::string ConfigPathUtf8() const override { return "config.json"; }
+    std::unique_ptr<qv::core::IByteSource> OpenByteSource(std::string_view, bool) override {
+        return std::make_unique<GatedSlowByteSource>(payload_, gate_);
+    }
+    bool IsCloudPlaceholder(std::string_view) const noexcept override { return false; }
+    qv::rhi::IGlyphRasterizer& GlyphRasterizer() noexcept override {
+        return glyph_rast_;
+    }
+    qv::pal::IFallbackRasterizer& FallbackRasterizer() noexcept override {
+        return fallback_rast_;
+    }
+    void UpdateImeAnchor(void*, const qv::pal::ImeAnchor&) noexcept override {}
+
+private:
+    std::vector<uint8_t> payload_;
+    std::shared_ptr<ProbeGateState> gate_;
+    DummyMetadataGlyphRasterizer glyph_rast_{};
+    DummyMetadataFallbackRasterizer fallback_rast_{};
+};
+
+std::vector<uint8_t> BuildMultiChunkPngWithExif(const std::vector<uint8_t>& tiff,
+                                                uint32_t idat_chunks,
+                                                size_t chunk_bytes) {
+    std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    auto add_chunk = [&](const char tag[4], std::span<const uint8_t> data) {
+        PushU32BE(png, static_cast<uint32_t>(data.size()));
+        png.insert(png.end(), tag, tag + 4);
+        png.insert(png.end(), data.begin(), data.end());
+        PushU32BE(png, 0u);
+    };
+    std::vector<uint8_t> ihdr;
+    PushU32BE(ihdr, 640u); PushU32BE(ihdr, 480u);
+    ihdr.insert(ihdr.end(), {8u, 6u, 0u, 0u, 0u});
+    add_chunk("IHDR", ihdr);
+    std::vector<uint8_t> idat(chunk_bytes, 0x5Au);
+    for (uint32_t i = 0; i < idat_chunks; ++i) {
+        add_chunk("IDAT", idat);
+    }
+    add_chunk("eXIf", tiff);
+    add_chunk("IEND", {});
+    return png;
+}
+
+} // namespace
+
+TEST(CodecSecurityAndLimitsTests, AsyncL2MetadataBridgeDestroyUafSafetyAndCancelTokenAbort) {
+    const auto tiff = BuildDeepTiffExifPayload(0u);
+    const auto multi_chunk_png = BuildMultiChunkPngWithExif(tiff, 20u, 8192u);
+    auto scheduler = qv::core::CreateJobScheduler(2u);
+
+    // (a) Destroying ViewerMetadataBridge and IWindow while a slow probe is in flight causes zero UAF.
+    {
+        auto gate = std::make_shared<ProbeGateState>();
+        GatedSlowPlatform platform(multi_chunk_png, gate);
+        auto window = std::make_unique<MockMetadataWindow>();
+        auto bridge = std::make_unique<qv::app::ViewerMetadataBridge>();
+
+        bridge->OnImageChanged("slow_destroy.png", "PNG");
+        bridge->EnsureRequestedWithServices(&platform, scheduler.get(), window.get(),
+                                            "slow_destroy.png", "PNG", qv::core::PixelFormat::BGRA8,
+                                            qv::core::ColorMeta{}, false, /*is_full_mode=*/true, false);
+
+        {
+            std::unique_lock<std::mutex> lk(gate->mtx);
+            ASSERT_TRUE(gate->cv.wait_for(lk, std::chrono::seconds(5), [&]() { return gate->entered; }));
+        }
+
+        // Destroy both bridge (owning SharedState + result_mtx) and window while worker is mid-ReadAt.
+        bridge.reset();
+        window.reset();
+
+        {
+            std::lock_guard<std::mutex> lk(gate->mtx);
+            gate->released = true;
+        }
+        gate->cv.notify_all();
+        scheduler->WaitAllIdle();
+        EXPECT_EQ(gate->read_at_calls.load(std::memory_order_acquire), 1u);
+    }
+
+    // (b) Calling OnImageChanged() aborts an in-flight SeekableByteReader probe via cancel_token.
+    {
+        auto gate = std::make_shared<ProbeGateState>();
+        GatedSlowPlatform platform(multi_chunk_png, gate);
+        MockMetadataWindow window;
+        qv::app::ViewerMetadataBridge bridge;
+
+        bridge.OnImageChanged("slow_cancel.png", "PNG");
+        bridge.EnsureRequestedWithServices(&platform, scheduler.get(), &window,
+                                           "slow_cancel.png", "PNG", qv::core::PixelFormat::BGRA8,
+                                           qv::core::ColorMeta{}, false, /*is_full_mode=*/true, false);
+
+        {
+            std::unique_lock<std::mutex> lk(gate->mtx);
+            ASSERT_TRUE(gate->cv.wait_for(lk, std::chrono::seconds(5), [&]() { return gate->entered; }));
+        }
+
+        // Rapid image switch triggers active_cancel_ -> SeekableByteReader::IsCancelled() via cancel_atomic.
+        bridge.OnImageChanged("next_image.png", "PNG");
+
+        {
+            std::lock_guard<std::mutex> lk(gate->mtx);
+            gate->released = true;
+        }
+        gate->cv.notify_all();
+        scheduler->WaitAllIdle();
+
+        // Aborted immediately after the first ReadAt without scanning remaining 20 IDAT chunks.
+        EXPECT_EQ(gate->read_at_calls.load(std::memory_order_acquire), 1u);
+        EXPECT_EQ(window.post_count.load(std::memory_order_acquire), 0u);
+        EXPECT_EQ(bridge.State(), qv::ui::MetadataLoadState::Idle);
+    }
+
+    // (c) Direct SeekableByteReader atomic cancellation check.
+    {
+        std::atomic<bool> atomic_cancel{true};
+        CountingByteSource src(multi_chunk_png, /*mapped=*/false);
+        qv::core::SeekableByteReader r(src, qv::core::ByteReadBudget{nullptr, 65536u, 16u, &atomic_cancel});
+        uint8_t tmp[8]{};
+        EXPECT_FALSE(r.ReadExact(tmp));
+        EXPECT_EQ(r.LastStatus(), qv::core::ByteReadStatus::Cancelled);
+        EXPECT_EQ(src.read_at_calls.load(std::memory_order_acquire), 0u);
+    }
 }
 
 } // namespace

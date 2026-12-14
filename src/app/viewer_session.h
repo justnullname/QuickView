@@ -64,6 +64,7 @@ class ViewerSession {
     friend class ViewerUiBridge;
     friend class ViewerToolbarCommands;
     friend class ViewerGalleryBridge;
+    friend class ViewerMetadataBridge;
     friend class ViewerInputRouter;
     friend struct ViewerSessionTestAccessor;
 public:
