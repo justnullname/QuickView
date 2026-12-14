@@ -10,7 +10,9 @@ extern const char kI18nBlob_en[] =
     "Unpin Toolbar\0" "Play Animation\0" "Pause Animation\0" "Previous Frame / Page\0"
     "Next Frame / Page\0" "Animation Speed\0" "Copied!\0" "Coordinates copied!\0"
     "File path copied!\0" "Zoom: \0" "Playing\0" "Paused (Inspector Mode: Alt+Left/Right to Seek)\0"
-    "Show Minimap\0" "Off\0" "Auto\0";
+    "Show Minimap\0" "Off\0" "On\0" "Auto\0"
+    " selected\0" "Cloud\0" "GPU texture upload failed\0" "GPU memory limit reached — keeping previous image\0"
+    "Titan: RAM Guard (Low Memory)\0" "Titan Master\0" "Titan Tiles\0";
 extern const size_t kI18nBlobLen_en = sizeof(kI18nBlob_en) - 1u;
 
 } // namespace qv::ui::detail

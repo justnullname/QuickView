@@ -1,5 +1,6 @@
 #pragma once
 #include "qv_core/config_store.h"
+#include "qv_core/types.h"
 #include "qv_rhi/rhi_device.h"
 #include "qv_rhi/sdf_ui.h"
 #include "qv_ui/i18n_strings.h"
@@ -28,6 +29,8 @@ struct MinimapInput {
     float                     viewport_w_px = 0.0f;
     float                     viewport_h_px = 0.0f;
     float                     top_inset_px = 0.0f; // Pinned filmstrip height
+    float                     pan_step_normal = 20.0f;
+    bool                      invert_wheel = false;
     bool                      auto_enabled = true;
     bool                      suppressed_by_overlay = false;
 };
@@ -43,12 +46,14 @@ struct MinimapLayout {
 };
 
 struct MinimapAction {
-    bool  consumed = false;
-    bool  needs_redraw = false;
-    bool  closed_minimap = false;
-    bool  pan_changed = false;
-    float new_pan_x_px = 0.0f;
-    float new_pan_y_px = 0.0f;
+    bool                  consumed = false;
+    bool                  needs_redraw = false;
+    bool                  closed_minimap = false;
+    bool                  pan_changed = false;
+    bool                  dock_changed = false;
+    qv::core::CursorShape cursor = qv::core::CursorShape::Default;
+    float                 new_pan_x_px = 0.0f;
+    float                 new_pan_y_px = 0.0f;
 };
 
 class MinimapView {
@@ -56,6 +61,7 @@ public:
     static constexpr float kMaxSideDp = 150.0f;
     static constexpr float kMinSideDp = 40.0f;
     static constexpr float kTopRightControlOffsetDp = 32.0f;
+    static constexpr float kEdgeHitMarginDp = 8.0f;
 
     MinimapOverride Override() const noexcept { return override_; }
     void SetOverride(MinimapOverride ov) noexcept { override_ = ov; }
@@ -64,7 +70,7 @@ public:
     }
     void ResetOverride() noexcept { override_ = MinimapOverride::Auto; }
 
-    void SetDock(uint8_t align_x, uint8_t align_y, float offset_x_dp = 12.0f, float offset_y_dp = 12.0f) noexcept {
+    void SetDock(uint8_t align_x, uint8_t align_y, float offset_x_dp = 12.0f, float offset_y_dp = 44.0f) noexcept {
         align_x_ = (align_x != 0u) ? 1u : 0u;
         align_y_ = (align_y != 0u) ? 1u : 0u;
         offset_x_dp_ = offset_x_dp;
@@ -89,9 +95,6 @@ public:
     float OffsetXDp() const noexcept { return offset_x_dp_; }
     float OffsetYDp() const noexcept { return offset_y_dp_; }
 
-    static std::string_view LocalizedCloseTooltip(Language lang) noexcept;
-    bool GetHoveredTooltip(Rect& out_anchor, std::string_view& out_text, Language lang) const noexcept;
-
     // Pure layout solver (directly unit-testable without GPU).
     MinimapLayout ComputeLayout(const MinimapInput& in, float dpi_scale) const noexcept;
 
@@ -105,14 +108,18 @@ public:
     MinimapAction OnPointerDown(float x_px, float y_px, const MinimapInput& in, float dpi_scale) noexcept;
     MinimapAction OnPointerUp() noexcept;
     MinimapAction OnWheel(float x_px, float y_px, float wheel_delta_x, float wheel_delta_y,
-                          const MinimapInput& in, float dpi_scale) noexcept;
+                          const MinimapInput& in, float dpi_scale, uint8_t mods = 0u) noexcept;
     void OnPointerLeave() noexcept;
+    void CancelDrag() noexcept;
+    bool IsDragging() const noexcept { return dragging_view_ || dragging_window_; }
 
     void Emit(qv::rhi::ISdfUiBatcher& batcher,
               const UiTokens& tokens,
               const MinimapInput& in) noexcept;
 
 private:
+    enum class HitTier : uint8_t { None = 0, CloseBtn = 1, Interior = 2, EdgeRing = 3 };
+    static HitTier HitTest(float x_px, float y_px, const MinimapLayout& lay, float dpi_scale) noexcept;
     static void ComputePanFromPoint(float px_x, float px_y,
                                     const MinimapLayout& lay,
                                     const MinimapInput& in,
@@ -123,10 +130,16 @@ private:
     uint8_t         align_x_ = 1u; // Default top-right
     uint8_t         align_y_ = 0u;
     float           offset_x_dp_ = 12.0f;
-    float           offset_y_dp_ = 12.0f;
+    float           offset_y_dp_ = 44.0f;
     bool            dragging_view_ = false;
+    bool            dragging_window_ = false;
     bool            minimap_hovered_ = false;
     bool            close_hovered_ = false;
+    bool            edge_hovered_ = false;
+    float           drag_anchor_x_px_ = 0.0f;
+    float           drag_anchor_y_px_ = 0.0f;
+    float           drag_start_x_px_ = 0.0f;
+    float           drag_start_y_px_ = 0.0f;
     mutable MinimapLayout last_layout_{};
 };
 

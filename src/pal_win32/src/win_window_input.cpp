@@ -85,4 +85,14 @@ void HandleWin32MouseLeave(bool& io_tracking,
     EmitSimpleInputEvent(cb, qv::core::InputEventType::MouseLeave, window_active);
 }
 
+void ApplyWin32CursorShape(qv::core::CursorShape shape) noexcept {
+    LPCWSTR res = IDC_ARROW;
+    if (shape == qv::core::CursorShape::Hand) {
+        res = IDC_HAND;
+    } else if (shape == qv::core::CursorShape::SizeAll) {
+        res = IDC_SIZEALL;
+    }
+    ::SetCursor(::LoadCursorW(nullptr, res));
+}
+
 } // namespace qv::pal::detail

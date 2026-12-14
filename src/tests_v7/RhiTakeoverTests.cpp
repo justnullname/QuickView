@@ -596,4 +596,32 @@ TEST(RhiTakeoverTests, ClearOnlyFramesAndTileMutationsBumpBlurEpoch) {
     rhi->ReleaseTexture(tex); wnd.reset(); rhi->OnWindowDestroyed(hwnd);
 }
 
+TEST(RhiTakeoverTests, Win32WindowCursorShapeAndWmSetCursor) {
+    qv::pal::WindowCreateDesc wd{};
+    wd.title_utf8 = "QV7_CursorShapeTest";
+    wd.x = 80;
+    wd.y = 80;
+    wd.width = 200;
+    wd.height = 160;
+    auto wnd = qv::pal::CreateWin32Window(wd, qv::pal::WindowCallbacks{});
+    ASSERT_NE(wnd, nullptr);
+    HWND hwnd = static_cast<HWND>(wnd->NativeHandle());
+    ASSERT_NE(hwnd, nullptr);
+
+    wnd->SetCursorShape(qv::core::CursorShape::Hand);
+    EXPECT_EQ(::SendMessageW(hwnd, WM_SETCURSOR, reinterpret_cast<WPARAM>(hwnd),
+                             MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)), TRUE);
+    EXPECT_EQ(::GetCursor(), ::LoadCursorW(nullptr, MAKEINTRESOURCEW(32649)));
+
+    wnd->SetCursorShape(qv::core::CursorShape::SizeAll);
+    EXPECT_EQ(::SendMessageW(hwnd, WM_SETCURSOR, reinterpret_cast<WPARAM>(hwnd),
+                             MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)), TRUE);
+    EXPECT_EQ(::GetCursor(), ::LoadCursorW(nullptr, MAKEINTRESOURCEW(32646)));
+
+    wnd->SetCursorShape(qv::core::CursorShape::Default);
+    EXPECT_EQ(::SendMessageW(hwnd, WM_SETCURSOR, reinterpret_cast<WPARAM>(hwnd),
+                             MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)), TRUE);
+    EXPECT_EQ(::GetCursor(), ::LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));
+}
+
 } // namespace

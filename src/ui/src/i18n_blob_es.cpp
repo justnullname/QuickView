@@ -10,7 +10,9 @@ extern const char kI18nBlob_es[] =
     "Soltar barra de herramientas\0" "Reproducir animación\0" "Pausar animación\0" "Marco / Página anterior\0"
     "Marco / Página siguiente\0" "Velocidad de animación\0" "¡Copiado!\0" "¡Coordenadas copiadas!\0"
     "¡Ruta del archivo copiada!\0" "Zoom: \0" "Reproduciendo\0" "Pausado (Alt+Izquierda/Derecha para buscar)\0"
-    "Mostrar minimapa\0" "Desactivado\0" "Automático\0";
+    "Mostrar minimapa\0" "Desactivado\0" "Activado\0" "Automático\0"
+    " seleccionados\0" "Nube\0" "Error al cargar la textura GPU\0" "Límite de memoria GPU alcanzado — se conserva la imagen anterior\0"
+    "Protección de RAM: memoria baja\0" "Decodificando (Titan)\0" "Cargando mosaicos\0";
 extern const size_t kI18nBlobLen_es = sizeof(kI18nBlob_es) - 1u;
 
 } // namespace qv::ui::detail

@@ -43,4 +43,10 @@ enum class ErrorCode : uint16_t {
     AccessDenied,
 };
 
+enum class CursorShape : uint8_t {
+    Default = 0,
+    Hand = 1,
+    SizeAll = 2,
+};
+
 } // namespace qv::core

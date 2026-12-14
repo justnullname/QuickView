@@ -22,6 +22,9 @@ void ViewerToolbarCommands::RedrawAfterViewMutate(ViewerSession& s) noexcept {
     if (s.titan_bridge_ && s.titan_bridge_->IsActive() && s.window_) {
         s.window_->SetTimerMs(ViewerSession::kTimerTitanDebounce, ViewerTitanBridge::kTitanDebounceMs);
     }
+    if (s.media_bridge_ && s.media_bridge_->IsWebViewSvgActive() && s.window_) {
+        s.window_->SetTimerMs(ViewerSession::kTimerSvgRoi, 50u);
+    }
 }
 
 void ViewerToolbarCommands::ShowZoomOsd(const ViewerSession& session, ViewerUiBridge& ui_bridge, uint64_t now_ms) {

@@ -40,9 +40,6 @@ static const float2 kQuadCorners[6] = {
 
 float2 ApplyInvOrthoRotFlip(float2 uv, uint rot_flip) {
     float2 p = uv - 0.5f;
-    if ((rot_flip & 4u) != 0u) {
-        p.x = -p.x;
-    }
     uint r = rot_flip & 3u;
     if (r == 1u) {
         p = float2(p.y, -p.x);
@@ -50,6 +47,9 @@ float2 ApplyInvOrthoRotFlip(float2 uv, uint rot_flip) {
         p = float2(-p.x, -p.y);
     } else if (r == 3u) {
         p = float2(-p.y, p.x);
+    }
+    if ((rot_flip & 4u) != 0u) {
+        p.x = -p.x;
     }
     return p + 0.5f;
 }

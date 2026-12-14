@@ -9,11 +9,6 @@ namespace qv::ui {
 
 namespace {
 
-size_t LangIndex8(Language lang) noexcept {
-    const uint8_t v = static_cast<uint8_t>(lang);
-    return (v >= 1u && v <= 8u) ? static_cast<size_t>(v - 1u) : 0u;
-}
-
 std::string_view ParentFolderNameUtf8(std::string_view full_path) noexcept {
     if (full_path.empty()) return {};
     size_t last_sep = full_path.find_last_of("\\/");
@@ -164,34 +159,14 @@ std::string_view GalleryView::LocalizedAutoLabel(Language lang) noexcept {
 }
 
 std::string GalleryView::FormatSelectedCount(size_t count, Language lang) noexcept {
-    static constexpr std::string_view kSuffix[8] = {
-        " selected",
-        " \xE5\xB7\xB2\xE9\x80\x89",
-        " \xE5\xB7\xB2\xE9\x81\xB8",
-        " \xE9\x81\xB8\xE6\x8A\x9E\xE4\xB8\xAD",
-        " \xD0\xB2\xD1\x8B\xD0\xB1\xD1\x80\xD0\xB0\xD0\xBD\xD0\xBE",
-        " ausgew\xC3\xA4hlt",
-        " seleccionados",
-        " s\xC3\xA9lectionn\xC3\xA9s",
-    };
     char buf[64]{};
-    const std::string_view suf = kSuffix[LangIndex8(lang)];
+    const std::string_view suf = GetString(lang, StringId::Gallery_SelectedCountSuffix);
     std::snprintf(buf, sizeof(buf), "%zu%.*s", count, static_cast<int>(suf.size()), suf.data());
     return std::string(buf);
 }
 
 std::string_view GalleryView::LocalizedCloudBadge(Language lang) noexcept {
-    static constexpr std::string_view kCloud[8] = {
-        "Cloud",
-        "\xE4\xBA\x91\xE7\xAB\xAF",
-        "\xE9\x9B\xB2\xE7\xAB\xAF",
-        "\xE3\x82\xAF\xE3\x83\xA9\xE3\x82\xA6\xE3\x83\x89",
-        "\xD0\x9E\xD0\xB1\xD0\xBB\xD0\xB0\xD0\xBA\xD0\xBE",
-        "Cloud",
-        "Nube",
-        "Cloud",
-    };
-    return kCloud[LangIndex8(lang)];
+    return GetString(lang, StringId::Gallery_CloudBadge);
 }
 
 std::string_view GalleryView::LocalizedEmptyState(Language lang) noexcept {

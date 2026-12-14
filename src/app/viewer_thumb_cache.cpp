@@ -521,7 +521,7 @@ bool ViewerSession::TrySwapPrimaryTexture(const qv::core::PixelFrame& frame) noe
         img_raw_h_ = 0u;
         if (ui_bridge_) {
             ui_bridge_->ShowTransientOsd(
-                "GPU texture upload failed",
+                qv::ui::GetString(ui_bridge_->ActiveLanguage(), qv::ui::StringId::OSD_GpuUploadFailed),
                 qv::pal::SteadyClockMs(), 2500u, -1.0f, true);
         }
         RenderCanvasGpu(false);
@@ -530,7 +530,7 @@ bool ViewerSession::TrySwapPrimaryTexture(const qv::core::PixelFrame& frame) noe
 
     if (ui_bridge_) {
         ui_bridge_->ShowTransientOsd(
-            "GPU memory limit reached — keeping previous image",
+            qv::ui::GetString(ui_bridge_->ActiveLanguage(), qv::ui::StringId::OSD_GpuMemoryLimitReached),
             qv::pal::SteadyClockMs(), 2500u, -1.0f, true);
     }
     if (primary_tex_ != qv::rhi::kInvalidTexture) {

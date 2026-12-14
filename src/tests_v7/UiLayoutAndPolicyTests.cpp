@@ -507,38 +507,54 @@ TEST(UiLayoutAndPolicyTests, InfoPanelConfigFilteringGpsAndMultipage) {
 TEST(UiLayoutAndPolicyTests, MinimapShowNavigatorTriStateAndDock) {
     qv::core::ConfigStore store;
     qv::ui::MinimapView mm;
+    EXPECT_FLOAT_EQ(mm.OffsetYDp(), 44.0f);
 
     qv::ui::MinimapInput in{};
     in.oriented_w = 1000;
     in.oriented_h = 800;
     in.viewport_w_px = 1280.0f;
     in.viewport_h_px = 800.0f;
-    in.zoom_scale = 0.5f; // NOT overflowing
+    in.zoom_scale = 0.5f; // 500x400: NOT overflowing
 
-    // Mode 0 (Auto): hidden when not overflowing, visible when overflowing
+    // Non-overflowing images must stay hidden across Auto, Always, and Override::Show.
     store.Mutate(qv::core::kDomMinimap, [](qv::core::AppConfig& c) { c.show_navigator = 0; });
     mm.ApplyConfig(store.Config());
     EXPECT_FALSE(mm.ComputeLayout(in, 1.0f).visible);
-    in.zoom_scale = 2.0f; // overflowing
-    EXPECT_TRUE(mm.ComputeLayout(in, 1.0f).visible);
+    store.Mutate(qv::core::kDomMinimap, [](qv::core::AppConfig& c) { c.show_navigator = 1; });
+    mm.ApplyConfig(store.Config());
+    EXPECT_FALSE(mm.ComputeLayout(in, 1.0f).visible);
+    mm.SetOverride(qv::ui::MinimapOverride::Show);
+    EXPECT_FALSE(mm.ComputeLayout(in, 1.0f).visible);
+    mm.ResetOverride();
 
-    // Mode 1 (Always): visible even when not overflowing
+    // 1.1x overflow (1408x1126 in 1280x800): below 1.5x Auto threshold, so Mode 0 hides, Mode 1 Always & Show appear.
+    in.zoom_scale = 1.408f;
+    store.Mutate(qv::core::kDomMinimap, [](qv::core::AppConfig& c) { c.show_navigator = 0; });
+    mm.ApplyConfig(store.Config());
+    EXPECT_FALSE(mm.ComputeLayout(in, 1.0f).visible);
+    mm.SetOverride(qv::ui::MinimapOverride::Show);
+    EXPECT_TRUE(mm.ComputeLayout(in, 1.0f).visible);
+    mm.ResetOverride();
+
     store.Mutate(qv::core::kDomMinimap, [](qv::core::AppConfig& c) {
         c.show_navigator = 1;
         c.navigator_align_x = 0;
         c.navigator_align_y = 1;
     });
     mm.ApplyConfig(store.Config());
-    in.zoom_scale = 0.5f;
     const auto lay_always = mm.ComputeLayout(in, 1.0f);
     EXPECT_TRUE(lay_always.visible);
     EXPECT_LT(lay_always.outer_rect.x, 100.0f);
     EXPECT_GT(lay_always.outer_rect.y, 400.0f);
 
-    // Mode 2 (Off): hidden even when overflowing
+    // 1.6x overflow (> 1.5x): Mode 0 Auto is visible; Mode 2 Off is hidden.
+    in.zoom_scale = 2.0f;
+    store.Mutate(qv::core::kDomMinimap, [](qv::core::AppConfig& c) { c.show_navigator = 0; });
+    mm.ApplyConfig(store.Config());
+    EXPECT_TRUE(mm.ComputeLayout(in, 1.0f).visible);
+
     store.Mutate(qv::core::kDomMinimap, [](qv::core::AppConfig& c) { c.show_navigator = 2; });
     mm.ApplyConfig(store.Config());
-    in.zoom_scale = 2.0f;
     EXPECT_FALSE(mm.ComputeLayout(in, 1.0f).visible);
 }
 
@@ -685,6 +701,245 @@ TEST(UiLayoutAndPolicyTests, NarrowWindowInfoPanelAndSliderClampDoNotInvertBound
     // Track width (4px) strictly narrower than thumb diameter (12dp * 1.5 = 18px).
     qv::ui::widgets::DrawSlider(batcher, tokens, qv::ui::Rect{10.0f, 10.0f, 4.0f, 16.0f}, sopts);
     EXPECT_GE(batcher.prims, 2u);
+}
+
+TEST(UiLayoutAndPolicyTests, MinimapThreeTierHitTestEdgeDragAndQuadrantSnap) {
+    qv::ui::UiRoot root;
+    qv::ui::MinimapInput mi{};
+    mi.primary_tex = 1u;
+    mi.oriented_w = 1600;
+    mi.oriented_h = 1200;
+    mi.viewport_w_px = 1280.0f;
+    mi.viewport_h_px = 800.0f;
+    mi.zoom_scale = 2.0f; // 3200x2400 (> 1.5x)
+
+    qv::ui::UiPanelsContext panels{};
+    panels.minimap = &mi;
+    qv::ui::ToolbarRuntimeState tb{};
+    const auto bus = qv::core::CreateCommandBus();
+    const qv::core::CommandContext cctx{0u, qv::core::WHEN_HAS_IMAGE, {}, {}};
+
+    const auto lay0 = root.Minimap().ComputeLayout(mi, 1.0f);
+    ASSERT_TRUE(lay0.visible);
+
+    // 1) 3-tier hit test via UiRoot::HandlePointerMove
+    const auto mv_close = root.HandlePointerMove(
+        lay0.close_btn_rect.CenterX(), lay0.close_btn_rect.CenterY(), 100u,
+        1280.0f, 800.0f, 1.0f, tb, bus.get(), &panels);
+    EXPECT_TRUE(mv_close.consumed);
+    EXPECT_EQ(mv_close.cursor, qv::core::CursorShape::Hand);
+
+    const auto mv_inner = root.HandlePointerMove(
+        lay0.outer_rect.CenterX(), lay0.outer_rect.CenterY(), 105u,
+        1280.0f, 800.0f, 1.0f, tb, bus.get(), &panels);
+    EXPECT_TRUE(mv_inner.consumed);
+    EXPECT_EQ(mv_inner.cursor, qv::core::CursorShape::Hand);
+
+    const float edge_x = lay0.outer_rect.x - 4.0f;
+    const float edge_y = lay0.outer_rect.CenterY();
+    const auto mv_edge = root.HandlePointerMove(
+        edge_x, edge_y, 110u,
+        1280.0f, 800.0f, 1.0f, tb, bus.get(), &panels);
+    EXPECT_TRUE(mv_edge.consumed);
+    EXPECT_EQ(mv_edge.cursor, qv::core::CursorShape::SizeAll);
+
+    const auto mv_out = root.HandlePointerMove(
+        10.0f, 10.0f, 115u,
+        1280.0f, 800.0f, 1.0f, tb, bus.get(), &panels);
+    EXPECT_EQ(mv_out.cursor, qv::core::CursorShape::Default);
+
+    // 2) Edge drag from top-right -> bottom-left quadrant, clamped to 8dp margin + quadrant snap.
+    const auto dn = root.HandlePointerDown(
+        edge_x, edge_y, 120u,
+        1280.0f, 800.0f, 1.0f, tb, bus.get(), cctx, &panels);
+    EXPECT_TRUE(dn.consumed);
+    EXPECT_EQ(dn.cursor, qv::core::CursorShape::SizeAll);
+    EXPECT_FALSE(dn.pan_changed);
+
+    // Drag far left & bottom beyond viewport bounds to test clamping & bottom-left snap.
+    const auto mv_drag = root.HandlePointerMove(
+        edge_x - 2000.0f, edge_y + 2000.0f, 130u,
+        1280.0f, 800.0f, 1.0f, tb, bus.get(), &panels);
+    EXPECT_TRUE(mv_drag.consumed);
+    EXPECT_EQ(mv_drag.cursor, qv::core::CursorShape::SizeAll);
+    EXPECT_EQ(root.Minimap().AlignX(), 0u);
+    EXPECT_EQ(root.Minimap().AlignY(), 1u);
+    EXPECT_NEAR(root.Minimap().OffsetXDp(), 8.0f, 0.5f);
+    EXPECT_NEAR(root.Minimap().OffsetYDp(), 8.0f, 0.5f);
+
+    const auto up = root.HandlePointerUp(
+        0.0f, 800.0f, 140u,
+        1280.0f, 800.0f, 1.0f, tb, bus.get(), cctx, &panels);
+    EXPECT_TRUE(up.consumed);
+    EXPECT_TRUE(up.minimap_dock_changed);
+
+    // Drag to extreme top-right -> snaps (1,0) and enforces 32dp+8dp = 40dp top-right avoidance.
+    const auto lay_bl = root.Minimap().ComputeLayout(mi, 1.0f);
+    const auto dn2 = root.HandlePointerDown(
+        lay_bl.outer_rect.Right() + 4.0f, lay_bl.outer_rect.CenterY(), 150u,
+        1280.0f, 800.0f, 1.0f, tb, bus.get(), cctx, &panels);
+    EXPECT_TRUE(dn2.consumed);
+    (void)root.HandlePointerMove(
+        lay_bl.outer_rect.Right() + 2000.0f, lay_bl.outer_rect.CenterY() - 2000.0f, 160u,
+        1280.0f, 800.0f, 1.0f, tb, bus.get(), &panels);
+    EXPECT_EQ(root.Minimap().AlignX(), 1u);
+    EXPECT_EQ(root.Minimap().AlignY(), 0u);
+    EXPECT_GE(root.Minimap().OffsetYDp(), 40.0f - 0.5f);
+    (void)root.HandlePointerUp(1280.0f, 0.0f, 170u, 1280.0f, 800.0f, 1.0f, tb, bus.get(), cctx, &panels);
+}
+
+TEST(UiLayoutAndPolicyTests, MinimapWheelModifiersConfigAndPinnedFilmstripPanOrigin) {
+    qv::ui::MinimapView mm;
+    qv::ui::MinimapInput in{};
+    in.primary_tex = 1u;
+    in.oriented_w = 2000;
+    in.oriented_h = 2000;
+    in.viewport_w_px = 1000.0f;
+    in.viewport_h_px = 800.0f;
+    in.top_inset_px = 140.0f; // Pinned filmstrip height -> pan_y_origin = 70.0f
+    in.zoom_scale = 1.0f;
+    in.pan_y_px = 70.0f;      // Exactly centered inside [140, 800]
+    in.pan_step_normal = 40.0f;
+    in.invert_wheel = false;
+
+    // Double top-offset clamp fix: align=(1,0), offset_y=8dp under top_inset=140 -> y = 148 (not 140+32+8=180).
+    mm.SetDock(1u, 0u, 12.0f, 8.0f);
+    const auto lay = mm.ComputeLayout(in, 1.0f);
+    ASSERT_TRUE(lay.visible);
+    EXPECT_NEAR(lay.outer_rect.y, 148.0f, 0.5f);
+
+    // Centered pan_y_px == 70 -> viewport_box must be vertically centered in image_rect (zero drift).
+    EXPECT_NEAR(lay.viewport_box.CenterY(), lay.image_rect.CenterY(), 1.0f);
+
+    // Clicking exact vertical center of image_rect must yield new_pan_y_px == 70.0f.
+    const auto click_center = mm.OnPointerDown(lay.image_rect.CenterX(), lay.image_rect.CenterY(), in, 1.0f);
+    EXPECT_TRUE(click_center.pan_changed);
+    EXPECT_NEAR(click_center.new_pan_y_px, 70.0f, 0.5f);
+    (void)mm.OnPointerUp();
+
+    // Wheel over 8dp edge ring: Ctrl and Alt must yield (consumed == false).
+    const float edge_x = lay.outer_rect.x - 4.0f;
+    const float edge_y = lay.outer_rect.CenterY();
+    EXPECT_FALSE(mm.OnWheel(edge_x, edge_y, 0.0f, 1.0f, in, 1.0f, qv::core::MOD_CTRL).consumed);
+    EXPECT_FALSE(mm.OnWheel(edge_x, edge_y, 0.0f, 1.0f, in, 1.0f, qv::core::MOD_ALT).consumed);
+
+    // Normal wheel uses pan_step_normal=40 and preserves pan_y_origin=70.
+    const auto w_norm = mm.OnWheel(edge_x, edge_y, 0.0f, 1.0f, in, 1.0f, qv::core::MOD_NONE);
+    EXPECT_TRUE(w_norm.consumed);
+    EXPECT_TRUE(w_norm.pan_changed);
+    EXPECT_NEAR(w_norm.new_pan_x_px, 0.0f, 1e-4f);
+    EXPECT_NEAR(w_norm.new_pan_y_px, 110.0f, 1e-3f);
+
+    // Shift + vertical wheel routes delta to horizontal pan.
+    const auto w_shift = mm.OnWheel(edge_x, edge_y, 0.0f, 1.0f, in, 1.0f, qv::core::MOD_SHIFT);
+    EXPECT_TRUE(w_shift.consumed);
+    EXPECT_NEAR(w_shift.new_pan_x_px, 40.0f, 1e-3f);
+    EXPECT_NEAR(w_shift.new_pan_y_px, 70.0f, 1e-3f);
+
+    // invert_wheel reverses direction.
+    in.invert_wheel = true;
+    const auto w_inv = mm.OnWheel(edge_x, edge_y, 0.0f, 1.0f, in, 1.0f, qv::core::MOD_NONE);
+    EXPECT_TRUE(w_inv.consumed);
+    EXPECT_NEAR(w_inv.new_pan_y_px, 30.0f, 1e-3f);
+}
+
+TEST(UiLayoutAndPolicyTests, MinimapCancelDragOnLeaveAndFocusLost) {
+    qv::ui::UiRoot root;
+    qv::ui::MinimapInput mi{};
+    mi.primary_tex = 1u;
+    mi.oriented_w = 2000;
+    mi.oriented_h = 2000;
+    mi.viewport_w_px = 1000.0f;
+    mi.viewport_h_px = 800.0f;
+    mi.zoom_scale = 2.0f;
+    qv::ui::UiPanelsContext panels{};
+    panels.minimap = &mi;
+    qv::ui::ToolbarRuntimeState tb{};
+    const auto bus = qv::core::CreateCommandBus();
+    const qv::core::CommandContext cctx{0u, qv::core::WHEN_HAS_IMAGE, {}, {}};
+
+    const auto lay = root.Minimap().ComputeLayout(mi, 1.0f);
+    ASSERT_TRUE(lay.visible);
+
+    // 1) Start interior view drag -> OnPointerLeave clears dragging_view_.
+    (void)root.Minimap().OnPointerDown(lay.outer_rect.CenterX(), lay.outer_rect.CenterY(), mi, 1.0f);
+    EXPECT_TRUE(root.Minimap().IsDragging());
+    root.Minimap().OnPointerLeave();
+    EXPECT_FALSE(root.Minimap().IsDragging());
+    EXPECT_FALSE(root.Minimap().OnPointerMove(10.0f, 10.0f, mi, 1.0f).pan_changed);
+
+    // 2) Start 8dp edge drag -> UiRoot::HandleFocusLost cancels drag so OnPointerUp does not commit dock_changed.
+    (void)root.HandlePointerDown(lay.outer_rect.x - 4.0f, lay.outer_rect.CenterY(), 100u,
+                                 1000.0f, 800.0f, 1.0f, tb, bus.get(), cctx, &panels);
+    EXPECT_TRUE(root.Minimap().IsDragging());
+    root.HandleFocusLost(120u, nullptr);
+    EXPECT_FALSE(root.Minimap().IsDragging());
+    const auto up = root.HandlePointerUp(10.0f, 10.0f, 140u, 1000.0f, 800.0f, 1.0f, tb, bus.get(), cctx, &panels);
+    EXPECT_FALSE(up.minimap_dock_changed);
+}
+
+TEST(UiLayoutAndPolicyTests, MinimapHoverOnlyUnbackedCloseButtonAndRedHighlight) {
+    struct SpyBatcher final : public qv::rhi::ISdfUiBatcher {
+        std::vector<qv::rhi::SdfPrimitive> prims;
+        std::vector<std::string>           icons;
+        void SetGlassBlurEnabled(bool, float) noexcept override {}
+        void SetDpiScale(float) noexcept override {}
+        void PushPrimitive(const qv::rhi::SdfPrimitive& p) override { prims.push_back(p); }
+        void PushGlyphQuad(const qv::rhi::GlyphQuad&) override {}
+        void PushTextRun(std::string_view, float, float, float, float, uint32_t, std::string_view, bool) override {}
+        bool RegisterVectorIcon(const qv::rhi::IconPathDesc&) override { return true; }
+        bool PushVectorIcon(std::string_view id, float, float, float, uint32_t) override {
+            icons.emplace_back(id);
+            return true;
+        }
+        uint32_t ActiveGlassCount() const noexcept override { return 0u; }
+        uint32_t ActivePrimitiveCount() const noexcept override { return static_cast<uint32_t>(prims.size()); }
+        uint32_t ActiveGlyphCount() const noexcept override { return 0u; }
+        void FlushUiPasses(void*) override {}
+    };
+
+    qv::ui::MinimapView mm;
+    qv::ui::MinimapInput in{};
+    in.primary_tex = 1u;
+    in.oriented_w = 2000;
+    in.oriented_h = 2000;
+    in.viewport_w_px = 1000.0f;
+    in.viewport_h_px = 800.0f;
+    in.zoom_scale = 2.0f;
+
+    const auto lay = mm.ComputeLayout(in, 1.0f);
+    ASSERT_TRUE(lay.visible);
+    const auto tokens = qv::ui::ResolveUiTokens(
+        qv::core::ResolveThemePalette(qv::core::ThemeMode::Dark, qv::core::SystemThemeSnapshot{}),
+        1.0f, "en-US", true);
+
+    // 1) Pointer outside minimap: close button is completely hidden (0 ui.close icons).
+    SpyBatcher out_b;
+    mm.Emit(out_b, tokens, in);
+    EXPECT_EQ(out_b.icons.size(), 0u);
+    EXPECT_EQ(out_b.prims.size(), 4u); // bg + viewport_box + outer_ring + inner_ring
+
+    // 2) Pointer on minimap interior: unbacked stroked 'x' appears (no extra rect primitive).
+    (void)mm.OnPointerMove(lay.outer_rect.CenterX(), lay.outer_rect.CenterY(), in, 1.0f);
+    SpyBatcher hover_b;
+    mm.Emit(hover_b, tokens, in);
+    EXPECT_EQ(hover_b.icons.size(), 2u); // shadow + foreground ui.close
+    EXPECT_EQ(hover_b.prims.size(), 4u); // still no close-button capsule background
+
+    // 3) Pointer on close button: red highlight backing appears + white 'x'.
+    (void)mm.OnPointerMove(lay.close_btn_rect.CenterX(), lay.close_btn_rect.CenterY(), in, 1.0f);
+    SpyBatcher close_b;
+    mm.Emit(close_b, tokens, in);
+    EXPECT_EQ(close_b.icons.size(), 2u);
+    EXPECT_EQ(close_b.prims.size(), 5u);
+    EXPECT_EQ(close_b.prims.back().fill_rgba8, 0xCCE61919u);
+
+    // 4) Pointer leaves minimap: close button hides again.
+    mm.OnPointerLeave();
+    SpyBatcher leave_b;
+    mm.Emit(leave_b, tokens, in);
+    EXPECT_EQ(leave_b.icons.size(), 0u);
+    EXPECT_EQ(leave_b.prims.size(), 4u);
 }
 
 } // namespace

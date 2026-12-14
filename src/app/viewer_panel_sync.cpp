@@ -102,7 +102,7 @@ void ViewerPanelSync::FlushWritebacks(qv::core::ConfigStore& store,
         last_info_epoch_ = store.DomainEpoch(qv::core::kDomInfoPanel);
     }
 
-    if (outcome && outcome->minimap_closed) {
+    if (outcome && (outcome->minimap_dock_changed || outcome->minimap_closed)) {
         store.Mutate(qv::core::kDomMinimap, [&](qv::core::AppConfig& cfg) {
             cfg.navigator_align_x = static_cast<int32_t>(root.Minimap().AlignX());
             cfg.navigator_align_y = static_cast<int32_t>(root.Minimap().AlignY());

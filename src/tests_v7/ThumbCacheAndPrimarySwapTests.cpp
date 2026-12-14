@@ -69,6 +69,13 @@ struct ViewerSessionTestAccessor {
     static qv::core::CommandBus* CmdBus(ViewerSession& s) noexcept {
         return s.cmd_bus_.get();
     }
+    static qv::core::ViewState& View(ViewerSession& s) noexcept { return s.view_; }
+    static void SetImageAndClientSize(ViewerSession& s, uint32_t iw, uint32_t ih, uint32_t cw, uint32_t ch) noexcept {
+        s.img_logical_w_ = iw;
+        s.img_logical_h_ = ih;
+        s.client_w_ = cw;
+        s.client_h_ = ch;
+    }
 };
 
 } // namespace qv::app
@@ -199,12 +206,19 @@ public:
     }
     void ApplyThemeChrome(bool, uint32_t) noexcept override {}
     void PostWindowAppMsg(uint32_t, uint64_t, int64_t) noexcept override {}
-    void SetTimerMs(uint32_t, uint32_t) noexcept override {}
+    void SetTimerMs(uint32_t id, uint32_t ms) noexcept override { armed_timers[id] = ms; }
     void KillTimerId(uint32_t id) noexcept override { killed_timers.push_back(id); }
+    void SetCursorShape(qv::core::CursorShape shape) noexcept override {
+        last_cursor_shape = shape;
+        cursor_history.push_back(shape);
+    }
     void Close() noexcept override {}
 
-    std::string           last_title;
-    std::vector<uint32_t> killed_timers;
+    std::string                        last_title;
+    std::vector<uint32_t>              killed_timers;
+    std::unordered_map<uint32_t, uint32_t> armed_timers;
+    qv::core::CursorShape              last_cursor_shape = qv::core::CursorShape::Default;
+    std::vector<qv::core::CursorShape> cursor_history;
 };
 
 class MockRhiDevice final : public qv::rhi::IRhiDevice {
@@ -1262,6 +1276,185 @@ TEST(ThumbCacheAndPrimarySwapTests, ToolbarCommandsAndBindingsSurviveOver16Windo
         concurrent.push_back(std::move(session));
     }
     concurrent.clear();
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, MinimapSessionCursorResetToggleOsdDockWritebackAndSvgRoiTimer) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.scheduler = qv::core::CreateJobScheduler(1);
+    auto plat = std::make_unique<MockThumbPlatform>();
+    const std::string svg_script = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"200\"><script>1</script></svg>";
+    plat->SetFile("C:/qv_mm/wv.svg", std::vector<uint8_t>(svg_script.begin(), svg_script.end()));
+    services.platform = std::move(plat);
+    services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    services.file_system = std::make_unique<MockThumbFileSystem>();
+    services.rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+    services.config_store.Mutate(qv::core::kDomControls, [](qv::core::AppConfig& c) {
+        c.pan_step_normal = 30.0f;
+        c.invert_wheel = true;
+    });
+
+    ViewerSession session(services);
+    auto mock_win = std::make_unique<MockWindow>();
+    MockWindow* win_ptr = mock_win.get();
+    ViewerSessionTestAccessor::SetWindow(session, std::move(mock_win));
+
+    auto* ui = ViewerSessionTestAccessor::UiBridge(session);
+    auto* gb = ViewerSessionTestAccessor::GalleryBridge(session);
+    ASSERT_NE(ui, nullptr);
+    ASSERT_NE(gb, nullptr);
+
+    qv::pal::WindowCallbacks cb{};
+    cb.user_ctx = &session;
+    ui->WrapWindowCallbacks(cb);
+    qv::app::UiTelemetryProviders tp{};
+    tp.services = &services;
+    tp.window = win_ptr;
+    ui->AttachProviders(tp);
+
+    // 1) Large overflowing image (2560x1440 at 1.0x in 1280x720 -> 2.0x overflow)
+    ViewerSessionTestAccessor::SetImageAndClientSize(session, 2560u, 1440u, 1280u, 720u);
+    ViewerSessionTestAccessor::View(session).scale = 1.0f;
+    const auto panels = gb->PreparePanelsContext(session, *ui, false);
+    ASSERT_NE(panels.minimap, nullptr);
+    EXPECT_FLOAT_EQ(panels.minimap->pan_step_normal, 30.0f);
+    EXPECT_TRUE(panels.minimap->invert_wheel);
+
+    const auto lay = ui->Root().Minimap().ComputeLayout(*panels.minimap, 1.0f);
+    ASSERT_TRUE(lay.visible);
+
+    // Cursor propagation through ViewerUiBridge::HandleInput (interior Hand, edge SizeAll, leave Default)
+    qv::core::InputEvent ev{};
+    ev.type = qv::core::InputEventType::MouseMove;
+    ev.x_dip = lay.outer_rect.CenterX();
+    ev.y_dip = lay.outer_rect.CenterY();
+    cb.on_input(&session, ev);
+    EXPECT_EQ(win_ptr->last_cursor_shape, qv::core::CursorShape::Hand);
+
+    ev.x_dip = lay.outer_rect.x - 4.0f;
+    ev.y_dip = lay.outer_rect.CenterY();
+    cb.on_input(&session, ev);
+    EXPECT_EQ(win_ptr->last_cursor_shape, qv::core::CursorShape::SizeAll);
+
+    // Wheel with Ctrl yields to canvas zoom; wheel without Ctrl pans using config pan_step_normal & invert_wheel
+    qv::core::InputEvent wev{};
+    wev.type = qv::core::InputEventType::MouseWheel;
+    wev.x_dip = lay.outer_rect.x - 4.0f;
+    wev.y_dip = lay.outer_rect.CenterY();
+    wev.wheel_delta = 1.0f;
+    wev.mods = qv::core::MOD_NONE;
+    ViewerSessionTestAccessor::View(session).pan_y = 0.0f;
+    cb.on_input(&session, wev);
+    EXPECT_NEAR(ViewerSessionTestAccessor::View(session).pan_y, -30.0f, 1e-3f);
+
+    // Edge drag + release persists navigator_* config fields via FlushWritebacks
+    ev.type = qv::core::InputEventType::MouseDown;
+    ev.button = qv::core::MouseButton::Left;
+    ev.x_dip = lay.outer_rect.x - 4.0f;
+    ev.y_dip = lay.outer_rect.CenterY();
+    cb.on_input(&session, ev);
+    ev.type = qv::core::InputEventType::MouseMove;
+    ev.x_dip = 16.0f;
+    ev.y_dip = 680.0f;
+    cb.on_input(&session, ev);
+    ev.type = qv::core::InputEventType::MouseUp;
+    cb.on_input(&session, ev);
+    EXPECT_EQ(services.config_store.Config().navigator_align_x, 0);
+    EXPECT_EQ(services.config_store.Config().navigator_align_y, 1);
+
+    ev.type = qv::core::InputEventType::MouseLeave;
+    cb.on_input(&session, ev);
+    EXPECT_EQ(win_ptr->last_cursor_shape, qv::core::CursorShape::Default);
+
+    // 2) ToggleMinimapCommand accurate OSD & OnImageActivated override reset
+    gb->ToggleMinimapCommand(session, *ui); // visible -> Hide
+    EXPECT_EQ(ui->Root().Minimap().Override(), qv::ui::MinimapOverride::Hide);
+    const std::string_view off_str = qv::ui::GetString(ui->ActiveLanguage(), qv::ui::StringId::Settings_Option_Off);
+    EXPECT_NE(ui->Root().Osd().ActiveText().find(off_str), std::string::npos);
+
+    gb->ToggleMinimapCommand(session, *ui); // hidden -> Show
+    EXPECT_EQ(ui->Root().Minimap().Override(), qv::ui::MinimapOverride::Show);
+    const std::string_view on_str = qv::ui::GetString(ui->ActiveLanguage(), qv::ui::StringId::Settings_Option_On);
+    EXPECT_NE(ui->Root().Osd().ActiveText().find(on_str), std::string::npos);
+
+    ui->OnActiveCodecChanged("Wuffs");
+    EXPECT_EQ(ui->Root().Minimap().Override(), qv::ui::MinimapOverride::Auto);
+
+    // 3) RedrawAfterViewMutate arms kTimerSvgRoi (50ms) when WebView SVG is active
+    AppServices wv_services{};
+    wv_services.governor = qv::core::CreateMemoryBudgetGovernor();
+    wv_services.scheduler = qv::core::CreateJobScheduler(1);
+    auto wv_plat = std::make_unique<MockThumbPlatform>();
+    wv_plat->SetFile("C:/qv_mm/wv.svg", std::vector<uint8_t>(svg_script.begin(), svg_script.end()));
+    wv_services.platform = std::move(wv_plat);
+    wv_services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    wv_services.file_system = std::make_unique<MockThumbFileSystem>();
+    wv_services.rhi = qv::rhi::CreateD3D11RhiDevice(wv_services.governor.get());
+    ASSERT_NE(wv_services.rhi, nullptr);
+
+    qv::pal::WindowCreateDesc wd{};
+    wd.title_utf8 = "QV7_WvSvgRoiTest";
+    wd.width = 200;
+    wd.height = 160;
+    auto real_win = qv::pal::CreateWin32Window(wd, qv::pal::WindowCallbacks{});
+    ASSERT_NE(real_win, nullptr);
+    ASSERT_TRUE(wv_services.rhi->BeginAsyncInit(real_win->NativeHandle(), true));
+    for (int i = 0; i < 300 && !wv_services.rhi->IsGpuReady(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    ASSERT_TRUE(wv_services.rhi->IsGpuReady());
+
+    class SpyWindow final : public qv::pal::IWindow {
+    public:
+        explicit SpyWindow(std::unique_ptr<qv::pal::IWindow> inner) : inner_(std::move(inner)) {}
+        void* NativeHandle() const noexcept override { return inner_->NativeHandle(); }
+        void ShowAndPresentInitial(bool a) noexcept override { inner_->ShowAndPresentInitial(a); }
+        bool IsVisible() const noexcept override { return inner_->IsVisible(); }
+        void Invalidate() noexcept override { inner_->Invalidate(); }
+        void SetTitle(std::string_view t) override { inner_->SetTitle(t); }
+        void SetWindowRectPx(int32_t x, int32_t y, int32_t w, int32_t h, bool a) noexcept override { inner_->SetWindowRectPx(x, y, w, h, a); }
+        void GetWindowRectPx(int32_t r[4]) const noexcept override { inner_->GetWindowRectPx(r); }
+        void GetNormalRestoreRectPx(int32_t r[4]) const noexcept override { inner_->GetNormalRestoreRectPx(r); }
+        void GetClientSizePx(uint32_t& w, uint32_t& h) const noexcept override { inner_->GetClientSizePx(w, h); }
+        void GetMonitorWorkAreaPx(int32_t r[4]) const noexcept override { inner_->GetMonitorWorkAreaPx(r); }
+        float DpiScale() const noexcept override { return inner_->DpiScale(); }
+        void SetAlwaysOnTop(bool t) noexcept override { inner_->SetAlwaysOnTop(t); }
+        bool IsAlwaysOnTop() const noexcept override { return inner_->IsAlwaysOnTop(); }
+        void SetFullscreen(bool f) noexcept override { inner_->SetFullscreen(f); }
+        bool IsFullscreen() const noexcept override { return inner_->IsFullscreen(); }
+        bool IsMinimized() const noexcept override { return inner_->IsMinimized(); }
+        bool IsMaximized() const noexcept override { return inner_->IsMaximized(); }
+        void ApplyPostFrame0Hydration(bool e) noexcept override { inner_->ApplyPostFrame0Hydration(e); }
+        bool SetBackdropStyle(qv::pal::BackdropStyle s) noexcept override { return inner_->SetBackdropStyle(s); }
+        qv::pal::BackdropStyle GetBackdropStyle() const noexcept override { return inner_->GetBackdropStyle(); }
+        void ApplyThemeChrome(bool d, uint32_t b) noexcept override { inner_->ApplyThemeChrome(d, b); }
+        void PostWindowAppMsg(uint32_t m, uint64_t w, int64_t l) noexcept override { inner_->PostWindowAppMsg(m, w, l); }
+        void SetTimerMs(uint32_t id, uint32_t ms) noexcept override {
+            armed_timers[id] = ms;
+            inner_->SetTimerMs(id, ms);
+        }
+        void KillTimerId(uint32_t id) noexcept override { inner_->KillTimerId(id); }
+        void Close() noexcept override { inner_->Close(); }
+        std::unique_ptr<qv::pal::IWindow> inner_;
+        std::unordered_map<uint32_t, uint32_t> armed_timers;
+    };
+
+    ViewerSession wv_session(wv_services);
+    auto spy_win = std::make_unique<SpyWindow>(std::move(real_win));
+    SpyWindow* spy_ptr = spy_win.get();
+    void* wv_hwnd = spy_ptr->NativeHandle();
+    ViewerSessionTestAccessor::SetWindow(wv_session, std::move(spy_win));
+
+    qv::core::PixelFrame dummy{};
+    dummy.width = 200; dummy.height = 200; dummy.format = qv::core::PixelFormat::BGRA8;
+    ViewerSessionTestAccessor::ActivateMedia(wv_session, "C:/qv_mm/wv.svg", dummy);
+    ASSERT_TRUE(ViewerSessionTestAccessor::MediaBridge(wv_session)->IsWebViewSvgActive());
+    spy_ptr->armed_timers.clear();
+    qv::app::ViewerToolbarCommands::RedrawAfterViewMutate(wv_session);
+    ASSERT_TRUE(spy_ptr->armed_timers.contains(ViewerSession::kTimerSvgRoi));
+    EXPECT_EQ(spy_ptr->armed_timers[ViewerSession::kTimerSvgRoi], 50u);
+    ViewerSessionTestAccessor::Teardown(wv_session);
+    wv_services.rhi->OnWindowDestroyed(wv_hwnd);
 }
 
 } // namespace

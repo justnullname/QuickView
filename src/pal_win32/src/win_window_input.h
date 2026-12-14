@@ -33,4 +33,7 @@ void HandleWin32MouseLeave(bool& io_tracking,
                            bool window_active,
                            const WindowCallbacks& cb) noexcept;
 
+// Applies logical CursorShape via USER32 LoadCursorW + SetCursor.
+void ApplyWin32CursorShape(qv::core::CursorShape shape) noexcept;
+
 } // namespace qv::pal::detail
