@@ -12,6 +12,8 @@
 namespace qv::app {
 
 struct AppServices;
+class ViewerSession;
+class ViewerUiBridge;
 class ViewerColorBridge;
 class ViewerConfigBridge;
 class ViewerPanelSync;
@@ -19,6 +21,11 @@ class ViewerTitanBridge;
 class ViewerMediaBridge;
 class ViewerGalleryBridge;
 class ViewerInputRouter;
+
+struct ToolbarCmdBindCtx {
+    ViewerSession*  session = nullptr;
+    ViewerUiBridge* ui = nullptr;
+};
 
 struct UiTelemetryProviders {
     AppServices*             services = nullptr;
@@ -75,6 +82,7 @@ public:
     qv::ui::UiRoot& Root() noexcept { return ui_root_; }
     const qv::ui::UiRoot& Root() const noexcept { return ui_root_; }
     ViewerGalleryBridge* GalleryBridge() noexcept { return gallery_bridge_.get(); }
+    ToolbarCmdBindCtx& ToolbarCmdCtx() noexcept { return toolbar_cmd_ctx_; }
     void RequestUiAnimTick() noexcept { SyncUiAnimTimer(true); }
 
 private:
@@ -119,6 +127,7 @@ private:
     bool                     has_env_backdrop_ = false;
     std::string              env_osd_text_;
     std::string              telemetry_out_path_;
+    ToolbarCmdBindCtx        toolbar_cmd_ctx_{};
 };
 
 } // namespace qv::app

@@ -86,10 +86,11 @@ Rect InfoPanel::ComputePanelRect(float viewport_w_px,
         // v6 DrawCompactInfo blueprint: 22dp height, 12dp left/right padding, 16dp '+' and 'x' buttons
         panel_h = DpToPx(22.0f, s);
         const float non_text_w = DpToPx(70.0f, s);
-        const float max_panel_w = std::max(DpToPx(120.0f, s), max_right - min_left);
+        const float max_panel_w = std::max(DpToPx(80.0f, s), max_right - min_left);
+        const float min_panel_w = std::min(DpToPx(140.0f, s), max_panel_w);
         const std::string line = BuildCompactLine(data, std::max(DpToPx(40.0f, s), max_panel_w - non_text_w), font_px, batcher);
         panel_w = std::clamp(non_text_w + MeasureUtf8Width(line, font_px, batcher),
-                             DpToPx(140.0f, s), max_panel_w);
+                             min_panel_w, max_panel_w);
     } else {
         // v6 compact InfoPanel blueprint: no title header bar, starts directly at Row 0 (File),
         // icon(18dp) + label(54dp) + value, 18dp compact row height, width clamped to 230..310dp.
@@ -109,7 +110,9 @@ Rect InfoPanel::ComputePanelRect(float viewport_w_px,
             if (i == 0u) w += DpToPx(38.0f, s); // Room for top-right '-' and 'x' buttons
             max_row_w = std::max(max_row_w, w);
         }
-        panel_w = std::clamp(max_row_w, DpToPx(230.0f, s), std::min(DpToPx(310.0f, s), max_right - min_left));
+        const float max_panel_w = std::max(DpToPx(120.0f, s), std::min(DpToPx(310.0f, s), max_right - min_left));
+        const float min_panel_w = std::min(DpToPx(230.0f, s), max_panel_w);
+        panel_w = std::clamp(max_row_w, min_panel_w, max_panel_w);
         panel_h = DpToPx(6.0f, s) + static_cast<float>(rows_.size()) * row_h + DpToPx(8.0f, s);
         if (data.has_histogram && ShouldShowHistogram()) {
             panel_h += DpToPx(74.0f, s);

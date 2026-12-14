@@ -12,31 +12,7 @@ namespace qv::app {
 
 namespace {
 
-struct CmdBindCtx {
-    ViewerSession*  session = nullptr;
-    ViewerUiBridge* ui = nullptr;
-};
-
-constexpr size_t kMaxCmdCtxSlots = 16;
-CmdBindCtx g_cmd_ctxs[kMaxCmdCtxSlots]{};
-
-CmdBindCtx* AcquireCmdCtx(ViewerSession* s, ViewerUiBridge* u) noexcept {
-    for (auto& slot : g_cmd_ctxs) {
-        if (slot.session == s || slot.ui == u) {
-            slot.session = s;
-            slot.ui = u;
-            return &slot;
-        }
-    }
-    for (auto& slot : g_cmd_ctxs) {
-        if (!slot.session) {
-            slot.session = s;
-            slot.ui = u;
-            return &slot;
-        }
-    }
-    return &g_cmd_ctxs[0];
-}
+using CmdBindCtx = ToolbarCmdBindCtx;
 
 } // namespace
 
@@ -58,7 +34,9 @@ void ViewerToolbarCommands::ShowZoomOsd(const ViewerSession& session, ViewerUiBr
 
 void ViewerToolbarCommands::RegisterAll(ViewerSession& session, ViewerUiBridge& ui_bridge) {
     if (!session.cmd_bus_) return;
-    CmdBindCtx* bctx = AcquireCmdCtx(&session, &ui_bridge);
+    CmdBindCtx* bctx = &ui_bridge.ToolbarCmdCtx();
+    bctx->session = &session;
+    bctx->ui = &ui_bridge;
     auto& bus = *session.cmd_bus_;
 
     auto reg = [&](uint32_t id, std::string_view key, std::string_view icon,

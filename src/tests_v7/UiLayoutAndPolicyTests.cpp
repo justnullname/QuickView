@@ -581,4 +581,110 @@ TEST(UiLayoutAndPolicyTests, GalleryDetailColumnsMaskAndConfigWriteback) {
     EXPECT_EQ(wb.thumb_size_px, 240);
 }
 
+TEST(UiLayoutAndPolicyTests, ToolbarOnPointerUpSurvivesReentrantSlotsRebuild) {
+    auto bus = qv::core::CreateCommandBus();
+    qv::ui::ToolbarView tb;
+    qv::ui::ToolbarRuntimeState st{};
+    st.mode = qv::ui::ToolbarMode::Standard;
+    st.active_when_mask = qv::core::WHEN_HAS_IMAGE;
+    st.pinned = true;
+    st.ui_animations_enabled = false;
+
+    struct ReentrantCtx {
+        qv::ui::ToolbarView* tb = nullptr;
+        qv::core::CommandBus* bus = nullptr;
+        int calls = 0;
+    } rctx{&tb, bus.get(), 0};
+
+    qv::core::CommandDesc d{};
+    d.id = 2101u;
+    d.key = "core.transform.rotate_left";
+    d.group = qv::core::CommandGroup::Transform;
+    d.required_mask = qv::core::WHEN_HAS_IMAGE;
+    d.user_ctx = &rctx;
+    d.invoke = [](void* c, const qv::core::CommandContext&) {
+        auto* ctx = static_cast<ReentrantCtx*>(c);
+        ++ctx->calls;
+        // Reentrantly rebuild slots_ with a narrow viewport (shrinking/clearing slots_)
+        // and then switch to Animated mode (growing/reallocating slots_).
+        qv::ui::ToolbarRuntimeState narrow{};
+        narrow.mode = qv::ui::ToolbarMode::Animated;
+        narrow.active_when_mask = qv::core::WHEN_HAS_IMAGE | qv::core::WHEN_IS_ANIMATED;
+        narrow.pinned = true;
+        narrow.ui_animations_enabled = false;
+        (void)ctx->tb->Update(200u, 140.0f, 400.0f, 1.0f, narrow, ctx->bus);
+        (void)ctx->tb->Update(220u, 1600.0f, 900.0f, 1.0f, narrow, ctx->bus);
+        return true;
+    };
+    ASSERT_TRUE(bus->RegisterCommand(d));
+    tb.ForceShowNow();
+
+    qv::ui::Rect cap{}, scrub{}, fpill{}, spcap{};
+    std::vector<qv::ui::ToolbarResolvedSlot> slots;
+    ASSERT_TRUE(tb.ComputeLayout(1280.0f, 800.0f, 1.0f, st, bus.get(), cap, scrub, fpill, spcap, slots));
+    const qv::ui::ToolbarResolvedSlot* target = nullptr;
+    for (const auto& s : slots) {
+        if (s.command_key == "core.transform.rotate_left") { target = &s; break; }
+    }
+    ASSERT_NE(target, nullptr);
+
+    qv::core::CommandContext cctx{0u, qv::core::WHEN_HAS_IMAGE, {}, {}};
+    const float cx = target->rect_px.CenterX();
+    const float cy = target->rect_px.CenterY();
+    (void)tb.OnPointerDown(cx, cy, 100u, 1280.0f, 800.0f, 1.0f, st, bus.get(), cctx);
+    const auto up = tb.OnPointerUp(cx, cy, 120u, 1280.0f, 800.0f, 1.0f, st, bus.get(), cctx);
+    EXPECT_TRUE(up.dispatched_command);
+    EXPECT_EQ(up.command_key, "core.transform.rotate_left");
+    EXPECT_EQ(rctx.calls, 1);
+}
+
+TEST(UiLayoutAndPolicyTests, NarrowWindowInfoPanelAndSliderClampDoNotInvertBounds) {
+    qv::core::ConfigStore store;
+    store.Mutate(qv::core::kDomInfoPanel, [](qv::core::AppConfig& c) {
+        c.info_panel_scale = 5; // 200% scale
+    });
+    qv::ui::InfoPanel panel;
+    panel.ApplyConfig(store.Config());
+
+    qv::ui::InfoPanelData d{};
+    d.file_name_utf8 = "very_long_sample_filename_for_narrow_window_test.jxl";
+    d.image_width = 21057;
+    d.image_height = 17915;
+
+    panel.SetMode(qv::ui::InfoPanelMode::Compact);
+    const auto r_compact = panel.ComputePanelRect(180.0f, 300.0f, 1.0f, 0.0f, d, nullptr);
+    EXPECT_GT(r_compact.w, 0.0f);
+    EXPECT_GT(r_compact.h, 0.0f);
+
+    panel.SetMode(qv::ui::InfoPanelMode::Full);
+    const auto r_full = panel.ComputePanelRect(180.0f, 300.0f, 1.0f, 0.0f, d, nullptr);
+    EXPECT_GT(r_full.w, 0.0f);
+    EXPECT_GT(r_full.h, 0.0f);
+
+    struct NullBatcher final : public qv::rhi::ISdfUiBatcher {
+        uint32_t prims = 0;
+        void SetGlassBlurEnabled(bool, float) noexcept override {}
+        void SetDpiScale(float) noexcept override {}
+        void PushPrimitive(const qv::rhi::SdfPrimitive&) override { ++prims; }
+        void PushGlyphQuad(const qv::rhi::GlyphQuad&) override {}
+        void PushTextRun(std::string_view, float, float, float, float, uint32_t, std::string_view, bool) override {}
+        bool RegisterVectorIcon(const qv::rhi::IconPathDesc&) override { return true; }
+        bool PushVectorIcon(std::string_view, float, float, float, uint32_t) override { return true; }
+        uint32_t ActiveGlassCount() const noexcept override { return 0u; }
+        uint32_t ActivePrimitiveCount() const noexcept override { return prims; }
+        uint32_t ActiveGlyphCount() const noexcept override { return 0u; }
+        void FlushUiPasses(void*) override {}
+    } batcher;
+
+    qv::ui::UiTokens tokens{};
+    tokens.dpi_scale = 1.5f;
+    qv::ui::widgets::SliderOpts sopts{};
+    sopts.value_01 = 0.5f;
+    sopts.variant = qv::ui::widgets::SliderVariant::Standard;
+    sopts.dragging = true;
+    // Track width (4px) strictly narrower than thumb diameter (12dp * 1.5 = 18px).
+    qv::ui::widgets::DrawSlider(batcher, tokens, qv::ui::Rect{10.0f, 10.0f, 4.0f, 16.0f}, sopts);
+    EXPECT_GE(batcher.prims, 2u);
+}
+
 } // namespace

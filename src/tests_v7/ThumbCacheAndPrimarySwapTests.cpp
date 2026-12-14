@@ -1,5 +1,6 @@
 #include "viewer_gallery_bridge.h"
 #include "viewer_session.h"
+#include "viewer_toolbar_commands.h"
 #include "viewer_ui_bridge.h"
 #include "qv_codecs/color_math.h"
 #include "qv_codecs/decoder.h"
@@ -64,6 +65,9 @@ struct ViewerSessionTestAccessor {
     }
     static qv::core::FileNavigator* Navigator(ViewerSession& s) noexcept {
         return s.navigator_.get();
+    }
+    static qv::core::CommandBus* CmdBus(ViewerSession& s) noexcept {
+        return s.cmd_bus_.get();
     }
 };
 
@@ -1161,6 +1165,103 @@ TEST(ThumbCacheAndPrimarySwapTests, MidDecodeCancellationDoesNotPoisonNegativeCa
     (void)gb->PreparePanelsContext(session, *ui, true);
     EXPECT_EQ(gb->ThumbCacheEntryCount(), 1u);
     EXPECT_FALSE(gb->HasActiveThumbWork());
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, GalleryThumbUploadAfterDirectoryReloadRefreshesViewsBeforeComparing) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.scheduler = qv::core::CreateJobScheduler(1);
+    auto plat = std::make_unique<MockThumbPlatform>();
+    MockThumbPlatform* plat_ptr = plat.get();
+    const std::vector<uint8_t> valid_png = MakeSyntheticRgba8Png(64u, 64u);
+    plat_ptr->SetFile("C:/qv_reload/old_long_filename_0001_aaaaaaaaaaaa.png", valid_png);
+    plat_ptr->SetFile("C:/qv_reload/new_replacement_file_bbbbbbbbbbbb.png", valid_png);
+    services.platform = std::move(plat);
+    services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    auto fs = std::make_unique<MockThumbFileSystem>();
+    MockThumbFileSystem* fs_ptr = fs.get();
+    fs_ptr->entries = {
+        {"old_long_filename_0001_aaaaaaaaaaaa.png", "C:/qv_reload/old_long_filename_0001_aaaaaaaaaaaa.png",
+         valid_png.size(), 10u, false, false},
+    };
+    services.file_system = std::move(fs);
+    services.rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+
+    ViewerSession session(services);
+    ViewerSessionTestAccessor::SetWindow(session, std::make_unique<MockWindow>());
+    auto* nav = ViewerSessionTestAccessor::Navigator(session);
+    auto* ui = ViewerSessionTestAccessor::UiBridge(session);
+    auto* gb = ViewerSessionTestAccessor::GalleryBridge(session);
+    ASSERT_TRUE(nav->OpenDirectory("C:/qv_reload"));
+    ui->Root().Gallery().Open(qv::ui::GalleryMode::FullGrid, 0, 1000u);
+
+    const auto panels = gb->PreparePanelsContext(session, *ui, true);
+    panels.gallery->notify_visible_range(panels.gallery->user_ctx, 0u, 0u, 0u, 160u);
+    services.scheduler->WaitAllIdle();
+    ASSERT_TRUE(gb->HasPendingUploads());
+
+    // Mutate directory entries and reload navigator (frees old path strings while
+    // pending_uploads_ still holds the decoded thumbnail for the old path).
+    fs_ptr->entries = {
+        {"new_replacement_file_bbbbbbbbbbbb.png", "C:/qv_reload/new_replacement_file_bbbbbbbbbbbb.png",
+         valid_png.size(), 20u, false, false},
+    };
+    ASSERT_TRUE(nav->OpenDirectory("C:/qv_reload"));
+
+    // PreparePanelsContext must refresh gallery_items_ BEFORE pumping uploads (zero UAF under ASan).
+    const auto panels2 = gb->PreparePanelsContext(session, *ui, true);
+    ASSERT_EQ(panels2.gallery->items.size(), 1u);
+    EXPECT_EQ(panels2.gallery->items[0].name_utf8, "new_replacement_file_bbbbbbbbbbbb.png");
+    EXPECT_FALSE(gb->HasPendingUploads());
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, ToolbarCommandsAndBindingsSurviveOver16WindowLifecycles) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.scheduler = qv::core::CreateJobScheduler(1);
+    services.platform = std::make_unique<MockThumbPlatform>();
+    services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    services.file_system = std::make_unique<MockThumbFileSystem>();
+    services.rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+
+    // Open and close 18 sessions sequentially, registering toolbar commands on each
+    // and dispatching on the 18th (would UAF slot 0 with static 16-slot g_cmd_ctxs).
+    for (int i = 0; i < 18; ++i) {
+        auto session = std::make_unique<ViewerSession>(services);
+        auto* ui = ViewerSessionTestAccessor::UiBridge(*session);
+        auto* bus = ViewerSessionTestAccessor::CmdBus(*session);
+        ASSERT_NE(ui, nullptr);
+        ASSERT_NE(bus, nullptr);
+        qv::app::ViewerToolbarCommands::RegisterAll(*session, *ui);
+        const auto pin_id = bus->ResolveId("core.toolbar.pin");
+        ASSERT_NE(pin_id, qv::core::kInvalidCommandId);
+        const bool before = ui->IsToolbarPinned();
+        const qv::core::CommandContext cctx{0u, qv::core::WHEN_HAS_IMAGE, {}, {}};
+        EXPECT_TRUE(bus->Dispatch(pin_id, cctx));
+        EXPECT_NE(ui->IsToolbarPinned(), before);
+    }
+
+    // 18 concurrent sessions with WrapWindowCallbacks + AttachProviders must not drop callbacks.
+    std::vector<std::unique_ptr<ViewerSession>> concurrent;
+    concurrent.reserve(18u);
+    for (int i = 0; i < 18; ++i) {
+        auto session = std::make_unique<ViewerSession>(services);
+        auto* ui = ViewerSessionTestAccessor::UiBridge(*session);
+        qv::pal::WindowCallbacks cb{};
+        cb.user_ctx = session.get();
+        ui->WrapWindowCallbacks(cb);
+        qv::app::UiTelemetryProviders tp{};
+        tp.services = &services;
+        ui->AttachProviders(tp);
+        const auto pin_id = ViewerSessionTestAccessor::CmdBus(*session)->ResolveId("core.toolbar.pin");
+        ASSERT_NE(pin_id, qv::core::kInvalidCommandId);
+        const bool before = ui->IsToolbarPinned();
+        const qv::core::CommandContext cctx{0u, qv::core::WHEN_HAS_IMAGE, {}, {}};
+        EXPECT_TRUE(ViewerSessionTestAccessor::CmdBus(*session)->Dispatch(pin_id, cctx));
+        EXPECT_NE(ui->IsToolbarPinned(), before);
+        concurrent.push_back(std::move(session));
+    }
+    concurrent.clear();
 }
 
 } // namespace

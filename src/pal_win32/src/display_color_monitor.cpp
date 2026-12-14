@@ -332,10 +332,10 @@ private:
                 bool found = false;
                 for (UINT ai = 0; !found; ++ai) {
                     IDXGIAdapter1* adapter = nullptr;
-                    if (factory->EnumAdapters1(ai, &adapter) == DXGI_ERROR_NOT_FOUND) break;
+                    if (FAILED(factory->EnumAdapters1(ai, &adapter)) || !adapter) break;
                     for (UINT oi = 0; !found; ++oi) {
                         IDXGIOutput* output = nullptr;
-                        if (adapter->EnumOutputs(oi, &output) == DXGI_ERROR_NOT_FOUND) break;
+                        if (FAILED(adapter->EnumOutputs(oi, &output)) || !output) break;
                         DXGI_OUTPUT_DESC od{};
                         if (SUCCEEDED(output->GetDesc(&od)) && od.Monitor == hmon) {
                             found = true;

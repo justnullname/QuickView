@@ -287,7 +287,9 @@ void DrawSlider(qv::rhi::ISdfUiBatcher& batcher,
         const float thumb_d = (opts.variant == SliderVariant::ScrubBar)
                                   ? DpToPx(opts.dragging ? 8.0f : 6.0f, s)
                                   : DpToPx(opts.dragging ? 12.0f : 10.0f, s);
-        const float cx = std::clamp(track.x + fill_w, track.x + thumb_d * 0.5f, track.Right() - thumb_d * 0.5f);
+        const float lo = track.x + thumb_d * 0.5f;
+        const float hi = track.Right() - thumb_d * 0.5f;
+        const float cx = (lo <= hi) ? std::clamp(track.x + fill_w, lo, hi) : track.CenterX();
         const Rect thumb{cx - thumb_d * 0.5f, track.CenterY() - thumb_d * 0.5f, thumb_d, thumb_d};
         PushSolidRect(batcher, thumb, thumb_d * 0.5f, ScaleColorAlpha(0xFFFFFFFFu, op),
                       ScaleColorAlpha(fill_col, op), 1.5f);

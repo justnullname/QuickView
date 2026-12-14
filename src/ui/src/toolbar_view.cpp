@@ -409,15 +409,19 @@ ToolbarAction ToolbarView::OnPointerUp(float x_px, float y_px, uint64_t now_ms,
 
     const auto& slot = slots_[static_cast<size_t>(was_pressed)];
     if (slot.rect_px.Contains(x_px, y_px) && slot.enabled) {
+        // Snapshot fields by value before Dispatch(): command handlers may synchronously
+        // redraw the overlay and rebuild/reallocate slots_, invalidating the reference.
+        const std::string_view cmd_key = slot.command_key;
+        const qv::core::CommandId cmd_id = slot.resolved_cmd_id;
         act.consumed = true;
         act.needs_redraw = true;
-        if (StripCorePrefix(slot.command_key) == "anim.speed_toggle") {
+        if (StripCorePrefix(cmd_key) == "anim.speed_toggle") {
             speed_popup_open_ = !speed_popup_open_;
         }
-        if (cmd_bus && slot.resolved_cmd_id != qv::core::kInvalidCommandId) {
-            act.dispatched_command = cmd_bus->Dispatch(slot.resolved_cmd_id, cmd_ctx);
+        if (cmd_bus && cmd_id != qv::core::kInvalidCommandId) {
+            act.dispatched_command = cmd_bus->Dispatch(cmd_id, cmd_ctx);
         }
-        act.command_key = slot.command_key;
+        act.command_key = cmd_key;
     }
     return act;
 }

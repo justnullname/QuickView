@@ -22,6 +22,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <mutex>
+#include <vector>
 
 namespace qv::app {
 
@@ -36,18 +38,29 @@ bool ReadEnvUtf8(const wchar_t* name, std::string& out) {
 }
 
 struct BridgeBinding { void* session_ctx = nullptr; ViewerUiBridge* bridge = nullptr; };
-BridgeBinding g_bindings[16]{};
+std::mutex g_bindings_mtx;
+std::vector<BridgeBinding> g_bindings;
 
 void RegisterBinding(void* session_ctx, ViewerUiBridge* bridge) noexcept {
     if (!session_ctx || !bridge) return;
-    for (auto& b : g_bindings) { if (b.session_ctx == session_ctx || b.bridge == bridge) { b = {session_ctx, bridge}; return; } }
-    for (auto& b : g_bindings) { if (!b.bridge) { b = {session_ctx, bridge}; return; } }
+    std::lock_guard<std::mutex> lk(g_bindings_mtx);
+    for (auto& b : g_bindings) {
+        if (b.session_ctx == session_ctx || b.bridge == bridge) {
+            b = {session_ctx, bridge};
+            return;
+        }
+    }
+    g_bindings.push_back(BridgeBinding{session_ctx, bridge});
 }
 void UnregisterBinding(ViewerUiBridge* bridge) noexcept {
-    for (auto& b : g_bindings) { if (b.bridge == bridge) b = {}; }
+    std::lock_guard<std::mutex> lk(g_bindings_mtx);
+    std::erase_if(g_bindings, [bridge](const BridgeBinding& b) { return b.bridge == bridge; });
 }
 ViewerUiBridge* FindBridge(void* session_ctx) noexcept {
-    for (const auto& b : g_bindings) { if (b.session_ctx == session_ctx) return b.bridge; }
+    std::lock_guard<std::mutex> lk(g_bindings_mtx);
+    for (const auto& b : g_bindings) {
+        if (b.session_ctx == session_ctx) return b.bridge;
+    }
     return nullptr;
 }
 

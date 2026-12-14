@@ -278,13 +278,15 @@ qv::ui::UiPanelsContext ViewerGalleryBridge::PreparePanelsContext(
         session.view_.scale = std::max({2.0f, min_ov_w, min_ov_h});
     }
     SyncGalleryVisibilityCache(session, ui_bridge);
+    // Refresh gallery_items_ views from current navigator generation BEFORE pumping uploads
+    // so CacheThumbnailFrame never compares string_views into a reloaded/freed navigator list.
+    SyncGalleryItems(session, ui_bridge);
     if (allow_gpu_work && session.services_.rhi && ui_bridge.Root().Gallery().IsVisible()) {
         (void)PumpPendingThumbUploads(session.services_.rhi.get(), ui_bridge);
     }
     SyncPinnedFilmstripCanvasShift(session, ui_bridge);
     UpdateInfoPanelData(session, ui_bridge, allow_gpu_work);
     UpdateMinimapInput(session);
-    SyncGalleryItems(session, ui_bridge);
 
     qv::ui::UiPanelsContext ctx{};
     ctx.info = &info_data_;
