@@ -247,6 +247,7 @@ uint32_t QueryPrimaryMonitorWorkAreaPx(int32_t out_rect[4], float* out_dpi_scale
 qv::core::SystemThemeSnapshot QueryWin32SystemTheme() noexcept;
 std::string_view DetectSystemLocaleBcp47() noexcept;
 void DwmFlushSync() noexcept;
+bool OpenExternalUrlUtf8(std::string_view url_utf8) noexcept;
 
 // Platform service factories.
 std::unique_ptr<IPlatform> CreateWin32Platform();

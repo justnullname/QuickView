@@ -424,6 +424,8 @@ add_library(qv_ui STATIC
     ui/src/debug_hud.cpp
     ui/src/info_panel.cpp
     ui/src/info_rows_builder.cpp
+    ui/src/info_lite_builder.cpp
+    ui/src/info_hdr_builder.cpp
     ui/src/info_histogram.cpp
     ui/src/minimap_view.cpp
     ui/src/gallery_filmstrip.cpp

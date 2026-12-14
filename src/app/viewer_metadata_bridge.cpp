@@ -200,6 +200,11 @@ void ViewerMetadataBridge::ApplyToInfoPanelData(std::string_view active_path_utf
         out_data.gps_utf8.clear();
         out_data.gps_copy_utf8.clear();
         out_data.rating_stars = 0u;
+        out_data.has_gps = false;
+        out_data.has_gps_alt = false;
+        out_data.gps_lat = 0.0;
+        out_data.gps_lon = 0.0;
+        out_data.gps_alt_m = 0.0;
         return;
     }
 
@@ -207,9 +212,14 @@ void ViewerMetadataBridge::ApplyToInfoPanelData(std::string_view active_path_utf
     if (state_ == qv::ui::MetadataLoadState::Ready) {
         ApplyExifToInfoPanelData(cached_meta_.exif, out_data);
         out_data.gps_utf8 = cached_meta_.gps_formatted_utf8;
+        out_data.has_gps = cached_meta_.exif.has_gps;
+        out_data.has_gps_alt = cached_meta_.exif.has_gps_altitude;
+        out_data.gps_lat = cached_meta_.exif.gps_latitude;
+        out_data.gps_lon = cached_meta_.exif.gps_longitude;
+        out_data.gps_alt_m = cached_meta_.exif.gps_altitude;
         if (cached_meta_.exif.has_gps) {
             char gbuf[64]{};
-            std::snprintf(gbuf, sizeof(gbuf), "%.6f, %.6f",
+            std::snprintf(gbuf, sizeof(gbuf), "%.5f, %.5f",
                           cached_meta_.exif.gps_latitude, cached_meta_.exif.gps_longitude);
             out_data.gps_copy_utf8 = gbuf;
         } else {
@@ -221,6 +231,11 @@ void ViewerMetadataBridge::ApplyToInfoPanelData(std::string_view active_path_utf
         out_data.gps_utf8.clear();
         out_data.gps_copy_utf8.clear();
         out_data.rating_stars = 0u;
+        out_data.has_gps = false;
+        out_data.has_gps_alt = false;
+        out_data.gps_lat = 0.0;
+        out_data.gps_lon = 0.0;
+        out_data.gps_alt_m = 0.0;
     }
 }
 

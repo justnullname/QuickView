@@ -26,6 +26,15 @@ namespace qv::app {
 
 namespace {
 
+uint64_t HashPath64Gallery(std::string_view path_utf8) noexcept {
+    uint64_t h = 14695981039346656037ull;
+    for (unsigned char c : path_utf8) {
+        h ^= (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c + 32) : c;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
 bool EnvIsOne(const wchar_t* name) noexcept {
     wchar_t buf[16]{};
     const DWORD n = ::GetEnvironmentVariableW(name, buf, 16);
@@ -82,7 +91,11 @@ void ViewerGalleryBridge::OnImageActivated(ViewerSession& session, ViewerUiBridg
     if (!loader_name.empty()) active_codec_name_.assign(loader_name);
     hist_cached_tex_ = qv::rhi::kInvalidTexture;
     hist_cached_valid_ = false;
+    hist_cached_is_dark_ = ui_bridge.Palette().is_dark;
+    sharp_cached_path_.clear();
     info_data_.has_histogram = false;
+    info_data_.has_sharpness = false;
+    info_data_.has_entropy = false;
     const qv::core::NavItem* cur = session.navigator_ ? session.navigator_->CurrentItem() : nullptr;
     metadata_bridge_.OnImageChanged(cur ? std::string_view(cur->full_path_utf8) : std::string_view{}, active_codec_name_);
     if (!env_m3b2_all_open_) {
@@ -148,7 +161,12 @@ bool ViewerGalleryBridge::HandleKeyDown(ViewerSession& session, ViewerUiBridge& 
         return true;
     }
     if (ev.vk_code == 'I' && !shift) {
-        ToggleInfoCommand(session, ui_bridge);
+        const bool was_open = root.Info().IsOpen();
+        root.Info().ToggleFull();
+        if (was_open && !root.Info().IsOpen()) {
+            root.NotifyOverlayClosed(now_ms, session.input_arbiter_.get());
+        }
+        ViewerToolbarCommands::RedrawAfterViewMutate(session);
         return true;
     }
     if (ev.vk_code == 'M' && !shift) {
@@ -245,6 +263,9 @@ void ViewerGalleryBridge::ApplyUiOutcome(ViewerSession& session, ViewerUiBridge&
             ui_bridge.ShowTransientOsd(
                 out.copy_osd_utf8.empty() ? fallback : std::string_view(out.copy_osd_utf8), now_ms);
         }
+    }
+    if (!out.open_url_utf8.empty()) {
+        (void)qv::pal::OpenExternalUrlUtf8(out.open_url_utf8);
     }
     SyncGalleryVisibilityCache(session, ui_bridge);
     if (out.gallery_open_index >= 0) {
@@ -354,52 +375,23 @@ void ViewerGalleryBridge::UpdateInfoPanelData(ViewerSession& session, ViewerUiBr
     const uint16_t exif_cs = has_ready_meta ? ready_meta.exif.color_space : 0u;
     if (session.media_bridge_ && session.media_bridge_->IsAnimationActive() &&
         session.media_bridge_->AnimFrameCount() > 1u) {
+        info_data_.is_animated = true;
+        info_data_.anim_frame_delay_ms = session.media_bridge_->AnimFrameDelayMs();
+        info_data_.anim_disposal = session.media_bridge_->AnimFrameDisposal();
         info_data_.page_index = session.media_bridge_->AnimFrameIndex() + 1u;
         info_data_.page_total = session.media_bridge_->AnimFrameCount();
     } else if (has_ready_meta && ready_meta.page_total > 1u) {
+        info_data_.is_animated = false;
+        info_data_.anim_frame_delay_ms = 0u;
+        info_data_.anim_disposal = 0u;
         info_data_.page_index = ready_meta.page_index + 1u;
         info_data_.page_total = ready_meta.page_total;
     } else {
+        info_data_.is_animated = false;
+        info_data_.anim_frame_delay_ms = 0u;
+        info_data_.anim_disposal = 0u;
         info_data_.page_index = 1u;
         info_data_.page_total = 1u;
-    }
-
-    if (session.color_bridge_) {
-        const auto& cm = session.color_bridge_->FrameColorMeta();
-        info_data_.color_profile_utf8 = BuildColorProfileUtf8(
-            session.color_bridge_->FrameIccBytes(), cm, exif_cs,
-            session.color_bridge_->HasLut3D());
-        const bool is_hdr_content =
-            session.color_bridge_->IsHdrOutputActive() ||
-            (has_ready_meta && ready_meta.is_hdr) ||
-            session.img_pix_fmt_ == qv::core::PixelFormat::RGBA16F ||
-            session.img_pix_fmt_ == qv::core::PixelFormat::RGBA32F ||
-            cm.transfer == qv::core::TransferFn::PQ ||
-            cm.transfer == qv::core::TransferFn::HLG;
-        if (is_hdr_content) {
-            const float cll = (cm.max_cll_nits > 0.0f) ? cm.max_cll_nits : (has_ready_meta ? ready_meta.max_cll_nits : 0.0f);
-            const float fall = (cm.max_fall_nits > 0.0f) ? cm.max_fall_nits : (has_ready_meta ? ready_meta.max_fall_nits : 0.0f);
-            char hbuf[96]{};
-            if (cll > 0.0f && fall > 0.0f) {
-                std::snprintf(hbuf, sizeof(hbuf), "HDR (%.0f nits \xC2\xB7 CLL %.0f / FALL %.0f)",
-                              static_cast<double>(session.color_bridge_->EffectivePeakNits()),
-                              static_cast<double>(cll), static_cast<double>(fall));
-            } else if (cll > 0.0f) {
-                std::snprintf(hbuf, sizeof(hbuf), "HDR (%.0f nits \xC2\xB7 CLL %.0f)",
-                              static_cast<double>(session.color_bridge_->EffectivePeakNits()),
-                              static_cast<double>(cll));
-            } else {
-                std::snprintf(hbuf, sizeof(hbuf), "HDR (%.0f nits)",
-                              static_cast<double>(session.color_bridge_->EffectivePeakNits()));
-            }
-            info_data_.hdr_summary_utf8 = hbuf;
-        } else {
-            info_data_.hdr_summary_utf8.clear();
-        }
-    } else {
-        info_data_.color_profile_utf8 = BuildColorProfileUtf8(
-            {}, qv::core::ColorMeta{}, exif_cs, false);
-        info_data_.hdr_summary_utf8.clear();
     }
 
     info_data_.format_details_utf8 = (has_ready_meta && !ready_meta.format_details_utf8.empty())
@@ -407,9 +399,37 @@ void ViewerGalleryBridge::UpdateInfoPanelData(ViewerSession& session, ViewerUiBr
                                          : BuildFormatDetailsUtf8({}, active_codec_name_,
                                                                   info_data_.full_path_utf8, session.img_pix_fmt_);
 
+    if (session.color_bridge_) {
+        const auto& cm = session.color_bridge_->FrameColorMeta();
+        info_data_.color_profile_utf8 = BuildColorProfileUtf8(
+            session.color_bridge_->FrameIccBytes(), cm, exif_cs,
+            session.color_bridge_->HasLut3D());
+    } else {
+        info_data_.color_profile_utf8 = BuildColorProfileUtf8(
+            {}, qv::core::ColorMeta{}, exif_cs, false);
+    }
+    PopulateHdrProInfo(session.color_bridge_.get(), has_ready_meta ? &ready_meta : nullptr,
+                       session.img_pix_fmt_, ui_bridge.ActiveConfig(), info_data_);
+
+    if (sharp_cached_path_ != info_data_.full_path_utf8 && !info_data_.full_path_utf8.empty()) {
+        sharp_cached_path_ = info_data_.full_path_utf8;
+        double sharp_val = 0.0;
+        bool sharp_ok = false;
+        if (session.boot_full_frame_.IsValid()) {
+            sharp_ok = ComputeSampledLaplacianSharpness(session.boot_full_frame_, sharp_val);
+        } else if (session.frame_cache_) {
+            if (const auto cached = session.frame_cache_->Find(HashPath64Gallery(info_data_.full_path_utf8))) {
+                sharp_ok = ComputeSampledLaplacianSharpness(*cached, sharp_val);
+            }
+        }
+        info_data_.has_sharpness = sharp_ok;
+        info_data_.sharpness = sharp_val;
+    }
+
     // On-demand 256-bin GPU histogram ONLY when Full panel is expanded and canvas texture changed
     if (allow_gpu_analysis && ui_bridge.Root().Info().IsFull() &&
         session.primary_tex_ != qv::rhi::kInvalidTexture && session.services_.rhi) {
+        const bool is_dark = ui_bridge.Palette().is_dark;
         if (!hist_cached_valid_ || hist_cached_tex_ != session.primary_tex_) {
             const auto res = session.services_.rhi->RunImageAnalysis(
                 session.primary_tex_, qv::rhi::kInvalidTexture, false);
@@ -421,10 +441,24 @@ void ViewerGalleryBridge::UpdateInfoPanelData(ViewerSession& session, ViewerUiBr
                 info_data_.hist_map_range = (session.color_bridge_ && session.color_bridge_->IsHdrOutputActive())
                                                 ? std::max(1.0f, session.color_bridge_->EffectivePeakNits() / 80.0f)
                                                 : 1.0f;
-                UploadHistogramTexture(session.services_.rhi.get(), ui_bridge.Palette().is_dark);
+                UploadHistogramTexture(session.services_.rhi.get(), is_dark);
                 hist_cached_tex_ = session.primary_tex_;
                 hist_cached_valid_ = true;
+                hist_cached_is_dark_ = is_dark;
+                if (res.total_pixels > 0u) {
+                    info_data_.entropy = ComputeShannonEntropyFromLumaHist(res.hist_luma, res.total_pixels);
+                    info_data_.has_entropy = true;
+                } else if (session.shannon_entropy_ > 0.0f) {
+                    info_data_.entropy = static_cast<double>(session.shannon_entropy_);
+                    info_data_.has_entropy = true;
+                } else {
+                    info_data_.entropy = 0.0;
+                    info_data_.has_entropy = false;
+                }
             }
+        } else if (hist_cached_is_dark_ != is_dark) {
+            UploadHistogramTexture(session.services_.rhi.get(), is_dark);
+            hist_cached_is_dark_ = is_dark;
         }
     }
 }

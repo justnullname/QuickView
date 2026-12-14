@@ -15,8 +15,12 @@ enum class StringId : uint16_t {
     Toolbar_Tooltip_AnimNext, Toolbar_Tooltip_AnimSpeed, OSD_Copied, OSD_CoordinatesCopied,
     OSD_FilePathCopied, OSD_ZoomPrefix, OSD_AnimPlaying, OSD_AnimPaused,
     Settings_Label_ShowNavigator, Settings_Option_Off, Settings_Option_On, Settings_Option_Auto,
-    Gallery_SelectedCountSuffix, Gallery_CloudBadge, OSD_GpuUploadFailed, OSD_GpuMemoryLimitReached,
-    OSD_TitanRamGuard, OSD_TitanMaster, OSD_TitanTiles,
+    HUD_Tip_Sharp_Desc, HUD_Tip_Sharp_High, HUD_Tip_Sharp_Low, HUD_Tip_Sharp_Ref,
+    HUD_Tip_Ent_Desc, HUD_Tip_Ent_High, HUD_Tip_Ent_Low, HUD_Tip_Ent_Ref,
+    HUD_Tip_BPP_Desc, HUD_Tip_BPP_High, HUD_Tip_BPP_Low, HUD_Tip_BPP_Ref,
+    HUD_Label_High, HUD_Label_Low, HUD_Label_Ref, Gallery_SelectedCountSuffix,
+    Gallery_CloudBadge, OSD_GpuUploadFailed, OSD_GpuMemoryLimitReached, OSD_TitanRamGuard,
+    OSD_TitanMaster, OSD_TitanTiles, Info_HdrPro_Show, Info_HdrPro_Hide,
     Count
 };
 

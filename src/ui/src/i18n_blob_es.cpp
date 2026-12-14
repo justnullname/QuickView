@@ -11,8 +11,12 @@ extern const char kI18nBlob_es[] =
     "Marco / Página siguiente\0" "Velocidad de animación\0" "¡Copiado!\0" "¡Coordenadas copiadas!\0"
     "¡Ruta del archivo copiada!\0" "Zoom: \0" "Reproduciendo\0" "Pausado (Alt+Izquierda/Derecha para buscar)\0"
     "Mostrar minimapa\0" "Desactivado\0" "Activado\0" "Automático\0"
-    " seleccionados\0" "Nube\0" "Error al cargar la textura GPU\0" "Límite de memoria GPU alcanzado — se conserva la imagen anterior\0"
-    "Protección de RAM: memoria baja\0" "Decodificando (Titan)\0" "Cargando mosaicos\0";
+    "Edge definition (Laplacian Variance)\0" "Crisp edges, high detail\0" "Soft focus or motion blur\0" "> 500 is very sharp\0"
+    "Information density (Shannon Entropy)\0" "Complex textures or high noise\0" "Flat areas or low detail\0" "7.0-8.0 is high detail\0"
+    "Bits Per Pixel (Compression Efficiency)\0" "Lower efficiency (more data preserved)\0" "Higher efficiency (higher compression)\0" "24.0 (Raw RGB), ~2.0-3.0 (High JPEG), ~0.5-1.5 (WebP/AVIF)\0"
+    "High: \0" "Low: \0" "Ref: \0" " seleccionados\0"
+    "Nube\0" "Error al cargar la textura GPU\0" "Límite de memoria GPU alcanzado — se conserva la imagen anterior\0" "Protección de RAM: memoria baja\0"
+    "Decodificando (Titan)\0" "Cargando mosaicos\0" "Mostrar detalles pro\0" "Ocultar detalles pro\0";
 extern const size_t kI18nBlobLen_es = sizeof(kI18nBlob_es) - 1u;
 
 } // namespace qv::ui::detail

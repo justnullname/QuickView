@@ -181,7 +181,7 @@ TEST(UiLayoutAndPolicyTests, InfoPanelThreeStatesMiddleEllipsizeAndAvoidance) {
     EXPECT_EQ(info.Mode(), qv::ui::InfoPanelMode::Hidden);
     EXPECT_FALSE(info.IsVisible());
 
-    // Tab: Hidden -> Compact -> Hidden
+    // Tab: Hidden -> Compact -> Hidden; Full -> Compact
     info.ToggleCompact();
     EXPECT_EQ(info.Mode(), qv::ui::InfoPanelMode::Compact);
     EXPECT_TRUE(info.IsVisible());
@@ -189,10 +189,18 @@ TEST(UiLayoutAndPolicyTests, InfoPanelThreeStatesMiddleEllipsizeAndAvoidance) {
     info.ToggleCompact();
     EXPECT_EQ(info.Mode(), qv::ui::InfoPanelMode::Hidden);
 
-    // I: Hidden -> Full -> Hidden
+    // I: Hidden -> Full -> Tab -> Compact -> I -> Full -> Hidden
     info.ToggleFull();
     EXPECT_EQ(info.Mode(), qv::ui::InfoPanelMode::Full);
     EXPECT_TRUE(info.IsFull());
+    info.ToggleCompact();
+    EXPECT_EQ(info.Mode(), qv::ui::InfoPanelMode::Compact);
+    info.ToggleFull();
+    EXPECT_EQ(info.Mode(), qv::ui::InfoPanelMode::Full);
+    info.ToggleFull();
+    EXPECT_EQ(info.Mode(), qv::ui::InfoPanelMode::Hidden);
+    info.ToggleFull();
+    EXPECT_EQ(info.Mode(), qv::ui::InfoPanelMode::Full);
 
     // Middle-ellipsize long filename
     const std::string ell = qv::ui::InfoPanel::MiddleEllipsizeUtf8(
@@ -486,7 +494,14 @@ TEST(UiLayoutAndPolicyTests, InfoPanelConfigFilteringGpsAndMultipage) {
     d.page_index = 2;
     d.page_total = 5;
     d.gps_utf8 = "35.6812\xC2\xB0 N, 139.7671\xC2\xB0 E (42m)";
-    d.gps_copy_utf8 = "35.681200, 139.767100";
+    d.gps_copy_utf8 = "35.68120, 139.76710";
+    d.has_gps = true;
+    d.has_gps_alt = true;
+    d.gps_lat = 35.6812;
+    d.gps_lon = 139.7671;
+    d.gps_alt_m = 42.0;
+    d.has_histogram = true;
+    d.hist_r[128] = 100u;
     d.camera_utf8 = "Sony ILCE-7M4"; // filtered out by full_items_normal
 
     panel.SetLanguage(qv::ui::Language::ZhCn);
@@ -495,13 +510,58 @@ TEST(UiLayoutAndPolicyTests, InfoPanelConfigFilteringGpsAndMultipage) {
     EXPECT_NE(lite.find("P2/5"), std::string::npos);
     EXPECT_NE(lite.find(" | "), std::string::npos);
 
+    // R1: GPS is no longer emitted as a grid row above histogram; renders in dedicated 2-line footer.
     panel.BuildRows(d, 220.0f, 12.0f, nullptr);
-    ASSERT_EQ(panel.Rows().size(), 3u);
+    ASSERT_EQ(panel.Rows().size(), 2u);
     EXPECT_NE(panel.Rows()[0].value.find("3/20"), std::string::npos);
     EXPECT_NE(panel.Rows()[0].value_sub.find("P2/5"), std::string::npos);
-    EXPECT_EQ(panel.Rows()[1].copy_payload, "35.681200, 139.767100");
-    EXPECT_EQ(panel.Rows()[1].copy_osd_id, qv::ui::StringId::OSD_CoordinatesCopied);
-    EXPECT_EQ(panel.Rows()[2].value, "tokyo.heic");
+    EXPECT_EQ(panel.Rows()[1].value, "tokyo.heic");
+
+    struct NullGpsBatcher final : public qv::rhi::ISdfUiBatcher {
+        std::vector<std::string> texts;
+        void SetGlassBlurEnabled(bool, float) noexcept override {}
+        void SetDpiScale(float) noexcept override {}
+        void PushPrimitive(const qv::rhi::SdfPrimitive&) override {}
+        void PushGlyphQuad(const qv::rhi::GlyphQuad&) override {}
+        void PushTextRun(std::string_view t, float, float, float, float, uint32_t, std::string_view, bool) override {
+            texts.emplace_back(t);
+        }
+        bool RegisterVectorIcon(const qv::rhi::IconPathDesc&) override { return true; }
+        bool PushVectorIcon(std::string_view, float, float, float, uint32_t) override { return true; }
+        uint32_t ActiveGlassCount() const noexcept override { return 0u; }
+        uint32_t ActivePrimitiveCount() const noexcept override { return 0u; }
+        uint32_t ActiveGlyphCount() const noexcept override { return 0u; }
+        void FlushUiPasses(void*) override {}
+    } gbatch;
+
+    auto tokens = qv::ui::ResolveUiTokens(qv::core::ThemePalette{}, 1.0f, "zh-cn", true);
+    panel.Emit(gbatch, tokens, 1280.0f, 800.0f, 0.0f, d);
+    EXPECT_FALSE(panel.LastGpsCoordRect().Empty());
+    EXPECT_FALSE(panel.LastGpsLinkRect().Empty());
+    EXPECT_TRUE(panel.LastHistogramRect().Empty()); // Histogram omitted by full_items_normal
+
+    // Click GPS coord -> copies "%.5f, %.5f" with OSD_CoordinatesCopied
+    const auto gcr = panel.LastGpsCoordRect();
+    (void)panel.OnPointerDown(gcr.CenterX(), gcr.CenterY(), 1280.0f, 800.0f, 1.0f, 0.0f, d);
+    const auto copy_act = panel.OnPointerUp(gcr.CenterX(), gcr.CenterY(), 1280.0f, 800.0f, 1.0f, 0.0f);
+    EXPECT_EQ(copy_act.copy_text_utf8, "35.68120, 139.76710");
+    EXPECT_EQ(copy_act.copy_osd_utf8, qv::ui::GetString(qv::ui::Language::ZhCn, qv::ui::StringId::OSD_CoordinatesCopied));
+
+    // Click OpenMap -> sets Bing Maps URL
+    const auto glr = panel.LastGpsLinkRect();
+    (void)panel.OnPointerDown(glr.CenterX(), glr.CenterY(), 1280.0f, 800.0f, 1.0f, 0.0f, d);
+    const auto map_act = panel.OnPointerUp(glr.CenterX(), glr.CenterY(), 1280.0f, 800.0f, 1.0f, 0.0f);
+    EXPECT_EQ(map_act.open_url_utf8, "https://www.bing.com/maps?q=35.68120,139.76710");
+
+    // When Histogram IS enabled, GPS footer sits strictly below LastHistogramRect().
+    store.Mutate(qv::core::kDomInfoPanel, [](qv::core::AppConfig& cfg) {
+        cfg.info_panel_full_normal = "Histogram,Position,File,GPS";
+    });
+    panel.ApplyConfig(store.Config(), false);
+    panel.Emit(gbatch, tokens, 1280.0f, 800.0f, 0.0f, d);
+    ASSERT_FALSE(panel.LastHistogramRect().Empty());
+    ASSERT_FALSE(panel.LastGpsCoordRect().Empty());
+    EXPECT_GT(panel.LastGpsCoordRect().y, panel.LastHistogramRect().Bottom());
 }
 
 TEST(UiLayoutAndPolicyTests, MinimapShowNavigatorTriStateAndDock) {
@@ -940,6 +1000,164 @@ TEST(UiLayoutAndPolicyTests, MinimapHoverOnlyUnbackedCloseButtonAndRedHighlight)
     mm.Emit(leave_b, tokens, in);
     EXPECT_EQ(leave_b.icons.size(), 0u);
     EXPECT_EQ(leave_b.prims.size(), 4u);
+}
+
+TEST(UiLayoutAndPolicyTests, InfoPanelLite22TokensAnimatedHdrProScaleOverlayAndDragCancel) {
+    struct SpyInfoBatcher final : public qv::rhi::ISdfUiBatcher {
+        struct Run { std::string text; float x = 0.0f; float w = 0.0f; };
+        std::vector<Run> runs;
+        void SetGlassBlurEnabled(bool, float) noexcept override {}
+        void SetDpiScale(float) noexcept override {}
+        void PushPrimitive(const qv::rhi::SdfPrimitive&) override {}
+        void PushGlyphQuad(const qv::rhi::GlyphQuad&) override {}
+        void PushTextRun(std::string_view t, float x, float, float w, float, uint32_t, std::string_view, bool) override {
+            runs.push_back(Run{std::string(t), x, w});
+        }
+        bool RegisterVectorIcon(const qv::rhi::IconPathDesc&) override { return true; }
+        bool PushVectorIcon(std::string_view, float, float, float, uint32_t) override { return true; }
+        uint32_t ActiveGlassCount() const noexcept override { return 0u; }
+        uint32_t ActivePrimitiveCount() const noexcept override { return 0u; }
+        uint32_t ActiveGlyphCount() const noexcept override { return 0u; }
+        void FlushUiPasses(void*) override {}
+    };
+
+    qv::ui::InfoPanelData d{};
+    d.file_name_utf8 = "hdr_gainmap_photo_very_long_camera_name_2026.avif";
+    d.full_path_utf8 = "D:\\Photos\\hdr_gainmap_photo_very_long_camera_name_2026.avif";
+    d.queue_index = 2; d.queue_total = 10;
+    d.page_index = 1; d.page_total = 1;
+    d.image_width = 3840; d.image_height = 2160;
+    d.zoom_scale = 1.5f;
+    d.file_size_bytes = 2u * 1024u * 1024u;
+    d.rating_stars = 4;
+    d.date_taken_utf8 = "2026:12:14 10:00:00";
+    d.format_details_utf8 = "AVIF 10-bit Q~90";
+    d.has_sharpness = true; d.sharpness = 612.4;
+    d.has_entropy = true; d.entropy = 7.42;
+    d.camera_utf8 = "Sony ILCE-7M4";
+    d.exposure_utf8 = "ISO 100  f/2.8  1/250s";
+    d.exposure_bias_utf8 = "+0.7 EV";
+    d.lens_utf8 = "FE 50mm";
+    d.focal_utf8 = "50mm";
+    d.color_profile_utf8 = "Display P3 [ICC]";
+    d.hdr_summary_utf8 = "PQ BT.2020 [GainMap]";
+    d.flash_utf8 = "No Flash";
+    d.white_balance_utf8 = "Auto";
+    d.metering_mode_utf8 = "Pattern";
+    d.exposure_program_utf8 = "Aperture Priority";
+    d.software_utf8 = "Lightroom";
+    d.has_gps = true; d.gps_lat = 35.6812; d.gps_lon = 139.7671;
+    d.raw_status_utf8 = "RAW";
+    d.hdr_pro.is_hdr_content = true;
+    d.hdr_pro.dynamic_range_utf8 = "Ultra HDR (Gain Map)";
+    d.hdr_pro.bit_depth_utf8 = "10-bit";
+    d.hdr_pro.transfer_utf8 = "PQ";
+    d.hdr_pro.max_cll_utf8 = "1000 nits";
+    d.hdr_pro.max_fall_utf8 = "400 nits";
+    d.hdr_pro.mastering_utf8 = "Min 0.005 nits, Max 1000 nits";
+    d.hdr_pro.pipeline_utf8 = "[HDR Direct] DirectComposition scRGB (FP16)";
+    d.hdr_pro.image_peak_utf8 = "950 nits";
+    d.hdr_pro.display_headroom_utf8 = "4.00x (200 SDR / 800 Max / 800 Full)";
+    d.hdr_pro.has_gain_map = true;
+    d.hdr_pro.gain_map_applied = true;
+    d.hdr_pro.gain_ratio_utf8 = "Min 1.00x, Max 4.00x";
+    d.hdr_pro.gain_blend_utf8 = "0.75 (2.00 st target)";
+    d.hdr_pro.alt_headroom_utf8 = "Alt +2.00 st";
+
+    // R4: All 22 Lite tokens + Progress alias + Animated Lite bar
+    qv::ui::InfoPanel panel;
+    qv::ui::InfoPanelConfig cfg = panel.Config();
+    cfg.lite_items_normal = "Zoom,Progress,File,Rating,Size,Disk,Date,Format,Sharp,Ent,BPP,Camera,Exp,Lens,Focal,Profile,HDR,Flash,W.Bal,Meter,Prog,Program,GPS,RAW";
+    cfg.full_items_normal = "Histogram,File,HDR,Sharp,Ent,BPP,GPS";
+    panel.SetConfig(cfg);
+    panel.SetMode(qv::ui::InfoPanelMode::Compact);
+    const std::string lite_all = panel.BuildCompactLine(d, 4000.0f, 11.0f, nullptr);
+    for (std::string_view tok : {"150%", "2/10", "4\xE2\x98\x85", "3840\xC3\x97" "2160", "2.00MB", "[AVIF 10-bit] [Ultra HDR (Gain Map)]", "S:612", "E:7.42", "2.02bpp", "Sony ILCE-7M4", "+0.7 EV", "FE 50mm", "50mm", "Display P3 [ICC]", "PQ BT.2020", "No Flash", "Auto", "Pattern", "Aperture Priority", "Lightroom", "GPS: 35.68120, 139.76710", "RAW"}) {
+        EXPECT_NE(lite_all.find(tok), std::string::npos) << "Missing Lite token: " << tok;
+    }
+
+    d.is_animated = true;
+    d.anim_frame_delay_ms = 40;
+    d.anim_disposal = 1; // BG
+    d.page_index = 2;
+    d.page_total = 12;
+    const std::string lite_anim = panel.BuildCompactLine(d, 900.0f, 11.0f, nullptr);
+    EXPECT_NE(lite_anim.find("2 / 12"), std::string::npos);
+    EXPECT_NE(lite_anim.find("40 ms"), std::string::npos);
+    EXPECT_NE(lite_anim.find("BG"), std::string::npos);
+    EXPECT_NE(lite_anim.find("3840\xC3\x97" "2160"), std::string::npos);
+    d.is_animated = false;
+
+    // R7: ResolveEffectiveScale(raw_dpi, global_ui_scale) avoids double-scaling
+    cfg.scale_preset = 0; panel.SetConfig(cfg);
+    EXPECT_NEAR(panel.ResolveEffectiveScale(1.5f, 2.0f), 2.0f, 1e-4f);
+    cfg.scale_preset = 2; panel.SetConfig(cfg); // 125%
+    EXPECT_NEAR(panel.ResolveEffectiveScale(1.5f, 2.0f), 1.875f, 1e-4f);
+    cfg.scale_preset = 0; panel.SetConfig(cfg);
+
+    // R5 & R6 & R9: HDR Pro toggle, 14 sub-rows, Sharp/Ent/BPP tooltips, Row 0 collision guard
+    panel.SetMode(qv::ui::InfoPanelMode::Full);
+    SpyInfoBatcher sb;
+    const auto tokens = qv::ui::ResolveUiTokens(qv::core::ThemePalette{}, 1.0f, "en-us", true);
+    panel.Emit(sb, tokens, 1280.0f, 800.0f, 0.0f, d);
+    int hdr_pro_idx = -1;
+    int sharp_idx = -1;
+    for (size_t i = 0; i < panel.Rows().size(); ++i) {
+        if (panel.Rows()[i].is_hdr_pro_toggle) hdr_pro_idx = static_cast<int>(i);
+        if (panel.Rows()[i].label == "Sharp") sharp_idx = static_cast<int>(i);
+    }
+    ASSERT_GE(hdr_pro_idx, 0);
+    ASSERT_GE(sharp_idx, 0);
+    EXPECT_FALSE(panel.IsHdrProExpanded());
+    EXPECT_EQ(panel.Rows()[static_cast<size_t>(hdr_pro_idx)].value_sub, "\xE2\x96\xB8");
+
+    // Hovering Sharp returns multi-line localized tooltip
+    const auto sharp_r = panel.Rows()[static_cast<size_t>(sharp_idx)].rect_px;
+    (void)panel.OnPointerMove(sharp_r.CenterX(), sharp_r.CenterY(), 1280.0f, 800.0f, 1.0f, 0.0f, d);
+    qv::ui::Rect tip_anchor{};
+    std::string_view tip_text{};
+    ASSERT_TRUE(panel.GetHoveredTooltip(tip_anchor, tip_text));
+    EXPECT_NE(tip_text.find("Laplacian"), std::string_view::npos);
+    EXPECT_NE(tip_text.find('\n'), std::string_view::npos);
+
+    // Clicking HDR Pro expands 14 sub-rows without clipboard copy
+    const auto pro_r = panel.Rows()[static_cast<size_t>(hdr_pro_idx)].rect_px;
+    (void)panel.OnPointerDown(pro_r.CenterX(), pro_r.CenterY(), 1280.0f, 800.0f, 1.0f, 0.0f, d);
+    const auto pro_up = panel.OnPointerUp(pro_r.CenterX(), pro_r.CenterY(), 1280.0f, 800.0f, 1.0f, 0.0f);
+    EXPECT_TRUE(pro_up.needs_redraw);
+    EXPECT_TRUE(pro_up.copy_text_utf8.empty());
+    EXPECT_TRUE(panel.IsHdrProExpanded());
+
+    sb.runs.clear();
+    panel.Emit(sb, tokens, 1280.0f, 800.0f, 0.0f, d);
+    EXPECT_GE(panel.Rows().size(), 16u);
+
+    // Row 0 value never overlaps '-' button (panel.Right() - 40dp)
+    const float min_btn_left = panel.LastPanelRect().Right() - qv::ui::DpToPx(40.0f, 1.0f);
+    ASSERT_GE(sb.runs.size(), 2u);
+    EXPECT_LE(sb.runs[1].x + sb.runs[1].w, min_btn_left + 0.5f);
+
+    // R8 & R10: UiRoot exclusive overlay suppression + HandleFocusLost drag cancel
+    qv::ui::UiRoot root;
+    root.Info().SetConfig(cfg);
+    root.Info().SetMode(qv::ui::InfoPanelMode::Full);
+    qv::ui::UiPanelsContext pctx{};
+    pctx.info = &d;
+    EXPECT_TRUE(root.HasVisibleUi(&pctx, 1.0f));
+    root.SetExclusiveOverlayOpen(true, 100u, nullptr);
+    EXPECT_FALSE(root.HasVisibleUi(&pctx, 1.0f));
+    root.SetExclusiveOverlayOpen(false, 200u, nullptr);
+    EXPECT_TRUE(root.HasVisibleUi(&pctx, 1.0f));
+
+    qv::ui::ToolbarRuntimeState tb{};
+    const auto bus = qv::core::CreateCommandBus();
+    const qv::core::CommandContext cctx{0u, qv::core::WHEN_HAS_IMAGE, {}, {}};
+    root.Info().Emit(sb, tokens, 1280.0f, 800.0f, 0.0f, d);
+    const auto pr = root.Info().LastPanelRect();
+    (void)root.HandlePointerDown(pr.x + 8.0f, pr.Bottom() - 6.0f, 300u, 1280.0f, 800.0f, 1.0f, tb, bus.get(), cctx, &pctx);
+    root.HandleFocusLost(320u, nullptr);
+    const auto up_after_loss = root.HandlePointerUp(pr.x + 200.0f, pr.Bottom() + 50.0f, 340u, 1280.0f, 800.0f, 1.0f, tb, bus.get(), cctx, &pctx);
+    EXPECT_FALSE(up_after_loss.info_dock_changed);
 }
 
 } // namespace

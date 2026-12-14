@@ -119,6 +119,10 @@ public:
     virtual uint32_t TotalFrames() const noexcept = 0;
     virtual uint32_t LoopCount() const noexcept = 0; // 0 = infinite loop
     virtual uint32_t FrameDelayMs(uint32_t frame_index) const noexcept = 0; // Guaranteed >= 10ms fallback->100ms
+    virtual uint8_t FrameDisposalMode(uint32_t frame_index) const noexcept {
+        (void)frame_index;
+        return 0u; // 0=Keep, 1=RestoreBackground, 2=RestorePrevious
+    }
     virtual std::expected<qv::core::PixelFrame, DecodeError> DecodeNextFrame(const bool* cancel_flag) = 0;
     virtual std::expected<qv::core::PixelFrame, DecodeError> SeekToFrame(
         uint32_t frame_index, const bool* cancel_flag) = 0;

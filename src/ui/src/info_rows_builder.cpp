@@ -1,14 +1,15 @@
 #include "qv_ui/info_panel.h"
+#include "info_panel_internal.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 
 namespace qv::ui {
 
-namespace {
+namespace detail {
 
-float MeasureUtf8WidthBuilder(std::string_view text, float font_size_px,
-                              const qv::rhi::ISdfUiBatcher* batcher) noexcept {
+float MeasureUtf8WidthInfo(std::string_view text, float font_size_px,
+                           const qv::rhi::ISdfUiBatcher* batcher) noexcept {
     if (text.empty()) return 0.0f;
     if (batcher) return batcher->MeasureTextWidthPx(text, font_size_px);
     float units = 0.0f;
@@ -31,7 +32,7 @@ float MeasureUtf8WidthBuilder(std::string_view text, float font_size_px,
     return units * font_size_px;
 }
 
-std::vector<size_t> CollectUtf8BoundsLocal(std::string_view s) {
+static std::vector<size_t> CollectUtf8BoundsInfo(std::string_view s) {
     std::vector<size_t> pos;
     pos.reserve(s.size() + 1u);
     for (size_t i = 0; i < s.size();) {
@@ -46,15 +47,15 @@ std::vector<size_t> CollectUtf8BoundsLocal(std::string_view s) {
     return pos;
 }
 
-std::string EndEllipsizeUtf8Builder(std::string_view utf8, float max_w_px, float font_size_px,
-                                    const qv::rhi::ISdfUiBatcher* batcher, bool& out_truncated) {
+std::string EndEllipsizeUtf8Info(std::string_view utf8, float max_w_px, float font_size_px,
+                                 const qv::rhi::ISdfUiBatcher* batcher, bool& out_truncated) {
     out_truncated = false;
     if (utf8.empty() || max_w_px <= 1.0f) return std::string(utf8);
-    if (MeasureUtf8WidthBuilder(utf8, font_size_px, batcher) <= max_w_px) {
+    if (MeasureUtf8WidthInfo(utf8, font_size_px, batcher) <= max_w_px) {
         return std::string(utf8);
     }
     out_truncated = true;
-    const auto bounds = CollectUtf8BoundsLocal(utf8);
+    const auto bounds = CollectUtf8BoundsInfo(utf8);
     if (bounds.size() <= 2u) return "...";
     size_t lo = 0u;
     size_t hi = bounds.size() - 1u;
@@ -63,7 +64,7 @@ std::string EndEllipsizeUtf8Builder(std::string_view utf8, float max_w_px, float
         const size_t mid = (lo + hi + 1u) / 2u;
         std::string cand(utf8.substr(0u, bounds[mid]));
         cand += "...";
-        if (MeasureUtf8WidthBuilder(cand, font_size_px, batcher) <= max_w_px) {
+        if (MeasureUtf8WidthInfo(cand, font_size_px, batcher) <= max_w_px) {
             best = std::move(cand);
             lo = mid;
         } else {
@@ -73,54 +74,118 @@ std::string EndEllipsizeUtf8Builder(std::string_view utf8, float max_w_px, float
     return best;
 }
 
-std::string_view TrimAscii(std::string_view s) noexcept {
+std::string_view TrimAsciiInfo(std::string_view s) noexcept {
     while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1u);
     while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1u);
     return s;
 }
 
-template <typename Fn>
-void ForEachCsvToken(std::string_view csv, Fn&& fn) {
-    size_t pos = 0u;
-    while (pos <= csv.size()) {
-        const size_t comma = csv.find(',', pos);
-        const std::string_view raw = (comma == std::string_view::npos)
-                                         ? csv.substr(pos)
-                                         : csv.substr(pos, comma - pos);
-        const std::string_view tok = TrimAscii(raw);
-        if (!tok.empty()) fn(tok);
-        if (comma == std::string_view::npos) break;
-        pos = comma + 1u;
-    }
+bool HasCsvTokenInfo(std::string_view csv, std::string_view target) noexcept {
+    if (csv.empty()) return true;
+    bool found = false;
+    ForEachCsvTokenInfo(csv, [&](std::string_view tok) {
+        if (tok == target) found = true;
+    });
+    return found;
 }
 
-} // namespace
+void PushInfoRowItem(std::vector<InfoPanelRow>& rows,
+                     Language lang,
+                     float value_max_w_px,
+                     float font_size_px,
+                     const qv::rhi::ISdfUiBatcher* batcher,
+                     float s,
+                     bool& io_first_row,
+                     std::string_view icon_id,
+                     std::string_view key,
+                     std::string value,
+                     std::string value_sub,
+                     std::string copy_payload,
+                     StringId copy_osd_id,
+                     std::string tooltip_text,
+                     bool is_hdr_pro_toggle) {
+    if (value.empty()) return;
+    InfoPanelRow r{};
+    r.icon_id = icon_id;
+    r.label.assign(InfoPanel::LocalizedFieldLabel(lang, key));
+    r.value_sub = std::move(value_sub);
+    r.is_hdr_pro_toggle = is_hdr_pro_toggle;
+    if (!is_hdr_pro_toggle) {
+        r.copy_payload = copy_payload.empty()
+                             ? (r.value_sub.empty() ? value : (value + " " + r.value_sub))
+                             : std::move(copy_payload);
+    }
+    r.copy_label = r.label;
+    r.copy_osd_id = copy_osd_id;
+
+    // Consistent Row 0 top-right '-' and 'x' button reserve across layout, truncation, and draw.
+    const float max_w = io_first_row
+                            ? std::max(DpToPx(12.0f, s), value_max_w_px - DpToPx(38.0f, s))
+                            : value_max_w_px;
+    io_first_row = false;
+
+    float main_max_w = max_w;
+    float sub_max_w = 0.0f;
+    if (!r.value_sub.empty() && max_w > DpToPx(24.0f, s)) {
+        const float sub_natural = MeasureUtf8WidthInfo(r.value_sub, font_size_px, batcher) + DpToPx(6.0f, s);
+        const float min_main = max_w * 0.42f;
+        sub_max_w = std::min(sub_natural, std::max(0.0f, max_w - min_main));
+        main_max_w = std::max(DpToPx(12.0f, s), max_w - sub_max_w);
+    }
+    if (key == "File" && main_max_w > DpToPx(10.0f, s)) {
+        r.display_value = InfoPanel::MiddleEllipsizeUtf8(value, main_max_w, font_size_px, batcher);
+        r.truncated = (r.display_value != value);
+    } else {
+        r.display_value = EndEllipsizeUtf8Info(value, main_max_w, font_size_px, batcher, r.truncated);
+    }
+    if (!r.value_sub.empty()) {
+        bool sub_trunc = false;
+        r.display_sub = EndEllipsizeUtf8Info(
+            r.value_sub, std::max(DpToPx(16.0f, s), sub_max_w), font_size_px, batcher, sub_trunc);
+        r.truncated = r.truncated || sub_trunc;
+    }
+    if (!tooltip_text.empty()) {
+        r.tooltip_text = std::move(tooltip_text);
+    } else if (r.truncated) {
+        r.tooltip_text = value;
+        if (!r.value_sub.empty()) {
+            r.tooltip_text += ' ';
+            r.tooltip_text += r.value_sub;
+        }
+    }
+    r.value = std::move(value);
+    rows.push_back(std::move(r));
+}
+
+} // namespace detail
 
 std::string_view InfoPanel::LocalizedFieldLabel(Language /*lang*/, std::string_view key) noexcept {
     return key;
 }
 
-float InfoPanel::ResolveEffectiveScale(float global_ui_scale) const noexcept {
-    const float base = (global_ui_scale > 0.25f) ? global_ui_scale : 1.0f;
+float InfoPanel::ResolveEffectiveScale(float raw_dpi_scale, float global_ui_scale) const noexcept {
+    const float raw_s = (raw_dpi_scale > 0.25f) ? raw_dpi_scale : 1.0f;
+    const float global_s = (global_ui_scale > 0.25f) ? global_ui_scale : 1.0f;
     switch (cfg_.scale_preset) {
-        case 1: return 1.0f;
-        case 2: return 1.25f;
-        case 3: return 1.50f;
-        case 4: return 1.75f;
-        case 5: return 2.00f;
-        default: return base;
+        case 1: return raw_s * 1.00f;
+        case 2: return raw_s * 1.25f;
+        case 3: return raw_s * 1.50f;
+        case 4: return raw_s * 1.75f;
+        case 5: return raw_s * 2.00f;
+        default: return global_s;
     }
 }
 
 bool InfoPanel::ShouldShowHistogram() const noexcept {
     const std::string_view csv = cfg_.compare_mode ? std::string_view(cfg_.full_items_compare)
                                                    : std::string_view(cfg_.full_items_normal);
-    if (csv.empty()) return true;
-    bool found = false;
-    ForEachCsvToken(csv, [&](std::string_view tok) {
-        if (tok == "Histogram") found = true;
-    });
-    return found;
+    return detail::HasCsvTokenInfo(csv, "Histogram");
+}
+
+bool InfoPanel::ShouldShowGps() const noexcept {
+    const std::string_view csv = cfg_.compare_mode ? std::string_view(cfg_.full_items_compare)
+                                                   : std::string_view(cfg_.full_items_normal);
+    return detail::HasCsvTokenInfo(csv, "GPS");
 }
 
 void InfoPanel::ApplyConfig(const qv::core::AppConfig& cfg, bool apply_startup_mode) {
@@ -143,104 +208,6 @@ void InfoPanel::ApplyConfig(const qv::core::AppConfig& cfg, bool apply_startup_m
     }
 }
 
-std::string InfoPanel::BuildCompactLine(const InfoPanelData& data,
-                                        float avail_text_w_px,
-                                        float font_size_px,
-                                        const qv::rhi::ISdfUiBatcher* batcher) const {
-    const std::string_view sep = cfg_.lite_separator.empty()
-                                     ? std::string_view(" \xC2\xB7 ")
-                                     : std::string_view(cfg_.lite_separator);
-    const std::string_view csv = cfg_.compare_mode ? std::string_view(cfg_.lite_items_compare)
-                                                   : std::string_view(cfg_.lite_items_normal);
-
-    struct Part {
-        std::string text;
-        bool        is_file = false;
-    };
-    std::vector<Part> parts;
-    parts.reserve(8u);
-
-    auto append_token = [&](std::string_view tok) {
-        char buf[64]{};
-        if (tok == "Zoom") {
-            const int pct = std::max(1, static_cast<int>(std::lround(data.zoom_scale * 100.0f)));
-            std::snprintf(buf, sizeof(buf), "%d%%", pct);
-            parts.push_back(Part{buf, false});
-        } else if (tok == "Position") {
-            if (data.queue_total > 0u) {
-                if (data.page_total > 1u) {
-                    std::snprintf(buf, sizeof(buf), "%u/%u (P%u/%u)",
-                                  static_cast<unsigned>(data.queue_index),
-                                  static_cast<unsigned>(data.queue_total),
-                                  static_cast<unsigned>(data.page_index > 0u ? data.page_index : 1u),
-                                  static_cast<unsigned>(data.page_total));
-                } else {
-                    std::snprintf(buf, sizeof(buf), "%u/%u",
-                                  static_cast<unsigned>(data.queue_index),
-                                  static_cast<unsigned>(data.queue_total));
-                }
-                parts.push_back(Part{buf, false});
-            }
-        } else if (tok == "File") {
-            const std::string_view fname = data.file_name_utf8.empty()
-                                               ? GetString(language_, StringId::OSD_NoImage)
-                                               : std::string_view(data.file_name_utf8);
-            parts.push_back(Part{std::string(fname), true});
-        } else if (tok == "Size") {
-            if (data.image_width > 0u && data.image_height > 0u) {
-                std::snprintf(buf, sizeof(buf), "%u\xC3\x97%u",
-                              static_cast<unsigned>(data.image_width),
-                              static_cast<unsigned>(data.image_height));
-                parts.push_back(Part{buf, false});
-            }
-        } else if (tok == "Disk") {
-            if (data.file_size_bytes > 0u) {
-                parts.push_back(Part{FormatByteSize(data.file_size_bytes), false});
-            }
-        } else if (tok == "Format") {
-            if (!data.format_details_utf8.empty()) {
-                parts.push_back(Part{data.format_details_utf8, false});
-            }
-        } else if (tok == "Date") {
-            if (!data.date_taken_utf8.empty()) {
-                parts.push_back(Part{data.date_taken_utf8, false});
-            }
-        }
-    };
-
-    if (!csv.empty()) {
-        ForEachCsvToken(csv, append_token);
-    } else {
-        append_token("File");
-        append_token("Position");
-        append_token("Size");
-        append_token("Zoom");
-        append_token("Disk");
-    }
-
-    if (parts.empty()) {
-        return std::string(GetString(language_, StringId::OSD_NoImage));
-    }
-
-    float non_file_w = 0.0f;
-    for (size_t i = 0u; i < parts.size(); ++i) {
-        if (i > 0u) non_file_w += MeasureUtf8WidthBuilder(sep, font_size_px, batcher);
-        if (!parts[i].is_file) non_file_w += MeasureUtf8WidthBuilder(parts[i].text, font_size_px, batcher);
-    }
-    const float max_name_w = std::max(48.0f, avail_text_w_px - non_file_w);
-
-    std::string line;
-    for (size_t i = 0u; i < parts.size(); ++i) {
-        if (i > 0u) line.append(sep);
-        if (parts[i].is_file) {
-            line += MiddleEllipsizeUtf8(parts[i].text, max_name_w, font_size_px, batcher);
-        } else {
-            line += parts[i].text;
-        }
-    }
-    return line;
-}
-
 void InfoPanel::BuildRows(const InfoPanelData& data,
                           float value_max_w_px,
                           float font_size_px,
@@ -254,43 +221,13 @@ void InfoPanel::BuildRows(const InfoPanelData& data,
                         std::string value, std::string value_sub = {},
                         std::string copy_payload = {},
                         StringId copy_osd_id = StringId::OSD_Copied) {
-        if (value.empty()) return;
-        InfoPanelRow r{};
-        r.icon_id = icon_id;
-        r.label.assign(LocalizedFieldLabel(language_, key));
-        r.value_sub = std::move(value_sub);
-        r.copy_payload = copy_payload.empty()
-                             ? (r.value_sub.empty() ? value : (value + " " + r.value_sub))
-                             : std::move(copy_payload);
-        r.copy_label = r.label;
-        r.copy_osd_id = copy_osd_id;
-        const float max_w = first_row ? std::max(DpToPx(36.0f, s), value_max_w_px - DpToPx(38.0f, s)) : value_max_w_px;
-        first_row = false;
-        float main_max_w = max_w;
-        float sub_max_w = 0.0f;
-        if (!r.value_sub.empty() && max_w > DpToPx(24.0f, s)) {
-            const float sub_natural = MeasureUtf8WidthBuilder(r.value_sub, font_size_px, batcher) + DpToPx(6.0f, s);
-            const float min_main = max_w * 0.42f;
-            sub_max_w = std::min(sub_natural, std::max(0.0f, max_w - min_main));
-            main_max_w = std::max(DpToPx(24.0f, s), max_w - sub_max_w);
-        }
-        if (key == "File" && main_max_w > DpToPx(10.0f, s)) {
-            r.display_value = MiddleEllipsizeUtf8(value, main_max_w, font_size_px, batcher);
-            r.truncated = (r.display_value != value);
-        } else {
-            r.display_value = EndEllipsizeUtf8Builder(value, main_max_w, font_size_px, batcher, r.truncated);
-        }
-        if (!r.value_sub.empty()) {
-            bool sub_trunc = false;
-            r.display_sub = EndEllipsizeUtf8Builder(r.value_sub, std::max(DpToPx(16.0f, s), sub_max_w), font_size_px, batcher, sub_trunc);
-            r.truncated = r.truncated || sub_trunc;
-        }
-        r.value = std::move(value);
-        rows_.push_back(std::move(r));
+        detail::PushInfoRowItem(rows_, language_, value_max_w_px, font_size_px, batcher, s, first_row,
+                                icon_id, key, std::move(value), std::move(value_sub),
+                                std::move(copy_payload), copy_osd_id);
     };
 
     auto emit_token = [&](std::string_view tok) {
-        if (tok == "Histogram") return;
+        if (tok == "Histogram" || tok == "GPS") return; // GPS renders in dedicated footer below histogram (R1).
         if (tok == "File") {
             if (!data.file_name_utf8.empty()) {
                 push_row("info.file", "File", data.file_name_utf8, {},
@@ -350,7 +287,7 @@ void InfoPanel::BuildRows(const InfoPanelData& data,
         } else if (tok == "Profile") {
             if (!data.color_profile_utf8.empty()) push_row("info.profile", "Profile", data.color_profile_utf8);
         } else if (tok == "HDR") {
-            if (!data.hdr_summary_utf8.empty()) push_row("ui.star", "HDR", data.hdr_summary_utf8);
+            AppendHdrRows(data, value_max_w_px, font_size_px, batcher, s, first_row);
         } else if (tok == "Flash") {
             if (!data.flash_utf8.empty()) push_row("info.exposure", "Flash", data.flash_utf8);
         } else if (tok == "W.Bal") {
@@ -363,24 +300,20 @@ void InfoPanel::BuildRows(const InfoPanelData& data,
             if (!data.software_utf8.empty()) push_row("info.program", "Program", data.software_utf8);
         } else if (tok == "Format") {
             if (!data.format_details_utf8.empty()) push_row("info.format", "Format", data.format_details_utf8);
-        } else if (tok == "GPS") {
-            if (!data.gps_utf8.empty()) {
-                push_row("info.position", "GPS", data.gps_utf8, {},
-                         data.gps_copy_utf8.empty() ? data.gps_utf8 : data.gps_copy_utf8,
-                         StringId::OSD_CoordinatesCopied);
-            }
+        } else if (tok == "Sharp" || tok == "Ent" || tok == "BPP") {
+            AppendScientificRow(tok, data, value_max_w_px, font_size_px, batcher, s, first_row);
         }
     };
 
     const std::string_view csv = cfg_.compare_mode ? std::string_view(cfg_.full_items_compare)
                                                    : std::string_view(cfg_.full_items_normal);
     if (!csv.empty()) {
-        ForEachCsvToken(csv, emit_token);
+        detail::ForEachCsvTokenInfo(csv, emit_token);
     } else {
         static constexpr std::string_view kFallback[] = {
             "File", "Position", "RAW", "Rating", "Size", "Disk", "Date", "Camera",
             "Exp", "Lens", "Focal", "Profile", "HDR", "Flash", "W.Bal", "Meter",
-            "Prog", "Program", "Format", "GPS"
+            "Prog", "Program", "Format"
         };
         for (const auto& t : kFallback) emit_token(t);
     }

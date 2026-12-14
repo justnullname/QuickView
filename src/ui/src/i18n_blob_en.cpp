@@ -11,8 +11,12 @@ extern const char kI18nBlob_en[] =
     "Next Frame / Page\0" "Animation Speed\0" "Copied!\0" "Coordinates copied!\0"
     "File path copied!\0" "Zoom: \0" "Playing\0" "Paused (Inspector Mode: Alt+Left/Right to Seek)\0"
     "Show Minimap\0" "Off\0" "On\0" "Auto\0"
-    " selected\0" "Cloud\0" "GPU texture upload failed\0" "GPU memory limit reached — keeping previous image\0"
-    "Titan: RAM Guard (Low Memory)\0" "Titan Master\0" "Titan Tiles\0";
+    "Edge definition (Laplacian Variance)\0" "Crisp edges, high detail\0" "Soft focus or motion blur\0" "> 500 is very sharp\0"
+    "Information density (Shannon Entropy)\0" "Complex textures or high noise\0" "Flat areas or low detail\0" "7.0-8.0 is high detail\0"
+    "Bits Per Pixel (Compression Efficiency)\0" "Lower efficiency (more data preserved)\0" "Higher efficiency (higher compression)\0" "24.0 (Raw RGB), ~2.0-3.0 (High JPEG), ~0.5-1.5 (WebP/AVIF)\0"
+    "High: \0" "Low: \0" "Ref: \0" " selected\0"
+    "Cloud\0" "GPU texture upload failed\0" "GPU memory limit reached — keeping previous image\0" "Titan: RAM Guard (Low Memory)\0"
+    "Titan Master\0" "Titan Tiles\0" "Show professional details\0" "Hide professional details\0";
 extern const size_t kI18nBlobLen_en = sizeof(kI18nBlob_en) - 1u;
 
 } // namespace qv::ui::detail

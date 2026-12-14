@@ -62,6 +62,44 @@ struct InfoPanelData {
     uint8_t     rating_stars = 0;     // 0..5 star rating
     MetadataLoadState metadata_state = MetadataLoadState::Idle;
 
+    // Dedicated GPS footer coordinates (R1)
+    bool        has_gps = false;
+    bool        has_gps_alt = false;
+    double      gps_lat = 0.0;
+    double      gps_lon = 0.0;
+    double      gps_alt_m = 0.0;
+
+    // Scientific metrics (R6)
+    bool        has_sharpness = false;
+    double      sharpness = 0.0;
+    bool        has_entropy = false;
+    double      entropy = 0.0;
+
+    // Animation telemetry for Lite bar (R4)
+    bool        is_animated = false;
+    uint32_t    anim_frame_delay_ms = 0;
+    uint8_t     anim_disposal = 0; // 0=Keep, 1=BG, 2=Prev
+
+    struct HdrProData {
+        bool        is_hdr_content = false;
+        std::string dynamic_range_utf8;
+        std::string bit_depth_utf8;
+        std::string transfer_utf8;
+        std::string gamut_utf8;
+        std::string max_cll_utf8;
+        std::string max_fall_utf8;
+        std::string mastering_utf8;
+        std::string pipeline_utf8;
+        std::string image_peak_utf8;
+        std::string display_headroom_utf8;
+        bool        has_gain_map = false;
+        bool        gain_map_applied = false;
+        std::string gain_ratio_utf8;
+        std::string gain_blend_utf8;
+        std::string alt_headroom_utf8;
+    };
+    HdrProData  hdr_pro{};
+
     // On-demand 256-bin GPU histogram (populated only when Full mode is open).
     // hist_tex is a single 256x64 RGBA8 texture rendered once per image change for 1-quad GPU draw.
     bool                      has_histogram = false;
@@ -93,6 +131,7 @@ struct InfoPanelAction {
     float       new_offset_y_dp = 32.0f;
     std::string copy_text_utf8;
     std::string copy_osd_utf8;
+    std::string open_url_utf8;
 };
 
 struct InfoPanelRow {
@@ -104,9 +143,11 @@ struct InfoPanelRow {
     std::string display_sub;
     std::string copy_payload;
     std::string copy_label;
+    std::string tooltip_text;
     StringId    copy_osd_id = StringId::OSD_Copied;
     Rect        rect_px{};
     bool        truncated = false;
+    bool        is_hdr_pro_toggle = false;
 };
 
 // Pure C++23 InfoPanel consuming M3-B1 widgets (ClearCapsule for Compact, FrostedPanel for Full).
@@ -130,9 +171,15 @@ public:
     const InfoPanelConfig& Config() const noexcept { return cfg_; }
     void SetLanguage(Language lang) noexcept { language_ = lang; }
     Language ActiveLanguage() const noexcept { return language_; }
-    float ResolveEffectiveScale(float global_ui_scale) const noexcept;
-    float ScaleFactor() const noexcept { return ResolveEffectiveScale(1.0f); }
+    float ResolveEffectiveScale(float raw_dpi_scale, float global_ui_scale) const noexcept;
+    float ResolveEffectiveScale(float global_ui_scale) const noexcept {
+        return ResolveEffectiveScale(1.0f, global_ui_scale);
+    }
+    float ScaleFactor() const noexcept { return ResolveEffectiveScale(1.0f, 1.0f); }
     bool ShouldShowHistogram() const noexcept;
+    bool ShouldShowGps() const noexcept;
+    bool IsHdrProExpanded() const noexcept { return hdr_pro_expanded_; }
+    void SetHdrProExpanded(bool expanded) noexcept { hdr_pro_expanded_ = expanded; }
     const std::vector<InfoPanelRow>& Rows() const noexcept { return rows_; }
 
     void SetDock(uint8_t align_x, uint8_t align_y, float offset_x_dp, float offset_y_dp) noexcept {
@@ -146,6 +193,9 @@ public:
     float OffsetXDp() const noexcept { return offset_x_dp_; }
     float OffsetYDp() const noexcept { return offset_y_dp_; }
     const Rect& LastPanelRect() const noexcept { return panel_rect_; }
+    const Rect& LastHistogramRect() const noexcept { return hist_rect_; }
+    const Rect& LastGpsCoordRect() const noexcept { return gps_coord_rect_; }
+    const Rect& LastGpsLinkRect() const noexcept { return gps_link_rect_; }
 
     // Pure layout solver (also directly unit-testable without GPU).
     Rect ComputePanelRect(float viewport_w_px,
@@ -153,34 +203,29 @@ public:
                           float dpi_scale,
                           float top_inset_px,
                           const InfoPanelData& data,
-                          const qv::rhi::ISdfUiBatcher* batcher = nullptr) const noexcept;
+                          const qv::rhi::ISdfUiBatcher* batcher = nullptr,
+                          float raw_dpi_scale = 0.0f) const noexcept;
 
     // Updates hotspot overlap avoidance (auto-hides if overlapping active top filmstrip hotspot
     // while cursor is outside the info panel).
-    bool UpdateHotspotAvoidance(float pointer_x_px,
-                                float pointer_y_px,
-                                bool top_hotspot_active,
-                                float viewport_w_px,
-                                float viewport_h_px,
-                                float dpi_scale,
-                                float top_inset_px,
-                                const InfoPanelData& data) noexcept;
-
-    InfoPanelAction OnPointerMove(float x_px, float y_px,
-                                  float viewport_w_px, float viewport_h_px, float dpi_scale,
-                                  float top_inset_px,
-                                  const InfoPanelData& data) noexcept;
-
-    InfoPanelAction OnPointerDown(float x_px, float y_px,
-                                  float viewport_w_px, float viewport_h_px, float dpi_scale,
-                                  float top_inset_px,
-                                  const InfoPanelData& data) noexcept;
-
-    InfoPanelAction OnPointerUp(float x_px, float y_px,
+    bool UpdateHotspotAvoidance(float pointer_x_px, float pointer_y_px, bool top_hotspot_active,
                                 float viewport_w_px, float viewport_h_px, float dpi_scale,
-                                float top_inset_px) noexcept;
+                                float top_inset_px, const InfoPanelData& data,
+                                float raw_dpi_scale = 0.0f) noexcept;
+
+    InfoPanelAction OnPointerMove(float x_px, float y_px, float viewport_w_px, float viewport_h_px,
+                                  float dpi_scale, float top_inset_px, const InfoPanelData& data,
+                                  float raw_dpi_scale = 0.0f) noexcept;
+
+    InfoPanelAction OnPointerDown(float x_px, float y_px, float viewport_w_px, float viewport_h_px,
+                                  float dpi_scale, float top_inset_px, const InfoPanelData& data,
+                                  float raw_dpi_scale = 0.0f) noexcept;
+
+    InfoPanelAction OnPointerUp(float x_px, float y_px, float viewport_w_px, float viewport_h_px,
+                                float dpi_scale, float top_inset_px, float raw_dpi_scale = 0.0f) noexcept;
 
     void OnPointerLeave() noexcept;
+    void CancelDrag() noexcept { dragging_ = false; drag_moved_ = false; }
 
     void Emit(qv::rhi::ISdfUiBatcher& batcher,
               const UiTokens& tokens,
@@ -211,6 +256,19 @@ public:
                                  const qv::rhi::ISdfUiBatcher* batcher) const;
 
 private:
+    void AppendHdrRows(const InfoPanelData& data,
+                       float value_max_w_px,
+                       float font_size_px,
+                       const qv::rhi::ISdfUiBatcher* batcher,
+                       float s,
+                       bool& io_first_row) const;
+    void AppendScientificRow(std::string_view key,
+                             const InfoPanelData& data,
+                             float value_max_w_px,
+                             float font_size_px,
+                             const qv::rhi::ISdfUiBatcher* batcher,
+                             float s,
+                             bool& io_first_row) const;
 
     InfoPanelMode              mode_ = InfoPanelMode::Hidden;
     InfoPanelConfig            cfg_{};
@@ -225,10 +283,15 @@ private:
     mutable Rect               toggle_btn_rect_{};
     mutable Rect               close_btn_rect_{};
     mutable Rect               hist_rect_{};
+    mutable Rect               gps_coord_rect_{};
+    mutable Rect               gps_link_rect_{};
     mutable std::vector<InfoPanelRow> rows_;
 
     bool                       toggle_hovered_ = false;
     bool                       close_hovered_ = false;
+    bool                       gps_coord_hovered_ = false;
+    bool                       gps_link_hovered_ = false;
+    bool                       hdr_pro_expanded_ = false;
     int32_t                    hovered_row_ = -1;
     bool                       dragging_ = false;
     float                      drag_start_x_ = 0.0f;
@@ -238,7 +301,11 @@ private:
     bool                       drag_moved_ = false;
     float                      drag_live_x_ = 0.0f;
     float                      drag_live_y_ = 0.0f;
+    std::string                gps_copy_payload_;
+    std::string                gps_map_url_;
 };
+
+using InfoPanelHdrProData = InfoPanelData::HdrProData;
 
 // Rasterizes 256-bin RGB histogram + HDR dashed marker into a straight-alpha RGBA8 buffer
 // (default 256x64) for single-quad GPU rendering. Matches v6 UIRenderer::DrawHistogram colors.

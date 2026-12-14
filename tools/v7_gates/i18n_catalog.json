@@ -8219,6 +8219,26 @@
       "de": "Kacheln werden geladen",
       "es": "Cargando mosaicos",
       "fr": "Chargement des tuiles"
+    },
+    "Info_HdrPro_Show": {
+      "en": "Show professional details",
+      "zh_cn": "显示专业详情",
+      "zh_tw": "顯示專業詳情",
+      "ja": "プロ向け詳細を表示",
+      "ru": "Показать проф. детали",
+      "de": "Profi-Details anzeigen",
+      "es": "Mostrar detalles pro",
+      "fr": "Afficher les détails pro"
+    },
+    "Info_HdrPro_Hide": {
+      "en": "Hide professional details",
+      "zh_cn": "隐藏专业详情",
+      "zh_tw": "隱藏專業詳情",
+      "ja": "プロ向け詳細を隠す",
+      "ru": "Скрыть проф. детали",
+      "de": "Profi-Details ausblenden",
+      "es": "Ocultar detalles pro",
+      "fr": "Masquer les détails pro"
     }
   }
 }

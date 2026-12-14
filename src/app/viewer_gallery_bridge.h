@@ -144,6 +144,8 @@ private:
     qv::rhi::RhiTextureHandle          hist_cached_tex_ = qv::rhi::kInvalidTexture;
     qv::rhi::RhiTextureHandle          hist_gpu_tex_ = qv::rhi::kInvalidTexture;
     bool                               hist_cached_valid_ = false;
+    bool                               hist_cached_is_dark_ = true;
+    std::string                        sharp_cached_path_;
 
     // Cached MinimapInput
     qv::ui::MinimapInput               minimap_in_{};

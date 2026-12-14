@@ -537,6 +537,32 @@ void DwmFlushSync() noexcept {
     }
 }
 
+bool OpenExternalUrlUtf8(std::string_view url_utf8) noexcept {
+    if (url_utf8.empty() || url_utf8.size() > 2048u) return false;
+    const bool ok_scheme = (url_utf8.size() > 7u && url_utf8.substr(0, 7) == "http://") ||
+                           (url_utf8.size() > 8u && url_utf8.substr(0, 8) == "https://");
+    if (!ok_scheme) return false;
+    for (unsigned char c : url_utf8) {
+        if (c <= 0x20u || c == 0x7Fu) return false;
+    }
+    const std::u16string u16 = Utf8ToUtf16(url_utf8);
+    if (u16.empty()) return false;
+    using PFN_ShellExecuteW = HINSTANCE(WINAPI*)(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, INT);
+    static PFN_ShellExecuteW s_shell_exec = nullptr;
+    static std::once_flag s_once;
+    std::call_once(s_once, []() {
+        if (HMODULE mod = detail::LoadSysDll(L"shell32.dll")) {
+            s_shell_exec = reinterpret_cast<PFN_ShellExecuteW>(
+                reinterpret_cast<void*>(::GetProcAddress(mod, "ShellExecuteW")));
+        }
+    });
+    if (!s_shell_exec) return false;
+    const HINSTANCE rc = s_shell_exec(
+        nullptr, L"open", reinterpret_cast<const wchar_t*>(u16.c_str()),
+        nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<intptr_t>(rc) > 32;
+}
+
 std::unique_ptr<IPlatform> CreateWin32Platform() {
     return std::make_unique<Win32Platform>();
 }

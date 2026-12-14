@@ -412,10 +412,33 @@ void DrawTooltip(qv::rhi::ISdfUiBatcher& batcher,
     const float pad_x = DpToPx(8.0f, s);
     const float font_dip = tokens.font_body_dip; // v6 blueprint: 12dp tooltip text
     const float font_px = font_dip * s;
-    const float text_w = batcher.MeasureTextWidthPx(text_utf8, font_px, tokens.locale_bcp47, false);
+    const bool multiline = (text_utf8.find('\n') != std::string_view::npos);
+    float text_w = 0.0f;
+    uint32_t line_count = 1u;
+    if (!multiline) {
+        text_w = batcher.MeasureTextWidthPx(text_utf8, font_px, tokens.locale_bcp47, false);
+    } else {
+        line_count = 0u;
+        size_t pos = 0u;
+        while (pos <= text_utf8.size()) {
+            const size_t nl = text_utf8.find('\n', pos);
+            const std::string_view line = (nl == std::string_view::npos)
+                                              ? text_utf8.substr(pos)
+                                              : text_utf8.substr(pos, nl - pos);
+            text_w = std::max(text_w, batcher.MeasureTextWidthPx(line, font_px, tokens.locale_bcp47, false));
+            ++line_count;
+            if (nl == std::string_view::npos) break;
+            pos = nl + 1u;
+        }
+        line_count = std::max(1u, line_count);
+    }
+    const float pad_y = DpToPx(4.0f, s);
+    const float line_h = std::max(DpToPx(16.0f, s), DpToPx(font_dip * 1.35f, s));
     const float w = std::min(viewport_rect_px.w - tokens.space_md * 2.0f,
                              std::ceil(text_w) + pad_x * 2.0f);
-    const float h = std::max(DpToPx(22.0f, s), DpToPx(font_dip * 1.45f, s) + DpToPx(4.0f, s));
+    const float h = multiline
+                        ? (pad_y * 2.0f + static_cast<float>(line_count) * line_h)
+                        : std::max(DpToPx(22.0f, s), DpToPx(font_dip * 1.45f, s) + DpToPx(4.0f, s));
 
     float x = anchor_rect_px.CenterX() - w * 0.5f;
     float y = anchor_rect_px.y - h - DpToPx(8.0f, s);
@@ -435,9 +458,27 @@ void DrawTooltip(qv::rhi::ISdfUiBatcher& batcher,
     }
 
     DrawSurface(batcher, tokens, SurfaceVariant::SolidUtility, r, DpToPx(6.0f, s), opacity);
-    const float ty = r.y + std::floor((r.h - font_px * 1.25f) * 0.5f + 0.5f);
-    batcher.PushTextRun(text_utf8, r.x + pad_x, ty, std::max(8.0f, r.w - pad_x * 2.0f),
-                        font_px, ScaleColorAlpha(tokens.secondary_fg, opacity), tokens.locale_bcp47, false);
+    const float inner_w = std::max(8.0f, r.w - pad_x * 2.0f);
+    const uint32_t fg_col = ScaleColorAlpha(tokens.secondary_fg, opacity);
+    if (!multiline) {
+        const float ty = r.y + std::floor((r.h - font_px * 1.25f) * 0.5f + 0.5f);
+        batcher.PushTextRun(text_utf8, r.x + pad_x, ty, inner_w, font_px, fg_col, tokens.locale_bcp47, false);
+        return;
+    }
+    size_t pos = 0u;
+    float cur_y = r.y + pad_y;
+    while (pos <= text_utf8.size()) {
+        const size_t nl = text_utf8.find('\n', pos);
+        const std::string_view line = (nl == std::string_view::npos)
+                                          ? text_utf8.substr(pos)
+                                          : text_utf8.substr(pos, nl - pos);
+        if (!line.empty()) {
+            batcher.PushTextRun(line, r.x + pad_x, cur_y, inner_w, font_px, fg_col, tokens.locale_bcp47, false);
+        }
+        cur_y += line_h;
+        if (nl == std::string_view::npos) break;
+        pos = nl + 1u;
+    }
 }
 
 } // namespace qv::ui::widgets

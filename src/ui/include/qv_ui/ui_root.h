@@ -47,7 +47,8 @@ struct UiPointerOutcome {
     bool                  minimap_dock_changed = false;
     qv::core::CursorShape cursor = qv::core::CursorShape::Default;
     std::string           copy_text_utf8;
-    std::string copy_osd_utf8;
+    std::string           copy_osd_utf8;
+    std::string           open_url_utf8;
 };
 
 // Unified top-level pure C++23 UI root:
@@ -95,7 +96,8 @@ public:
                                        const ToolbarRuntimeState& tb_state,
                                        const qv::core::CommandBus* cmd_bus,
                                        const UiPanelsContext* panels = nullptr,
-                                       qv::core::InputArbiter* arbiter = nullptr) noexcept;
+                                       qv::core::InputArbiter* arbiter = nullptr,
+                                       float raw_dpi_scale = 0.0f) noexcept;
 
     UiPointerOutcome HandlePointerDown(float x_px, float y_px, uint64_t now_ms,
                                        float viewport_w_px, float viewport_h_px, float dpi_scale,
@@ -106,14 +108,16 @@ public:
                                        qv::core::InputArbiter* arbiter = nullptr,
                                        bool ctrl_down = false,
                                        bool shift_down = false,
-                                       bool is_double_click = false) noexcept;
+                                       bool is_double_click = false,
+                                       float raw_dpi_scale = 0.0f) noexcept;
 
     UiPointerOutcome HandlePointerUp(float x_px, float y_px, uint64_t now_ms,
                                      float viewport_w_px, float viewport_h_px, float dpi_scale,
                                      const ToolbarRuntimeState& tb_state,
                                      qv::core::CommandBus* cmd_bus,
                                      const qv::core::CommandContext& cmd_ctx,
-                                     const UiPanelsContext* panels = nullptr) noexcept;
+                                     const UiPanelsContext* panels = nullptr,
+                                     float raw_dpi_scale = 0.0f) noexcept;
 
     UiPointerOutcome HandleWheel(float x_px, float y_px, float delta_x, float delta_y, uint64_t now_ms,
                                  float viewport_w_px, float viewport_h_px, float dpi_scale,

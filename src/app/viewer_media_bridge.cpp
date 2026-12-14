@@ -410,6 +410,14 @@ uint32_t ViewerMediaBridge::StepAnimation(qv::core::PixelFrame& out_frame) {
     return delay;
 }
 
+uint32_t ViewerMediaBridge::AnimFrameDelayMs() const noexcept {
+    return anim_decoder_ ? anim_decoder_->FrameDelayMs(anim_frame_idx_) : 0u;
+}
+
+uint8_t ViewerMediaBridge::AnimFrameDisposal() const noexcept {
+    return anim_decoder_ ? anim_decoder_->FrameDisposalMode(anim_frame_idx_) : 0u;
+}
+
 void ViewerMediaBridge::TickRetention(uint64_t now_ms) noexcept {
     if (webview_host_) {
         webview_host_->TickRetention(now_ms);

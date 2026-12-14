@@ -11,8 +11,12 @@ extern const char kI18nBlob_de[] =
     "Nächster Frame / Seite\0" "Animationsgeschwindigkeit\0" "Kopiert!\0" "Koordinaten kopiert!\0"
     "Dateipfad kopiert!\0" "Zoom: \0" "Spielt ab\0" "Pausiert (Alt+Links/Rechts zum Suchen)\0"
     "Minimap anzeigen\0" "Aus\0" "Ein\0" "Auto\0"
-    " ausgewählt\0" "Cloud\0" "GPU-Textur-Upload fehlgeschlagen\0" "GPU-Speicherlimit erreicht — vorheriges Bild bleibt erhalten\0"
-    "Speicherschutz: wenig Arbeitsspeicher\0" "Titan-Dekodierung\0" "Kacheln werden geladen\0";
+    "Edge definition (Laplacian Variance)\0" "Crisp edges, high detail\0" "Soft focus or motion blur\0" "> 500 is very sharp\0"
+    "Information density (Shannon Entropy)\0" "Complex textures or high noise\0" "Flat areas or low detail\0" "7.0-8.0 is high detail\0"
+    "Bits Per Pixel (Compression Efficiency)\0" "Lower efficiency (more data preserved)\0" "Higher efficiency (higher compression)\0" "24.0 (Raw RGB), ~2.0-3.0 (High JPEG), ~0.5-1.5 (WebP/AVIF)\0"
+    "High: \0" "Low: \0" "Ref: \0" " ausgewählt\0"
+    "Cloud\0" "GPU-Textur-Upload fehlgeschlagen\0" "GPU-Speicherlimit erreicht — vorheriges Bild bleibt erhalten\0" "Speicherschutz: wenig Arbeitsspeicher\0"
+    "Titan-Dekodierung\0" "Kacheln werden geladen\0" "Profi-Details anzeigen\0" "Profi-Details ausblenden\0";
 extern const size_t kI18nBlobLen_de = sizeof(kI18nBlob_de) - 1u;
 
 } // namespace qv::ui::detail

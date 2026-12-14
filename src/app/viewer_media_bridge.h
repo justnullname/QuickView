@@ -92,6 +92,8 @@ public:
     bool IsAnimationActive() const noexcept { return anim_decoder_ != nullptr; }
     uint32_t AnimFrameIndex() const noexcept { return anim_frame_idx_; }
     uint32_t AnimFrameCount() const noexcept { return anim_decoder_ ? anim_decoder_->TotalFrames() : 0u; }
+    uint32_t AnimFrameDelayMs() const noexcept;
+    uint8_t AnimFrameDisposal() const noexcept;
     bool IsStaticSvgActive() const noexcept { return is_static_svg_; }
     bool IsStaticSvgMasked() const noexcept { return is_static_svg_masked_; }
     bool IsWebViewSvgActive() const noexcept { return is_webview_svg_; }

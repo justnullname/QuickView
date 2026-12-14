@@ -360,7 +360,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
         if (ev.type == qv::core::InputEventType::MouseMove) {
             const auto res = ui_root_.HandlePointerMove(
                 px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale,
-                tb_state, session->cmd_bus_.get(), &panels, session->input_arbiter_.get());
+                tb_state, session->cmd_bus_.get(), &panels, session->input_arbiter_.get(), raw_dpi);
             providers_.window->SetCursorShape(res.cursor);
             gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
             if (ui_root_.Toolbar().IsAnimating() || gallery_bridge_->HasPendingUploads()) SyncUiAnimTimer(true);
@@ -375,7 +375,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
             const auto res = ui_root_.HandlePointerDown(
                 px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale,
                 tb_state, session->cmd_bus_.get(), cctx, &panels, session->input_arbiter_.get(),
-                ctrl, shift, dbl);
+                ctrl, shift, dbl, raw_dpi);
             if (res.consumed) providers_.window->SetCursorShape(res.cursor);
             gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
             if (res.toggled_tile_grid && providers_.services && providers_.services->rhi) {
@@ -395,7 +395,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
                    ev.button == qv::core::MouseButton::Left) {
             const auto res = ui_root_.HandlePointerUp(
                 px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale,
-                tb_state, session->cmd_bus_.get(), cctx, &panels);
+                tb_state, session->cmd_bus_.get(), cctx, &panels, raw_dpi);
             gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
             if (ui_root_.Toolbar().IsAnimating()) SyncUiAnimTimer(true);
             if (res.needs_redraw && providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);

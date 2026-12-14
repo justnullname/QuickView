@@ -19,6 +19,8 @@ void UiRoot::SetExclusiveOverlayOpen(bool open, uint64_t now_ms, qv::core::Input
     exclusive_overlay_open_ = open;
     if (open) {
         toolbar_.ForceHide();
+        info_panel_.CancelDrag();
+        minimap_.CancelDrag();
     } else if (was_open) {
         NotifyOverlayClosed(now_ms, arbiter);
     }
@@ -53,7 +55,8 @@ UiPointerOutcome UiRoot::HandlePointerMove(float x_px, float y_px, uint64_t now_
                                            const ToolbarRuntimeState& tb_state,
                                            const qv::core::CommandBus* cmd_bus,
                                            const UiPanelsContext* panels,
-                                           qv::core::InputArbiter* arbiter) noexcept {
+                                           qv::core::InputArbiter* arbiter,
+                                           float raw_dpi_scale) noexcept {
     UiPointerOutcome out{};
     if (debug_hud_.IsVisible()) {
         const bool over_grid = debug_hud_.HitTestGridButton(x_px, y_px);
@@ -78,12 +81,12 @@ UiPointerOutcome UiRoot::HandlePointerMove(float x_px, float y_px, uint64_t now_
     }
 
     const float top_inset = ComputeTopInsetPx(viewport_w_px, viewport_h_px, dpi_scale, panels);
-    if (!gallery_.IsFullGrid() && panels && panels->info && !minimap_.IsDragging()) {
+    if (!exclusive_overlay_open_ && !gallery_.IsFullGrid() && panels && panels->info && !minimap_.IsDragging()) {
         if (info_panel_.UpdateHotspotAvoidance(x_px, y_px, gallery_.IsTopHotspotActive(),
-                                               viewport_w_px, viewport_h_px, dpi_scale, top_inset, *panels->info)) {
+                                               viewport_w_px, viewport_h_px, dpi_scale, top_inset, *panels->info, raw_dpi_scale)) {
             out.needs_redraw = true;
         }
-        const auto ia = info_panel_.OnPointerMove(x_px, y_px, viewport_w_px, viewport_h_px, dpi_scale, top_inset, *panels->info);
+        const auto ia = info_panel_.OnPointerMove(x_px, y_px, viewport_w_px, viewport_h_px, dpi_scale, top_inset, *panels->info, raw_dpi_scale);
         out.needs_redraw = out.needs_redraw || ia.needs_redraw;
         if (ia.consumed) out.consumed = true;
     }
@@ -130,7 +133,8 @@ UiPointerOutcome UiRoot::HandlePointerDown(float x_px, float y_px, uint64_t now_
                                            qv::core::InputArbiter* arbiter,
                                            bool ctrl_down,
                                            bool shift_down,
-                                           bool is_double_click) noexcept {
+                                           bool is_double_click,
+                                           float raw_dpi_scale) noexcept {
     UiPointerOutcome out{};
     if (debug_hud_.IsVisible()) {
         if (debug_hud_.HitTestGridButton(x_px, y_px)) {
@@ -173,9 +177,9 @@ UiPointerOutcome UiRoot::HandlePointerDown(float x_px, float y_px, uint64_t now_
     }
 
     const float top_inset = ComputeTopInsetPx(viewport_w_px, viewport_h_px, dpi_scale, panels);
-    if (panels && panels->info) {
+    if (!exclusive_overlay_open_ && !gallery_.IsFullGrid() && panels && panels->info) {
         const auto ia = info_panel_.OnPointerDown(
-            x_px, y_px, viewport_w_px, viewport_h_px, dpi_scale, top_inset, *panels->info);
+            x_px, y_px, viewport_w_px, viewport_h_px, dpi_scale, top_inset, *panels->info, raw_dpi_scale);
         if (ia.closed_panel) NotifyOverlayClosed(now_ms, arbiter);
         if (ia.consumed) {
             out.consumed = true;
@@ -223,11 +227,12 @@ UiPointerOutcome UiRoot::HandlePointerUp(float x_px, float y_px, uint64_t now_ms
                                          const ToolbarRuntimeState& tb_state,
                                          qv::core::CommandBus* cmd_bus,
                                          const qv::core::CommandContext& cmd_ctx,
-                                         const UiPanelsContext* panels) noexcept {
+                                         const UiPanelsContext* panels,
+                                         float raw_dpi_scale) noexcept {
     UiPointerOutcome out{};
     const float top_inset = ComputeTopInsetPx(viewport_w_px, viewport_h_px, dpi_scale, panels);
 
-    const auto ia = info_panel_.OnPointerUp(x_px, y_px, viewport_w_px, viewport_h_px, dpi_scale, top_inset);
+    const auto ia = info_panel_.OnPointerUp(x_px, y_px, viewport_w_px, viewport_h_px, dpi_scale, top_inset, raw_dpi_scale);
     if (ia.consumed) {
         out.consumed = true;
         out.needs_redraw = ia.needs_redraw;
@@ -238,6 +243,7 @@ UiPointerOutcome UiRoot::HandlePointerUp(float x_px, float y_px, uint64_t now_ms
         out.info_offset_y_dp = ia.new_offset_y_dp;
         out.copy_text_utf8 = ia.copy_text_utf8;
         out.copy_osd_utf8 = ia.copy_osd_utf8;
+        out.open_url_utf8 = ia.open_url_utf8;
         return out;
     }
 
@@ -323,6 +329,7 @@ void UiRoot::HandlePointerLeave(uint64_t now_ms) noexcept {
 }
 
 void UiRoot::HandleFocusLost(uint64_t now_ms, qv::core::InputArbiter* arbiter) noexcept {
+    info_panel_.CancelDrag();
     minimap_.CancelDrag();
     HandlePointerLeave(now_ms);
     if (toolbar_.IsSpeedPopupOpen()) {
@@ -332,8 +339,9 @@ void UiRoot::HandleFocusLost(uint64_t now_ms, qv::core::InputArbiter* arbiter) n
 }
 
 bool UiRoot::HasVisibleUi(const UiPanelsContext* panels, float dpi_scale) const noexcept {
+    const bool info_vis = info_panel_.IsVisible() && !exclusive_overlay_open_ && !gallery_.IsFullGrid();
     if (toolbar_.IsVisible() || osd_.IsVisible() || debug_hud_.IsVisible() ||
-        info_panel_.IsVisible() || gallery_.IsVisible()) {
+        info_vis || gallery_.IsVisible()) {
         return true;
     }
     if (panels && panels->minimap && minimap_.IsVisible(*panels->minimap, dpi_scale)) {
@@ -373,7 +381,7 @@ void UiRoot::EmitWithTokens(qv::rhi::ISdfUiBatcher& batcher,
             mi.suppressed_by_overlay = mi.suppressed_by_overlay || exclusive_overlay_open_;
             minimap_.Emit(batcher, tokens, mi);
         }
-        if (info_panel_.IsVisible() && panels && panels->info) {
+        if (!exclusive_overlay_open_ && info_panel_.IsVisible() && panels && panels->info) {
             info_panel_.Emit(batcher, tokens, viewport_w_px, viewport_h_px, top_inset, *panels->info);
         }
     }
@@ -402,7 +410,7 @@ void UiRoot::EmitWithTokens(qv::rhi::ISdfUiBatcher& batcher,
     bool has_tip = toolbar_.GetHoveredTooltip(anchor, tip);
     if (has_tip) {
         tip_alpha = toolbar_.Opacity();
-    } else if (!gallery_.IsFullGrid() && info_panel_.GetHoveredTooltip(anchor, tip)) {
+    } else if (!exclusive_overlay_open_ && !gallery_.IsFullGrid() && info_panel_.GetHoveredTooltip(anchor, tip)) {
         has_tip = true;
     } else if (gallery_.GetHoveredTooltip(anchor, tip, tokens.resolved_language)) {
         has_tip = true;

@@ -6,6 +6,7 @@
 #include "qv_ui/info_panel.h"
 #include "qv_ui/minimap_view.h"
 #include "qv_ui/toolbar_view.h"
+#include "viewer_info_meta.h"
 #include <gtest/gtest.h>
 #include <cmath>
 #include <cstdint>
@@ -505,4 +506,58 @@ TEST(MetadataAndI18nTests, AllFourPanelsEightLanguageUtf8Labels) {
 
     EXPECT_GE(tb_tips.size(), 6u);
     EXPECT_EQ(gal_sel_lbls.size(), 8u);
+}
+
+TEST(MetadataAndI18nTests, InfoPanelUrlValidationEntropySharpnessAndHdrProI18n) {
+    // R2: URL validation rejects unsafe schemes, control chars, and whitespace.
+    EXPECT_FALSE(qv::pal::OpenExternalUrlUtf8(""));
+    EXPECT_FALSE(qv::pal::OpenExternalUrlUtf8("file:///C:/Windows/win.ini"));
+    EXPECT_FALSE(qv::pal::OpenExternalUrlUtf8("javascript:alert(1)"));
+    EXPECT_FALSE(qv::pal::OpenExternalUrlUtf8("https://bing.com/maps?q=1,2\n"));
+    EXPECT_FALSE(qv::pal::OpenExternalUrlUtf8("http://example.com/with space"));
+
+    // R6: Shannon entropy from 256-bin histogram
+    uint32_t uniform_hist[256]{};
+    for (int i = 0; i < 256; ++i) uniform_hist[i] = 10u;
+    EXPECT_NEAR(qv::app::ComputeShannonEntropyFromLumaHist(uniform_hist, 2560u), 8.0, 1e-4);
+
+    uint32_t flat_hist[256]{};
+    flat_hist[128] = 1000u;
+    EXPECT_NEAR(qv::app::ComputeShannonEntropyFromLumaHist(flat_hist, 1000u), 0.0, 1e-6);
+
+    // R6: Sampled Laplacian sharpness (flat vs checkerboard)
+    auto flat_frame = qv::core::AllocateBgra8Frame(64u, 64u);
+    ASSERT_TRUE(flat_frame.IsValid());
+    for (uint32_t y = 0; y < 64u; ++y) {
+        std::memset(flat_frame.planes[0].ptr + y * flat_frame.planes[0].stride, 128, 64u * 4u);
+    }
+    double sharp_flat = -1.0;
+    ASSERT_TRUE(qv::app::ComputeSampledLaplacianSharpness(flat_frame, sharp_flat));
+    EXPECT_NEAR(sharp_flat, 0.0, 1e-6);
+
+    auto sharp_frame = qv::core::AllocateBgra8Frame(64u, 64u);
+    ASSERT_TRUE(sharp_frame.IsValid());
+    for (uint32_t y = 0; y < 64u; ++y) {
+        uint8_t* row = sharp_frame.planes[0].ptr + y * sharp_frame.planes[0].stride;
+        for (uint32_t x = 0; x < 64u; ++x) {
+            const uint8_t v = ((x ^ y) & 1u) ? 255u : 0u;
+            row[x * 4u + 0u] = v; row[x * 4u + 1u] = v; row[x * 4u + 2u] = v; row[x * 4u + 3u] = 255u;
+        }
+    }
+    double sharp_edge = 0.0;
+    ASSERT_TRUE(qv::app::ComputeSampledLaplacianSharpness(sharp_frame, sharp_edge));
+    EXPECT_GT(sharp_edge, 1000.0);
+
+    // R6: All 8 languages provide non-empty valid UTF-8 for Info_HdrPro_* & HUD_Tip_*
+    constexpr qv::ui::Language kAllLangs[qv::ui::kLanguageCount] = {
+        qv::ui::Language::EnUs, qv::ui::Language::ZhCn, qv::ui::Language::ZhTw, qv::ui::Language::JaJp,
+        qv::ui::Language::RuRu, qv::ui::Language::DeDe, qv::ui::Language::EsEs, qv::ui::Language::FrFr,
+    };
+    for (qv::ui::Language lang : kAllLangs) {
+        EXPECT_FALSE(qv::ui::GetString(lang, qv::ui::StringId::Info_HdrPro_Show).empty());
+        EXPECT_FALSE(qv::ui::GetString(lang, qv::ui::StringId::Info_HdrPro_Hide).empty());
+        EXPECT_FALSE(qv::ui::GetString(lang, qv::ui::StringId::HUD_Tip_Sharp_Desc).empty());
+        EXPECT_FALSE(qv::ui::GetString(lang, qv::ui::StringId::HUD_Tip_Ent_Desc).empty());
+        EXPECT_FALSE(qv::ui::GetString(lang, qv::ui::StringId::HUD_Tip_BPP_Desc).empty());
+    }
 }
