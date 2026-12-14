@@ -112,13 +112,25 @@ public:
                                  const qv::core::PixelFrame& frame, bool gen_mips);
     RhiTextureHandle CreateOrUpdateLut3D(ID3D11Device* device, uint32_t dim, const uint16_t* rgba16f);
     const TextureEntry* Find(RhiTextureHandle handle) const noexcept;
-    void Release(RhiTextureHandle handle) noexcept;
+    bool Release(RhiTextureHandle handle) noexcept;
     void ReleaseAll() noexcept;
 
 private:
+    struct Slot {
+        TextureEntry entry{};
+        uint32_t     generation = 1u;
+        bool         occupied = false;
+    };
+
+    static constexpr RhiTextureHandle MakeHandle(uint32_t index, uint32_t generation) noexcept {
+        return (static_cast<uint64_t>(generation) << 32u) | static_cast<uint64_t>(index);
+    }
+
+    RhiTextureHandle InsertEntry(TextureEntry&& entry);
+
     qv::core::MemoryBudgetGovernor* governor_ = nullptr;
-    uint64_t                        next_handle_ = 1;
-    std::vector<TextureEntry>       entries_;
+    std::vector<Slot>               slots_;
+    std::vector<uint32_t>           free_slots_;
 };
 
 class TileAtlasPool {

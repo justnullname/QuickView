@@ -348,4 +348,143 @@ TEST(MultiWindowRhiTests, TitanTileIsolationAndConcurrentIndirectionOwners) {
     EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes, static_cast<size_t>(0));
 }
 
+TEST(MultiWindowRhiTests, TexturePoolStaleHandleReuseSafety) {
+    auto gov = qv::core::CreateMemoryBudgetGovernor();
+    auto rhi = qv::rhi::CreateD3D11RhiDevice(gov.get());
+    ASSERT_NE(rhi, nullptr);
+    ASSERT_TRUE(rhi->BeginAsyncInit(nullptr, true));
+    ASSERT_TRUE(WaitForGpuReady(*rhi));
+
+    auto frame = MakeSolidBgraFrame(8, 8, 200, 100, 50, 128);
+    frame.color.has_alpha = true;
+    frame.color.is_premultiplied = false;
+
+    const auto h1 = rhi->UploadPixelFrame(frame, false);
+    ASSERT_NE(h1, qv::rhi::kInvalidTexture);
+    EXPECT_GE(static_cast<uint32_t>(h1 >> 32u), 1u);
+    EXPECT_TRUE(rhi->IsTexturePremultiplied(h1));
+    const size_t vram_one = gov->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes;
+    EXPECT_EQ(vram_one, static_cast<size_t>(8u * 8u * 4u));
+
+    rhi->ReleaseTexture(h1);
+    EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes, static_cast<size_t>(0));
+    EXPECT_FALSE(rhi->IsTexturePremultiplied(h1));
+
+    // Double-release and invalid-handle release must be safe no-ops.
+    rhi->ReleaseTexture(h1);
+    rhi->ReleaseTexture(qv::rhi::kInvalidTexture);
+    EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes, static_cast<size_t>(0));
+
+    // Next upload reuses the freed slot with an incremented generation.
+    const auto h2 = rhi->UploadPixelFrame(frame, false);
+    ASSERT_NE(h2, qv::rhi::kInvalidTexture);
+    EXPECT_NE(h2, h1);
+    EXPECT_EQ(static_cast<uint32_t>(h2 & 0xFFFFFFFFull), static_cast<uint32_t>(h1 & 0xFFFFFFFFull));
+    EXPECT_EQ(static_cast<uint32_t>(h2 >> 32u), static_cast<uint32_t>(h1 >> 32u) + 1u);
+    EXPECT_FALSE(rhi->IsTexturePremultiplied(h1));
+    EXPECT_TRUE(rhi->IsTexturePremultiplied(h2));
+
+    // Releasing the stale handle h1 must not affect the reused slot h2.
+    rhi->ReleaseTexture(h1);
+    EXPECT_TRUE(rhi->IsTexturePremultiplied(h2));
+    EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes, vram_one);
+
+    rhi->ReleaseTexture(h2);
+    EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes, static_cast<size_t>(0));
+}
+
+TEST(MultiWindowRhiTests, UploadPixelFrameVramGateAndTransformRollback) {
+    auto gov = qv::core::CreateMemoryBudgetGovernor();
+    auto rhi = qv::rhi::CreateD3D11RhiDevice(gov.get());
+    ASSERT_NE(rhi, nullptr);
+    ASSERT_TRUE(rhi->BeginAsyncInit(nullptr, true));
+    ASSERT_TRUE(WaitForGpuReady(*rhi));
+
+    struct AllocSpy {
+        uint32_t alloc_calls = 0;
+        bool     fail_alloc = false;
+    } spy{};
+
+    struct ScopedAllocHooks {
+        explicit ScopedAllocHooks(AllocSpy* s) {
+            qv::core::FrameAllocHooks h{};
+            h.ctx = s;
+            h.alloc_fn = [](void* ctx, size_t bytes) noexcept -> void* {
+                auto* sp = static_cast<AllocSpy*>(ctx);
+                ++sp->alloc_calls;
+                if (sp->fail_alloc) return nullptr;
+                return std::malloc(bytes);
+            };
+            h.free_fn = [](void*, void* ptr) noexcept { std::free(ptr); };
+            qv::core::SetFrameAllocHooks(h);
+        }
+        ~ScopedAllocHooks() { qv::core::SetFrameAllocHooks(qv::core::FrameAllocHooks{}); }
+    } hook_guard(&spy);
+
+    auto frame = MakeSolidBgraFrame(64, 64, 180, 90, 45, 128);
+    frame.color.has_alpha = true;
+    frame.color.is_premultiplied = false;
+
+    // 1. When GpuVramPool denies the upload, no CPU transform allocation may occur.
+    const size_t cap = gov->GetStats(qv::core::BudgetDomain::GpuVramPool).hard_cap_bytes;
+    ASSERT_GT(cap, static_cast<size_t>(0));
+    ASSERT_TRUE(gov->TryAcquire(qv::core::BudgetDomain::GpuVramPool, cap));
+    spy.alloc_calls = 0;
+    spy.fail_alloc = false;
+    EXPECT_EQ(rhi->UploadPixelFrame(frame, false), qv::rhi::kInvalidTexture);
+    EXPECT_EQ(spy.alloc_calls, 0u);
+    gov->Release(qv::core::BudgetDomain::GpuVramPool, cap);
+    ASSERT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes, static_cast<size_t>(0));
+
+    // 2. When CPU transform allocation fails after TryAcquire succeeds, VRAM budget must roll back.
+    spy.alloc_calls = 0;
+    spy.fail_alloc = true;
+    EXPECT_EQ(rhi->UploadPixelFrame(frame, false), qv::rhi::kInvalidTexture);
+    EXPECT_EQ(spy.alloc_calls, 1u);
+    EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes, static_cast<size_t>(0));
+}
+
+TEST(MultiWindowRhiTests, BulkReleaseCoalescedFlushAndSubsequentUpload) {
+    auto gov = qv::core::CreateMemoryBudgetGovernor();
+    auto rhi = qv::rhi::CreateD3D11RhiDevice(gov.get());
+    ASSERT_NE(rhi, nullptr);
+    ASSERT_TRUE(rhi->BeginAsyncInit(nullptr, true));
+    ASSERT_TRUE(WaitForGpuReady(*rhi));
+
+    constexpr uint32_t kThumbCount = 96u;
+    auto thumb = MakeSolidBgraFrame(16, 16, 40, 210, 60, 255);
+    std::vector<qv::rhi::RhiTextureHandle> handles;
+    handles.reserve(kThumbCount);
+    for (uint32_t i = 0; i < kThumbCount; ++i) {
+        const auto h = rhi->UploadPixelFrame(thumb, false);
+        ASSERT_NE(h, qv::rhi::kInvalidTexture);
+        handles.push_back(h);
+    }
+    EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes,
+              static_cast<size_t>(kThumbCount) * 16u * 16u * 4u);
+
+    for (const auto h : handles) {
+        rhi->ReleaseTexture(h);
+    }
+    EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes, static_cast<size_t>(0));
+
+    // Next upload triggers the coalesced flush and produces a valid renderable texture.
+    const auto h_next = rhi->UploadPixelFrame(thumb, false);
+    ASSERT_NE(h_next, qv::rhi::kInvalidTexture);
+    qv::rhi::UberCanvasUniforms u{};
+    u.viewport_size[0] = 16.0f; u.viewport_size[1] = 16.0f;
+    u.image_size[0] = 16.0f;    u.image_size[1] = 16.0f;
+    u.zoom_scale = 1.0f;
+    u.input_pix_fmt = static_cast<uint32_t>(qv::core::PixelFormat::BGRA8);
+    std::vector<uint8_t> out(16u * 16u * 4u, 0u);
+    ASSERT_TRUE(rhi->RenderCanvasToRgba8ForTesting(
+        16, 16, h_next, qv::rhi::kInvalidTexture, qv::rhi::kInvalidTexture, nullptr, u, out.data()));
+    const size_t mid = (8u * 16u + 8u) * 4u;
+    EXPECT_GT(out[mid + 1u], 180u);
+    EXPECT_LT(out[mid + 0u], 80u);
+
+    rhi->ReleaseTexture(h_next);
+    EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes, static_cast<size_t>(0));
+}
+
 } // namespace
