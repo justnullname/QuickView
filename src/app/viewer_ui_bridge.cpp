@@ -10,15 +10,9 @@
 #include "viewer_toolbar_commands.h"
 #include "qv_ui/icon_library.h"
 #include <windows.h>
-#ifdef MOD_ALT
 #undef MOD_ALT
-#endif
-#ifdef MOD_SHIFT
 #undef MOD_SHIFT
-#endif
-#ifdef MOD_WIN
 #undef MOD_WIN
-#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -337,6 +331,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
     if (providers_.window) {
         if (ev.type == qv::core::InputEventType::MouseLeave) {
             ui_root_.HandlePointerLeave(now_ms);
+            providers_.window->SetCursorShape(qv::core::CursorShape::Default);
             SyncUiAnimTimer(true);
             if (providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
             return;
@@ -345,6 +340,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
             ev.type == qv::core::InputEventType::CaptureLost) {
             providers_.window->KillTimerId(ViewerSession::kTimerInputArbiter);
             ui_root_.HandleFocusLost(now_ms, session->input_arbiter_.get());
+            providers_.window->SetCursorShape(qv::core::CursorShape::Default);
             SyncUiAnimTimer(true);
             if (input_router_) input_router_->HandleInput(*session, *this, ev, now_ms);
             return;
@@ -364,6 +360,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
             const auto res = ui_root_.HandlePointerMove(
                 px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale,
                 tb_state, session->cmd_bus_.get(), &panels, session->input_arbiter_.get());
+            providers_.window->SetCursorShape(res.cursor);
             gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
             if (ui_root_.Toolbar().IsAnimating() || gallery_bridge_->HasPendingUploads()) SyncUiAnimTimer(true);
             if (res.needs_redraw && providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
@@ -378,6 +375,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
                 px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale,
                 tb_state, session->cmd_bus_.get(), cctx, &panels, session->input_arbiter_.get(),
                 ctrl, shift, dbl);
+            if (res.consumed) providers_.window->SetCursorShape(res.cursor);
             gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
             if (res.toggled_tile_grid && providers_.services && providers_.services->rhi) {
                 providers_.services->rhi->SetDebugTileBordersOverride(ui_root_.Hud().IsTileGridEnabled());
@@ -407,7 +405,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
             const float dy = (ev.type == qv::core::InputEventType::MouseWheel) ? ev.wheel_delta : 0.0f;
             const auto res = ui_root_.HandleWheel(
                 px, py, dx, dy, now_ms,
-                static_cast<float>(cw), static_cast<float>(ch), ui_scale, &panels);
+                static_cast<float>(cw), static_cast<float>(ch), ui_scale, &panels, ev.mods);
             gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
             if (res.needs_redraw && providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
             if (res.consumed) return;
@@ -422,51 +420,46 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
 void ViewerUiBridge::SyncTitanOsdProgress() noexcept {
     if (!providers_.titan || !env_osd_text_.empty()) return;
     const auto* titan = providers_.titan;
+    const auto lang = ActiveLanguage();
+    auto clear_loading = [&]() noexcept {
+        if (was_titan_loading_) { ui_root_.Osd().ClearPersistentTask(); was_titan_loading_ = false; }
+    };
     if (titan->IsMasterRamGuardTripped()) {
-        if (was_titan_loading_) {
-            ui_root_.Osd().ClearPersistentTask();
-            was_titan_loading_ = false;
-        }
+        clear_loading();
         if (!announced_titan_ram_guard_) {
             announced_titan_ram_guard_ = true;
-            ui_root_.Osd().ShowTransient(
-                "Titan: RAM Guard (Low Memory)", qv::pal::SteadyClockMs(), 2800u, -1.0f, true);
+            ui_root_.Osd().ShowTransient(qv::ui::GetString(lang, qv::ui::StringId::OSD_TitanRamGuard),
+                                         qv::pal::SteadyClockMs(), 2800u, -1.0f, true);
         }
         return;
     }
     announced_titan_ram_guard_ = false;
-    if (titan->IsMasterFailed()) {
-        if (was_titan_loading_) {
-            ui_root_.Osd().ClearPersistentTask();
-            was_titan_loading_ = false;
-        }
-        return;
-    }
+    if (titan->IsMasterFailed()) { clear_loading(); return; }
     if (titan->IsMasterBuilding()) {
-        char buf[64]{};
+        char buf[96]{};
+        const auto lbl = qv::ui::GetString(lang, qv::ui::StringId::OSD_TitanMaster);
         const double sec = static_cast<double>(titan->MasterElapsedMs()) / 1000.0;
         const float prog = titan->MasterProgress01();
         if (prog >= 0.0f) {
-            std::snprintf(buf, sizeof(buf), "Titan Master %d%% \xC2\xB7 %.1fs",
+            std::snprintf(buf, sizeof(buf), "%.*s %d%% \xC2\xB7 %.1fs", static_cast<int>(lbl.size()), lbl.data(),
                           std::clamp(static_cast<int>(std::lround(prog * 100.0f)), 0, 100), sec);
         } else {
-            std::snprintf(buf, sizeof(buf), "Titan Master... %.1fs", sec);
+            std::snprintf(buf, sizeof(buf), "%.*s... %.1fs", static_cast<int>(lbl.size()), lbl.data(), sec);
         }
         ui_root_.Osd().SetPersistentTask(buf, prog);
         was_titan_loading_ = true;
         return;
     }
-    const uint32_t vis = titan->VisibleTotalTiles();
-    const uint32_t rdy = titan->VisibleReadyTiles();
+    const uint32_t vis = titan->VisibleTotalTiles(), rdy = titan->VisibleReadyTiles();
     if (titan->IsActive() && vis > 0u && rdy < vis) {
-        char buf[64]{};
-        std::snprintf(buf, sizeof(buf), "Titan Tiles %u/%u",
+        char buf[96]{};
+        const auto lbl = qv::ui::GetString(lang, qv::ui::StringId::OSD_TitanTiles);
+        std::snprintf(buf, sizeof(buf), "%.*s %u/%u", static_cast<int>(lbl.size()), lbl.data(),
                       static_cast<unsigned>(rdy), static_cast<unsigned>(vis));
         ui_root_.Osd().SetPersistentTask(buf, static_cast<float>(rdy) / static_cast<float>(vis));
         was_titan_loading_ = true;
-    } else if (was_titan_loading_) {
-        ui_root_.Osd().ClearPersistentTask();
-        was_titan_loading_ = false;
+    } else {
+        clear_loading();
     }
 }
 

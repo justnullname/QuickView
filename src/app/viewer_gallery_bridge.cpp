@@ -85,7 +85,9 @@ void ViewerGalleryBridge::OnImageActivated(ViewerSession& session, ViewerUiBridg
     info_data_.has_histogram = false;
     const qv::core::NavItem* cur = session.navigator_ ? session.navigator_->CurrentItem() : nullptr;
     metadata_bridge_.OnImageChanged(cur ? std::string_view(cur->full_path_utf8) : std::string_view{}, active_codec_name_);
-    (void)ui_bridge;
+    if (!env_m3b2_all_open_) {
+        ui_bridge.Root().Minimap().ResetOverride();
+    }
 }
 
 bool ViewerGalleryBridge::CopyUtf8ToClipboard(std::string_view text_utf8) noexcept {
@@ -216,14 +218,15 @@ void ViewerGalleryBridge::ToggleMinimapCommand(ViewerSession& session, ViewerUiB
     const float dpi = ui_bridge.EffectiveUiScale();
     const bool cur_vis = root.Minimap().IsVisible(minimap_in_, dpi);
     root.Minimap().Toggle(cur_vis);
-    if (cur_vis) {
+    const bool next_vis = root.Minimap().IsVisible(minimap_in_, dpi);
+    if (cur_vis && !next_vis) {
         root.NotifyOverlayClosed(now_ms, session.input_arbiter_.get());
     }
     const auto lang = ui_bridge.ActiveLanguage();
     std::string msg(qv::ui::GetString(lang, qv::ui::StringId::Settings_Label_ShowNavigator));
     msg += ": ";
-    msg += qv::ui::GetString(lang, cur_vis ? qv::ui::StringId::Settings_Option_Off
-                                           : qv::ui::StringId::Settings_Option_Auto);
+    msg += qv::ui::GetString(lang, next_vis ? qv::ui::StringId::Settings_Option_On
+                                            : qv::ui::StringId::Settings_Option_Off);
     ui_bridge.ShowTransientOsd(msg, now_ms);
     ViewerToolbarCommands::RedrawAfterViewMutate(session);
 }
@@ -439,6 +442,16 @@ void ViewerGalleryBridge::UpdateMinimapInput(ViewerSession& session) noexcept {
     minimap_in_.pan_y_px = session.view_.pan_y;
     minimap_in_.viewport_w_px = static_cast<float>(session.client_w_);
     minimap_in_.viewport_h_px = static_cast<float>(session.client_h_);
+    const auto* cfg = session.ui_bridge_ ? session.ui_bridge_->ActiveConfig() : nullptr;
+    minimap_in_.pan_step_normal = cfg ? cfg->pan_step_normal : 20.0f;
+    minimap_in_.invert_wheel = cfg ? cfg->invert_wheel : false;
+    float top_inset = 0.0f;
+    if (session.ui_bridge_ && session.ui_bridge_->Root().Gallery().IsFilmstrip()) {
+        top_inset = session.ui_bridge_->Root().Gallery().FilmstripHeightPx(
+            minimap_in_.viewport_w_px, minimap_in_.viewport_h_px,
+            session.ui_bridge_->EffectiveUiScale(), vd.width, vd.height);
+    }
+    minimap_in_.top_inset_px = top_inset;
     minimap_in_.auto_enabled = true;
     minimap_in_.suppressed_by_overlay = false;
 }

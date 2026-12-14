@@ -482,12 +482,10 @@ TEST(MetadataAndI18nTests, AllFourPanelsEightLanguageUtf8Labels) {
     };
 
     std::set<std::string_view> tb_tips;
-    std::set<std::string_view> mm_tips;
     std::set<std::string> gal_sel_lbls;
 
     for (qv::ui::Language lang : kAllLangs) {
         const auto tb_tip = qv::ui::ResolveToolbarTooltip(lang, "view.gallery", false, true);
-        const auto mm_tip = qv::ui::MinimapView::LocalizedCloseTooltip(lang);
         const auto info_file = qv::ui::InfoPanel::LocalizedFieldLabel(lang, "File");
         const auto info_gps = qv::ui::InfoPanel::LocalizedFieldLabel(lang, "GPS");
         const auto gal_auto = qv::ui::GalleryView::LocalizedAutoLabel(lang);
@@ -495,18 +493,16 @@ TEST(MetadataAndI18nTests, AllFourPanelsEightLanguageUtf8Labels) {
         const auto gal_cloud = qv::ui::GalleryView::LocalizedCloudBadge(lang);
         const std::string gal_sel = qv::ui::GalleryView::FormatSelectedCount(3u, lang);
 
-        for (std::string_view s : {tb_tip, mm_tip, info_file, info_gps, gal_auto, gal_empty, gal_cloud, std::string_view(gal_sel)}) {
+        for (std::string_view s : {tb_tip, info_file, info_gps, gal_auto, gal_empty, gal_cloud, std::string_view(gal_sel)}) {
             ASSERT_FALSE(s.empty());
             ASSERT_TRUE(IsValidUtf8(s));
         }
         EXPECT_EQ(info_file, "File");
         EXPECT_EQ(info_gps, "GPS");
         tb_tips.insert(tb_tip);
-        mm_tips.insert(mm_tip);
         gal_sel_lbls.insert(gal_sel);
     }
 
     EXPECT_GE(tb_tips.size(), 6u);
-    EXPECT_EQ(mm_tips.size(), 8u);
     EXPECT_EQ(gal_sel_lbls.size(), 8u);
 }

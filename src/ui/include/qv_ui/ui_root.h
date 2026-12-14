@@ -43,8 +43,10 @@ struct UiPointerOutcome {
     uint8_t     info_align_y = 0;
     float       info_offset_x_dp = 16.0f;
     float       info_offset_y_dp = 32.0f;
-    bool        minimap_closed = false;
-    std::string copy_text_utf8;
+    bool                  minimap_closed = false;
+    bool                  minimap_dock_changed = false;
+    qv::core::CursorShape cursor = qv::core::CursorShape::Default;
+    std::string           copy_text_utf8;
     std::string copy_osd_utf8;
 };
 
@@ -115,7 +117,8 @@ public:
 
     UiPointerOutcome HandleWheel(float x_px, float y_px, float delta_x, float delta_y, uint64_t now_ms,
                                  float viewport_w_px, float viewport_h_px, float dpi_scale,
-                                 const UiPanelsContext* panels = nullptr) noexcept;
+                                 const UiPanelsContext* panels = nullptr,
+                                 uint8_t mods = 0u) noexcept;
 
     UiPointerOutcome HandleKeyDown(uint32_t vk_code, uint64_t now_ms,
                                    float viewport_w_px, float viewport_h_px, float dpi_scale,

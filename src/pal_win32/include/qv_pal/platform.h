@@ -5,6 +5,7 @@
 #include "qv_core/memory_governor.h"
 #include "qv_core/pixel_frame.h"
 #include "qv_core/theme_system.h"
+#include "qv_core/types.h"
 #include "qv_rhi/sdf_ui.h"
 #include <cstdint>
 #include <memory>
@@ -182,6 +183,7 @@ public:
     virtual void PostWindowAppMsg(uint32_t msg_offset, uint64_t wparam = 0, int64_t lparam = 0) noexcept = 0;
     virtual void SetTimerMs(uint32_t timer_id, uint32_t elapse_ms) noexcept = 0;
     virtual void KillTimerId(uint32_t timer_id) noexcept = 0;
+    virtual void SetCursorShape(qv::core::CursorShape shape) noexcept { (void)shape; }
     virtual void Close() noexcept = 0;
 };
 

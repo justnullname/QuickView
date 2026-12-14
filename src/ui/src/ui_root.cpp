@@ -78,7 +78,7 @@ UiPointerOutcome UiRoot::HandlePointerMove(float x_px, float y_px, uint64_t now_
     }
 
     const float top_inset = ComputeTopInsetPx(viewport_w_px, viewport_h_px, dpi_scale, panels);
-    if (!gallery_.IsFullGrid() && panels && panels->info) {
+    if (!gallery_.IsFullGrid() && panels && panels->info && !minimap_.IsDragging()) {
         if (info_panel_.UpdateHotspotAvoidance(x_px, y_px, gallery_.IsTopHotspotActive(),
                                                viewport_w_px, viewport_h_px, dpi_scale, top_inset, *panels->info)) {
             out.needs_redraw = true;
@@ -99,7 +99,12 @@ UiPointerOutcome UiRoot::HandlePointerMove(float x_px, float y_px, uint64_t now_
             out.new_pan_x_px = ma.new_pan_x_px;
             out.new_pan_y_px = ma.new_pan_y_px;
         }
-        if (ma.consumed) out.consumed = true;
+        if (ma.consumed) {
+            if (!out.consumed || minimap_.IsDragging()) {
+                out.cursor = ma.cursor;
+            }
+            out.consumed = true;
+        }
     }
 
     ToolbarRuntimeState st = tb_state;
@@ -108,6 +113,9 @@ UiPointerOutcome UiRoot::HandlePointerMove(float x_px, float y_px, uint64_t now_
         x_px, y_px, now_ms, viewport_w_px, viewport_h_px, dpi_scale, st, cmd_bus);
     out.consumed = out.consumed || ta.consumed;
     out.needs_redraw = out.needs_redraw || ta.needs_redraw;
+    if (ta.consumed && !minimap_.IsDragging()) {
+        out.cursor = qv::core::CursorShape::Default;
+    }
     out.scrub_changed = ta.scrub_changed;
     out.scrub_ratio_01 = ta.scrub_ratio_01;
     return out;
@@ -189,6 +197,7 @@ UiPointerOutcome UiRoot::HandlePointerDown(float x_px, float y_px, uint64_t now_
             out.pan_changed = ma.pan_changed;
             out.new_pan_x_px = ma.new_pan_x_px;
             out.new_pan_y_px = ma.new_pan_y_px;
+            out.cursor = ma.cursor;
             return out;
         }
     }
@@ -236,6 +245,7 @@ UiPointerOutcome UiRoot::HandlePointerUp(float x_px, float y_px, uint64_t now_ms
     if (ma.consumed) {
         out.consumed = true;
         out.needs_redraw = ma.needs_redraw;
+        out.minimap_dock_changed = ma.dock_changed;
         return out;
     }
 
@@ -259,7 +269,7 @@ UiPointerOutcome UiRoot::HandlePointerUp(float x_px, float y_px, uint64_t now_ms
 
 UiPointerOutcome UiRoot::HandleWheel(float x_px, float y_px, float delta_x, float delta_y, uint64_t now_ms,
                                      float viewport_w_px, float viewport_h_px, float dpi_scale,
-                                     const UiPanelsContext* panels) noexcept {
+                                     const UiPanelsContext* panels, uint8_t mods) noexcept {
     UiPointerOutcome out{};
     if (panels && panels->gallery) {
         const auto ga = gallery_.OnWheel(x_px, y_px, delta_y, now_ms, viewport_w_px, viewport_h_px, dpi_scale, *panels->gallery);
@@ -273,7 +283,7 @@ UiPointerOutcome UiRoot::HandleWheel(float x_px, float y_px, float delta_x, floa
         MinimapInput mi = *panels->minimap;
         mi.top_inset_px = ComputeTopInsetPx(viewport_w_px, viewport_h_px, dpi_scale, panels);
         mi.suppressed_by_overlay = mi.suppressed_by_overlay || exclusive_overlay_open_;
-        const auto ma = minimap_.OnWheel(x_px, y_px, delta_x, delta_y, mi, dpi_scale);
+        const auto ma = minimap_.OnWheel(x_px, y_px, delta_x, delta_y, mi, dpi_scale, mods);
         if (ma.consumed) {
             out.consumed = true;
             out.needs_redraw = ma.needs_redraw;
@@ -313,6 +323,7 @@ void UiRoot::HandlePointerLeave(uint64_t now_ms) noexcept {
 }
 
 void UiRoot::HandleFocusLost(uint64_t now_ms, qv::core::InputArbiter* arbiter) noexcept {
+    minimap_.CancelDrag();
     HandlePointerLeave(now_ms);
     if (toolbar_.IsSpeedPopupOpen()) {
         toolbar_.SetSpeedPopupOpen(false);
@@ -392,8 +403,6 @@ void UiRoot::EmitWithTokens(qv::rhi::ISdfUiBatcher& batcher,
     if (has_tip) {
         tip_alpha = toolbar_.Opacity();
     } else if (!gallery_.IsFullGrid() && info_panel_.GetHoveredTooltip(anchor, tip)) {
-        has_tip = true;
-    } else if (!gallery_.IsFullGrid() && minimap_.GetHoveredTooltip(anchor, tip, tokens.resolved_language)) {
         has_tip = true;
     } else if (gallery_.GetHoveredTooltip(anchor, tip, tokens.resolved_language)) {
         has_tip = true;

@@ -10,7 +10,9 @@ extern const char kI18nBlob_de[] =
     "Symbolleiste lösen\0" "Animation abspielen\0" "Animation pausieren\0" "Vorheriger Frame / Seite\0"
     "Nächster Frame / Seite\0" "Animationsgeschwindigkeit\0" "Kopiert!\0" "Koordinaten kopiert!\0"
     "Dateipfad kopiert!\0" "Zoom: \0" "Spielt ab\0" "Pausiert (Alt+Links/Rechts zum Suchen)\0"
-    "Minimap anzeigen\0" "Aus\0" "Auto\0";
+    "Minimap anzeigen\0" "Aus\0" "Ein\0" "Auto\0"
+    " ausgewählt\0" "Cloud\0" "GPU-Textur-Upload fehlgeschlagen\0" "GPU-Speicherlimit erreicht — vorheriges Bild bleibt erhalten\0"
+    "Speicherschutz: wenig Arbeitsspeicher\0" "Titan-Dekodierung\0" "Kacheln werden geladen\0";
 extern const size_t kI18nBlobLen_de = sizeof(kI18nBlob_de) - 1u;
 
 } // namespace qv::ui::detail

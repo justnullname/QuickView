@@ -270,17 +270,10 @@ public:
         }
     }
 
-    void SetTimerMs(uint32_t timer_id, uint32_t elapse_ms) noexcept override {
-        if (HWND h = Hwnd()) ::SetTimer(h, static_cast<UINT_PTR>(timer_id), elapse_ms, nullptr);
-    }
-
-    void KillTimerId(uint32_t timer_id) noexcept override {
-        if (HWND h = Hwnd()) ::KillTimer(h, static_cast<UINT_PTR>(timer_id));
-    }
-
-    void Close() noexcept override {
-        if (HWND h = Hwnd()) ::PostMessageW(h, WM_CLOSE, 0, 0);
-    }
+    void SetTimerMs(uint32_t timer_id, uint32_t elapse_ms) noexcept override { if (HWND h = Hwnd()) ::SetTimer(h, static_cast<UINT_PTR>(timer_id), elapse_ms, nullptr); }
+    void KillTimerId(uint32_t timer_id) noexcept override { if (HWND h = Hwnd()) ::KillTimer(h, static_cast<UINT_PTR>(timer_id)); }
+    void SetCursorShape(qv::core::CursorShape shape) noexcept override { if (active_cursor_ != shape) { active_cursor_ = shape; detail::ApplyWin32CursorShape(shape); } }
+    void Close() noexcept override { if (HWND h = Hwnd()) ::PostMessageW(h, WM_CLOSE, 0, 0); }
 
 private:
     HWND Hwnd() const noexcept { return hwnd_.load(std::memory_order_acquire); }
@@ -437,6 +430,9 @@ private:
             case WM_IME_ENDCOMPOSITION:
                 detail::EmitSimpleInputEvent(cb_, qv::core::InputEventType::ImeEnd, window_active_);
                 break;
+            case WM_SETCURSOR:
+                if (LOWORD(lp) == HTCLIENT) { detail::ApplyWin32CursorShape(active_cursor_); return TRUE; }
+                break;
             case WM_MOUSEACTIVATE:
                 was_inactive_on_mouse_down_ = !window_active_;
                 return MA_ACTIVATE;
@@ -580,7 +576,8 @@ private:
     bool            blur_behind_active_ = false;
     bool            theme_is_dark_ = true;
     uint32_t        theme_border_argb8_ = 0u;
-    BackdropStyle   backdrop_ = BackdropStyle::Opaque;
+    BackdropStyle          backdrop_ = BackdropStyle::Opaque;
+    qv::core::CursorShape  active_cursor_ = qv::core::CursorShape::Default;
     uint64_t        last_minimize_ms_ = 0;
     RECT            saved_window_rect_{100, 100, 900, 700};
 };

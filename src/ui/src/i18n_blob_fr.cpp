@@ -10,7 +10,9 @@ extern const char kI18nBlob_fr[] =
     "Unpin Toolbar\0" "Play Animation\0" "Pause Animation\0" "Previous Frame / Page\0"
     "Next Frame / Page\0" "Vitesse d'animation\0" "Copied!\0" "Coordinates copied!\0"
     "File path copied!\0" "Zoom: \0" "Playing\0" "Paused (Inspector Mode: Alt+Left/Right to Seek)\0"
-    "Show Minimap\0" "Off\0" "Auto\0";
+    "Show Minimap\0" "Off\0" "On\0" "Auto\0"
+    " sélectionnés\0" "Cloud\0" "Échec du chargement de la texture GPU\0" "Limite de mémoire GPU atteinte — image précédente conservée\0"
+    "Protection RAM : mémoire insuffisante\0" "Décodage (Titan)\0" "Chargement des tuiles\0";
 extern const size_t kI18nBlobLen_fr = sizeof(kI18nBlob_fr) - 1u;
 
 } // namespace qv::ui::detail

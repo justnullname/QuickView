@@ -14,7 +14,9 @@ enum class StringId : uint16_t {
     Toolbar_Tooltip_Unpin, Toolbar_Tooltip_AnimPlay, Toolbar_Tooltip_AnimPause, Toolbar_Tooltip_AnimPrev,
     Toolbar_Tooltip_AnimNext, Toolbar_Tooltip_AnimSpeed, OSD_Copied, OSD_CoordinatesCopied,
     OSD_FilePathCopied, OSD_ZoomPrefix, OSD_AnimPlaying, OSD_AnimPaused,
-    Settings_Label_ShowNavigator, Settings_Option_Off, Settings_Option_Auto,
+    Settings_Label_ShowNavigator, Settings_Option_Off, Settings_Option_On, Settings_Option_Auto,
+    Gallery_SelectedCountSuffix, Gallery_CloudBadge, OSD_GpuUploadFailed, OSD_GpuMemoryLimitReached,
+    OSD_TitanRamGuard, OSD_TitanMaster, OSD_TitanTiles,
     Count
 };
 

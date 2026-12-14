@@ -1,12 +1,25 @@
 #include "qv_pal/platform.h"
+#include "qv_rhi/rhi_device.h"
 #include "qv_rhi/sdf_ui.h"
 #include "qv_ui/debug_hud.h"
 #include "qv_ui/icon_library.h"
 #include "qv_ui/toolbar_view.h"
 #include "qv_ui/ui_tokens.h"
 #include <gtest/gtest.h>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <array>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <string>
 #include <vector>
 
 namespace {
@@ -775,6 +788,184 @@ TEST(SdfAtlasTests, DirectWritePinnedFontIdsPreventCrossFontAliasingAndSkipCache
                                                try_hit, on_miss, &probe));
     EXPECT_EQ(probe.raster_calls, 0u);
     EXPECT_GE(probe.hit_calls, first_misses);
+}
+
+TEST(SdfAtlasTests, UiTexturedQuadAll8D4StatesMatchUberCanvas) {
+    // 2x2 asymmetric RGBA8 texture: TL=Red, TR=Green, BL=Blue, BR=Yellow.
+    const uint8_t tex_rgba[16] = {
+        255,   0,   0, 255,    0, 255,   0, 255,
+          0,   0, 255, 255,  255, 255,   0, 255,
+    };
+
+    auto rhi = qv::rhi::CreateD3D11RhiDevice(nullptr);
+    ASSERT_NE(rhi, nullptr);
+    ASSERT_TRUE(rhi->BeginAsyncInit(nullptr, true));
+    for (int i = 0; i < 300 && !rhi->IsGpuReady(); ++i) ::Sleep(10);
+    ASSERT_TRUE(rhi->IsGpuReady());
+
+    qv::core::PixelFrame pf{};
+    pf.width = 2;
+    pf.height = 2;
+    pf.format = qv::core::PixelFormat::RGBA8;
+    pf.planes[0] = {const_cast<uint8_t*>(tex_rgba), 2, 2, 8};
+    const auto h_tex = rhi->UploadPixelFrame(pf, false);
+    ASSERT_NE(h_tex, qv::rhi::kInvalidTexture);
+
+    HMODULE d3d11_mod = ::LoadLibraryW(L"d3d11.dll");
+    HMODULE comp_mod = ::LoadLibraryW(L"d3dcompiler_47.dll");
+    ASSERT_NE(d3d11_mod, nullptr);
+    ASSERT_NE(comp_mod, nullptr);
+    auto create_dev = reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(::GetProcAddress(d3d11_mod, "D3D11CreateDevice"));
+    auto compile_file = reinterpret_cast<decltype(&::D3DCompileFromFile)>(
+        ::GetProcAddress(comp_mod, "D3DCompileFromFile"));
+    ASSERT_NE(create_dev, nullptr);
+    ASSERT_NE(compile_file, nullptr);
+
+    ID3D11Device* dev = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    const D3D_FEATURE_LEVEL fls[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    D3D_FEATURE_LEVEL out_fl = D3D_FEATURE_LEVEL_11_0;
+    ASSERT_TRUE(SUCCEEDED(create_dev(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                     fls, 2, D3D11_SDK_VERSION, &dev, &out_fl, &ctx)));
+
+    const std::string hlsl_utf8 = std::string(QV_FIXTURES_DIR) + "/../../src/rhi/shaders/ui_textured_quad.hlsl";
+    const std::u16string hlsl_u16 = qv::pal::Utf8ToUtf16(hlsl_utf8);
+    ID3DBlob* vs_blob = nullptr;
+    ID3DBlob* ps_blob = nullptr;
+    ID3DBlob* err_blob = nullptr;
+    ASSERT_TRUE(SUCCEEDED(compile_file(reinterpret_cast<LPCWSTR>(hlsl_u16.c_str()), nullptr, nullptr,
+                                       "VSMain", "vs_5_0", 0, 0, &vs_blob, &err_blob)))
+        << (err_blob ? static_cast<const char*>(err_blob->GetBufferPointer()) : "");
+    if (err_blob) { err_blob->Release(); err_blob = nullptr; }
+    ASSERT_TRUE(SUCCEEDED(compile_file(reinterpret_cast<LPCWSTR>(hlsl_u16.c_str()), nullptr, nullptr,
+                                       "PSMain", "ps_5_0", 0, 0, &ps_blob, &err_blob)))
+        << (err_blob ? static_cast<const char*>(err_blob->GetBufferPointer()) : "");
+    if (err_blob) { err_blob->Release(); err_blob = nullptr; }
+
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* ps = nullptr;
+    ASSERT_TRUE(SUCCEEDED(dev->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &vs)));
+    ASSERT_TRUE(SUCCEEDED(dev->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), nullptr, &ps)));
+    vs_blob->Release();
+    ps_blob->Release();
+
+    struct alignas(16) TestUiTexQuadCb {
+        float    viewport_size[2] = {16.0f, 16.0f};
+        float    inv_viewport_size[2] = {1.0f / 16.0f, 1.0f / 16.0f};
+        float    dst_rect[4] = {0.0f, 0.0f, 16.0f, 16.0f};
+        float    uv_rect[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+        float    clip_rect[4] = {};
+        float    corner_radius_px = 0.0f;
+        float    opacity = 1.0f;
+        uint32_t ortho_rot_flip = 0u;
+        uint32_t input_pix_fmt = static_cast<uint32_t>(qv::core::PixelFormat::RGBA8);
+        uint32_t yuv_matrix = 0u;
+        float    is_premultiplied = 0.0f;
+        float    is_hdr_scrgb = 0.0f;
+        float    paper_white_scrgb = 1.0f;
+        float    highlight_uv_rect[4] = {};
+        float    outside_dim_alpha = 0.0f;
+        float    _pad[3] = {};
+    };
+    static_assert(sizeof(TestUiTexQuadCb) == 128);
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = 2; td.Height = 2; td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init_tex{tex_rgba, 8u, 0u};
+    ID3D11Texture2D* src_tex = nullptr;
+    ID3D11ShaderResourceView* src_srv = nullptr;
+    ASSERT_TRUE(SUCCEEDED(dev->CreateTexture2D(&td, &init_tex, &src_tex)));
+    ASSERT_TRUE(SUCCEEDED(dev->CreateShaderResourceView(src_tex, nullptr, &src_srv)));
+
+    D3D11_TEXTURE2D_DESC rtd{};
+    rtd.Width = 16; rtd.Height = 16; rtd.MipLevels = 1; rtd.ArraySize = 1;
+    rtd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; rtd.SampleDesc.Count = 1;
+    rtd.Usage = D3D11_USAGE_DEFAULT; rtd.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ID3D11Texture2D* rt_tex = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    ASSERT_TRUE(SUCCEEDED(dev->CreateTexture2D(&rtd, nullptr, &rt_tex)));
+    ASSERT_TRUE(SUCCEEDED(dev->CreateRenderTargetView(rt_tex, nullptr, &rtv)));
+
+    rtd.Usage = D3D11_USAGE_STAGING; rtd.BindFlags = 0; rtd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* staging = nullptr;
+    ASSERT_TRUE(SUCCEEDED(dev->CreateTexture2D(&rtd, nullptr, &staging)));
+
+    D3D11_BUFFER_DESC cbd{sizeof(TestUiTexQuadCb), D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
+    ID3D11Buffer* cb = nullptr;
+    ASSERT_TRUE(SUCCEEDED(dev->CreateBuffer(&cbd, nullptr, &cb)));
+
+    D3D11_SAMPLER_DESC sd{};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    ID3D11SamplerState* samp = nullptr;
+    ASSERT_TRUE(SUCCEEDED(dev->CreateSamplerState(&sd, &samp)));
+
+    std::array<std::array<uint32_t, 4>, 8> signatures{};
+    const uint32_t pts[4][2] = {{4u, 4u}, {12u, 4u}, {4u, 12u}, {12u, 12u}};
+
+    for (uint32_t d4 = 0u; d4 < 8u; ++d4) {
+        qv::rhi::UberCanvasUniforms u{};
+        u.viewport_size[0] = 16.0f; u.viewport_size[1] = 16.0f;
+        u.image_size[0] = 2.0f; u.image_size[1] = 2.0f;
+        u.zoom_scale = 8.0f;
+        u.ortho_rot_flip = d4;
+        u.filter_mode = static_cast<uint32_t>(qv::rhi::SampleFilterMode::Point);
+        u.input_pix_fmt = static_cast<uint32_t>(qv::core::PixelFormat::RGBA8);
+        std::vector<uint8_t> uber_out(16u * 16u * 4u, 0u);
+        ASSERT_TRUE(rhi->RenderCanvasToRgba8ForTesting(
+            16u, 16u, h_tex, qv::rhi::kInvalidTexture, qv::rhi::kInvalidTexture, nullptr, u, uber_out.data()));
+
+        TestUiTexQuadCb qcb{};
+        qcb.ortho_rot_flip = d4;
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        ASSERT_TRUE(SUCCEEDED(ctx->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)));
+        std::memcpy(mapped.pData, &qcb, sizeof(qcb));
+        ctx->Unmap(cb, 0);
+
+        const float clear_col[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        ctx->ClearRenderTargetView(rtv, clear_col);
+        ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        D3D11_VIEWPORT vp{0.0f, 0.0f, 16.0f, 16.0f, 0.0f, 1.0f};
+        ctx->RSSetViewports(1, &vp);
+        ctx->IASetInputLayout(nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(vs, nullptr, 0);
+        ctx->PSSetShader(ps, nullptr, 0);
+        ctx->VSSetConstantBuffers(0, 1, &cb);
+        ctx->PSSetConstantBuffers(0, 1, &cb);
+        ctx->PSSetShaderResources(0, 1, &src_srv);
+        ctx->PSSetSamplers(0, 1, &samp);
+        ctx->Draw(6, 0);
+
+        ctx->CopyResource(staging, rt_tex);
+        ASSERT_TRUE(SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)));
+        for (size_t q = 0; q < 4u; ++q) {
+            const uint32_t x = pts[q][0], y = pts[q][1];
+            const uint8_t* qp = static_cast<const uint8_t*>(mapped.pData) + y * mapped.RowPitch + x * 4u;
+            const uint8_t* up = &uber_out[(y * 16u + x) * 4u];
+            EXPECT_NEAR(qp[0], up[0], 2) << "d4=" << d4 << " q=" << q;
+            EXPECT_NEAR(qp[1], up[1], 2) << "d4=" << d4 << " q=" << q;
+            EXPECT_NEAR(qp[2], up[2], 2) << "d4=" << d4 << " q=" << q;
+            signatures[d4][q] = (static_cast<uint32_t>(qp[0]) << 16u) |
+                                (static_cast<uint32_t>(qp[1]) << 8u) |
+                                static_cast<uint32_t>(qp[2]);
+        }
+        ctx->Unmap(staging, 0);
+    }
+
+    for (uint32_t a = 0u; a < 8u; ++a) {
+        for (uint32_t b = a + 1u; b < 8u; ++b) {
+            EXPECT_NE(signatures[a], signatures[b]) << "Duplicate D4 state between " << a << " and " << b;
+        }
+    }
+
+    samp->Release(); cb->Release(); staging->Release(); rtv->Release(); rt_tex->Release();
+    src_srv->Release(); src_tex->Release(); ps->Release(); vs->Release();
+    ctx->Release(); dev->Release();
+    rhi->ReleaseTexture(h_tex);
 }
 
 } // namespace

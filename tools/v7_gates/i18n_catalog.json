@@ -8149,6 +8149,76 @@
       "de": "Ausgeblendet",
       "es": "Ocultos",
       "fr": "Masqués"
+    },
+    "Gallery_SelectedCountSuffix": {
+      "en": " selected",
+      "zh_cn": " 已选",
+      "zh_tw": " 已選",
+      "ja": " 選択中",
+      "ru": " выбрано",
+      "de": " ausgewählt",
+      "es": " seleccionados",
+      "fr": " sélectionnés"
+    },
+    "Gallery_CloudBadge": {
+      "en": "Cloud",
+      "zh_cn": "云端",
+      "zh_tw": "雲端",
+      "ja": "クラウド",
+      "ru": "Облако",
+      "de": "Cloud",
+      "es": "Nube",
+      "fr": "Cloud"
+    },
+    "OSD_GpuUploadFailed": {
+      "en": "GPU texture upload failed",
+      "zh_cn": "GPU 纹理上传失败",
+      "zh_tw": "GPU 紋理上傳失敗",
+      "ja": "GPU テクスチャのアップロードに失敗しました",
+      "ru": "Ошибка загрузки текстуры GPU",
+      "de": "GPU-Textur-Upload fehlgeschlagen",
+      "es": "Error al cargar la textura GPU",
+      "fr": "Échec du chargement de la texture GPU"
+    },
+    "OSD_GpuMemoryLimitReached": {
+      "en": "GPU memory limit reached — keeping previous image",
+      "zh_cn": "显存已达上限 — 保留上一张图像",
+      "zh_tw": "顯示記憶體已達上限 — 保留上一張影像",
+      "ja": "GPU メモリ上限に到達 — 前の画像を保持します",
+      "ru": "Достигнут лимит видеопамяти — сохранено предыдущее изображение",
+      "de": "GPU-Speicherlimit erreicht — vorheriges Bild bleibt erhalten",
+      "es": "Límite de memoria GPU alcanzado — se conserva la imagen anterior",
+      "fr": "Limite de mémoire GPU atteinte — image précédente conservée"
+    },
+    "OSD_TitanRamGuard": {
+      "en": "Titan: RAM Guard (Low Memory)",
+      "zh_cn": "超大图保护：系统内存不足",
+      "zh_tw": "超大圖保護：系統記憶體不足",
+      "ja": "超高解像度ガード：メモリ不足",
+      "ru": "Защита памяти: недостаточно ОЗУ",
+      "de": "Speicherschutz: wenig Arbeitsspeicher",
+      "es": "Protección de RAM: memoria baja",
+      "fr": "Protection RAM : mémoire insuffisante"
+    },
+    "OSD_TitanMaster": {
+      "en": "Titan Master",
+      "zh_cn": "超大图解码",
+      "zh_tw": "超大圖解碼",
+      "ja": "超高解像度デコード",
+      "ru": "Декодирование (Titan)",
+      "de": "Titan-Dekodierung",
+      "es": "Decodificando (Titan)",
+      "fr": "Décodage (Titan)"
+    },
+    "OSD_TitanTiles": {
+      "en": "Titan Tiles",
+      "zh_cn": "加载高清瓦片",
+      "zh_tw": "載入高清瓦片",
+      "ja": "タイル読込中",
+      "ru": "Загрузка тайлов",
+      "de": "Kacheln werden geladen",
+      "es": "Cargando mosaicos",
+      "fr": "Chargement des tuiles"
     }
   }
 }
