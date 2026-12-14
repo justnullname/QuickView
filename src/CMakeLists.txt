@@ -280,6 +280,7 @@ set(_qv7_kawase_hdr "${_qv7_gen_shader_dir}/kawase_blur_bytecode.h")
 set(_qv7_sdf_glass_hdr "${_qv7_gen_shader_dir}/sdf_liquid_glass_bytecode.h")
 set(_qv7_glyph_quad_hdr "${_qv7_gen_shader_dir}/glyph_icon_quad_bytecode.h")
 set(_qv7_ui_tex_quad_hdr "${_qv7_gen_shader_dir}/ui_textured_quad_bytecode.h")
+set(_qv7_premul_alpha_hdr "${_qv7_gen_shader_dir}/premultiply_alpha_bytecode.h")
 set(_qv7_tonemap_hlsli "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/tone_map_common.hlsli")
 add_custom_command(
     OUTPUT "${_qv7_uber_canvas_hdr}"
@@ -364,6 +365,19 @@ add_custom_command(
     COMMENT "Offline FXC compiling ui_textured_quad.hlsl -> ui_textured_quad_bytecode.h"
     VERBATIM
 )
+add_custom_command(
+    OUTPUT "${_qv7_premul_alpha_hdr}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/v7_gates/compile_hlsl_to_header.py"
+        --hlsl "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/premultiply_alpha.hlsl"
+        --out "${_qv7_premul_alpha_hdr}"
+        --spec "VSMain:vs_5_0:kPremultiplyAlphaVsBytecode"
+        --spec "PSMain:ps_5_0:kPremultiplyAlphaPsBytecode"
+    DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/rhi/shaders/premultiply_alpha.hlsl"
+        "${CMAKE_SOURCE_DIR}/tools/v7_gates/compile_hlsl_to_header.py"
+    COMMENT "Offline FXC compiling premultiply_alpha.hlsl -> premultiply_alpha_bytecode.h"
+    VERBATIM
+)
 add_custom_target(qv_rhi_shaders DEPENDS
     "${_qv7_uber_canvas_hdr}"
     "${_qv7_analysis_cs_hdr}"
@@ -371,6 +385,7 @@ add_custom_target(qv_rhi_shaders DEPENDS
     "${_qv7_sdf_glass_hdr}"
     "${_qv7_glyph_quad_hdr}"
     "${_qv7_ui_tex_quad_hdr}"
+    "${_qv7_premul_alpha_hdr}"
 )
 
 add_library(qv_rhi STATIC
@@ -379,6 +394,7 @@ add_library(qv_rhi STATIC
     rhi/src/dcomp_frame0_gdi.cpp
     rhi/src/dcomp_presenter.cpp
     rhi/src/texture_pool.cpp
+    rhi/src/texture_premultiply_pass.cpp
     rhi/src/tile_atlas.cpp
     rhi/src/uber_canvas_pass.cpp
     rhi/src/analysis_pass.cpp

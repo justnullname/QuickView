@@ -45,30 +45,6 @@ uint8_t* DownsamplePacked(const uint8_t* src, uint32_t src_w, uint32_t src_h,
     return out;
 }
 
-uint8_t* PremultiplyRgbaOrBgra8(const uint8_t* src, uint32_t w, uint32_t h, uint32_t src_stride) noexcept {
-    const size_t dst_stride = static_cast<size_t>(w) * 4u;
-    uint8_t* out = qv::core::AllocFrameBytes(dst_stride * h);
-    if (!out) return nullptr;
-    for (uint32_t y = 0; y < h; ++y) {
-        const uint8_t* s = src + static_cast<size_t>(y) * src_stride;
-        uint8_t* d = out + static_cast<size_t>(y) * dst_stride;
-        for (uint32_t x = 0; x < w; ++x) {
-            const uint32_t a = s[x * 4u + 3u];
-            if (a == 255u) {
-                std::memcpy(d + x * 4u, s + x * 4u, 4u);
-            } else if (a == 0u) {
-                std::memset(d + x * 4u, 0, 4u);
-            } else {
-                d[x * 4u + 0u] = static_cast<uint8_t>((s[x * 4u + 0u] * a + 127u) / 255u);
-                d[x * 4u + 1u] = static_cast<uint8_t>((s[x * 4u + 1u] * a + 127u) / 255u);
-                d[x * 4u + 2u] = static_cast<uint8_t>((s[x * 4u + 2u] * a + 127u) / 255u);
-                d[x * 4u + 3u] = static_cast<uint8_t>(a);
-            }
-        }
-    }
-    return out;
-}
-
 float HalfToFloatSafe(uint16_t h) noexcept {
     const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16u;
     const uint32_t exp = (static_cast<uint32_t>(h) >> 10u) & 0x1Fu;
@@ -249,7 +225,8 @@ TexturePool::~TexturePool() {
     ReleaseAll();
 }
 
-RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex_extent,
+RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, ID3D11DeviceContext* ctx,
+                                          uint32_t max_tex_extent,
                                           const qv::core::PixelFrame& frame, bool gen_mips) {
     (void)gen_mips;
     if (!device || !frame.IsValid()) return kInvalidTexture;
@@ -411,20 +388,21 @@ RhiTextureHandle TexturePool::UploadFrame(ID3D11Device* device, uint32_t max_tex
             up_ptr = scaled_buf.ptr;
         }
 
-        ScopedFrameBuf premul_buf{};
+        const bool need_premul =
+            (eff_fmt == qv::core::PixelFormat::BGRA8 || eff_fmt == qv::core::PixelFormat::RGBA8) &&
+            frame.color.has_alpha && !frame.color.is_premultiplied;
         bool premul = frame.color.is_premultiplied;
-        if ((eff_fmt == qv::core::PixelFormat::BGRA8 || eff_fmt == qv::core::PixelFormat::RGBA8) &&
-            frame.color.has_alpha && !frame.color.is_premultiplied) {
-            premul_buf.ptr = PremultiplyRgbaOrBgra8(up_ptr, up_w, up_h, up_stride);
-            if (!premul_buf.ptr) return kInvalidTexture;
-            up_ptr = premul_buf.ptr;
-            up_stride = up_w * 4u;
-            premul = true;
-        }
-
-        if (!CreateImmutableTex2D(device, up_w, up_h, dxgi_fmt, up_ptr, up_stride,
+        if (need_premul) {
+            if (!premul_pass_.Run(device, ctx, up_w, up_h, dxgi_fmt, up_ptr, up_stride,
                                   entry.textures[0], entry.srvs[0])) {
-            return kInvalidTexture;
+                return kInvalidTexture;
+            }
+            premul = true;
+        } else {
+            if (!CreateImmutableTex2D(device, up_w, up_h, dxgi_fmt, up_ptr, up_stride,
+                                      entry.textures[0], entry.srvs[0])) {
+                return kInvalidTexture;
+            }
         }
         vram_lease.Commit();
         entry.tex_width = up_w;
@@ -566,6 +544,7 @@ void TexturePool::ReleaseAll() noexcept {
     }
     slots_.clear();
     free_slots_.clear();
+    premul_pass_.Reset();
 }
 
 } // namespace qv::rhi::detail

@@ -214,7 +214,7 @@ bool RenderInterleavedSdfTexGlyphOffscreenWarpForTesting(uint32_t width,
     frame.planes[0].width = tex_w;
     frame.planes[0].height = tex_h;
     frame.planes[0].stride = tex_w * 4u;
-    const RhiTextureHandle tex_handle = tex_pool.UploadFrame(dev.Get(), 4096u, frame, false);
+    const RhiTextureHandle tex_handle = tex_pool.UploadFrame(dev.Get(), ctx.Get(), 4096u, frame, false);
     if (tex_handle == kInvalidTexture) return false;
 
     detail::SdfUiBatcher batcher;

@@ -141,7 +141,7 @@ public:
         if (!IsGpuReady()) return kInvalidTexture;
         std::lock_guard<std::mutex> lk(mtx_);
         FlushPendingReleasesLocked();
-        return tex_pool_.UploadFrame(device_.Get(), MaxTextureExtent(), frame, gen_mips);
+        return tex_pool_.UploadFrame(device_.Get(), context_.Get(), MaxTextureExtent(), frame, gen_mips);
     }
 
     RhiTextureHandle CreateOrUpdateLut3D(uint32_t dim, const uint16_t* rgba16f) override {
