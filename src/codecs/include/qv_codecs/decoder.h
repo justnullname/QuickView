@@ -79,10 +79,15 @@ struct DecodeRequest {
     bool        force_full_raw = false;
     bool        prefer_hdr_fp16 = false;
     bool        allow_giant_master = false;
+    uint8_t     max_decode_threads = 0; // 0 = decoder auto; >0 overrides parallel thread cap
     float       hdr_headroom_stops = 0.0f;
     const bool* cancel_flag = nullptr;
     bool (*memory_guard_fn)(void* ctx) = nullptr;
     void*       memory_guard_ctx = nullptr;
+    void (*flush_range_fn)(void* ctx, void* addr, size_t bytes) = nullptr;
+    void*       flush_range_ctx = nullptr;
+    void (*progress_fn)(void* ctx, float ratio_01) = nullptr;
+    void*       progress_ctx = nullptr;
 };
 
 struct RegionRequest {

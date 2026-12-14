@@ -118,14 +118,6 @@ ViewerTitanBridge::~ViewerTitanBridge() {
     ReapFinishedMasters(true);
 }
 
-bool ViewerTitanBridge::IsMasterBuilding() const noexcept {
-    return master_state_ && master_state_->building.load(std::memory_order_acquire);
-}
-
-bool ViewerTitanBridge::IsMasterReady() const noexcept {
-    return master_state_ && master_state_->ready.load(std::memory_order_acquire);
-}
-
 TitanTier ViewerTitanBridge::ClassifyTier(qv::codecs::FormatKind fmt) noexcept {
     switch (fmt) {
         case qv::codecs::FormatKind::Tiff:
@@ -253,6 +245,7 @@ void ViewerTitanBridge::OnViewportSettled(const qv::core::ViewState& view,
     if (!qv::core::ShouldTriggerTitanTiles(view.scale, base_ratio, static_cast<uint8_t>(cur_tier))) {
         visible_total_.store(0u, std::memory_order_relaxed);
         visible_ready_.store(0u, std::memory_order_relaxed);
+        ResetMasterFailureIfIdle();
         return;
     }
 
@@ -271,6 +264,17 @@ void ViewerTitanBridge::OnViewportSettled(const qv::core::ViewState& view,
     if (step.planned_count == 0u) return;
 
     const uint8_t lod = step.active_lod;
+    const TitanTier tier_now = tier_.load(std::memory_order_acquire);
+    // Tier 3 (e.g. 1:8 DC JXL) already has base_min_lod_ on GPU; never trigger a giant Master
+    // decode when active_lod is no sharper than the base preview.
+    if (tier_now == TitanTier::Tier3_FullStream && base_min_lod_ > 0u && lod >= base_min_lod_ && !IsMasterReady()) {
+        for (uint32_t i = 0; i < step.planned_count; ++i) {
+            tile_scheduler_->Pyramid().MarkTileCancelSafe(reqs[i].key, generation_);
+        }
+        visible_total_.store(0u, std::memory_order_relaxed);
+        visible_ready_.store(0u, std::memory_order_relaxed);
+        return;
+    }
     const uint32_t lod_div = 1u << lod;
     const uint32_t lod_w = std::max(1u, (logical_w_ + lod_div - 1u) / lod_div);
     const uint32_t lod_h = std::max(1u, (logical_h_ + lod_div - 1u) / lod_div);
@@ -313,12 +317,18 @@ void ViewerTitanBridge::OnViewportSettled(const qv::core::ViewState& view,
         return;
     }
 
-    // Master build: Tier 3 full-stream formats, or giant (>100MP) JPEG at 1:1 (LOD 0) to avoid N-way Huffman re-scans.
-    const TitanTier tier_now = tier_.load(std::memory_order_acquire);
-    const bool want_master =
-        (tier_now == TitanTier::Tier3_FullStream) ||
-        (tier_now == TitanTier::Tier2_FreqCrop && qv::core::ShouldUseJpegMasterForLod(logical_px, lod, false));
-    if (want_master && (!master_state_ || !master_state_->failed.load(std::memory_order_acquire))) {
+    // Master build: Tier 3 full-stream formats (zero fallthrough to per-tile DecodeRegion),
+    // or giant (>100MP) JPEG at 1:1 (LOD 0) to avoid N-way Huffman re-scans.
+    if (tier_now == TitanTier::Tier3_FullStream) {
+        for (const auto& r : batch_reqs) tile_scheduler_->Pyramid().MarkTileCancelSafe(r.key, generation_);
+        if (!master_state_ || !master_state_->failed.load(std::memory_order_acquire)) {
+            StartMasterBuildAsync(platform, codecs, notify_window, notify_msg_offset);
+        }
+        return;
+    }
+    if (tier_now == TitanTier::Tier2_FreqCrop &&
+        qv::core::ShouldUseJpegMasterForLod(logical_px, lod, false) &&
+        (!master_state_ || !master_state_->failed.load(std::memory_order_acquire))) {
         for (const auto& r : batch_reqs) tile_scheduler_->Pyramid().MarkTileCancelSafe(r.key, generation_);
         StartMasterBuildAsync(platform, codecs, notify_window, notify_msg_offset);
         if (IsMasterBuilding()) return;
@@ -556,7 +566,8 @@ bool ViewerTitanBridge::PumpUploadsAndRefreshIndirection(qv::rhi::IRhiDevice& rh
         active_lod_.store(vstats.active_lod, std::memory_order_relaxed);
 
         const bool idle = (decoding_count_.load(std::memory_order_acquire) == 0u) && pending_empty;
-        if (idle && !IsMasterBuilding()) {
+        const bool tier3_failed = (tier_.load(std::memory_order_acquire) == TitanTier::Tier3_FullStream) && IsMasterFailed();
+        if (idle && !IsMasterBuilding() && !tier3_failed) {
             if (vstats.empty_visible > 0u) {
                 if (out_need_repump) *out_need_repump = true;
             } else if (vstats.total_visible > 0u && vstats.resident_visible >= vstats.total_visible &&
@@ -570,6 +581,7 @@ bool ViewerTitanBridge::PumpUploadsAndRefreshIndirection(qv::rhi::IRhiDevice& rh
         }
     }
 
+    const bool ui_dirty = ConsumeUiStateDirty();
     if (uploaded > 0u) {
         tile_view_ = rhi.UpdateTileIndirection(logical_w_, logical_h_, base_min_lod_,
                                                tile_scheduler_->Pyramid(), owner_id_);
@@ -577,7 +589,7 @@ bool ViewerTitanBridge::PumpUploadsAndRefreshIndirection(qv::rhi::IRhiDevice& rh
                                tile_view_.indirection_lut_tex != qv::rhi::kInvalidTexture);
         return true;
     }
-    return false;
+    return ui_dirty;
 }
 
 const qv::rhi::TileIndirectionView* ViewerTitanBridge::ActiveTileView() const noexcept {

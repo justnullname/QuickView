@@ -236,9 +236,7 @@ void ViewerSession::ConsumeBootFrame0IfReady() {
     if (ok && img_logical_w_ > 0) {
         RefreshWindowTitle();
     } else if (!path.empty()) {
-        std::string title(ExtractFileNameView(path));
-        if (ram_guard_skipped) title += " [Skipped: RAM Guard]";
-        window_->SetTitle(title);
+        window_->SetTitle(ExtractFileNameView(path));
     }
 
     window_->PostWindowAppMsg(kMsgDeferredHydrate, 0, 0);
@@ -529,10 +527,14 @@ bool ViewerSession::ApplyFrameToViewAndPresent(const qv::core::PixelFrame& frame
 }
 
 void ViewerSession::RefreshWindowTitle() noexcept {
-    if (!window_ || !titan_bridge_) return;
+    if (!window_) return;
     const auto* item = navigator_ ? navigator_->CurrentItem() : nullptr;
     const std::string_view fname = item ? ExtractFileNameView(item->full_path_utf8) : std::string_view("QuickView");
-    window_->SetTitle(titan_bridge_->FormatWindowTitle(fname, img_logical_w_, img_logical_h_, view_.scale));
+    window_->SetTitle(fname);
+    if (titan_bridge_ && titan_bridge_->ConsumeUiStateDirty() &&
+        services_.rhi && services_.rhi->IsGpuReady()) {
+        RenderCanvasGpu(false);
+    }
 }
 
 void ViewerSession::HandleDecodeFailure(const AsyncDecodeResult& res) {
@@ -549,9 +551,10 @@ void ViewerSession::HandleDecodeFailure(const AsyncDecodeResult& res) {
     }
     img_logical_w_ = 0; img_logical_h_ = 0; img_raw_w_ = 0; img_raw_h_ = 0;
     if (window_) {
-        std::string title(ExtractFileNameView(res.path_utf8));
-        if (res.ram_guard_skipped) title += " [Skipped: RAM Guard]";
-        window_->SetTitle(title);
+        window_->SetTitle(ExtractFileNameView(res.path_utf8));
+    }
+    if (res.ram_guard_skipped && ui_bridge_) {
+        ui_bridge_->ShowTransientOsd("[Skipped: RAM Guard]", qv::pal::SteadyClockMs(), 2800u, -1.0f, true);
     }
     RenderCanvasGpu(false);
     if (services_.bench.mode == BenchMode::Flip && services_.bench.flip_step_in_flight) {

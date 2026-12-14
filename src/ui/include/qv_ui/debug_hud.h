@@ -19,6 +19,7 @@ struct DebugHudSnapshot {
     uint8_t          titan_lod = 0;
     uint32_t         tiles_ready = 0;
     uint32_t         tiles_visible = 0;
+    std::string_view titan_state{};
     bool             webview2_active = false;
 
     // Line 3: SwapChain (FP16/BGRA8) | Peak nits & ToneMap | 3D LUT

@@ -34,7 +34,10 @@ bool IsTitanSystemMemorySafe(void* unused_ctx = nullptr) noexcept;
 // trips cancel_flag if avail RAM falls below 1.5 GiB (or if an optional upstream cancel_flag trips).
 class ScopedSystemMemoryWatchdog {
 public:
-    ScopedSystemMemoryWatchdog(bool* target_cancel_flag, const bool* upstream_cancel_flag = nullptr);
+    ScopedSystemMemoryWatchdog(bool* target_cancel_flag,
+                               const bool* upstream_cancel_flag = nullptr,
+                               bool (*mem_safe_fn)(void*) = &IsTitanSystemMemorySafe,
+                               void* mem_safe_ctx = nullptr);
     ~ScopedSystemMemoryWatchdog();
     ScopedSystemMemoryWatchdog(const ScopedSystemMemoryWatchdog&) = delete;
     ScopedSystemMemoryWatchdog& operator=(const ScopedSystemMemoryWatchdog&) = delete;
@@ -43,6 +46,8 @@ public:
 private:
     bool*                    target_cancel_ = nullptr;
     const bool*              upstream_cancel_ = nullptr;
+    bool (*mem_safe_fn_)(void*) = &IsTitanSystemMemorySafe;
+    void*                    mem_safe_ctx_ = nullptr;
     std::mutex               mtx_;
     std::condition_variable  cv_;
     bool                     stop_ = false;
@@ -85,6 +90,12 @@ public:
     uint32_t VisibleTotalTiles() const noexcept { return visible_total_.load(std::memory_order_relaxed); }
     bool IsMasterBuilding() const noexcept;
     bool IsMasterReady() const noexcept;
+    bool IsMasterFailed() const noexcept;
+    bool IsMasterRamGuardTripped() const noexcept;
+    uint64_t MasterElapsedMs() const noexcept;
+    float MasterProgress01() const noexcept;
+    bool ConsumeUiStateDirty() noexcept;
+    void ResetMasterFailureIfIdle() noexcept;
 
     static TitanTier ClassifyTier(qv::codecs::FormatKind fmt) noexcept;
     static bool IsRandomRegionFormat(qv::codecs::FormatKind fmt) noexcept;
@@ -108,12 +119,6 @@ public:
 
     // Returns pointer to active TileIndirectionView if at least one tile is GPU-resident.
     const qv::rhi::TileIndirectionView* ActiveTileView() const noexcept;
-
-    // Formats real-time window title: "file — WxH | zoom% | T1/T2/T3 LODx | ready/vis tiles | state elapsed".
-    std::string FormatWindowTitle(std::string_view file_name_utf8,
-                                  uint32_t logical_w,
-                                  uint32_t logical_h,
-                                  float zoom_scale) const;
 
 private:
     struct PendingSlicedTile {
@@ -142,9 +147,12 @@ private:
         std::atomic<bool>    building{false};
         std::atomic<bool>    ready{false};
         std::atomic<bool>    failed{false};
+        std::atomic<bool>    ram_guard_tripped{false};
+        std::atomic<bool>    ui_state_dirty{false};
         std::atomic<bool>    bridge_alive{true};
         std::atomic<uint64_t> start_ms{0};
         std::atomic<uint64_t> elapsed_ms{0};
+        std::atomic<float>    progress_01{-1.0f};
     };
 
     struct RetiringMaster {
@@ -191,6 +199,8 @@ private:
     std::shared_ptr<MasterCancelToken>       master_cancel_;
     std::thread                              master_thread_;
     std::vector<RetiringMaster>              retiring_masters_;
+    bool (*master_mem_guard_fn_)(void*) = &IsTitanSystemMemorySafe;
+    void*                                    master_mem_guard_ctx_ = nullptr;
 
     // Lightweight atomic status for real-time title bar telemetry.
     std::atomic<uint8_t>                     active_lod_{0};

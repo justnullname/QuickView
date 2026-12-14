@@ -216,6 +216,16 @@ void FreeHotVmemBytes(void* ptr) noexcept;
 // (strictly bypasses HotVmemPool so closing/switching giant images leaves zero residual commit).
 void* AllocDedicatedVirtualBytes(size_t bytes) noexcept;
 void FreeDedicatedVirtualBytes(void* ptr) noexcept;
+// Queries available free bytes on the %TEMP% volume (0 on failure).
+uint64_t QueryTempDirFreeBytes() noexcept;
+// Direct Sparse Temp-MMF allocation (>=256 MiB giant frames in WinFrameAlloc, also directly testable under ASan).
+// Falls back safely to VirtualAlloc if %TEMP% free space < total + min_free_reserve_bytes or mapping fails.
+void* AllocSparseTempMmfBytes(size_t bytes,
+                              uint64_t min_free_reserve_bytes = 512ull * 1024ull * 1024ull,
+                              bool* out_used_mmf = nullptr) noexcept;
+void FreeSparseTempMmfBytes(void* ptr) noexcept;
+// Flushes dirty mapped pages and trims working set for a completed stripe (page-aligned inward).
+void FlushAndTrimMmfRange(void* addr, size_t bytes) noexcept;
 void TrimExpiredHotVmemSlots(uint64_t now_ms, uint64_t idle_ttl_ms = 2000u) noexcept;
 HotVmemStats GetHotVmemStats() noexcept;
 void ResetHotVmemForTesting() noexcept;

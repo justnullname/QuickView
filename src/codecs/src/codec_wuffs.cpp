@@ -266,10 +266,14 @@ public:
 
         std::span<const uint8_t> data;
         std::vector<uint8_t> owned_bytes;
-        if (src.Size() > internal::kMaxInMemorySourceBytes) {
+        const uint64_t max_src_bytes =
+            (req.allow_giant_master && src.IsMapped())
+                ? internal::kGiantFrameBudgetBytes
+                : internal::kMaxInMemorySourceBytes;
+        if (src.Size() > max_src_bytes) {
             return std::unexpected(DecodeError::BudgetExceeded);
         }
-        if (!internal::LoadSourceBytesBounded(src, internal::kMaxInMemorySourceBytes, data, owned_bytes)) {
+        if (!internal::LoadSourceBytesBounded(src, max_src_bytes, data, owned_bytes)) {
             return std::unexpected(DecodeError::CorruptData);
         }
 

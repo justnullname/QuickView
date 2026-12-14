@@ -122,6 +122,7 @@ private:
     float                    anim_speed_ = 1.0f;
     bool                     ui_timer_active_ = false;
     bool                     was_titan_loading_ = false;
+    bool                     announced_titan_ram_guard_ = false;
     float                    last_observed_scale_ = -1.0f;
     qv::pal::BackdropStyle   env_backdrop_override_ = qv::pal::BackdropStyle::Opaque;
     bool                     has_env_backdrop_ = false;

@@ -1,7 +1,10 @@
 #include "qv_pal/platform.h"
 #include <windows.h>
+#include <winioctl.h>
 #include <array>
+#include <atomic>
 #include <cstdlib>
+#include <cwchar>
 
 #if defined(__SANITIZE_ADDRESS__)
 #define QV7_HAS_ASAN 1
@@ -17,19 +20,29 @@ namespace {
 
 #if !defined(QV7_HAS_ASAN)
 constexpr size_t   kLargeVmemThresholdBytes = 256u * 1024u;
+constexpr size_t   kMmfGiantThresholdBytes = 256u * 1024u * 1024u; // >= 256 MiB routes to Sparse Temp-MMF
+constexpr uint64_t kHighRamPureVmemTotalBytes = 24ull * 1024ull * 1024ull * 1024ull; // >= 24 GiB host (32/64 GB)
+constexpr uint64_t kHighRamPureVmemHeadroomBytes = 4ull * 1024ull * 1024ull * 1024ull; // >= 4 GiB extra AvailPhys
 constexpr uint64_t kMagicHeap = 0x5156375F48454150ull; // "QV7_HEAP"
 #endif
+constexpr uint64_t kMmfTempAttrPhysThresholdBytes = 5632ull * 1024ull * 1024ull; // 5.5 GiB AvailPhys
 constexpr size_t   kHotSlotMaxBytes = 96u * 1024u * 1024u; // Single slot & total pool cap <= 96 MiB
 constexpr size_t   kHotSlotCount = 2u;
 constexpr uint64_t kHotSlotIdleTtlMs = 2000u;
 constexpr size_t   kHeaderStrideBytes = 64u;
 constexpr uint64_t kMagicVmem = 0x5156375F564D454Dull; // "QV7_VMEM"
+constexpr uint64_t kMagicMmf  = 0x5156375F4D4D4630ull; // "QV7_MMF0"
 
 struct AllocBlockHeader {
     uint64_t magic;
     void*    raw_base;
     size_t   raw_capacity;
+    HANDLE   h_file;
+    HANDLE   h_map;
 };
+static_assert(sizeof(AllocBlockHeader) <= kHeaderStrideBytes, "AllocBlockHeader must fit in 64-byte stride");
+
+std::atomic<uint64_t> g_mmf_temp_seq{1u};
 
 struct HotSlot {
     void*    raw_base = nullptr;
@@ -101,6 +114,8 @@ public:
         hdr->magic = kMagicVmem;
         hdr->raw_base = raw;
         hdr->raw_capacity = cap;
+        hdr->h_file = INVALID_HANDLE_VALUE;
+        hdr->h_map = nullptr;
         return user_ptr;
     }
 
@@ -256,6 +271,17 @@ void* WinFrameAlloc(void* ctx, size_t bytes) noexcept {
     return std::malloc(bytes);
 #else
     if (bytes > (SIZE_MAX - kHeaderStrideBytes)) return nullptr;
+    if (bytes >= kMmfGiantThresholdBytes) {
+        // High-RAM hosts (32/64 GB with ample free physical RAM) stay in pure RAM for maximum speed.
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof(ms);
+        if (::GlobalMemoryStatusEx(&ms) &&
+            ms.ullTotalPhys >= kHighRamPureVmemTotalBytes &&
+            ms.ullAvailPhys >= bytes + kHighRamPureVmemHeadroomBytes) {
+            return GetHotPool().Alloc(bytes);
+        }
+        return AllocSparseTempMmfBytes(bytes);
+    }
     if (bytes >= kLargeVmemThresholdBytes) {
         return GetHotPool().Alloc(bytes);
     }
@@ -268,6 +294,8 @@ void* WinFrameAlloc(void* ctx, size_t bytes) noexcept {
     hdr->magic = kMagicHeap;
     hdr->raw_base = raw;
     hdr->raw_capacity = total;
+    hdr->h_file = INVALID_HANDLE_VALUE;
+    hdr->h_map = nullptr;
     return user_ptr;
 #endif
 }
@@ -280,7 +308,9 @@ void WinFrameFree(void* ctx, void* ptr) noexcept {
 #else
     auto* user_ptr = static_cast<uint8_t*>(ptr);
     const auto* hdr = reinterpret_cast<const AllocBlockHeader*>(user_ptr - sizeof(AllocBlockHeader));
-    if (hdr->magic == kMagicVmem) {
+    if (hdr->magic == kMagicMmf) {
+        FreeSparseTempMmfBytes(user_ptr);
+    } else if (hdr->magic == kMagicVmem) {
         GetHotPool().Free(user_ptr);
     } else if (hdr->magic == kMagicHeap) {
         std::free(hdr->raw_base);
@@ -357,6 +387,124 @@ HotVmemStats GetHotVmemStats() noexcept {
 
 void ResetHotVmemForTesting() noexcept {
     GetHotPool().ResetForTesting();
+}
+
+uint64_t QueryTempDirFreeBytes() noexcept {
+    wchar_t temp_dir[MAX_PATH]{};
+    const DWORD len = ::GetTempPathW(MAX_PATH, temp_dir);
+    if (len == 0u || len >= MAX_PATH) return 0ull;
+    ULARGE_INTEGER avail{};
+    if (!::GetDiskFreeSpaceExW(temp_dir, &avail, nullptr, nullptr)) return 0ull;
+    return static_cast<uint64_t>(avail.QuadPart);
+}
+
+void* AllocSparseTempMmfBytes(size_t bytes,
+                              uint64_t min_free_reserve_bytes,
+                              bool* out_used_mmf) noexcept {
+    if (out_used_mmf) *out_used_mmf = false;
+    if (bytes == 0u || bytes > (SIZE_MAX - kHeaderStrideBytes)) return nullptr;
+    const size_t total = bytes + kHeaderStrideBytes;
+
+    wchar_t temp_dir[MAX_PATH]{};
+    const DWORD temp_len = ::GetTempPathW(MAX_PATH, temp_dir);
+    if (temp_len > 0u && temp_len < MAX_PATH) {
+        ULARGE_INTEGER avail{};
+        const bool has_space =
+            ::GetDiskFreeSpaceExW(temp_dir, &avail, nullptr, nullptr) &&
+            avail.QuadPart >= total &&
+            (avail.QuadPart - total) >= min_free_reserve_bytes;
+        if (has_space) {
+            LARGE_INTEGER qpc{};
+            (void)::QueryPerformanceCounter(&qpc);
+            const uint64_t seq = g_mmf_temp_seq.fetch_add(1u, std::memory_order_relaxed);
+            wchar_t temp_path[MAX_PATH]{};
+            const int n = std::swprintf(
+                temp_path, MAX_PATH, L"%lsQuickView_v7_%lu_%llu_%llu.bgra",
+                temp_dir,
+                static_cast<unsigned long>(::GetCurrentProcessId()),
+                static_cast<unsigned long long>(qpc.QuadPart),
+                static_cast<unsigned long long>(seq));
+            if (n > 0 && n < MAX_PATH) {
+                DWORD flags = FILE_FLAG_RANDOM_ACCESS | FILE_FLAG_DELETE_ON_CLOSE;
+                MEMORYSTATUSEX ms{};
+                ms.dwLength = sizeof(ms);
+                if (::GlobalMemoryStatusEx(&ms) && ms.ullAvailPhys >= kMmfTempAttrPhysThresholdBytes) {
+                    flags |= FILE_ATTRIBUTE_TEMPORARY;
+                }
+                HANDLE h_file = ::CreateFileW(
+                    temp_path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
+                    nullptr, CREATE_ALWAYS, flags, nullptr);
+                if (h_file != INVALID_HANDLE_VALUE) {
+                    DWORD dummy = 0;
+                    (void)::DeviceIoControl(h_file, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &dummy, nullptr);
+                    LARGE_INTEGER li_size{};
+                    li_size.QuadPart = static_cast<LONGLONG>(total);
+                    if (::SetFilePointerEx(h_file, li_size, nullptr, FILE_BEGIN) && ::SetEndOfFile(h_file)) {
+                        HANDLE h_map = ::CreateFileMappingW(h_file, nullptr, PAGE_READWRITE, 0, 0, nullptr);
+                        if (h_map) {
+                            void* raw = ::MapViewOfFile(h_map, FILE_MAP_ALL_ACCESS, 0, 0, total);
+                            if (raw) {
+                                auto* user_ptr = static_cast<uint8_t*>(raw) + kHeaderStrideBytes;
+                                auto* hdr = reinterpret_cast<AllocBlockHeader*>(user_ptr - sizeof(AllocBlockHeader));
+                                hdr->magic = kMagicMmf;
+                                hdr->raw_base = raw;
+                                hdr->raw_capacity = total;
+                                hdr->h_file = h_file;
+                                hdr->h_map = h_map;
+                                if (out_used_mmf) *out_used_mmf = true;
+                                return user_ptr;
+                            }
+                            ::CloseHandle(h_map);
+                        }
+                    }
+                    ::CloseHandle(h_file);
+                }
+            }
+        }
+    }
+
+    // Safe fallback to anonymous VirtualAlloc when %TEMP% lacks space or mapping fails.
+    void* raw = ::VirtualAlloc(nullptr, total, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!raw) return nullptr;
+    auto* user_ptr = static_cast<uint8_t*>(raw) + kHeaderStrideBytes;
+    auto* hdr = reinterpret_cast<AllocBlockHeader*>(user_ptr - sizeof(AllocBlockHeader));
+    hdr->magic = kMagicVmem;
+    hdr->raw_base = raw;
+    hdr->raw_capacity = total;
+    hdr->h_file = INVALID_HANDLE_VALUE;
+    hdr->h_map = nullptr;
+    return user_ptr;
+}
+
+void FreeSparseTempMmfBytes(void* ptr) noexcept {
+    if (!ptr) return;
+    auto* user_ptr = static_cast<uint8_t*>(ptr);
+    const auto* hdr = reinterpret_cast<const AllocBlockHeader*>(user_ptr - sizeof(AllocBlockHeader));
+    if (hdr->magic == kMagicMmf) {
+        void* raw = hdr->raw_base;
+        HANDLE h_map = hdr->h_map;
+        HANDLE h_file = hdr->h_file;
+        if (raw) ::UnmapViewOfFile(raw);
+        if (h_map) ::CloseHandle(h_map);
+        if (h_file != INVALID_HANDLE_VALUE && h_file != nullptr) ::CloseHandle(h_file);
+    } else if (hdr->magic == kMagicVmem) {
+        void* raw = hdr->raw_base;
+        if (raw) ::VirtualFree(raw, 0, MEM_RELEASE);
+    }
+}
+
+void FlushAndTrimMmfRange(void* addr, size_t bytes) noexcept {
+    if (!addr || bytes < 4096u) return;
+    constexpr uintptr_t kPageMask = 4095u;
+    const uintptr_t raw_start = reinterpret_cast<uintptr_t>(addr);
+    const uintptr_t raw_end = raw_start + bytes;
+    const uintptr_t aligned_start = (raw_start + kPageMask) & ~kPageMask;
+    const uintptr_t aligned_end = raw_end & ~kPageMask;
+    if (aligned_end <= aligned_start) return;
+    void* p = reinterpret_cast<void*>(aligned_start);
+    const size_t len = static_cast<size_t>(aligned_end - aligned_start);
+    (void)::FlushViewOfFile(p, len);
+    (void)::VirtualUnlock(p, len);
 }
 
 } // namespace qv::pal

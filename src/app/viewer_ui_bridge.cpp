@@ -420,9 +420,44 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
 
 void ViewerUiBridge::SyncTitanOsdProgress() noexcept {
     if (!providers_.titan || !env_osd_text_.empty()) return;
-    const uint32_t vis = providers_.titan->VisibleTotalTiles();
-    const uint32_t rdy = providers_.titan->VisibleReadyTiles();
-    if (providers_.titan->IsActive() && vis > 0u && rdy < vis) {
+    const auto* titan = providers_.titan;
+    if (titan->IsMasterRamGuardTripped()) {
+        if (was_titan_loading_) {
+            ui_root_.Osd().ClearPersistentTask();
+            was_titan_loading_ = false;
+        }
+        if (!announced_titan_ram_guard_) {
+            announced_titan_ram_guard_ = true;
+            ui_root_.Osd().ShowTransient(
+                "Titan: RAM Guard (Low Memory)", qv::pal::SteadyClockMs(), 2800u, -1.0f, true);
+        }
+        return;
+    }
+    announced_titan_ram_guard_ = false;
+    if (titan->IsMasterFailed()) {
+        if (was_titan_loading_) {
+            ui_root_.Osd().ClearPersistentTask();
+            was_titan_loading_ = false;
+        }
+        return;
+    }
+    if (titan->IsMasterBuilding()) {
+        char buf[64]{};
+        const double sec = static_cast<double>(titan->MasterElapsedMs()) / 1000.0;
+        const float prog = titan->MasterProgress01();
+        if (prog >= 0.0f) {
+            std::snprintf(buf, sizeof(buf), "Titan Master %d%% \xC2\xB7 %.1fs",
+                          std::clamp(static_cast<int>(std::lround(prog * 100.0f)), 0, 100), sec);
+        } else {
+            std::snprintf(buf, sizeof(buf), "Titan Master... %.1fs", sec);
+        }
+        ui_root_.Osd().SetPersistentTask(buf, prog);
+        was_titan_loading_ = true;
+        return;
+    }
+    const uint32_t vis = titan->VisibleTotalTiles();
+    const uint32_t rdy = titan->VisibleReadyTiles();
+    if (titan->IsActive() && vis > 0u && rdy < vis) {
         char buf[64]{};
         std::snprintf(buf, sizeof(buf), "Titan Tiles %u/%u",
                       static_cast<unsigned>(rdy), static_cast<unsigned>(vis));
@@ -499,7 +534,8 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
 
     const bool keep_anim = ui_root_.Update(now_ms, static_cast<float>(cw), static_cast<float>(ch),
                                            dpi, tb_state, cmd_bus, panels_ptr) ||
-                           (gallery_bridge_ && gallery_bridge_->HasPendingUploads());
+                           (gallery_bridge_ && gallery_bridge_->HasPendingUploads()) ||
+                           (providers_.titan && providers_.titan->IsMasterBuilding());
     if (session && gallery_bridge_) {
         gallery_bridge_->SyncGalleryVisibilityCache(*session, *this);
     }
@@ -517,10 +553,22 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
         snap.gpu_canvas_ms = timings.canvas_ms; snap.gpu_blur_ms = timings.blur_ms; snap.gpu_ui_ms = timings.ui_ms;
         snap.adapter_name = (timings.adapter_name[0] != '\0') ? std::string_view(timings.adapter_name) : "D3D11";
         snap.codec_name = active_codec_name_;
+        char titan_state_buf[32]{};
         if (providers_.titan) {
             snap.titan_tier = static_cast<uint8_t>(providers_.titan->ActiveTier());
             snap.titan_lod = providers_.titan->ActiveLod();
             snap.tiles_ready = providers_.titan->VisibleReadyTiles(); snap.tiles_visible = providers_.titan->VisibleTotalTiles();
+            if (providers_.titan->IsMasterBuilding()) {
+                std::snprintf(titan_state_buf, sizeof(titan_state_buf), "Mstr %.1fs",
+                              static_cast<double>(providers_.titan->MasterElapsedMs()) / 1000.0);
+                snap.titan_state = titan_state_buf;
+            } else if (providers_.titan->IsMasterReady()) {
+                std::snprintf(titan_state_buf, sizeof(titan_state_buf), "Mstr %.1fs",
+                              static_cast<double>(providers_.titan->MasterElapsedMs()) / 1000.0);
+                snap.titan_state = titan_state_buf;
+            } else if (providers_.titan->IsMasterRamGuardTripped()) {
+                snap.titan_state = "RAMGuard";
+            }
         }
         if (providers_.media) snap.webview2_active = providers_.media->IsWebViewSvgActive();
         snap.swapchain_fp16 = providers_.services->rhi->IsSwapChainHdrScRgb(native_hwnd);

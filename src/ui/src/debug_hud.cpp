@@ -93,16 +93,31 @@ void DebugHud::Emit(qv::rhi::ISdfUiBatcher& batcher,
         static_cast<int>(std::min<size_t>(snap.adapter_name.size(), 28u)),
         snap.adapter_name.data());
 
-    std::snprintf(
-        line2, sizeof(line2),
-        "Codec: %.*s / %s | LOD:%u Tiles:%u/%u | WV2:%s",
-        static_cast<int>(std::min<size_t>(snap.codec_name.size(), 20u)),
-        snap.codec_name.data(),
-        TierLabel(snap.titan_tier),
-        static_cast<unsigned>(snap.titan_lod),
-        static_cast<unsigned>(snap.tiles_ready),
-        static_cast<unsigned>(snap.tiles_visible),
-        snap.webview2_active ? "ON" : "OFF");
+    if (!snap.titan_state.empty()) {
+        std::snprintf(
+            line2, sizeof(line2),
+            "Codec: %.*s / %s | LOD:%u Tiles:%u/%u (%.*s) | WV2:%s",
+            static_cast<int>(std::min<size_t>(snap.codec_name.size(), 20u)),
+            snap.codec_name.data(),
+            TierLabel(snap.titan_tier),
+            static_cast<unsigned>(snap.titan_lod),
+            static_cast<unsigned>(snap.tiles_ready),
+            static_cast<unsigned>(snap.tiles_visible),
+            static_cast<int>(std::min<size_t>(snap.titan_state.size(), 16u)),
+            snap.titan_state.data(),
+            snap.webview2_active ? "ON" : "OFF");
+    } else {
+        std::snprintf(
+            line2, sizeof(line2),
+            "Codec: %.*s / %s | LOD:%u Tiles:%u/%u | WV2:%s",
+            static_cast<int>(std::min<size_t>(snap.codec_name.size(), 20u)),
+            snap.codec_name.data(),
+            TierLabel(snap.titan_tier),
+            static_cast<unsigned>(snap.titan_lod),
+            static_cast<unsigned>(snap.tiles_ready),
+            static_cast<unsigned>(snap.tiles_visible),
+            snap.webview2_active ? "ON" : "OFF");
+    }
 
     std::snprintf(
         line3, sizeof(line3),

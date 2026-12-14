@@ -202,8 +202,8 @@ void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_
                                        ? std::max<uint64_t>(px * 16ull, src->Size() * 4ull)
                                        : std::min<uint64_t>(src->Size(), 512ull * qv::core::kTitanMiB);
                     }
-                    allow_decode = qv::core::CheckTitanMasterMemoryBudget(
-                        est_peak, mem.avail_ram_bytes, mem.avail_pagefile_bytes);
+                    allow_decode = qv::core::CheckTitanPreviewAdaptiveBudget(
+                        est_peak, mem.total_ram_bytes, mem.avail_ram_bytes, mem.avail_pagefile_bytes);
                     if (!allow_decode) {
                         res->ram_guard_skipped = true;
                     }

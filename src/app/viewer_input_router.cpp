@@ -304,7 +304,15 @@ void ViewerInputRouter::NavigateWithWarp(ViewerSession& session,
     }
     session.pending_coalesce_delta_ = (delta > 0) ? 1 : -1;
     session.last_nav_tick_ms_ = qv::pal::SteadyClockMs();
-    session.window_->SetTitle(ExtractFileName(item->full_path_utf8));
+    const std::string_view fname = ExtractFileName(item->full_path_utf8);
+    session.window_->SetTitle(fname);
+    if (session.ui_bridge_) {
+        char wbuf[160]{};
+        std::snprintf(wbuf, sizeof(wbuf), "[%lld/%zu] %.*s",
+                      static_cast<long long>(idx + 1), session.navigator_->Count(),
+                      static_cast<int>(std::min<size_t>(fname.size(), 112u)), fname.data());
+        session.ui_bridge_->ShowTransientOsd(wbuf, session.last_nav_tick_ms_, 800u);
+    }
     warp_decode_pending_ = true;
 }
 

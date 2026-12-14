@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
+#include <filesystem>
 #include <thread>
 #include <vector>
 
@@ -553,7 +555,10 @@ struct ViewerTitanBridgeTestAccessor {
     static void Start(ViewerTitanBridge& b, uint64_t g, qv::pal::IPlatform& p, qv::codecs::CodecRegistry& c) { b.path_utf8_ = "m.png"; b.logical_w_ = 64u; b.logical_h_ = 64u; b.generation_ = g; b.StartMasterBuildAsync(p, c, nullptr, 0u); }
     static void Release(ViewerTitanBridge& b) noexcept { b.ReleaseMasterBuffer(); b.ReapFinishedMasters(true); }
     static bool Failed(const ViewerTitanBridge& b) noexcept { return b.master_state_ && b.master_state_->failed.load(std::memory_order_acquire); }
+    static void SetFailed(ViewerTitanBridge& b, bool v) noexcept { if (b.master_state_) b.master_state_->failed.store(v, std::memory_order_release); }
+    static void SetMemGuard(ViewerTitanBridge& b, bool (*fn)(void*), void* ctx) noexcept { b.master_mem_guard_fn_ = fn; b.master_mem_guard_ctx_ = ctx; }
     static bool FrameValid(const ViewerTitanBridge& b) noexcept { std::lock_guard<std::mutex> lk(b.master_state_->mtx); return b.master_state_->frame.IsValid(); }
+    static uint8_t BaseMinLod(const ViewerTitanBridge& b) noexcept { return b.base_min_lod_; }
 };
 } // namespace qv::app
 
@@ -594,5 +599,397 @@ TEST(MipPyramidTests, TitanBridgeDecodingCountAndMasterCompletionRaceSafety) {
         Acc::Release(bridge);
         EXPECT_FALSE(bridge.IsMasterReady()); EXPECT_FALSE(bridge.IsMasterBuilding()); EXPECT_FALSE(Acc::Failed(bridge)); EXPECT_FALSE(Acc::FrameValid(bridge));
     }
+}
+
+TEST(MipPyramidTests, SparseTempMmfAllocFreeFallbackAndZeroResidue) {
+    const uint64_t free_bytes = qv::pal::QueryTempDirFreeBytes();
+    EXPECT_GT(free_bytes, 0ull);
+
+    auto count_qv_temp_files = []() -> size_t {
+        size_t cnt = 0;
+        std::error_code ec;
+        const auto tmp = std::filesystem::temp_directory_path(ec);
+        if (ec) return 0;
+        for (const auto& ent : std::filesystem::directory_iterator(tmp, ec)) {
+            if (ec) break;
+            const auto name = ent.path().filename().string();
+            if (name.rfind("QuickView_v7_", 0) == 0 && name.size() > 5 &&
+                name.compare(name.size() - 5, 5, ".bgra") == 0) {
+                ++cnt;
+            }
+        }
+        return cnt;
+    };
+
+    const size_t before_cnt = count_qv_temp_files();
+
+    // 1. Normal Sparse Temp-MMF allocation & read/write/free -> 0 temp file residue.
+    bool used_mmf = false;
+    constexpr size_t kAllocBytes = 4u * 1024u * 1024u;
+    void* ptr = qv::pal::AllocSparseTempMmfBytes(kAllocBytes, 64ull * 1024ull * 1024ull, &used_mmf);
+    ASSERT_NE(ptr, nullptr);
+    EXPECT_TRUE(used_mmf);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(ptr) % 64u, 0u);
+    auto* bytes = static_cast<uint8_t*>(ptr);
+    bytes[0] = 0x5Au;
+    bytes[kAllocBytes / 2u] = 0xA5u;
+    bytes[kAllocBytes - 1u] = 0x3Cu;
+    EXPECT_EQ(bytes[0], 0x5Au);
+    EXPECT_EQ(bytes[kAllocBytes / 2u], 0xA5u);
+    EXPECT_EQ(bytes[kAllocBytes - 1u], 0x3Cu);
+    qv::pal::FreeSparseTempMmfBytes(ptr);
+    EXPECT_EQ(count_qv_temp_files(), before_cnt);
+
+    // 2. Disk-insufficient reserve forces clean fallback to VirtualAlloc (used_mmf == false).
+    bool fallback_mmf = true;
+    void* fb = qv::pal::AllocSparseTempMmfBytes(64u * 1024u, UINT64_MAX, &fallback_mmf);
+    ASSERT_NE(fb, nullptr);
+    EXPECT_FALSE(fallback_mmf);
+    std::memset(fb, 0x77, 64u * 1024u);
+    EXPECT_EQ(static_cast<uint8_t*>(fb)[65535], 0x77u);
+    qv::pal::FreeSparseTempMmfBytes(fb);
+    EXPECT_EQ(count_qv_temp_files(), before_cnt);
+
+    // 3. File-backed MMF budget policy: 377MP (1.41 GiB) passes at 3.2 GiB AvailPhys when %TEMP% has space,
+    // rejects at 2.0 GiB AvailPhys, and falls back to strict anonymous budget when %TEMP% lacks space.
+    constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
+    const uint64_t master_377mp = 21057ull * 17915ull * 4ull;
+    EXPECT_TRUE(CheckTitanMasterMmfBudget(master_377mp, 3276ull * kTitanMiB, 4ull * kGiB, 10ull * kGiB));
+    EXPECT_FALSE(CheckTitanMasterMmfBudget(master_377mp, 2048ull * kTitanMiB, 10ull * kGiB, 10ull * kGiB));
+    EXPECT_FALSE(CheckTitanMasterMmfBudget(master_377mp, 3584ull * kTitanMiB, 10ull * kGiB, 1ull * kGiB));
+}
+
+TEST(MipPyramidTests, TitanMasterWatchdogTripClearsBuildingWithoutDeadlock) {
+    using Acc = qv::app::ViewerTitanBridgeTestAccessor;
+    qv::app::ViewerTitanBridge bridge(nullptr);
+    bridge.BindImage("giant.jxl", qv::codecs::FormatKind::Jxl, 21057u, 17915u, 2632u, 2239u, nullptr);
+
+    struct DummySrc final : qv::core::IByteSource {
+        uint64_t Size() const noexcept override { return 32u; }
+        bool IsMapped() const noexcept override { return false; }
+        std::span<const uint8_t> MappedView() const noexcept override { return {}; }
+        size_t ReadAt(uint64_t, std::span<uint8_t>) noexcept override { return 0u; }
+    };
+    struct MockPlat final : qv::pal::IPlatform {
+        bool IsPackagedMsix() const noexcept override { return false; }
+        bool IsPortableMode() const noexcept override { return true; }
+        std::string ExeDirUtf8() const override { return {}; }
+        std::string ConfigPathUtf8() const override { return {}; }
+        std::unique_ptr<qv::core::IByteSource> OpenByteSource(std::string_view, bool) override {
+            return std::make_unique<DummySrc>();
+        }
+        bool IsCloudPlaceholder(std::string_view) const noexcept override { return false; }
+        void UpdateImeAnchor(void*, const qv::pal::ImeAnchor&) noexcept override {}
+        qv::rhi::IGlyphRasterizer& GlyphRasterizer() noexcept override { return *reinterpret_cast<qv::rhi::IGlyphRasterizer*>(1); }
+        qv::pal::IFallbackRasterizer& FallbackRasterizer() noexcept override { return *reinterpret_cast<qv::pal::IFallbackRasterizer*>(1); }
+    } plat;
+    struct BlockingCodecs final : qv::codecs::CodecRegistry {
+        std::atomic<bool> entered{false};
+        void RegisterDecoder(std::unique_ptr<qv::codecs::IDecoder>, int) override {}
+        qv::codecs::ProbeInfo DetectAndProbe(qv::core::IByteSource&, std::string_view) override { return {}; }
+        std::expected<qv::core::PixelFrame, qv::codecs::DecodeError> DecodeAuto(
+            qv::core::IByteSource&, std::string_view, const qv::codecs::DecodeRequest& req) override {
+            entered.store(true, std::memory_order_release);
+            for (int i = 0; i < 400; ++i) {
+                if (req.cancel_flag &&
+                    std::atomic_ref<bool>(*const_cast<bool*>(req.cancel_flag)).load(std::memory_order_acquire)) {
+                    return std::unexpected(qv::codecs::DecodeError::Cancelled);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            return std::unexpected(qv::codecs::DecodeError::CorruptData);
+        }
+        std::expected<std::unique_ptr<qv::codecs::IAnimationDecoder>, qv::codecs::DecodeError> CreateAnimationDecoder(
+            qv::core::IByteSource&, std::string_view) override {
+            return std::unexpected(qv::codecs::DecodeError::UnsupportedFormat);
+        }
+    } codecs;
+
+    // Watchdog trips immediately via deterministic memory guard callback.
+    std::atomic<bool> allow_mem{true};
+    Acc::SetMemGuard(bridge, [](void* ctx) noexcept -> bool {
+        return static_cast<std::atomic<bool>*>(ctx)->load(std::memory_order_acquire);
+    }, &allow_mem);
+
+    Acc::Start(bridge, 1u, plat, codecs);
+    for (int i = 0; i < 200 && !codecs.entered.load(std::memory_order_acquire); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_TRUE(codecs.entered.load(std::memory_order_acquire));
+    allow_mem.store(false, std::memory_order_release);
+
+    for (int i = 0; i < 200 && bridge.IsMasterBuilding(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_FALSE(bridge.IsMasterBuilding());
+    EXPECT_TRUE(bridge.IsMasterFailed());
+    EXPECT_TRUE(bridge.IsMasterRamGuardTripped());
+    EXPECT_TRUE(bridge.ConsumeUiStateDirty());
+    EXPECT_FALSE(bridge.ConsumeUiStateDirty());
+    bridge.ResetMasterFailureIfIdle();
+    EXPECT_FALSE(bridge.IsMasterFailed());
+    EXPECT_FALSE(bridge.IsMasterRamGuardTripped());
+
+    Acc::Release(bridge);
+}
+
+TEST(MipPyramidTests, HardwareAdaptiveTitanPolicyCovers8Gb16GbAndHighRamHosts) {
+    constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
+    const uint64_t master_377mp = 21057ull * 17915ull * 4ull; // ~1.41 GiB
+
+    // Survival floor adapts to host RAM class: 8 GB -> 384 MiB, 16 GB -> 768 MiB, 32+ GB -> 1536 MiB.
+    EXPECT_EQ(ComputeTitanSurvivalFloorBytes(8ull * kGiB), 384ull * kTitanMiB);
+    EXPECT_EQ(ComputeTitanSurvivalFloorBytes(16ull * kGiB), 768ull * kTitanMiB);
+    EXPECT_EQ(ComputeTitanSurvivalFloorBytes(32ull * kGiB), 1536ull * kTitanMiB);
+
+    // 8 GB host with tight 1.2 GiB AvailPhys + 6 GiB PageFile + 10 GiB %TEMP%:
+    // selects LowRam (1 thread + stripe MMF) and STILL allows opening giant image!
+    EXPECT_EQ(SelectTitanMemoryProfile(master_377mp, 8ull * kGiB, 1200ull * kTitanMiB),
+              TitanMemoryProfile::LowRam);
+    EXPECT_EQ(SelectTitanJxlThreads(TitanMemoryProfile::LowRam, 1200ull * kTitanMiB, 8u), 1u);
+    EXPECT_EQ(SelectTitanJxlThreads(TitanMemoryProfile::LowRam, 1800ull * kTitanMiB, 8u), 2u);
+    EXPECT_TRUE(CheckTitanMasterAdaptiveBudget(
+        master_377mp, 8ull * kGiB, 1200ull * kTitanMiB, 6ull * kGiB, 10ull * kGiB));
+    EXPECT_TRUE(CheckTitanPreviewAdaptiveBudget(
+        256ull * kTitanMiB, 8ull * kGiB, 1200ull * kTitanMiB, 6ull * kGiB));
+    EXPECT_FALSE(CheckTitanMasterAdaptiveBudget(
+        master_377mp, 8ull * kGiB, 300ull * kTitanMiB, 6ull * kGiB, 10ull * kGiB));
+
+    // 16 GB host with 3.5 GiB AvailPhys: BalancedRam (<=8 threads + stripe MMF).
+    EXPECT_EQ(SelectTitanMemoryProfile(master_377mp, 16ull * kGiB, 3584ull * kTitanMiB),
+              TitanMemoryProfile::BalancedRam);
+    EXPECT_EQ(SelectTitanJxlThreads(TitanMemoryProfile::BalancedRam, 3584ull * kTitanMiB, 16u), 8u);
+    EXPECT_TRUE(CheckTitanMasterAdaptiveBudget(
+        master_377mp, 16ull * kGiB, 2560ull * kTitanMiB, 8ull * kGiB, 10ull * kGiB));
+
+    // 32/64 GB host with abundant RAM: HighRam (full threads <=16, pure RAM fast path).
+    EXPECT_EQ(SelectTitanMemoryProfile(master_377mp, 32ull * kGiB, 20ull * kGiB),
+              TitanMemoryProfile::HighRam);
+    EXPECT_EQ(SelectTitanJxlThreads(TitanMemoryProfile::HighRam, 20ull * kGiB, 16u), 16u);
+    EXPECT_TRUE(CheckTitanMasterAdaptiveBudget(
+        master_377mp, 32ull * kGiB, 20ull * kGiB, 20ull * kGiB, 0ull));
+
+    // Verify FlushAndTrimMmfRange + GuardedJxlDecoder band flush callback invokes cleanly on real JXL.
+    bool used_mmf = false;
+    void* mmf_ptr = qv::pal::AllocSparseTempMmfBytes(1024u * 1024u, 64ull * kTitanMiB, &used_mmf);
+    ASSERT_NE(mmf_ptr, nullptr);
+    std::memset(mmf_ptr, 0x33, 1024u * 1024u);
+    qv::pal::FlushAndTrimMmfRange(mmf_ptr, 1024u * 1024u);
+    EXPECT_EQ(static_cast<uint8_t*>(mmf_ptr)[512u * 1024u], 0x33u);
+    qv::pal::FreeSparseTempMmfBytes(mmf_ptr);
+
+    auto plat_real = qv::pal::CreateWin32Platform();
+    const std::string small_jxl = std::string(QV_TEST_IMG_DIR) + "/jxl/2022-11-jxl.jxl";
+    if (plat_real) {
+        if (auto src = plat_real->OpenByteSource(small_jxl, true)) {
+            std::atomic<uint32_t> flush_calls{0};
+            std::atomic<uint32_t> progress_calls{0};
+            std::atomic<float> max_progress{-1.0f};
+            struct ProgRec {
+                std::atomic<uint32_t>* calls;
+                std::atomic<float>* max_p;
+            } prec{&progress_calls, &max_progress};
+            auto guarded = qv::codecs::CreateGuardedJxlDecoder(qv::codecs::CreateJxlDecoder());
+            qv::codecs::DecodeRequest req{};
+            req.allow_giant_master = true;
+            req.prefer_hdr_fp16 = false;
+            req.max_decode_threads = 2u;
+            req.flush_range_ctx = &flush_calls;
+            req.flush_range_fn = [](void* ctx, void* addr, size_t bytes) noexcept {
+                if (addr && bytes > 0u) {
+                    static_cast<std::atomic<uint32_t>*>(ctx)->fetch_add(1u, std::memory_order_relaxed);
+                }
+            };
+            req.progress_ctx = &prec;
+            req.progress_fn = [](void* ctx, float r) noexcept {
+                auto* pr = static_cast<ProgRec*>(ctx);
+                pr->calls->fetch_add(1u, std::memory_order_relaxed);
+                float cur = pr->max_p->load(std::memory_order_relaxed);
+                while (r > cur && !pr->max_p->compare_exchange_weak(cur, r, std::memory_order_relaxed)) {}
+            };
+            auto res = guarded->Decode(*src, req);
+            ASSERT_TRUE(res.has_value());
+            EXPECT_GE(flush_calls.load(std::memory_order_acquire), 1u);
+            EXPECT_GE(progress_calls.load(std::memory_order_acquire), 2u);
+            EXPECT_GE(max_progress.load(std::memory_order_acquire), 0.99f);
+        }
+    }
+}
+
+TEST(MipPyramidTests, Tier3MasterFailureNeverFallsThroughToPerTileDecodeRegion) {
+    using Acc = qv::app::ViewerTitanBridgeTestAccessor;
+    qv::app::ViewerTitanBridge bridge(nullptr);
+    bridge.BindImage("noirlab2424a.jxl", qv::codecs::FormatKind::Jxl, 21057u, 17915u, 2632u, 2239u, nullptr);
+    ASSERT_TRUE(bridge.IsActive());
+    ASSERT_EQ(bridge.ActiveTier(), qv::app::TitanTier::Tier3_FullStream);
+    Acc::SetFailed(bridge, true);
+
+    struct CountingPlat final : qv::pal::IPlatform {
+        std::atomic<uint32_t> open_calls{0};
+        bool IsPackagedMsix() const noexcept override { return false; }
+        bool IsPortableMode() const noexcept override { return true; }
+        std::string ExeDirUtf8() const override { return {}; }
+        std::string ConfigPathUtf8() const override { return {}; }
+        std::unique_ptr<qv::core::IByteSource> OpenByteSource(std::string_view, bool) override {
+            open_calls.fetch_add(1u, std::memory_order_relaxed);
+            return nullptr;
+        }
+        bool IsCloudPlaceholder(std::string_view) const noexcept override { return false; }
+        void UpdateImeAnchor(void*, const qv::pal::ImeAnchor&) noexcept override {}
+        qv::rhi::IGlyphRasterizer& GlyphRasterizer() noexcept override { return *reinterpret_cast<qv::rhi::IGlyphRasterizer*>(1); }
+        qv::pal::IFallbackRasterizer& FallbackRasterizer() noexcept override { return *reinterpret_cast<qv::pal::IFallbackRasterizer*>(1); }
+    } plat;
+    struct UnusedCodecs final : qv::codecs::CodecRegistry {
+        std::atomic<uint32_t> decode_calls{0};
+        void RegisterDecoder(std::unique_ptr<qv::codecs::IDecoder>, int) override {}
+        qv::codecs::ProbeInfo DetectAndProbe(qv::core::IByteSource&, std::string_view) override { return {}; }
+        std::expected<qv::core::PixelFrame, qv::codecs::DecodeError> DecodeAuto(
+            qv::core::IByteSource&, std::string_view, const qv::codecs::DecodeRequest&) override {
+            decode_calls.fetch_add(1u, std::memory_order_relaxed);
+            return std::unexpected(qv::codecs::DecodeError::CorruptData);
+        }
+        std::expected<std::unique_ptr<qv::codecs::IAnimationDecoder>, qv::codecs::DecodeError> CreateAnimationDecoder(
+            qv::core::IByteSource&, std::string_view) override {
+            return std::unexpected(qv::codecs::DecodeError::UnsupportedFormat);
+        }
+    } codecs;
+
+    auto sched = CreateJobScheduler(2);
+    ViewState view{};
+    view.scale = 0.5f; // LOD 1 (< base_min_lod_ == 3)
+    bridge.OnViewportSettled(view, 1280u, 720u, plat, codecs, *sched, nullptr, 0u, false);
+    sched->WaitAllIdle();
+
+    EXPECT_EQ(plat.open_calls.load(std::memory_order_acquire), 0u);
+    EXPECT_EQ(codecs.decode_calls.load(std::memory_order_acquire), 0u);
+    EXPECT_EQ(Acc::DecVal(bridge), 0u);
+}
+
+TEST(MipPyramidTests, Tier3MasterSkipsBaseResolutionLodAndTriggersSharperLod) {
+    using Acc = qv::app::ViewerTitanBridgeTestAccessor;
+    qv::app::ViewerTitanBridge bridge(nullptr);
+    // 1:8 DC base (2632x2239 for 21057x17915) -> base_min_lod_ == 3.
+    bridge.BindImage("noirlab2424a.jxl", qv::codecs::FormatKind::Jxl, 21057u, 17915u, 2632u, 2239u, nullptr);
+    ASSERT_EQ(Acc::BaseMinLod(bridge), 3u);
+
+    struct DummySrc final : qv::core::IByteSource {
+        uint64_t Size() const noexcept override { return 32u; }
+        bool IsMapped() const noexcept override { return false; }
+        std::span<const uint8_t> MappedView() const noexcept override { return {}; }
+        size_t ReadAt(uint64_t, std::span<uint8_t>) noexcept override { return 0u; }
+    };
+    struct MockPlat final : qv::pal::IPlatform {
+        std::atomic<uint32_t> open_calls{0};
+        bool IsPackagedMsix() const noexcept override { return false; }
+        bool IsPortableMode() const noexcept override { return true; }
+        std::string ExeDirUtf8() const override { return {}; }
+        std::string ConfigPathUtf8() const override { return {}; }
+        std::unique_ptr<qv::core::IByteSource> OpenByteSource(std::string_view, bool) override {
+            open_calls.fetch_add(1u, std::memory_order_relaxed);
+            return std::make_unique<DummySrc>();
+        }
+        bool IsCloudPlaceholder(std::string_view) const noexcept override { return false; }
+        void UpdateImeAnchor(void*, const qv::pal::ImeAnchor&) noexcept override {}
+        qv::rhi::IGlyphRasterizer& GlyphRasterizer() noexcept override { return *reinterpret_cast<qv::rhi::IGlyphRasterizer*>(1); }
+        qv::pal::IFallbackRasterizer& FallbackRasterizer() noexcept override { return *reinterpret_cast<qv::pal::IFallbackRasterizer*>(1); }
+    } plat;
+    struct CountingCodecs final : qv::codecs::CodecRegistry {
+        std::atomic<uint32_t> decode_calls{0};
+        void RegisterDecoder(std::unique_ptr<qv::codecs::IDecoder>, int) override {}
+        qv::codecs::ProbeInfo DetectAndProbe(qv::core::IByteSource&, std::string_view) override { return {}; }
+        std::expected<qv::core::PixelFrame, qv::codecs::DecodeError> DecodeAuto(
+            qv::core::IByteSource&, std::string_view, const qv::codecs::DecodeRequest&) override {
+            decode_calls.fetch_add(1u, std::memory_order_relaxed);
+            return std::unexpected(qv::codecs::DecodeError::CorruptData);
+        }
+        std::expected<std::unique_ptr<qv::codecs::IAnimationDecoder>, qv::codecs::DecodeError> CreateAnimationDecoder(
+            qv::core::IByteSource&, std::string_view) override {
+            return std::unexpected(qv::codecs::DecodeError::UnsupportedFormat);
+        }
+    } codecs;
+
+    auto sched = CreateJobScheduler(2);
+    // 12% zoom: > 0.90x * 0.125 (0.1125), but active_lod == 3 == base_min_lod_ -> MUST NOT trigger Master!
+    ViewState view_lod3{};
+    view_lod3.scale = 0.12f;
+    bridge.OnViewportSettled(view_lod3, 1280u, 720u, plat, codecs, *sched, nullptr, 0u, false);
+    sched->WaitAllIdle();
+    EXPECT_FALSE(bridge.IsMasterBuilding());
+    EXPECT_FALSE(bridge.IsMasterFailed());
+    EXPECT_EQ(plat.open_calls.load(std::memory_order_acquire), 0u);
+    EXPECT_EQ(codecs.decode_calls.load(std::memory_order_acquire), 0u);
+
+    // 28% zoom: active_lod == 2 < base_min_lod_ (3) -> MUST trigger Master (or fail preflight on low-RAM host).
+    ViewState view_lod2{};
+    view_lod2.scale = 0.28f;
+    bridge.OnViewportSettled(view_lod2, 1280u, 720u, plat, codecs, *sched, nullptr, 0u, false);
+    for (int i = 0; i < 200 && bridge.IsMasterBuilding(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_TRUE(bridge.IsMasterFailed() || codecs.decode_calls.load(std::memory_order_acquire) >= 1u);
+    Acc::Release(bridge);
+}
+
+TEST(MipPyramidTests, GuardedJxlGiantMasterSinglePassBgra8ExactPixelsAndAtomicCancel) {
+    auto plat = qv::pal::CreateWin32Platform();
+    ASSERT_NE(plat, nullptr);
+
+    // 1. Pixel-exact BGRA8 verification against inner JxlDecoder on a real JXL sample.
+    const std::string small_jxl = std::string(QV_TEST_IMG_DIR) + "/jxl/2022-11-jxl.jxl";
+    if (auto src = plat->OpenByteSource(small_jxl, true)) {
+        auto raw_dec = qv::codecs::CreateJxlDecoder();
+        auto guarded = qv::codecs::CreateGuardedJxlDecoder(qv::codecs::CreateJxlDecoder());
+        qv::codecs::DecodeRequest req_ref{};
+        req_ref.allow_giant_master = false;
+        req_ref.prefer_hdr_fp16 = false;
+        auto ref_res = raw_dec->Decode(*src, req_ref);
+        ASSERT_TRUE(ref_res.has_value());
+
+        qv::codecs::DecodeRequest req_master{};
+        req_master.allow_giant_master = true;
+        req_master.prefer_hdr_fp16 = false;
+        auto master_res = guarded->Decode(*src, req_master);
+        ASSERT_TRUE(master_res.has_value());
+        EXPECT_EQ(master_res->format, qv::core::PixelFormat::BGRA8);
+        EXPECT_EQ(master_res->width, ref_res->width);
+        EXPECT_EQ(master_res->height, ref_res->height);
+        EXPECT_EQ(master_res->color.primaries, ref_res->color.primaries);
+        EXPECT_EQ(master_res->color.transfer, ref_res->color.transfer);
+        ASSERT_EQ(master_res->planes[0].stride, ref_res->planes[0].stride);
+        const size_t total_bytes = static_cast<size_t>(ref_res->planes[0].stride) * ref_res->height;
+        EXPECT_EQ(std::memcmp(master_res->planes[0].ptr, ref_res->planes[0].ptr, total_bytes), 0);
+    }
+
+    // 2. Atomic cancel < 200 ms on 377MP noirlab2424a.jxl via GuardedJxlDecoder giant master path.
+    const std::string giant_jxl = std::string(QV_TEST_IMG_DIR) + "/tile/noirlab2424a.jxl";
+    auto giant_src = plat->OpenByteSource(giant_jxl, false);
+    if (!giant_src) {
+        GTEST_SKIP() << "377MP JXL test asset not present: " << giant_jxl;
+    }
+
+    bool cancel_flag = false;
+    std::atomic<bool> started{false};
+    qv::codecs::DecodeError err = qv::codecs::DecodeError::CorruptData;
+    std::thread worker([&]() {
+        started.store(true, std::memory_order_release);
+        auto guarded = qv::codecs::CreateGuardedJxlDecoder(qv::codecs::CreateJxlDecoder());
+        qv::codecs::DecodeRequest req{};
+        req.allow_giant_master = true;
+        req.prefer_hdr_fp16 = false;
+        req.cancel_flag = &cancel_flag;
+        auto res = guarded->Decode(*giant_src, req);
+        if (!res.has_value()) err = res.error();
+    });
+    while (!started.load(std::memory_order_acquire)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    const auto t0 = std::chrono::steady_clock::now();
+    std::atomic_ref<bool>(cancel_flag).store(true, std::memory_order_release);
+    worker.join();
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    EXPECT_EQ(err, qv::codecs::DecodeError::Cancelled);
+    EXPECT_LT(elapsed_ms, 200) << "GuardedJxlDecoder giant master cancel took " << elapsed_ms << " ms";
 }
 } // namespace
