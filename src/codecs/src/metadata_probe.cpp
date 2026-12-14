@@ -490,7 +490,8 @@ bool ExtractExifFromContainer(qv::core::IByteSource& src, FormatKind kind,
                               ExifData& out_exif, const MetadataProbeOptions& opts) noexcept {
     out_exif = ExifData{};
     if (src.Size() < 8u) return false;
-    qv::core::SeekableByteReader reader(src, {opts.cancel_flag, opts.max_read_bytes, opts.max_read_ops});
+    qv::core::SeekableByteReader reader(
+        src, {opts.cancel_flag, opts.max_read_bytes, opts.max_read_ops, opts.cancel_atomic});
     FormatKind eff = kind;
     if (eff == FormatKind::Unknown) {
         uint8_t head[16]{};
@@ -512,7 +513,8 @@ ImageMetadata ProbeImageMetadata(qv::core::IByteSource& src, FormatKind kind,
                   opts.color_meta.transfer == qv::core::TransferFn::PQ || opts.color_meta.transfer == qv::core::TransferFn::HLG);
 
     MetadataProbeStatus status = MetadataProbeStatus::Ok;
-    qv::core::SeekableByteReader reader(src, {opts.cancel_flag, opts.max_read_bytes, opts.max_read_ops});
+    qv::core::SeekableByteReader reader(
+        src, {opts.cancel_flag, opts.max_read_bytes, opts.max_read_ops, opts.cancel_atomic});
     if (reader.IsCancelled()) {
         status = MetadataProbeStatus::Cancelled;
     } else if (src.Size() >= 8u) {

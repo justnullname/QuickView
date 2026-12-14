@@ -54,17 +54,29 @@ public:
     void ApplyToInfoPanelData(std::string_view active_path_utf8,
                               qv::ui::InfoPanelData& out_data) const noexcept;
 
+    // Detaches window pointer under shared lock so in-flight jobs never post to a destroyed window.
+    void DetachWindow() noexcept;
+
     qv::ui::MetadataLoadState State() const noexcept { return state_; }
     uint64_t Generation() const noexcept { return generation_; }
     const qv::codecs::ImageMetadata& CachedMetadata() const noexcept { return cached_meta_; }
 
 private:
+    struct SharedState {
+        mutable std::mutex          result_mtx;
+        std::atomic<bool>           alive{true};
+        qv::pal::IWindow*           window = nullptr;
+        uint64_t                    pending_gen = 0;
+        std::string                 pending_path_utf8;
+        qv::codecs::ImageMetadata   pending_meta{};
+        qv::ui::MetadataLoadState   pending_state = qv::ui::MetadataLoadState::Idle;
+        bool                        has_pending_result = false;
+    };
+
     struct JobContext {
-        std::shared_ptr<std::atomic<bool>> alive;
+        std::shared_ptr<SharedState>       shared;
         std::shared_ptr<std::atomic<bool>> cancel_token;
-        ViewerMetadataBridge*              owner = nullptr;
         qv::pal::IPlatform*                platform = nullptr;
-        qv::pal::IWindow*                  window = nullptr;
         uint64_t                           generation = 0;
         std::string                        path_utf8;
         std::string                        loader_name;
@@ -76,20 +88,13 @@ private:
     static void RunProbeJob(void* ctx, const bool* lane_cancel_flag) noexcept;
     static void CleanupProbeJob(void* ctx) noexcept;
 
-    std::shared_ptr<std::atomic<bool>> alive_;
+    std::shared_ptr<SharedState>       shared_;
     std::shared_ptr<std::atomic<bool>> active_cancel_;
     uint64_t                           generation_ = 0;
     std::string                        active_path_utf8_;
     std::string                        loader_name_;
     qv::ui::MetadataLoadState          state_ = qv::ui::MetadataLoadState::Idle;
     qv::codecs::ImageMetadata          cached_meta_{};
-
-    mutable std::mutex                 result_mtx_;
-    uint64_t                           pending_gen_ = 0;
-    std::string                        pending_path_utf8_;
-    qv::codecs::ImageMetadata          pending_meta_{};
-    qv::ui::MetadataLoadState          pending_state_ = qv::ui::MetadataLoadState::Idle;
-    bool                               has_pending_result_ = false;
 };
 
 } // namespace qv::app

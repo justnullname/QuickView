@@ -9,11 +9,24 @@
 namespace qv::app {
 
 ViewerMetadataBridge::ViewerMetadataBridge()
-    : alive_(std::make_shared<std::atomic<bool>>(true)) {}
+    : shared_(std::make_shared<SharedState>()) {}
 
 ViewerMetadataBridge::~ViewerMetadataBridge() {
-    if (alive_) alive_->store(false, std::memory_order_release);
-    if (active_cancel_) active_cancel_->store(true, std::memory_order_release);
+    if (active_cancel_) {
+        active_cancel_->store(true, std::memory_order_release);
+    }
+    if (shared_) {
+        std::lock_guard<std::mutex> lk(shared_->result_mtx);
+        shared_->alive.store(false, std::memory_order_release);
+        shared_->window = nullptr;
+    }
+}
+
+void ViewerMetadataBridge::DetachWindow() noexcept {
+    if (shared_) {
+        std::lock_guard<std::mutex> lk(shared_->result_mtx);
+        shared_->window = nullptr;
+    }
 }
 
 void ViewerMetadataBridge::OnImageChanged(std::string_view path_utf8,
@@ -35,12 +48,14 @@ void ViewerMetadataBridge::OnImageChanged(std::string_view path_utf8,
     state_ = qv::ui::MetadataLoadState::Idle;
     cached_meta_ = qv::codecs::ImageMetadata{};
 
-    std::lock_guard<std::mutex> lk(result_mtx_);
-    has_pending_result_ = false;
-    pending_gen_ = 0u;
-    pending_path_utf8_.clear();
-    pending_meta_ = qv::codecs::ImageMetadata{};
-    pending_state_ = qv::ui::MetadataLoadState::Idle;
+    if (shared_) {
+        std::lock_guard<std::mutex> lk(shared_->result_mtx);
+        shared_->has_pending_result = false;
+        shared_->pending_gen = 0u;
+        shared_->pending_path_utf8.clear();
+        shared_->pending_meta = qv::codecs::ImageMetadata{};
+        shared_->pending_state = qv::ui::MetadataLoadState::Idle;
+    }
 }
 
 void ViewerMetadataBridge::EnsureRequested(ViewerSession& session,
@@ -93,18 +108,21 @@ void ViewerMetadataBridge::EnsureRequestedWithServices(qv::pal::IPlatform* platf
         state_ = qv::ui::MetadataLoadState::SkippedCloud;
         return;
     }
-    if (!platform || !scheduler) {
+    if (!platform || !scheduler || !shared_) {
         state_ = qv::ui::MetadataLoadState::Unavailable;
         return;
     }
 
+    {
+        std::lock_guard<std::mutex> lk(shared_->result_mtx);
+        shared_->window = window;
+    }
+
     auto cancel_token = std::make_shared<std::atomic<bool>>(false);
     auto* jctx = new (std::nothrow) JobContext{
-        alive_,
+        shared_,
         cancel_token,
-        this,
         platform,
-        window,
         generation_,
         active_path_utf8_,
         loader_name_,
@@ -136,21 +154,22 @@ void ViewerMetadataBridge::EnsureRequestedWithServices(qv::pal::IPlatform* platf
 }
 
 bool ViewerMetadataBridge::OnMetadataReadyMessage(uint64_t generation) noexcept {
-    std::lock_guard<std::mutex> lk(result_mtx_);
-    if (!has_pending_result_) return false;
-    if (pending_gen_ != generation_ || generation != generation_) {
-        if (pending_gen_ < generation_) {
-            has_pending_result_ = false;
+    if (!shared_) return false;
+    std::lock_guard<std::mutex> lk(shared_->result_mtx);
+    if (!shared_->has_pending_result) return false;
+    if (shared_->pending_gen != generation_ || generation != generation_) {
+        if (shared_->pending_gen < generation_) {
+            shared_->has_pending_result = false;
         }
         return false;
     }
-    if (pending_path_utf8_ != active_path_utf8_) {
-        has_pending_result_ = false;
+    if (shared_->pending_path_utf8 != active_path_utf8_) {
+        shared_->has_pending_result = false;
         return false;
     }
-    cached_meta_ = std::move(pending_meta_);
-    state_ = pending_state_;
-    has_pending_result_ = false;
+    cached_meta_ = std::move(shared_->pending_meta);
+    state_ = shared_->pending_state;
+    shared_->has_pending_result = false;
     return true;
 }
 
@@ -188,10 +207,10 @@ void ViewerMetadataBridge::ApplyToInfoPanelData(std::string_view active_path_utf
 
 void ViewerMetadataBridge::RunProbeJob(void* raw_ctx, const bool* lane_cancel_flag) noexcept {
     auto* c = static_cast<JobContext*>(raw_ctx);
-    if (!c || !c->owner || !c->platform) return;
+    if (!c || !c->shared || !c->platform) return;
 
     auto is_cancelled = [&]() noexcept -> bool {
-        if (!c->alive || !c->alive->load(std::memory_order_acquire)) return true;
+        if (!c->shared->alive.load(std::memory_order_acquire)) return true;
         if (c->cancel_token && c->cancel_token->load(std::memory_order_acquire)) return true;
         if (lane_cancel_flag && *lane_cancel_flag) return true;
         return false;
@@ -215,6 +234,7 @@ void ViewerMetadataBridge::RunProbeJob(void* raw_ctx, const bool* lane_cancel_fl
             opts.color_meta = c->color_meta;
             opts.has_lut3d = c->has_lut3d;
             opts.cancel_flag = lane_cancel_flag;
+            opts.cancel_atomic = c->cancel_token.get();
             opts.want_exif = true;
 
             qv::codecs::MetadataProbeStatus probe_status = qv::codecs::MetadataProbeStatus::Ok;
@@ -235,19 +255,16 @@ void ViewerMetadataBridge::RunProbeJob(void* raw_ctx, const bool* lane_cancel_fl
 
     if (is_cancelled()) return;
 
-    {
-        std::lock_guard<std::mutex> lk(c->owner->result_mtx_);
-        if (!c->alive || !c->alive->load(std::memory_order_acquire)) return;
-        if (c->cancel_token && c->cancel_token->load(std::memory_order_acquire)) return;
-        c->owner->pending_gen_ = c->generation;
-        c->owner->pending_path_utf8_ = c->path_utf8;
-        c->owner->pending_meta_ = std::move(probed);
-        c->owner->pending_state_ = next_state;
-        c->owner->has_pending_result_ = true;
-    }
-
-    if (c->window && c->alive && c->alive->load(std::memory_order_acquire)) {
-        c->window->PostWindowAppMsg(kMsgMetadataReady, c->generation, 0);
+    std::lock_guard<std::mutex> lk(c->shared->result_mtx);
+    if (!c->shared->alive.load(std::memory_order_acquire)) return;
+    if (c->cancel_token && c->cancel_token->load(std::memory_order_acquire)) return;
+    c->shared->pending_gen = c->generation;
+    c->shared->pending_path_utf8 = c->path_utf8;
+    c->shared->pending_meta = std::move(probed);
+    c->shared->pending_state = next_state;
+    c->shared->has_pending_result = true;
+    if (c->shared->window) {
+        c->shared->window->PostWindowAppMsg(kMsgMetadataReady, c->generation, 0);
     }
 }
 

@@ -14,10 +14,12 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1575,6 +1577,172 @@ TEST(CodecSecurityAndLimitsTests, AsyncL2MetadataBridgeZeroUiIoCompactSkipCloudA
     // 4. Stale generation message after OnImageChanged is ignored.
     bridge.OnImageChanged("next.png", "PNG");
     EXPECT_FALSE(bridge.OnMetadataReadyMessage(ready_gen));
+}
+
+namespace {
+
+struct ProbeGateState {
+    std::mutex mtx;
+    std::condition_variable cv;
+    bool entered = false;
+    bool released = false;
+    std::atomic<uint32_t> read_at_calls{0u};
+};
+
+class GatedSlowByteSource final : public qv::core::IByteSource {
+public:
+    GatedSlowByteSource(std::span<const uint8_t> data, std::shared_ptr<ProbeGateState> gate)
+        : data_(data), gate_(std::move(gate)) {}
+    uint64_t Size() const noexcept override { return data_.size(); }
+    bool IsMapped() const noexcept override { return false; }
+    std::span<const uint8_t> MappedView() const noexcept override { return {}; }
+    size_t ReadAt(uint64_t off, std::span<uint8_t> dst) noexcept override {
+        const uint32_t call_idx = gate_->read_at_calls.fetch_add(1u, std::memory_order_acq_rel);
+        if (call_idx == 0u) {
+            std::unique_lock<std::mutex> lk(gate_->mtx);
+            gate_->entered = true;
+            gate_->cv.notify_all();
+            gate_->cv.wait_for(lk, std::chrono::seconds(5), [&]() { return gate_->released; });
+        }
+        if (off >= data_.size()) return 0u;
+        const size_t n = std::min<size_t>(dst.size(), static_cast<size_t>(data_.size() - off));
+        std::memcpy(dst.data(), data_.data() + off, n);
+        return n;
+    }
+
+private:
+    std::span<const uint8_t> data_;
+    std::shared_ptr<ProbeGateState> gate_;
+};
+
+class GatedSlowPlatform final : public qv::pal::IPlatform {
+public:
+    GatedSlowPlatform(std::vector<uint8_t> payload, std::shared_ptr<ProbeGateState> gate)
+        : payload_(std::move(payload)), gate_(std::move(gate)) {}
+    bool IsPackagedMsix() const noexcept override { return false; }
+    bool IsPortableMode() const noexcept override { return true; }
+    std::string ExeDirUtf8() const override { return "."; }
+    std::string ConfigPathUtf8() const override { return "config.json"; }
+    std::unique_ptr<qv::core::IByteSource> OpenByteSource(std::string_view, bool) override {
+        return std::make_unique<GatedSlowByteSource>(payload_, gate_);
+    }
+    bool IsCloudPlaceholder(std::string_view) const noexcept override { return false; }
+    qv::rhi::IGlyphRasterizer& GlyphRasterizer() noexcept override {
+        return *static_cast<qv::rhi::IGlyphRasterizer*>(nullptr);
+    }
+    qv::pal::IFallbackRasterizer& FallbackRasterizer() noexcept override {
+        return *static_cast<qv::pal::IFallbackRasterizer*>(nullptr);
+    }
+    void UpdateImeAnchor(void*, const qv::pal::ImeAnchor&) noexcept override {}
+
+private:
+    std::vector<uint8_t> payload_;
+    std::shared_ptr<ProbeGateState> gate_;
+};
+
+std::vector<uint8_t> BuildMultiChunkPngWithExif(const std::vector<uint8_t>& tiff,
+                                                uint32_t idat_chunks,
+                                                size_t chunk_bytes) {
+    std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    auto add_chunk = [&](const char tag[4], std::span<const uint8_t> data) {
+        PushU32BE(png, static_cast<uint32_t>(data.size()));
+        png.insert(png.end(), tag, tag + 4);
+        png.insert(png.end(), data.begin(), data.end());
+        PushU32BE(png, 0u);
+    };
+    std::vector<uint8_t> ihdr;
+    PushU32BE(ihdr, 640u); PushU32BE(ihdr, 480u);
+    ihdr.insert(ihdr.end(), {8u, 6u, 0u, 0u, 0u});
+    add_chunk("IHDR", ihdr);
+    std::vector<uint8_t> idat(chunk_bytes, 0x5Au);
+    for (uint32_t i = 0; i < idat_chunks; ++i) {
+        add_chunk("IDAT", idat);
+    }
+    add_chunk("eXIf", tiff);
+    add_chunk("IEND", {});
+    return png;
+}
+
+} // namespace
+
+TEST(CodecSecurityAndLimitsTests, AsyncL2MetadataBridgeDestroyUafSafetyAndCancelTokenAbort) {
+    const auto tiff = BuildDeepTiffExifPayload(0u);
+    const auto multi_chunk_png = BuildMultiChunkPngWithExif(tiff, 20u, 8192u);
+    auto scheduler = qv::core::CreateJobScheduler(2u);
+
+    // (a) Destroying ViewerMetadataBridge and IWindow while a slow probe is in flight causes zero UAF.
+    {
+        auto gate = std::make_shared<ProbeGateState>();
+        GatedSlowPlatform platform(multi_chunk_png, gate);
+        auto window = std::make_unique<MockMetadataWindow>();
+        auto bridge = std::make_unique<qv::app::ViewerMetadataBridge>();
+
+        bridge->OnImageChanged("slow_destroy.png", "PNG");
+        bridge->EnsureRequestedWithServices(&platform, scheduler.get(), window.get(),
+                                            "slow_destroy.png", "PNG", qv::core::PixelFormat::BGRA8,
+                                            qv::core::ColorMeta{}, false, /*is_full_mode=*/true, false);
+
+        {
+            std::unique_lock<std::mutex> lk(gate->mtx);
+            ASSERT_TRUE(gate->cv.wait_for(lk, std::chrono::seconds(5), [&]() { return gate->entered; }));
+        }
+
+        // Destroy both bridge (owning SharedState + result_mtx) and window while worker is mid-ReadAt.
+        bridge.reset();
+        window.reset();
+
+        {
+            std::lock_guard<std::mutex> lk(gate->mtx);
+            gate->released = true;
+        }
+        gate->cv.notify_all();
+        scheduler->WaitAllIdle();
+        EXPECT_EQ(gate->read_at_calls.load(std::memory_order_acquire), 1u);
+    }
+
+    // (b) Calling OnImageChanged() aborts an in-flight SeekableByteReader probe via cancel_token.
+    {
+        auto gate = std::make_shared<ProbeGateState>();
+        GatedSlowPlatform platform(multi_chunk_png, gate);
+        MockMetadataWindow window;
+        qv::app::ViewerMetadataBridge bridge;
+
+        bridge.OnImageChanged("slow_cancel.png", "PNG");
+        bridge.EnsureRequestedWithServices(&platform, scheduler.get(), &window,
+                                           "slow_cancel.png", "PNG", qv::core::PixelFormat::BGRA8,
+                                           qv::core::ColorMeta{}, false, /*is_full_mode=*/true, false);
+
+        {
+            std::unique_lock<std::mutex> lk(gate->mtx);
+            ASSERT_TRUE(gate->cv.wait_for(lk, std::chrono::seconds(5), [&]() { return gate->entered; }));
+        }
+
+        // Rapid image switch triggers active_cancel_ -> SeekableByteReader::IsCancelled() via cancel_atomic.
+        bridge.OnImageChanged("next_image.png", "PNG");
+
+        {
+            std::lock_guard<std::mutex> lk(gate->mtx);
+            gate->released = true;
+        }
+        gate->cv.notify_all();
+        scheduler->WaitAllIdle();
+
+        // Aborted immediately after the first ReadAt without scanning remaining 20 IDAT chunks.
+        EXPECT_EQ(gate->read_at_calls.load(std::memory_order_acquire), 1u);
+        EXPECT_EQ(window.post_count.load(std::memory_order_acquire), 0u);
+        EXPECT_EQ(bridge.State(), qv::ui::MetadataLoadState::Idle);
+    }
+
+    // (c) Direct SeekableByteReader atomic cancellation check.
+    {
+        std::atomic<bool> atomic_cancel{true};
+        CountingByteSource src(multi_chunk_png, /*mapped=*/false);
+        qv::core::SeekableByteReader r(src, qv::core::ByteReadBudget{nullptr, 65536u, 16u, &atomic_cancel});
+        uint8_t tmp[8]{};
+        EXPECT_FALSE(r.ReadExact(tmp));
+        EXPECT_EQ(r.LastStatus(), qv::core::ByteReadStatus::Cancelled);
+        EXPECT_EQ(src.read_at_calls.load(std::memory_order_acquire), 0u);
+    }
 }
 
 } // namespace

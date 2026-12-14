@@ -1,6 +1,7 @@
 #pragma once
 #include "qv_core/byte_source.h"
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -9,9 +10,10 @@
 namespace qv::core {
 
 struct ByteReadBudget {
-    const bool* cancel_flag = nullptr;
-    uint32_t    max_total_bytes = 2u * 1024u * 1024u; // 2 MiB hard I/O cap
-    uint32_t    max_read_ops = 64u;                   // Max unmapped ReadAt syscalls
+    const bool*              cancel_flag = nullptr;
+    uint32_t                 max_total_bytes = 2u * 1024u * 1024u; // 2 MiB hard I/O cap
+    uint32_t                 max_read_ops = 64u;                   // Max unmapped ReadAt syscalls
+    const std::atomic<bool>* cancel_atomic = nullptr;
 };
 
 enum class ByteReadStatus : uint8_t {
@@ -45,7 +47,9 @@ public:
     uint32_t ReadOpCount() const noexcept { return read_ops_; }
 
     bool IsCancelled() const noexcept {
-        return budget_.cancel_flag && *budget_.cancel_flag;
+        if (budget_.cancel_flag && *budget_.cancel_flag) return true;
+        if (budget_.cancel_atomic && budget_.cancel_atomic->load(std::memory_order_acquire)) return true;
+        return false;
     }
 
     bool Seek(uint64_t abs_offset) noexcept {
@@ -175,6 +179,10 @@ private:
             const size_t got = src_.ReadAt(pos_, dst.subspan(done, want));
             ++read_ops_;
             bytes_read_total_ += static_cast<uint32_t>(got);
+            if (IsCancelled()) {
+                last_status_ = ByteReadStatus::Cancelled;
+                return false;
+            }
             if (got == 0u) {
                 last_status_ = ByteReadStatus::IoError;
                 return false;
@@ -207,6 +215,10 @@ private:
         const size_t got = src_.ReadAt(abs_offset, std::span<uint8_t>(win_, want));
         ++read_ops_;
         bytes_read_total_ += static_cast<uint32_t>(got);
+        if (IsCancelled()) {
+            last_status_ = ByteReadStatus::Cancelled;
+            return false;
+        }
         if (got == 0u) {
             last_status_ = ByteReadStatus::IoError;
             return false;

@@ -4,6 +4,7 @@
 #include "qv_core/byte_source.h"
 #include "qv_core/pixel_frame.h"
 #include "qv_core/seekable_byte_reader.h"
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -54,7 +55,7 @@ struct ImageMetadata {
 enum class MetadataProbeStatus : uint8_t {
     Ok = 0,
     Partial,        // Header probed, EXIF skipped or truncated by budget
-    Cancelled,      // Aborted via MetadataProbeOptions::cancel_flag
+    Cancelled,      // Aborted via MetadataProbeOptions::cancel_flag or cancel_atomic
     BudgetExceeded, // Hit max_read_bytes or max_read_ops
     Unsupported
 };
@@ -70,6 +71,7 @@ struct MetadataProbeOptions {
     uint32_t                 page_total = 1;
     // L2 chunk-skipping controls:
     const bool*              cancel_flag = nullptr;
+    const std::atomic<bool>* cancel_atomic = nullptr;
     uint32_t                 max_read_bytes = 2u * 1024u * 1024u;
     uint32_t                 max_read_ops = 64u;
     uint32_t                 max_exif_payload_bytes = 512u * 1024u;
