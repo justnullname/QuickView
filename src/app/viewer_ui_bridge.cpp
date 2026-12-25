@@ -1,6 +1,7 @@
 #include "viewer_ui_bridge.h"
 #include "viewer_color_bridge.h"
 #include "viewer_config_bridge.h"
+#include "viewer_context_menu.h"
 #include "viewer_gallery_bridge.h"
 #include "viewer_input_router.h"
 #include "viewer_media_bridge.h"
@@ -64,7 +65,8 @@ ViewerUiBridge::ViewerUiBridge()
     : config_bridge_(std::make_unique<ViewerConfigBridge>()),
       panel_sync_(std::make_unique<ViewerPanelSync>()),
       gallery_bridge_(std::make_unique<ViewerGalleryBridge>()),
-      input_router_(std::make_unique<ViewerInputRouter>()) {
+      input_router_(std::make_unique<ViewerInputRouter>()),
+      context_menu_(std::make_unique<ViewerContextMenu>()) {
     config_bridge_->LoadRuntimeEnvOverrides();
     std::string val;
     if (ReadEnvUtf8(L"QV7_HUD_OPEN", val) && val == "1") ui_root_.Hud().SetVisible(true);
@@ -122,6 +124,7 @@ void ViewerUiBridge::AttachProviders(const UiTelemetryProviders& providers) noex
         RegisterBinding(orig_cb_ctx_, this);
         if (session) {
             ViewerToolbarCommands::RegisterAll(*session, *this);
+            ViewerContextMenu::RegisterCommands(*session, *this);
             if (input_router_) input_router_->RegisterCommands(*session, *this);
         }
     }
@@ -204,6 +207,7 @@ void ViewerUiBridge::RefreshSystemTheme() noexcept {
 void ViewerUiBridge::DetachFromRhi() noexcept {
     SyncUiAnimTimer(false);
     UnregisterBinding(this);
+    if (context_menu_) context_menu_->DetachFromRhi(providers_.services ? providers_.services->rhi.get() : nullptr);
     if (gallery_bridge_) {
         gallery_bridge_->MetadataBridge().DetachWindow();
         gallery_bridge_->ReleaseGpuResources(providers_.services ? providers_.services->rhi.get() : nullptr);
@@ -249,21 +253,17 @@ bool ViewerUiBridge::ToggleAnimPlaying() noexcept {
     return anim_playing_;
 }
 
+bool ViewerUiBridge::IsContextMenuOpen() const noexcept { return context_menu_ && context_menu_->IsOpen(); }
+void ViewerUiBridge::OpenContextMenuAtClientDip(float x, float y, uint64_t t) noexcept { if (auto* s = static_cast<ViewerSession*>(orig_cb_ctx_); s && context_menu_) context_menu_->OpenAtClientDip(*s, *this, x, y, t); }
+void ViewerUiBridge::DismissContextMenu(uint64_t t, bool g) noexcept { if (context_menu_) context_menu_->Dismiss(static_cast<ViewerSession*>(orig_cb_ctx_), this, t, g); }
 void ViewerUiBridge::OnInputThunk(void* ctx, const qv::core::InputEvent& ev) { if (auto* s = FindBridge(ctx)) s->HandleInput(ev); }
 void ViewerUiBridge::OnTimerThunk(void* ctx, uint32_t id) { if (auto* s = FindBridge(ctx)) s->HandleTimer(id); }
 void ViewerUiBridge::OnAppMessageThunk(void* ctx, uint32_t msg, uint64_t wp, int64_t lp) {
-    if (auto* s = FindBridge(ctx)) {
-        if (msg == ViewerGalleryBridge::kMsgMetadataReady) { if (s->gallery_bridge_ && s->gallery_bridge_->OnMetadataReadyMessage(wp) && s->providers_.request_redraw) s->providers_.request_redraw(s->providers_.redraw_ctx); } else if (s->orig_on_app_message_) s->orig_on_app_message_(s->orig_cb_ctx_, msg, wp, lp);
-    }
+    if (auto* s = FindBridge(ctx)) { if (msg == ViewerGalleryBridge::kMsgMetadataReady) { if (s->gallery_bridge_ && s->gallery_bridge_->OnMetadataReadyMessage(wp) && s->providers_.request_redraw) s->providers_.request_redraw(s->providers_.redraw_ctx); } else if (s->orig_on_app_message_) s->orig_on_app_message_(s->orig_cb_ctx_, msg, wp, lp); }
 }
-void ViewerUiBridge::OnThemeChangedThunk(void* ctx, void*) {
-    if (auto* s = FindBridge(ctx)) { s->RefreshSystemTheme(); if (s->providers_.request_redraw) s->providers_.request_redraw(s->providers_.redraw_ctx); }
-}
+void ViewerUiBridge::OnThemeChangedThunk(void* ctx, void*) { if (auto* s = FindBridge(ctx)) { s->RefreshSystemTheme(); if (s->providers_.request_redraw) s->providers_.request_redraw(s->providers_.redraw_ctx); } }
 bool ViewerUiBridge::OnCloseRequestedThunk(void* ctx, void* hwnd) {
-    if (auto* s = FindBridge(ctx)) {
-        if (s->config_bridge_) (void)s->config_bridge_->FlushOnShutdown(s->providers_.window);
-        if (s->orig_on_close_requested_) return s->orig_on_close_requested_(s->orig_cb_ctx_, hwnd);
-    }
+    if (auto* s = FindBridge(ctx)) { if (s->config_bridge_) (void)s->config_bridge_->FlushOnShutdown(s->providers_.window); if (s->orig_on_close_requested_) return s->orig_on_close_requested_(s->orig_cb_ctx_, hwnd); }
     return true;
 }
 void ViewerUiBridge::OnUiOverlayThunk(void* ctx, void* hwnd, qv::rhi::ISdfUiBatcher& b) { if (auto* s = static_cast<ViewerUiBridge*>(ctx)) s->EmitUiOverlay(hwnd, b); }
@@ -280,6 +280,10 @@ void ViewerUiBridge::SyncUiAnimTimer(bool need_ticks) noexcept {
 }
 
 void ViewerUiBridge::HandleTimer(uint32_t timer_id) noexcept {
+    if (timer_id == ViewerContextMenu::kTimerDwell) {
+        if (auto* s = static_cast<ViewerSession*>(orig_cb_ctx_); s && context_menu_) context_menu_->HandleDwellTimer(*s, *this, qv::pal::SteadyClockMs());
+        return;
+    }
     if (timer_id == kTimerConfigSave) {
         if (config_bridge_) (void)config_bridge_->PollDebouncedSave(qv::pal::SteadyClockMs(), true);
         if (providers_.window && (!config_bridge_ || !config_bridge_->HasPendingSave())) {
@@ -321,6 +325,12 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
     const uint64_t now_ms = (ev.timestamp_ms > 0) ? ev.timestamp_ms : qv::pal::SteadyClockMs();
     if (!session) return;
 
+    if (context_menu_ && context_menu_->IsOpen()) {
+        if (ev.type == qv::core::InputEventType::KeyDown) { (void)context_menu_->HandleKeyDown(*session, *this, ev.vk_code, now_ms); return; }
+        if (ev.type == qv::core::InputEventType::MouseDown || ev.type == qv::core::InputEventType::MouseDblClick) { context_menu_->Dismiss(session, this, now_ms, true); return; }
+        if (ev.type == qv::core::InputEventType::MouseWheel || ev.type == qv::core::InputEventType::MouseHWheel) { context_menu_->Dismiss(session, this, now_ms, false); return; }
+    }
+
     if (ev.type == qv::core::InputEventType::KeyDown ||
         ev.type == qv::core::InputEventType::KeyUp ||
         ev.type == qv::core::InputEventType::ImeStart ||
@@ -339,6 +349,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
         }
         if (ev.type == qv::core::InputEventType::FocusLost ||
             ev.type == qv::core::InputEventType::CaptureLost) {
+            if (context_menu_) context_menu_->Dismiss(session, this, now_ms, false);
             providers_.window->KillTimerId(ViewerSession::kTimerInputArbiter);
             ui_root_.HandleFocusLost(now_ms, session->input_arbiter_.get());
             providers_.window->SetCursorShape(qv::core::CursorShape::Default);
@@ -520,6 +531,7 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
     FlushPanelWritebacks(nullptr);
     SyncUiAnimTimer(keep_anim);
 
+    if (context_menu_) context_menu_->CheckMainWindowBoundsChanged(*session, *this, now_ms);
     if (!ui_root_.HasVisibleUi(panels_ptr, dpi)) {
         return; // Strictly 0 primitives / 0.00 ms UI GPU cost when hidden!
     }

@@ -2,6 +2,7 @@
 #include "qv_core/input_arbiter.h"
 #include "qv_core/theme_system.h"
 #include "qv_rhi/sdf_ui.h"
+#include "qv_ui/context_menu_view.h"
 #include "qv_ui/filmstrip_policy.h"
 #include "qv_ui/gallery_view.h"
 #include "qv_ui/hud_osd.h"
@@ -13,6 +14,9 @@
 #include "qv_ui/ui_root.h"
 #include "qv_ui/ui_tokens.h"
 #include "qv_ui/widgets.h"
+#include "viewer_context_menu.h"
+#include "viewer_session.h"
+#include "viewer_ui_bridge.h"
 #include <gtest/gtest.h>
 #include <vector>
 
@@ -1398,6 +1402,303 @@ TEST(UiLayoutAndPolicyTests, GalleryFullGridSelectionPreviewZoomAndDetail) {
     ev_up.type = qv::core::InputEventType::MouseUp;
     ev_up.timestamp_ms = 620u;
     EXPECT_EQ(arb->Process(ev_up, qv::core::WHEN_HAS_IMAGE).outcome, qv::core::InputOutcome::ConsumedOnly);
+}
+
+TEST(UiLayoutAndPolicyTests, ContextMenuPlacementModeSelectionEdgeFlipAndScrollClamp) {
+    const int32_t work[4] = {0, 0, 1920, 1040};
+    const int32_t main_win[4] = {200, 100, 1000, 700};
+
+    // Inside main window -> Mode A (true zero-copy Liquid Glass)
+    const auto p_in = qv::ui::ComputePopupPlacement(300, 200, 240, 300, work, main_win, 1.0f);
+    EXPECT_TRUE(p_in.inside_main_client);
+    EXPECT_FALSE(p_in.needs_scroll);
+    EXPECT_EQ(p_in.x_px, 300);
+    EXPECT_EQ(p_in.y_px, 200);
+
+    // Overflowing right edge of main window -> Mode B (Win11 Transient Acrylic)
+    const auto p_out = qv::ui::ComputePopupPlacement(1100, 200, 240, 300, work, main_win, 1.0f);
+    EXPECT_FALSE(p_out.inside_main_client);
+    EXPECT_EQ(p_out.x_px, 1100);
+
+    // Overflowing monitor right/bottom edge -> flips left and up
+    const auto p_flip = qv::ui::ComputePopupPlacement(1900, 1020, 240, 300, work, main_win, 1.0f);
+    EXPECT_LE(p_flip.x_px + p_flip.w_px, 1912);
+    EXPECT_LE(p_flip.y_px + p_flip.h_px, 1032);
+    EXPECT_EQ(p_flip.x_px, 1660);
+    EXPECT_EQ(p_flip.y_px, 720);
+
+    // Multi-monitor negative/non-zero work-area origin
+    const int32_t mon2_work[4] = {1920, 100, 1280, 720};
+    const int32_t mon2_main[4] = {2000, 150, 800, 600};
+    const auto p_m2 = qv::ui::ComputePopupPlacement(2100, 250, 240, 300, mon2_work, mon2_main, 1.0f);
+    EXPECT_TRUE(p_m2.inside_main_client);
+    EXPECT_EQ(p_m2.x_px, 2100);
+    EXPECT_EQ(p_m2.y_px, 250);
+
+    // Tight viewport enables scroll clamping
+    const int32_t tight_work[4] = {0, 0, 800, 200};
+    const auto p_scroll = qv::ui::ComputePopupPlacement(50, 50, 240, 500, tight_work, tight_work, 1.0f);
+    EXPECT_TRUE(p_scroll.needs_scroll);
+    EXPECT_EQ(p_scroll.h_px, 184);
+
+    // Cascading submenu prefers right, flips left on overflow
+    const int32_t parent_right[4] = {1700, 200, 200, 300};
+    const auto sub_flip = qv::ui::ComputeSubmenuPlacement(parent_right, 40, 200, 200, work, main_win, 1.0f);
+    EXPECT_LT(sub_flip.x_px, parent_right[0]);
+    EXPECT_FALSE(sub_flip.inside_main_client);
+}
+
+TEST(UiLayoutAndPolicyTests, ContextMenuHygieneDwellKeyboardAndPluginSocket) {
+    // Separator collapsing and empty submenu pruning
+    std::vector<qv::ui::ContextMenuItem> raw;
+    auto sep = []() { qv::ui::ContextMenuItem m{}; m.type = qv::ui::ContextMenuItemType::Separator; return m; };
+    auto act = [](const char* k, const char* lbl) {
+        qv::ui::ContextMenuItem m{};
+        m.type = qv::ui::ContextMenuItemType::Action; m.command_key = k; m.label = lbl;
+        return m;
+    };
+    qv::ui::ContextMenuItem empty_sub{};
+    empty_sub.type = qv::ui::ContextMenuItemType::Submenu;
+    empty_sub.label = "Empty";
+    empty_sub.children.push_back(sep());
+    qv::ui::ContextMenuItem real_sub{};
+    real_sub.type = qv::ui::ContextMenuItemType::Submenu;
+    real_sub.label = "Real";
+    real_sub.children = {act("core.a", "A"), act("core.b", "B")};
+
+    raw = {sep(), sep(), act("core.one", "One"), sep(), empty_sub, sep(), real_sub, sep()};
+    qv::ui::SanitizeContextMenuItems(raw);
+    ASSERT_EQ(raw.size(), 3u);
+    EXPECT_EQ(raw[0].command_key, "core.one");
+    EXPECT_EQ(raw[1].type, qv::ui::ContextMenuItemType::Separator);
+    EXPECT_EQ(raw[2].type, qv::ui::ContextMenuItemType::Submenu);
+
+    qv::ui::ContextMenuController ctrl;
+    ctrl.OpenRoot({}, raw);
+    qv::core::SystemThemeSnapshot sys{};
+    const auto tok = qv::ui::BuildUiTokens(qv::core::AppConfig{}, sys, 1.0f, "en-US");
+    int32_t mw = 0, mh = 0;
+    ctrl.Root().MeasureAndLayout(tok, nullptr, 600.0f, mw, mh);
+
+    // 150ms submenu hover dwell
+    const auto& sub_r = ctrl.Root().item_rects[2];
+    (void)ctrl.OnPointerMove(false, sub_r.CenterX(), sub_r.CenterY(), 1000u);
+    EXPECT_TRUE(ctrl.HasPendingDwell());
+    EXPECT_FALSE(ctrl.PollDwell(1149u).open_submenu);
+    const auto dwell_ok = ctrl.PollDwell(1150u);
+    EXPECT_TRUE(dwell_ok.open_submenu);
+    EXPECT_EQ(dwell_ok.submenu_row_idx, 2);
+
+    // Keyboard nav: Down -> Right (open submenu) -> Enter (execute) -> Esc
+    ctrl.CloseSubmenuState();
+    ctrl.Root().hover_item_idx = -1;
+    EXPECT_TRUE(ctrl.OnKeyDown(0x28u, 1200u).root_dirty); // VK_DOWN -> row 0 ("One")
+    EXPECT_EQ(ctrl.Root().hover_item_idx, 0);
+    EXPECT_TRUE(ctrl.OnKeyDown(0x28u, 1210u).root_dirty); // VK_DOWN -> skips sep -> row 2 ("Real")
+    EXPECT_EQ(ctrl.Root().hover_item_idx, 2);
+    const auto open_k = ctrl.OnKeyDown(0x27u, 1220u); // VK_RIGHT
+    EXPECT_TRUE(open_k.open_submenu);
+    ctrl.ActivateSubmenu(open_k.submenu_row_idx);
+    const auto esc_sub = ctrl.OnKeyDown(0x1Bu, 1230u); // VK_ESCAPE closes submenu first
+    EXPECT_TRUE(esc_sub.close_submenu);
+    EXPECT_FALSE(esc_sub.close_all);
+    ctrl.CloseSubmenuState();
+    const auto esc_root = ctrl.OnKeyDown(0x1Bu, 1240u); // VK_ESCAPE closes root
+    EXPECT_TRUE(esc_root.close_all);
+
+    // Zero-bloat ext.* plugin command check via CommandBus
+    auto bus = qv::core::CreateCommandBus();
+    size_t ext_count = 0u;
+    for (const auto& cmd : bus->AllCommands()) {
+        if (cmd.key.starts_with(qv::core::kExtCommandPrefix)) ++ext_count;
+    }
+    EXPECT_EQ(ext_count, 0u);
+    qv::core::CommandDesc ext_cmd{};
+    ext_cmd.key = "ext.demo.action";
+    ext_cmd.title_i18n_key = "Demo Plugin";
+    ext_cmd.required_mask = qv::core::WHEN_HAS_IMAGE;
+    ASSERT_NE(bus->RegisterCommand(ext_cmd), qv::core::kInvalidCommandId);
+    for (const auto& cmd : bus->AllCommands()) {
+        if (cmd.key.starts_with(qv::core::kExtCommandPrefix)) ++ext_count;
+    }
+    EXPECT_EQ(ext_count, 1u);
+}
+
+TEST(UiLayoutAndPolicyTests, ContextMenuPolishOpticsEllipsisAndZeroHoverMeasure) {
+    struct CountingSdfBatcher final : qv::rhi::ISdfUiBatcher {
+        mutable uint32_t measure_calls = 0u;
+        std::vector<qv::rhi::SdfPrimitive> primitives;
+        void SetGlassBlurEnabled(bool, float) noexcept override {}
+        void SetDpiScale(float) noexcept override {}
+        void PushPrimitive(const qv::rhi::SdfPrimitive& prim) override { primitives.push_back(prim); }
+        void PushGlyphQuad(const qv::rhi::GlyphQuad&) override {}
+        void PushTextRun(std::string_view, float, float, float, float, uint32_t, std::string_view, bool) override {}
+        float MeasureTextWidthPx(std::string_view s, float f, std::string_view l, bool b) const noexcept override {
+            ++measure_calls;
+            return ISdfUiBatcher::MeasureTextWidthPx(s, f, l, b);
+        }
+        bool RegisterVectorIcon(const qv::rhi::IconPathDesc&) override { return true; }
+        bool PushVectorIcon(std::string_view, float, float, float, uint32_t) override { return true; }
+        uint32_t ActiveGlassCount() const noexcept override { return 0u; }
+        uint32_t ActivePrimitiveCount() const noexcept override { return static_cast<uint32_t>(primitives.size()); }
+        uint32_t ActiveGlyphCount() const noexcept override { return 0u; }
+        void FlushUiPasses(void*) override {}
+    };
+
+    qv::ui::ContextMenuPanelState panel{};
+    panel.top_actions = {
+        {"core.file.open",      "file.open",   "OpenVeryLongUnclippedCaption", true, false},
+        {"core.file.copy_path", "file.copy",   "CopyFullFilePathToClipboard",  true, false},
+        {"core.file.edit",      "file.edit",   "EditInExternalImageEditor",    true, false},
+        {"core.file.delete",    "file.delete", "DeleteToSystemRecycleBin",     true, true},
+    };
+    qv::ui::ContextMenuItem row{};
+    row.type = qv::ui::ContextMenuItemType::Action;
+    row.command_key = "view.gallery";
+    row.label = "HUD Gallery";
+    row.shortcut = "T";
+    panel.items.push_back(row);
+
+    qv::core::SystemThemeSnapshot sys{};
+    const auto tok = qv::ui::BuildUiTokens(qv::core::AppConfig{}, sys, 1.0f, "en-US");
+    CountingSdfBatcher batcher{};
+    int32_t mw = 0, mh = 0;
+    panel.MeasureAndLayout(tok, &batcher, 600.0f, mw, mh);
+    ASSERT_EQ(panel.top_rects.size(), 4u);
+    ASSERT_EQ(panel.top_label_widths.size(), 4u);
+    for (size_t i = 0; i < 4u; ++i) {
+        EXPECT_LE(panel.top_label_widths[i], panel.top_rects[i].w - 7.5f);
+    }
+
+    // Hover Emit() must make ZERO MeasureTextWidthPx calls and match Win11 8dp DWMWCP_ROUND unified backdrop.
+    batcher.measure_calls = 0u;
+    batcher.primitives.clear();
+    panel.hover_item_idx = 0;
+    panel.Emit(batcher, tok, static_cast<float>(mw), static_cast<float>(mh), 0, true, true);
+    EXPECT_EQ(batcher.measure_calls, 0u);
+    ASSERT_FALSE(batcher.primitives.empty());
+    const auto& bg = batcher.primitives[0];
+    EXPECT_FLOAT_EQ(bg.corner_radius, 8.0f);
+    EXPECT_FLOAT_EQ(bg.squircle_n, 2.0f);
+    EXPECT_FLOAT_EQ(bg.shadow_alpha, 0.0f);
+    EXPECT_FLOAT_EQ(bg.border_width, 0.0f);
+    EXPECT_FLOAT_EQ(bg.glass_strength, 0.0f); // Pure DWM Acrylic, zero SDF blur/refraction
+
+    // Mica mode (backdrop_style = 1) on Win11 emits zero opaque/veil background fill.
+    batcher.primitives.clear();
+    panel.top_actions.clear();
+    panel.top_rects.clear();
+    panel.hover_item_idx = -1;
+    panel.Emit(batcher, tok, static_cast<float>(mw), static_cast<float>(mh), 1, true, true);
+    EXPECT_TRUE(batcher.primitives.empty());
+}
+
+TEST(UiLayoutAndPolicyTests, ContextMenuV6ContentParityShortcutsSortAndNavLoop) {
+    qv::app::AppServices services{};
+    qv::app::ViewerSession session(services);
+    qv::app::ViewerUiBridge ui_bridge;
+
+    std::vector<qv::ui::ContextMenuActionTile> top;
+    std::vector<qv::ui::ContextMenuItem> items;
+    qv::app::ViewerContextMenu::BuildMenuModel(session, ui_bridge, top, items);
+
+    ASSERT_EQ(top.size(), 4u);
+    EXPECT_EQ(top[0].command_key, "core.file.open");
+    EXPECT_EQ(top[1].command_key, "core.file.copy_path");
+    EXPECT_EQ(top[2].command_key, "core.file.edit");
+    EXPECT_EQ(top[3].command_key, "core.file.delete");
+    EXPECT_EQ(top[0].label.find("..."), std::string::npos);
+
+    auto find_recursive = [](const auto& self, const std::vector<qv::ui::ContextMenuItem>& list,
+                             std::string_view key) -> const qv::ui::ContextMenuItem* {
+        for (const auto& it : list) {
+            if (it.command_key == key) return &it;
+            if (const auto* ch = self(self, it.children, key)) return ch;
+        }
+        return nullptr;
+    };
+    auto expect_shortcut = [&](std::string_view key, std::string_view expected) {
+        const auto* it = find_recursive(find_recursive, items, key);
+        ASSERT_NE(it, nullptr) << "Missing menu item: " << key;
+        EXPECT_EQ(it->shortcut, expected) << "Shortcut mismatch for: " << key;
+    };
+
+    expect_shortcut("view.gallery", "T");
+    expect_shortcut("core.view.filmstrip", "Shift+T");
+    expect_shortcut("core.view.info_lite", "Tab");
+    expect_shortcut("core.view.info_full", "I");
+    expect_shortcut("view.minimap", "M");
+    expect_shortcut("view.fullscreen", "F11");
+    expect_shortcut("core.view.always_on_top", "Ctrl+T");
+    expect_shortcut("core.view.overlay_transparent", "Ctrl+Shift+O");
+    expect_shortcut("core.view.debug_hud", "F12");
+
+    const auto* flip_v = find_recursive(find_recursive, items, "transform.flip_v");
+    ASSERT_NE(flip_v, nullptr);
+    EXPECT_EQ(flip_v->type, qv::ui::ContextMenuItemType::Check);
+
+    // All 5 SortOrder entries + core.nav.loop + menu backdrop switchers + canonical submenu keys
+    for (std::string_view k : {"core.sort.name", "core.sort.date", "core.sort.date_taken",
+                               "core.sort.size", "core.sort.type", "core.sort.asc",
+                               "core.sort.desc", "core.nav.loop",
+                               "core.menu.backdrop_acrylic", "core.menu.backdrop_mica",
+                               "core.menu.backdrop_mica_alt",
+                               "core.submenu.transform", "core.submenu.view",
+                               "core.submenu.theme_glass", "core.submenu.sort",
+                               "core.submenu.nav_order"}) {
+        EXPECT_NE(find_recursive(find_recursive, items, k), nullptr) << "Missing: " << k;
+    }
+
+    // OrderedCommandList::NormalizePartition preserves multiple non-adjacent kContextSeparatorId entries.
+    qv::core::OrderedCommandList list{};
+    list.order = {
+        std::string(qv::core::kContextSeparatorId),
+        "core.submenu.view",
+        std::string(qv::core::kContextSeparatorId),
+        std::string(qv::core::kContextSeparatorId),
+        "core.submenu.sort",
+        std::string(qv::core::kContextSeparatorId),
+        "core.sys.settings",
+        std::string(qv::core::kContextSeparatorId)
+    };
+    list.NormalizePartition();
+    ASSERT_EQ(list.order.size(), 5u);
+    EXPECT_EQ(list.order[0], "core.submenu.view");
+    EXPECT_EQ(list.order[1], qv::core::kContextSeparatorId);
+    EXPECT_EQ(list.order[2], "core.submenu.sort");
+    EXPECT_EQ(list.order[3], qv::core::kContextSeparatorId);
+    EXPECT_EQ(list.order[4], "core.sys.settings");
+
+    // Flexible custom order with user-placed separators, top_count promotion, submenu reorder, and hide collapse.
+    services.config_store.Mutate(qv::core::kDomGeneral, [](qv::core::AppConfig& c) {
+        c.context_menu_layout.top_count = 2u;
+        c.context_menu_layout.items.order = {
+            "core.file.edit",
+            "core.file.delete",
+            "core.submenu.sort",
+            std::string(qv::core::kContextSeparatorId),
+            "core.file.open_folder",
+            std::string(qv::core::kContextSeparatorId),
+            "core.submenu.view",
+            "core.sys.settings",
+        };
+        c.context_menu_layout.items.hidden = {"core.file.open_folder", "core.sys.settings"};
+    });
+    qv::app::UiTelemetryProviders prov{};
+    prov.services = &services;
+    ui_bridge.AttachProviders(prov);
+
+    top.clear();
+    items.clear();
+    qv::app::ViewerContextMenu::BuildMenuModel(session, ui_bridge, top, items);
+    ASSERT_EQ(top.size(), 2u);
+    EXPECT_EQ(top[0].command_key, "core.file.edit");
+    EXPECT_EQ(top[1].command_key, "core.file.delete");
+    ASSERT_GE(items.size(), 4u);
+    EXPECT_EQ(items[0].command_key, "core.submenu.sort");
+    EXPECT_EQ(items[1].type, qv::ui::ContextMenuItemType::Separator); // Consecutive seps collapsed when open_folder hidden
+    EXPECT_EQ(items[2].command_key, "core.submenu.view");
+    EXPECT_EQ(items[3].command_key, "core.sys.settings"); // Protected from hiding
 }
 
 } // namespace

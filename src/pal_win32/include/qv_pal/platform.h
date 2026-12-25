@@ -188,6 +188,36 @@ public:
     virtual void Close() noexcept = 0;
 };
 
+struct PopupCallbacks {
+    void* user_ctx = nullptr;
+    void (*on_mouse_move)(void* ctx, float local_x_px, float local_y_px) = nullptr;
+    void (*on_mouse_leave)(void* ctx) = nullptr;
+    void (*on_mouse_button)(void* ctx, qv::core::MouseButton button, bool down,
+                            float local_x_px, float local_y_px) = nullptr;
+    void (*on_mouse_wheel)(void* ctx, float delta, float local_x_px, float local_y_px) = nullptr;
+    void (*on_paint)(void* ctx, void* native_hwnd) = nullptr;
+};
+
+// Zero-focus-churn pooled popup window (WS_POPUP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP).
+class IPopupWindow {
+public:
+    virtual ~IPopupWindow() = default;
+    virtual void* NativeHandle() const noexcept = 0;
+    virtual void PrepareBoundsPx(int32_t screen_x, int32_t screen_y, int32_t w, int32_t h) noexcept {
+        (void)screen_x; (void)screen_y; (void)w; (void)h;
+    }
+    virtual void ShowAtPx(int32_t screen_x, int32_t screen_y, int32_t w, int32_t h) noexcept = 0;
+    virtual void Hide() noexcept = 0;
+    virtual bool IsVisible() const noexcept = 0;
+    // backdrop_style: 0=Acrylic (DWMSBT_TRANSIENTWINDOW), 1=Mica (DWMSBT_MAINWINDOW), 2=Mica Alt (DWMSBT_TABBEDWINDOW).
+    virtual void ConfigureBackdrop(int32_t backdrop_style, bool glass_enabled,
+                                   bool is_dark, bool rounded_corners) noexcept = 0;
+    virtual void GetScreenRectPx(int32_t out_rect[4]) const noexcept = 0;
+    virtual void GetClientSizePx(uint32_t& out_w, uint32_t& out_h) const noexcept = 0;
+    virtual float DpiScale() const noexcept = 0;
+    virtual void SetCursorShape(qv::core::CursorShape shape) noexcept = 0;
+};
+
 class IPlatform {
 public:
     virtual ~IPlatform() = default;
@@ -260,6 +290,17 @@ std::unique_ptr<qv::core::IFileSystem> CreateWin32FileSystem();
 std::unique_ptr<IFileWatcher> CreateWin32FileWatcher();
 std::unique_ptr<IProcessRouter> CreateWin32ProcessRouter(std::string_view pipe_tag = "QuickView7");
 std::unique_ptr<IWindow> CreateWin32Window(const WindowCreateDesc& desc, const WindowCallbacks& cb);
+std::unique_ptr<IPopupWindow> CreateWin32PopupWindow(void* owner_hwnd, const PopupCallbacks& cb);
 std::unique_ptr<IDisplayColorMonitor> CreateWin32DisplayColorMonitor();
+
+bool GetWindowClientScreenRectPx(void* native_hwnd, int32_t out_rect[4]) noexcept;
+bool QueryMonitorWorkAreaAtPointPx(int32_t screen_x, int32_t screen_y,
+                                   int32_t out_rect[4], float* out_dpi_scale = nullptr) noexcept;
+bool ShowOpenImageFileDialogUtf8(void* owner_hwnd, std::string& out_path_utf8) noexcept;
+bool ShowFileInExplorerUtf8(std::string_view file_path_utf8) noexcept;
+bool MoveFileToRecycleBinUtf8(void* owner_hwnd, std::string_view file_path_utf8) noexcept;
+bool EditFileInDefaultAppUtf8(std::string_view file_path_utf8) noexcept;
+bool ShowOpenWithDialogUtf8(void* owner_hwnd, std::string_view file_path_utf8) noexcept;
+bool OpenParentFolderUtf8(std::string_view file_path_utf8) noexcept;
 
 } // namespace qv::pal

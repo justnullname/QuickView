@@ -14,6 +14,10 @@ const qv::core::AppConfig* ViewerUiBridge::ActiveConfig() const noexcept {
     return providers_.services ? &providers_.services->config_store.Config() : nullptr;
 }
 
+const qv::ui::UiTokens* ViewerUiBridge::ActiveTokens() const noexcept {
+    return config_bridge_ ? &config_bridge_->Tokens() : nullptr;
+}
+
 void ViewerUiBridge::FlushPanelWritebacks(const qv::ui::UiPointerOutcome* outcome) noexcept {
     if (panel_sync_ && providers_.services) {
         panel_sync_->FlushWritebacks(providers_.services->config_store, ui_root_, outcome);

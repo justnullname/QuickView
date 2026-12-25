@@ -16,7 +16,7 @@ bool ContainsKey(const std::vector<std::string>& vec, std::string_view key) noex
 } // namespace
 
 bool OrderedCommandList::IsHidden(std::string_view cmd_id) const noexcept {
-    if (cmd_id.empty() || cmd_id == kSeparatorCommandId) return false;
+    if (cmd_id.empty() || IsSeparatorCommandId(cmd_id)) return false;
     return ContainsKey(hidden, cmd_id);
 }
 
@@ -37,13 +37,13 @@ void OrderedCommandList::NormalizePartition() noexcept {
     clean_hidden.reserve((std::min)(hidden.size(), kMaxOrderedCommands));
     for (auto& h : hidden) {
         if (clean_hidden.size() >= kMaxOrderedCommands) break;
-        if (h.empty() || h == kSeparatorCommandId || ContainsKey(clean_hidden, h)) continue;
+        if (h.empty() || IsSeparatorCommandId(h) || ContainsKey(clean_hidden, h)) continue;
         clean_hidden.push_back(std::move(h));
     }
     hidden = std::move(clean_hidden);
 
     // 2) Partition order into visible before hidden.
-    //    Deduplicate non-separator IDs; exempt kSeparatorCommandId from deduplication
+    //    Deduplicate non-separator IDs; exempt toolbar/context separators from deduplication
     //    while collapsing leading, consecutive, and trailing separators.
     std::vector<std::string> visible;
     std::vector<std::string> hidden_part;
@@ -53,8 +53,8 @@ void OrderedCommandList::NormalizePartition() noexcept {
     for (auto& id : order) {
         if (visible.size() + hidden_part.size() >= kMaxOrderedCommands) break;
         if (id.empty()) continue;
-        if (id == kSeparatorCommandId) {
-            if (!visible.empty() && visible.back() != kSeparatorCommandId) {
+        if (IsSeparatorCommandId(id)) {
+            if (!visible.empty() && !IsSeparatorCommandId(visible.back())) {
                 visible.push_back(std::move(id));
             }
             continue;
@@ -67,7 +67,7 @@ void OrderedCommandList::NormalizePartition() noexcept {
         }
     }
 
-    while (!visible.empty() && visible.back() == kSeparatorCommandId) {
+    while (!visible.empty() && IsSeparatorCommandId(visible.back())) {
         visible.pop_back();
     }
 

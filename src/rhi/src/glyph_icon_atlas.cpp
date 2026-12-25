@@ -430,8 +430,8 @@ void GlyphIconAtlas::FillQuad(const Entry& e, float dst_x, float dst_y,
                               uint32_t color_rgba8, GlyphQuad& out) const noexcept {
     const float inv_w = 1.0f / static_cast<float>(width_);
     const float inv_h = 1.0f / static_cast<float>(height_);
-    out.dst_rect[0] = dst_x;
-    out.dst_rect[1] = dst_y;
+    out.dst_rect[0] = std::floor(dst_x + 0.5f);
+    out.dst_rect[1] = std::floor(dst_y + 0.5f);
     out.dst_rect[2] = static_cast<float>(e.w);
     out.dst_rect[3] = static_cast<float>(e.h);
     out.uv_rect[0] = static_cast<float>(e.x) * inv_w;

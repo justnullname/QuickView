@@ -4,19 +4,31 @@
 namespace qv::ui::detail {
 
 extern const char kI18nBlob_es[] =
-    "No hay imagen cargada\0" "No hay imágenes en esta carpeta\0" "Tamaño real (100%)\0" "Ajustar a ventana\0"
+    "No hay imagen cargada\0" "No hay imágenes en esta carpeta\0" "Abrir...\0" "Abrir con...\0"
+    "Editar\0" "Mostrar en Explorador\0" "Abrir carpeta\0" "Copiar ruta\0"
+    "Girar 90° horario\0" "Girar 90° antihorario\0" "Voltear horizontal\0" "Voltear vertical\0"
+    "Transformar\0" "Tamaño real (100%)\0" "Ajustar a ventana\0" "Siempre visible\0"
+    "Galería HUD\0" "Panel de info compacto\0" "Panel de info completo\0" "Pantalla completa\0"
+    "Ver\0" "Eliminar\0" "Ordenar por\0" "Orden de navegación\0"
+    "Ascendente\0" "Descendente\0" "Configuración...\0" "Salir\0"
     "Anterior (Izquierda)\0" "Siguiente (Derecha)\0" "Girar izquierda (Shift+R)\0" "Girar derecha (R)\0"
     "Voltear horizontal (H)\0" "Galería (T)\0" "Panel de información\0" "Fijar barra de herramientas\0"
     "Soltar barra de herramientas\0" "Reproducir animación\0" "Pausar animación\0" "Marco / Página anterior\0"
     "Marco / Página siguiente\0" "Velocidad de animación\0" "¡Copiado!\0" "¡Coordenadas copiadas!\0"
     "¡Ruta del archivo copiada!\0" "Zoom: \0" "Reproduciendo\0" "Pausado (Alt+Izquierda/Derecha para buscar)\0"
-    "Mostrar minimapa\0" "Desactivado\0" "Activado\0" "Automático\0"
-    "Edge definition (Laplacian Variance)\0" "Crisp edges, high detail\0" "Soft focus or motion blur\0" "> 500 is very sharp\0"
-    "Information density (Shannon Entropy)\0" "Complex textures or high noise\0" "Flat areas or low detail\0" "7.0-8.0 is high detail\0"
-    "Bits Per Pixel (Compression Efficiency)\0" "Lower efficiency (more data preserved)\0" "Higher efficiency (higher compression)\0" "24.0 (Raw RGB), ~2.0-3.0 (High JPEG), ~0.5-1.5 (WebP/AVIF)\0"
-    "High: \0" "Low: \0" "Ref: \0" " seleccionados\0"
-    "Nube\0" "Error al cargar la textura GPU\0" "Límite de memoria GPU alcanzado — se conserva la imagen anterior\0" "Protección de RAM: memoria baja\0"
-    "Decodificando (Titan)\0" "Cargando mosaicos\0" "Mostrar detalles pro\0" "Ocultar detalles pro\0";
+    "Mostrar minimapa\0" "Desactivado\0" "Activado\0" "Nombre\0"
+    "Fecha de modificación\0" "Fecha de captura (EXIF)\0" "Tamaño\0" "Tipo\0"
+    "Automático\0" "Edge definition (Laplacian Variance)\0" "Crisp edges, high detail\0" "Soft focus or motion blur\0"
+    "> 500 is very sharp\0" "Information density (Shannon Entropy)\0" "Complex textures or high noise\0" "Flat areas or low detail\0"
+    "7.0-8.0 is high detail\0" "Bits Per Pixel (Compression Efficiency)\0" "Lower efficiency (more data preserved)\0" "Higher efficiency (higher compression)\0"
+    "24.0 (Raw RGB), ~2.0-3.0 (High JPEG), ~0.5-1.5 (WebP/AVIF)\0" "High: \0" "Low: \0" "Ref: \0"
+    " seleccionados\0" "Nube\0" "Error al cargar la textura GPU\0" "Límite de memoria GPU alcanzado — se conserva la imagen anterior\0"
+    "Protección de RAM: memoria baja\0" "Decodificando (Titan)\0" "Cargando mosaicos\0" "Mostrar detalles pro\0"
+    "Ocultar detalles pro\0" "Tira de imágenes\0" "Minimapa\0" "HUD de depuración\0"
+    "Tema y cristal\0" "Seguir sistema\0" "Oscuro\0" "Claro\0"
+    "Cristal líquido\0" "Cristal\0" "Esmerilado\0" "Panel de ajustes próximamente\0"
+    "Superposición transparente\0" "Navegación en bucle\0" "Menú: Acrílico\0" "Menú: Mica\0"
+    "Menú: Mica Alt\0";
 extern const size_t kI18nBlobLen_es = sizeof(kI18nBlob_es) - 1u;
 
 } // namespace qv::ui::detail

@@ -8239,6 +8239,166 @@
       "de": "Profi-Details ausblenden",
       "es": "Ocultar detalles pro",
       "fr": "Masquer les détails pro"
+    },
+    "Context_Filmstrip": {
+      "en": "Filmstrip",
+      "zh_cn": "胶片栏",
+      "zh_tw": "底片列",
+      "ja": "フィルムストリップ",
+      "ru": "Кинолента",
+      "de": "Filmstreifen",
+      "es": "Tira de imágenes",
+      "fr": "Pellicule"
+    },
+    "Context_Minimap": {
+      "en": "Minimap",
+      "zh_cn": "缩略导航图",
+      "zh_tw": "縮圖導覽圖",
+      "ja": "ミニマップ",
+      "ru": "Миникарта",
+      "de": "Minikarte",
+      "es": "Minimapa",
+      "fr": "Minicarte"
+    },
+    "Context_DebugHud": {
+      "en": "Debug HUD",
+      "zh_cn": "调试 HUD",
+      "zh_tw": "除錯 HUD",
+      "ja": "デバッグ HUD",
+      "ru": "HUD отладки",
+      "de": "Debug-HUD",
+      "es": "HUD de depuración",
+      "fr": "HUD de débogage"
+    },
+    "Context_ThemeAndGlass": {
+      "en": "Theme & Glass",
+      "zh_cn": "主题与玻璃",
+      "zh_tw": "主題與玻璃",
+      "ja": "テーマとガラス",
+      "ru": "Тема и стекло",
+      "de": "Design & Glas",
+      "es": "Tema y cristal",
+      "fr": "Thème et verre"
+    },
+    "Context_ThemeSystem": {
+      "en": "Follow System",
+      "zh_cn": "跟随系统",
+      "zh_tw": "跟隨系統",
+      "ja": "システムに従う",
+      "ru": "Как в системе",
+      "de": "Systemstandard",
+      "es": "Seguir sistema",
+      "fr": "Suivre le système"
+    },
+    "Context_ThemeDark": {
+      "en": "Dark",
+      "zh_cn": "深色",
+      "zh_tw": "深色",
+      "ja": "ダーク",
+      "ru": "Тёмная",
+      "de": "Dunkel",
+      "es": "Oscuro",
+      "fr": "Sombre"
+    },
+    "Context_ThemeLight": {
+      "en": "Light",
+      "zh_cn": "浅色",
+      "zh_tw": "淺色",
+      "ja": "ライト",
+      "ru": "Светлая",
+      "de": "Hell",
+      "es": "Claro",
+      "fr": "Clair"
+    },
+    "Context_GlassToggle": {
+      "en": "Liquid Glass",
+      "zh_cn": "液态玻璃",
+      "zh_tw": "液態玻璃",
+      "ja": "リキッドガラス",
+      "ru": "Жидкое стекло",
+      "de": "Flüssigglas",
+      "es": "Cristal líquido",
+      "fr": "Verre liquide"
+    },
+    "Context_GlassCrystal": {
+      "en": "Crystal",
+      "zh_cn": "清透水晶",
+      "zh_tw": "清透水晶",
+      "ja": "クリスタル",
+      "ru": "Кристалл",
+      "de": "Kristall",
+      "es": "Cristal",
+      "fr": "Cristal"
+    },
+    "Context_GlassFrosted": {
+      "en": "Frosted",
+      "zh_cn": "柔雾磨砂",
+      "zh_tw": "柔霧磨砂",
+      "ja": "フロスト",
+      "ru": "Матовое",
+      "de": "Mattiert",
+      "es": "Esmerilado",
+      "fr": "Dépoli"
+    },
+    "Context_SettingsComingSoon": {
+      "en": "Settings panel coming soon",
+      "zh_cn": "设置面板即将上线",
+      "zh_tw": "設定面板即將上線",
+      "ja": "設定パネルはまもなく公開されます",
+      "ru": "Панель настроек скоро появится",
+      "de": "Einstellungen folgen in Kürze",
+      "es": "Panel de ajustes próximamente",
+      "fr": "Panneau des paramètres bientôt disponible"
+    },
+    "Context_TransparentOverlay": {
+      "en": "Transparent Overlay",
+      "zh_cn": "透明悬浮模式",
+      "zh_tw": "透明懸浮模式",
+      "ja": "透過オーバーレイ",
+      "ru": "Прозрачное наложение",
+      "de": "Transparentes Overlay",
+      "es": "Superposición transparente",
+      "fr": "Superposition transparente"
+    },
+    "Context_NavLoop": {
+      "en": "Loop Navigation",
+      "zh_cn": "循环浏览",
+      "zh_tw": "循環瀏覽",
+      "ja": "ループ閲覧",
+      "ru": "Зациклить навигацию",
+      "de": "Schleifen-Navigation",
+      "es": "Navegación en bucle",
+      "fr": "Navigation en boucle"
+    },
+    "Context_MenuBackdropAcrylic": {
+      "en": "Menu: Acrylic",
+      "zh_cn": "菜单材质：亚克力",
+      "zh_tw": "選單材質：壓克力",
+      "ja": "メニュー：アクリル",
+      "ru": "Меню: Акрил",
+      "de": "Menü: Acryl",
+      "es": "Menú: Acrílico",
+      "fr": "Menu : Acrylique"
+    },
+    "Context_MenuBackdropMica": {
+      "en": "Menu: Mica",
+      "zh_cn": "菜单材质：云母",
+      "zh_tw": "選單材質：雲母",
+      "ja": "メニュー：マイカ",
+      "ru": "Меню: Mica",
+      "de": "Menü: Mica",
+      "es": "Menú: Mica",
+      "fr": "Menu : Mica"
+    },
+    "Context_MenuBackdropMicaAlt": {
+      "en": "Menu: Mica Alt",
+      "zh_cn": "菜单材质：云母 Alt",
+      "zh_tw": "選單材質：雲母 Alt",
+      "ja": "メニュー：マイカ Alt",
+      "ru": "Меню: Mica Alt",
+      "de": "Menü: Mica Alt",
+      "es": "Menú: Mica Alt",
+      "fr": "Menu : Mica Alt"
     }
   }
 }

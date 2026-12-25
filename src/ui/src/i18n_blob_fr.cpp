@@ -4,19 +4,31 @@
 namespace qv::ui::detail {
 
 extern const char kI18nBlob_fr[] =
-    "No image loaded\0" "Aucune image dans ce dossier\0" "Actual Size (100%)\0" "Fit Window\0"
+    "No image loaded\0" "Aucune image dans ce dossier\0" "Open...\0" "Open With...\0"
+    "Edit\0" "Show in Explorer\0" "Open Folder\0" "Copy Path\0"
+    "Rotate 90° CW\0" "Rotate 90° CCW\0" "Flip Horizontal\0" "Flip Vertical\0"
+    "Transform\0" "Actual Size (100%)\0" "Fit Window\0" "Always on Top\0"
+    "HUD Gallery\0" "Lite Info Panel\0" "Full Info Panel\0" "Fullscreen\0"
+    "View\0" "Delete\0" "Sort By\0" "Navigation Order\0"
+    "Ascending\0" "Descending\0" "Settings...\0" "Exit\0"
     "Previous (Left)\0" "Next (Right)\0" "Rotate Left (Shift+R)\0" "Rotate Right (R)\0"
     "Flip Horizontal (H)\0" "Gallery (T)\0" "Info Panel\0" "Pin Toolbar\0"
     "Unpin Toolbar\0" "Play Animation\0" "Pause Animation\0" "Previous Frame / Page\0"
     "Next Frame / Page\0" "Vitesse d'animation\0" "Copied!\0" "Coordinates copied!\0"
     "File path copied!\0" "Zoom: \0" "Playing\0" "Paused (Inspector Mode: Alt+Left/Right to Seek)\0"
-    "Show Minimap\0" "Off\0" "On\0" "Auto\0"
-    "Edge definition (Laplacian Variance)\0" "Crisp edges, high detail\0" "Soft focus or motion blur\0" "> 500 is very sharp\0"
-    "Information density (Shannon Entropy)\0" "Complex textures or high noise\0" "Flat areas or low detail\0" "7.0-8.0 is high detail\0"
-    "Bits Per Pixel (Compression Efficiency)\0" "Lower efficiency (more data preserved)\0" "Higher efficiency (higher compression)\0" "24.0 (Raw RGB), ~2.0-3.0 (High JPEG), ~0.5-1.5 (WebP/AVIF)\0"
-    "High: \0" "Low: \0" "Ref: \0" " sélectionnés\0"
-    "Cloud\0" "Échec du chargement de la texture GPU\0" "Limite de mémoire GPU atteinte — image précédente conservée\0" "Protection RAM : mémoire insuffisante\0"
-    "Décodage (Titan)\0" "Chargement des tuiles\0" "Afficher les détails pro\0" "Masquer les détails pro\0";
+    "Show Minimap\0" "Off\0" "On\0" "Name\0"
+    "Date Modified\0" "Date Taken (EXIF)\0" "Size\0" "Type\0"
+    "Auto\0" "Edge definition (Laplacian Variance)\0" "Crisp edges, high detail\0" "Soft focus or motion blur\0"
+    "> 500 is very sharp\0" "Information density (Shannon Entropy)\0" "Complex textures or high noise\0" "Flat areas or low detail\0"
+    "7.0-8.0 is high detail\0" "Bits Per Pixel (Compression Efficiency)\0" "Lower efficiency (more data preserved)\0" "Higher efficiency (higher compression)\0"
+    "24.0 (Raw RGB), ~2.0-3.0 (High JPEG), ~0.5-1.5 (WebP/AVIF)\0" "High: \0" "Low: \0" "Ref: \0"
+    " sélectionnés\0" "Cloud\0" "Échec du chargement de la texture GPU\0" "Limite de mémoire GPU atteinte — image précédente conservée\0"
+    "Protection RAM : mémoire insuffisante\0" "Décodage (Titan)\0" "Chargement des tuiles\0" "Afficher les détails pro\0"
+    "Masquer les détails pro\0" "Pellicule\0" "Minicarte\0" "HUD de débogage\0"
+    "Thème et verre\0" "Suivre le système\0" "Sombre\0" "Clair\0"
+    "Verre liquide\0" "Cristal\0" "Dépoli\0" "Panneau des paramètres bientôt disponible\0"
+    "Superposition transparente\0" "Navigation en boucle\0" "Menu : Acrylique\0" "Menu : Mica\0"
+    "Menu : Mica Alt\0";
 extern const size_t kI18nBlobLen_fr = sizeof(kI18nBlob_fr) - 1u;
 
 } // namespace qv::ui::detail

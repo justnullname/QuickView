@@ -96,6 +96,7 @@ void DCompPresenter::FillRedirectionSolid(HWND hwnd, uint32_t rgba8) noexcept {
 
 void DCompPresenter::ScrubRedirectionBitmap(HWND hwnd) noexcept {
     if (!hwnd || !::IsWindow(hwnd)) return;
+    if ((::GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) != 0) return;
     RECT rc{};
     ::GetClientRect(hwnd, &rc);
     const int w = rc.right - rc.left;

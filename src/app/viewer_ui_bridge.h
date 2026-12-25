@@ -21,6 +21,7 @@ class ViewerTitanBridge;
 class ViewerMediaBridge;
 class ViewerGalleryBridge;
 class ViewerInputRouter;
+class ViewerContextMenu;
 
 struct ToolbarCmdBindCtx {
     ViewerSession*  session = nullptr;
@@ -78,10 +79,15 @@ public:
     const qv::core::ThemePalette& Palette() const noexcept { return palette_; }
     qv::ui::Language ActiveLanguage() const noexcept;
     const qv::core::AppConfig* ActiveConfig() const noexcept;
+    const qv::ui::UiTokens* ActiveTokens() const noexcept;
     void FlushPanelWritebacks(const qv::ui::UiPointerOutcome* outcome) noexcept;
     qv::ui::UiRoot& Root() noexcept { return ui_root_; }
     const qv::ui::UiRoot& Root() const noexcept { return ui_root_; }
     ViewerGalleryBridge* GalleryBridge() noexcept { return gallery_bridge_.get(); }
+    ViewerContextMenu* ContextMenu() noexcept { return context_menu_.get(); }
+    void OpenContextMenuAtClientDip(float x_dip, float y_dip, uint64_t now_ms) noexcept;
+    void DismissContextMenu(uint64_t now_ms, bool arm_guard) noexcept;
+    bool IsContextMenuOpen() const noexcept;
     ToolbarCmdBindCtx& ToolbarCmdCtx() noexcept { return toolbar_cmd_ctx_; }
     void RequestUiAnimTick() noexcept { SyncUiAnimTimer(true); }
 
@@ -105,6 +111,7 @@ private:
     std::unique_ptr<ViewerPanelSync>      panel_sync_;
     std::unique_ptr<ViewerGalleryBridge>  gallery_bridge_;
     std::unique_ptr<ViewerInputRouter>    input_router_;
+    std::unique_ptr<ViewerContextMenu>    context_menu_;
     qv::core::ThemePalette                palette_{};
     UiTelemetryProviders     providers_{};
 

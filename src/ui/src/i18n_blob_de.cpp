@@ -4,19 +4,31 @@
 namespace qv::ui::detail {
 
 extern const char kI18nBlob_de[] =
-    "Kein Bild geladen\0" "Keine Bilder in diesem Ordner\0" "Originalgröße (100%)\0" "An Fenster anpassen\0"
+    "Kein Bild geladen\0" "Keine Bilder in diesem Ordner\0" "Öffnen...\0" "Öffnen mit...\0"
+    "Bearbeiten\0" "Im Explorer anzeigen\0" "Ordner öffnen\0" "Pfad kopieren\0"
+    "90° im Uhrzeigersinn\0" "90° gegen Uhrzeigersinn\0" "Horizontal spiegeln\0" "Vertikal spiegeln\0"
+    "Transformieren\0" "Originalgröße (100%)\0" "An Fenster anpassen\0" "Immer im Vordergrund\0"
+    "HUD-Galerie\0" "Kompaktes Info-Panel\0" "Vollständiges Info-Panel\0" "Vollbild\0"
+    "Ansicht\0" "Löschen\0" "Sortieren nach\0" "Navigationsreihenfolge\0"
+    "Aufsteigend\0" "Absteigend\0" "Einstellungen...\0" "Beenden\0"
     "Vorheriges (Links)\0" "Nächstes (Rechts)\0" "Links drehen (Shift+R)\0" "Rechts drehen (R)\0"
     "Horizontal spiegeln (H)\0" "Galerie (T)\0" "Info-Panel\0" "Symbolleiste anheften\0"
     "Symbolleiste lösen\0" "Animation abspielen\0" "Animation pausieren\0" "Vorheriger Frame / Seite\0"
     "Nächster Frame / Seite\0" "Animationsgeschwindigkeit\0" "Kopiert!\0" "Koordinaten kopiert!\0"
     "Dateipfad kopiert!\0" "Zoom: \0" "Spielt ab\0" "Pausiert (Alt+Links/Rechts zum Suchen)\0"
-    "Minimap anzeigen\0" "Aus\0" "Ein\0" "Auto\0"
-    "Edge definition (Laplacian Variance)\0" "Crisp edges, high detail\0" "Soft focus or motion blur\0" "> 500 is very sharp\0"
-    "Information density (Shannon Entropy)\0" "Complex textures or high noise\0" "Flat areas or low detail\0" "7.0-8.0 is high detail\0"
-    "Bits Per Pixel (Compression Efficiency)\0" "Lower efficiency (more data preserved)\0" "Higher efficiency (higher compression)\0" "24.0 (Raw RGB), ~2.0-3.0 (High JPEG), ~0.5-1.5 (WebP/AVIF)\0"
-    "High: \0" "Low: \0" "Ref: \0" " ausgewählt\0"
-    "Cloud\0" "GPU-Textur-Upload fehlgeschlagen\0" "GPU-Speicherlimit erreicht — vorheriges Bild bleibt erhalten\0" "Speicherschutz: wenig Arbeitsspeicher\0"
-    "Titan-Dekodierung\0" "Kacheln werden geladen\0" "Profi-Details anzeigen\0" "Profi-Details ausblenden\0";
+    "Minimap anzeigen\0" "Aus\0" "Ein\0" "Name\0"
+    "Änderungsdatum\0" "Aufnahmedatum (EXIF)\0" "Größe\0" "Typ\0"
+    "Auto\0" "Edge definition (Laplacian Variance)\0" "Crisp edges, high detail\0" "Soft focus or motion blur\0"
+    "> 500 is very sharp\0" "Information density (Shannon Entropy)\0" "Complex textures or high noise\0" "Flat areas or low detail\0"
+    "7.0-8.0 is high detail\0" "Bits Per Pixel (Compression Efficiency)\0" "Lower efficiency (more data preserved)\0" "Higher efficiency (higher compression)\0"
+    "24.0 (Raw RGB), ~2.0-3.0 (High JPEG), ~0.5-1.5 (WebP/AVIF)\0" "High: \0" "Low: \0" "Ref: \0"
+    " ausgewählt\0" "Cloud\0" "GPU-Textur-Upload fehlgeschlagen\0" "GPU-Speicherlimit erreicht — vorheriges Bild bleibt erhalten\0"
+    "Speicherschutz: wenig Arbeitsspeicher\0" "Titan-Dekodierung\0" "Kacheln werden geladen\0" "Profi-Details anzeigen\0"
+    "Profi-Details ausblenden\0" "Filmstreifen\0" "Minikarte\0" "Debug-HUD\0"
+    "Design & Glas\0" "Systemstandard\0" "Dunkel\0" "Hell\0"
+    "Flüssigglas\0" "Kristall\0" "Mattiert\0" "Einstellungen folgen in Kürze\0"
+    "Transparentes Overlay\0" "Schleifen-Navigation\0" "Menü: Acryl\0" "Menü: Mica\0"
+    "Menü: Mica Alt\0";
 extern const size_t kI18nBlobLen_de = sizeof(kI18nBlob_de) - 1u;
 
 } // namespace qv::ui::detail

@@ -6,24 +6,12 @@
 #include "viewer_toolbar_commands.h"
 #include "viewer_ui_bridge.h"
 #include <windows.h>
-#ifdef MOD_ALT
 #undef MOD_ALT
-#endif
-#ifdef MOD_CONTROL
 #undef MOD_CONTROL
-#endif
-#ifdef MOD_SHIFT
 #undef MOD_SHIFT
-#endif
-#ifdef MOD_WIN
 #undef MOD_WIN
-#endif
-#ifdef IsMinimized
 #undef IsMinimized
-#endif
-#ifdef IsMaximized
 #undef IsMaximized
-#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -73,13 +61,15 @@ void ViewerInputRouter::RegisterCommands(ViewerSession& session, ViewerUiBridge&
     cmd_ctx_ = {&session, &last_click_x_dip_, &last_click_vp_w_dip_};
 
     auto reg = [&](uint32_t id, std::string_view key, qv::core::CommandGroup grp,
-                   uint32_t req_mask, qv::core::CommandInvokeFn fn, void* ctx) {
+                   uint32_t req_mask, qv::core::CommandInvokeFn fn, void* ctx,
+                   qv::core::CommandBadgeFn badge_fn = nullptr) {
         qv::core::CommandDesc d{};
         d.id = id;
         d.key = key;
         d.group = grp;
         d.required_mask = req_mask;
         d.invoke = fn;
+        d.query_badge = badge_fn;
         d.user_ctx = ctx;
         (void)bus.RegisterCommand(d);
     };
@@ -111,7 +101,11 @@ void ViewerInputRouter::RegisterCommands(ViewerSession& session, ViewerUiBridge&
             ViewerToolbarCommands::RedrawAfterViewMutate(*s);
             return true;
         },
-        &session);
+        &session,
+        [](void* c, uint32_t) {
+            auto* s = static_cast<ViewerSession*>(c);
+            return qv::core::CommandBadge{0u, false, s && s->view_.transform.user_flip_v};
+        });
 
     reg(2115u, "view.fullscreen", qv::core::CommandGroup::View,
         qv::core::WHEN_NONE,
@@ -121,7 +115,11 @@ void ViewerInputRouter::RegisterCommands(ViewerSession& session, ViewerUiBridge&
             s->window_->SetFullscreen(!s->window_->IsFullscreen());
             return true;
         },
-        &session);
+        &session,
+        [](void* c, uint32_t) {
+            auto* s = static_cast<ViewerSession*>(c);
+            return qv::core::CommandBadge{0u, false, s && s->window_ && s->window_->IsFullscreen()};
+        });
 
     reg(2116u, "nav.first", qv::core::CommandGroup::Navigate,
         qv::core::WHEN_HAS_IMAGE,
@@ -218,6 +216,11 @@ void ViewerInputRouter::HandleViewerKeyDown(ViewerSession& session,
     const bool shift = (ev.mods & qv::core::MOD_SHIFT) != 0;
     const bool alt = (ev.mods & qv::core::MOD_ALT) != 0;
 
+    if (ev.vk_code == VK_APPS || (shift && ev.vk_code == VK_F10)) {
+        const float d = session.window_->DpiScale();
+        ui_bridge.OpenContextMenuAtClientDip(session.client_w_ * 0.5f / d, session.client_h_ * 0.5f / d, qv::pal::SteadyClockMs());
+        return;
+    }
     if (ev.vk_code == VK_F12 && !ev.is_auto_repeat) {
         ui_bridge.Root().Hud().ToggleVisible();
         session.RenderCanvasGpu(false);
@@ -535,6 +538,9 @@ void ViewerInputRouter::HandleInput(ViewerSession& session,
             break;
         case qv::core::InputOutcome::CommitGestureWheel:
             CommitGestureSector(session, res.gesture_sector, cctx);
+            break;
+        case qv::core::InputOutcome::ShowContextMenu:
+            ui_bridge.OpenContextMenuAtClientDip(ev.x_dip, ev.y_dip, now_ms);
             break;
         case qv::core::InputOutcome::Ignored:
             if (ev.type == qv::core::InputEventType::KeyDown) {

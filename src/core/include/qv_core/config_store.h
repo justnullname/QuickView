@@ -13,6 +13,11 @@ inline constexpr size_t   kMaxOrderedCommands   = 128u;
 inline constexpr size_t   kToolbarModeCount     = 8u;
 inline constexpr uint8_t  kMaxContextTopActions = 4u;
 inline constexpr std::string_view kSeparatorCommandId = "core.toolbar.separator";
+inline constexpr std::string_view kContextSeparatorId = "core.context.separator";
+
+inline constexpr bool IsSeparatorCommandId(std::string_view id) noexcept {
+    return id == kSeparatorCommandId || id == kContextSeparatorId;
+}
 
 // Domain bitmask for zero-allocation ConfigEpoch change notifications.
 enum ConfigDomain : uint32_t {

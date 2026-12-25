@@ -66,6 +66,7 @@ class ViewerSession {
     friend class ViewerGalleryBridge;
     friend class ViewerMetadataBridge;
     friend class ViewerInputRouter;
+    friend class ViewerContextMenu;
     friend struct ViewerSessionTestAccessor;
 public:
     static constexpr uint32_t kMsgGpuReady = 1u;        // WM_APP + 1 (matches D3D11RhiDevice)

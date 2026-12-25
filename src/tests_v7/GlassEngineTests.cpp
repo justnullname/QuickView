@@ -1,13 +1,17 @@
 #include "qv_core/command_bus.h"
 #include "qv_core/config_store.h"
+#include "qv_pal/platform.h"
+#include "qv_rhi/rhi_device.h"
 #include "qv_rhi/sdf_ui.h"
 #include "qv_ui/toolbar_view.h"
 #include "qv_ui/ui_tokens.h"
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -722,6 +726,43 @@ TEST(GlassEngineTests, WarpAmbientCloudSameEpochPromotionFromCapsuleThenSteadyRe
     const size_t right_i = (128u * kW + 448u) * 4u;
     EXPECT_GT(int(res[1].rgba8[left_i + 2]), int(res[1].rgba8[left_i + 0]) + 15);
     EXPECT_GT(int(res[1].rgba8[right_i + 0]), int(res[1].rgba8[right_i + 2]) + 15);
+}
+
+TEST(GlassEngineTests, PopupWindowPooledLifecycleAndDCompTakeover) {
+    auto rhi = qv::rhi::CreateD3D11RhiDevice(nullptr);
+    ASSERT_NE(rhi, nullptr);
+
+    qv::pal::PopupCallbacks cb{};
+    auto popup = qv::pal::CreateWin32PopupWindow(nullptr, cb);
+    ASSERT_NE(popup, nullptr);
+    void* hwnd = popup->NativeHandle();
+    ASSERT_NE(hwnd, nullptr);
+
+    rhi->BeginAsyncInit(hwnd, true);
+    for (int i = 0; i < 200 && !rhi->IsGpuReady(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    ASSERT_TRUE(rhi->IsGpuReady());
+
+    popup->ConfigureBackdrop(0, true, true, true);
+    popup->ShowAtPx(100, 100, 220, 160);
+    EXPECT_TRUE(popup->IsVisible());
+    rhi->BeginFrame(hwnd, 0x00000000u);
+    rhi->EndFrameAndPresent(hwnd, false);
+    EXPECT_TRUE(rhi->CommitAtomicTakeover(hwnd));
+
+    popup->Hide();
+    EXPECT_FALSE(popup->IsVisible());
+
+    // Warm re-show & reconfigure to Mica (light theme)
+    popup->ConfigureBackdrop(1, true, false, true);
+    popup->ShowAtPx(120, 120, 240, 180);
+    EXPECT_TRUE(popup->IsVisible());
+    rhi->BeginFrame(hwnd, 0x00000000u);
+    rhi->EndFrameAndPresent(hwnd, false);
+
+    rhi->OnWindowDestroyed(hwnd);
+    popup.reset();
 }
 
 } // namespace

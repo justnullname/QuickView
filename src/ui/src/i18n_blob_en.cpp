@@ -4,19 +4,31 @@
 namespace qv::ui::detail {
 
 extern const char kI18nBlob_en[] =
-    "No image loaded\0" "No images in this folder\0" "Actual Size (100%)\0" "Fit Window\0"
+    "No image loaded\0" "No images in this folder\0" "Open...\0" "Open with...\0"
+    "Edit\0" "Show in Explorer\0" "Open Folder\0" "Copy Path\0"
+    "Rotate 90° CW\0" "Rotate 90° CCW\0" "Flip Horizontal\0" "Flip Vertical\0"
+    "Transform\0" "Actual Size (100%)\0" "Fit Window\0" "Always on Top\0"
+    "HUD Gallery\0" "Lite Info Panel\0" "Full Info Panel\0" "Fullscreen\0"
+    "View\0" "Delete\0" "Sort By\0" "Navigation Order\0"
+    "Ascending\0" "Descending\0" "Settings...\0" "Exit\0"
     "Previous (Left)\0" "Next (Right)\0" "Rotate Left (Shift+R)\0" "Rotate Right (R)\0"
     "Flip Horizontal (H)\0" "Gallery (T)\0" "Info Panel\0" "Pin Toolbar\0"
     "Unpin Toolbar\0" "Play Animation\0" "Pause Animation\0" "Previous Frame / Page\0"
     "Next Frame / Page\0" "Animation Speed\0" "Copied!\0" "Coordinates copied!\0"
     "File path copied!\0" "Zoom: \0" "Playing\0" "Paused (Inspector Mode: Alt+Left/Right to Seek)\0"
-    "Show Minimap\0" "Off\0" "On\0" "Auto\0"
-    "Edge definition (Laplacian Variance)\0" "Crisp edges, high detail\0" "Soft focus or motion blur\0" "> 500 is very sharp\0"
-    "Information density (Shannon Entropy)\0" "Complex textures or high noise\0" "Flat areas or low detail\0" "7.0-8.0 is high detail\0"
-    "Bits Per Pixel (Compression Efficiency)\0" "Lower efficiency (more data preserved)\0" "Higher efficiency (higher compression)\0" "24.0 (Raw RGB), ~2.0-3.0 (High JPEG), ~0.5-1.5 (WebP/AVIF)\0"
-    "High: \0" "Low: \0" "Ref: \0" " selected\0"
-    "Cloud\0" "GPU texture upload failed\0" "GPU memory limit reached — keeping previous image\0" "Titan: RAM Guard (Low Memory)\0"
-    "Titan Master\0" "Titan Tiles\0" "Show professional details\0" "Hide professional details\0";
+    "Show Minimap\0" "Off\0" "On\0" "Name\0"
+    "Date Modified\0" "Date Taken (EXIF)\0" "Size\0" "Type\0"
+    "Auto\0" "Edge definition (Laplacian Variance)\0" "Crisp edges, high detail\0" "Soft focus or motion blur\0"
+    "> 500 is very sharp\0" "Information density (Shannon Entropy)\0" "Complex textures or high noise\0" "Flat areas or low detail\0"
+    "7.0-8.0 is high detail\0" "Bits Per Pixel (Compression Efficiency)\0" "Lower efficiency (more data preserved)\0" "Higher efficiency (higher compression)\0"
+    "24.0 (Raw RGB), ~2.0-3.0 (High JPEG), ~0.5-1.5 (WebP/AVIF)\0" "High: \0" "Low: \0" "Ref: \0"
+    " selected\0" "Cloud\0" "GPU texture upload failed\0" "GPU memory limit reached — keeping previous image\0"
+    "Titan: RAM Guard (Low Memory)\0" "Titan Master\0" "Titan Tiles\0" "Show professional details\0"
+    "Hide professional details\0" "Filmstrip\0" "Minimap\0" "Debug HUD\0"
+    "Theme & Glass\0" "Follow System\0" "Dark\0" "Light\0"
+    "Liquid Glass\0" "Crystal\0" "Frosted\0" "Settings panel coming soon\0"
+    "Transparent Overlay\0" "Loop Navigation\0" "Menu: Acrylic\0" "Menu: Mica\0"
+    "Menu: Mica Alt\0";
 extern const size_t kI18nBlobLen_en = sizeof(kI18nBlob_en) - 1u;
 
 } // namespace qv::ui::detail

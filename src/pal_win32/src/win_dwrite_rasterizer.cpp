@@ -325,7 +325,7 @@ public:
 
         const bool is_mono = (locale_bcp47 == "mono" ||
                               (locale_bcp47.size() >= 5 && locale_bcp47.substr(0, 5) == "mono;"));
-        IDWriteTextFormat* fmt = GetOrCreateFormatLocked(font_size_dip, bold, is_mono);
+        IDWriteTextFormat* fmt = GetOrCreateFormatLocked(font_size_dip, bold, is_mono, locale_bcp47);
         if (!fmt) return false;
 
         const std::u16string wtext = Utf8ToUtf16(utf8_text);
@@ -358,7 +358,7 @@ public:
 
         const bool is_mono = (locale_bcp47 == "mono" ||
                               (locale_bcp47.size() >= 5 && locale_bcp47.substr(0, 5) == "mono;"));
-        IDWriteTextFormat* fmt = GetOrCreateFormatLocked(font_size_dip, bold, is_mono);
+        IDWriteTextFormat* fmt = GetOrCreateFormatLocked(font_size_dip, bold, is_mono, locale_bcp47);
         if (!fmt) return 0.0f;
 
         const std::u16string wtext = Utf8ToUtf16(utf8_text);
@@ -383,10 +383,39 @@ public:
 private:
     struct CachedFormat {
         uint16_t           size_x4 = 0;
+        uint8_t            locale_code = 0;
         bool               bold = false;
         bool               mono = false;
         IDWriteTextFormat* fmt = nullptr;
     };
+
+    static uint8_t ClassifyLocale(std::string_view bcp47, const wchar_t*& out_wloc) noexcept {
+        if (bcp47.size() >= 5 && bcp47.substr(0, 5) == "mono;") {
+            bcp47.remove_prefix(5);
+        }
+        auto lower_eq2 = [](std::string_view s, char a, char b) noexcept {
+            if (s.size() < 2) return false;
+            auto lo = [](char c) noexcept { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c; };
+            return lo(s[0]) == a && lo(s[1]) == b;
+        };
+        if (lower_eq2(bcp47, 'z', 'h')) {
+            const bool trad = (bcp47.find("tw") != std::string_view::npos ||
+                               bcp47.find("TW") != std::string_view::npos ||
+                               bcp47.find("hk") != std::string_view::npos ||
+                               bcp47.find("HK") != std::string_view::npos ||
+                               bcp47.find("Hant") != std::string_view::npos);
+            out_wloc = trad ? L"zh-TW" : L"zh-CN";
+            return trad ? 2u : 1u;
+        }
+        if (lower_eq2(bcp47, 'j', 'a')) { out_wloc = L"ja-JP"; return 3u; }
+        if (lower_eq2(bcp47, 'k', 'o')) { out_wloc = L"ko-KR"; return 4u; }
+        if (lower_eq2(bcp47, 'r', 'u')) { out_wloc = L"ru-RU"; return 5u; }
+        if (lower_eq2(bcp47, 'd', 'e')) { out_wloc = L"de-DE"; return 6u; }
+        if (lower_eq2(bcp47, 'e', 's')) { out_wloc = L"es-ES"; return 7u; }
+        if (lower_eq2(bcp47, 'f', 'r')) { out_wloc = L"fr-FR"; return 8u; }
+        out_wloc = L"en-US";
+        return 0u;
+    }
 
     bool EnsureFactoryLocked() noexcept {
         if (factory_) return true;
@@ -407,11 +436,14 @@ private:
         return true;
     }
 
-    IDWriteTextFormat* GetOrCreateFormatLocked(float font_size_dip, bool bold, bool mono) {
+    IDWriteTextFormat* GetOrCreateFormatLocked(float font_size_dip, bool bold, bool mono,
+                                               std::string_view locale_bcp47) {
         const uint16_t sz_x4 = static_cast<uint16_t>(
             std::clamp<int>(static_cast<int>(std::lround(font_size_dip * 4.0f)), 4, 4096));
+        const wchar_t* wloc = L"en-US";
+        const uint8_t loc_code = ClassifyLocale(locale_bcp47, wloc);
         for (const auto& c : format_cache_) {
-            if (c.size_x4 == sz_x4 && c.bold == bold && c.mono == mono) {
+            if (c.size_x4 == sz_x4 && c.locale_code == loc_code && c.bold == bold && c.mono == mono) {
                 return c.fmt;
             }
         }
@@ -421,11 +453,11 @@ private:
         IDWriteTextFormat* fmt = nullptr;
         if (FAILED(factory_->CreateTextFormat(
                 family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                static_cast<float>(sz_x4) * 0.25f, L"en-US", &fmt)) || !fmt) {
+                static_cast<float>(sz_x4) * 0.25f, wloc, &fmt)) || !fmt) {
             return nullptr;
         }
         (void)fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-        format_cache_.push_back(CachedFormat{sz_x4, bold, mono, fmt});
+        format_cache_.push_back(CachedFormat{sz_x4, loc_code, bold, mono, fmt});
         return fmt;
     }
 
