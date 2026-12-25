@@ -352,14 +352,21 @@ TEST(MemoryGovernorTests, TeardownCancelAndDrainPreventsSessionUafAndFallbackRac
             job.ctx = sess.get();
             job.run_fn = [](void* p, const bool* cancel_flag) {
                 auto* s = static_cast<MockSession*>(p);
-                for (int k = 0; k < 64; ++k) {
-                    if (cancel_flag && std::atomic_ref<const bool>(*cancel_flag).load(std::memory_order_acquire)) {
-                        return;
+                for (int rep = 0; rep < 4; ++rep) {
+                    for (int k = 0; k < 256; ++k) {
+                        if (cancel_flag && std::atomic_ref<const bool>(*cancel_flag).load(std::memory_order_acquire)) {
+                            return;
+                        }
+                        s->touches.fetch_add(s->owned_buffer[static_cast<size_t>(k)], std::memory_order_relaxed);
                     }
-                    s->touches.fetch_add(s->owned_buffer[static_cast<size_t>(k)], std::memory_order_relaxed);
                 }
             };
             (void)sched->Submit(job);
+            if (gen > 1u) {
+                qv::core::JobDesc stale_job = job;
+                stale_job.generation_id = gen - 1u;
+                (void)sched->Submit(stale_job);
+            }
 
             qv::core::JobDesc pref{};
             pref.lane = qv::core::JobLane::PrefetchAndMip;

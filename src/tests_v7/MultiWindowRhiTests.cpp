@@ -425,7 +425,8 @@ TEST(MultiWindowRhiTests, UploadPixelFrameVramGateAndTransformRollback) {
     frame.color.has_alpha = true;
     frame.color.is_premultiplied = false;
 
-    // 1. When GpuVramPool denies the upload, no CPU transform allocation may occur.
+    // 1. Straight-alpha BGRA8 uploads via GPU premultiply pass with ZERO CPU transform allocations,
+    //    while still respecting the GpuVramPool budget gate.
     const size_t cap = gov->GetStats(qv::core::BudgetDomain::GpuVramPool).hard_cap_bytes;
     ASSERT_GT(cap, static_cast<size_t>(0));
     ASSERT_TRUE(gov->TryAcquire(qv::core::BudgetDomain::GpuVramPool, cap));
@@ -436,10 +437,30 @@ TEST(MultiWindowRhiTests, UploadPixelFrameVramGateAndTransformRollback) {
     gov->Release(qv::core::BudgetDomain::GpuVramPool, cap);
     ASSERT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes, static_cast<size_t>(0));
 
-    // 2. When CPU transform allocation fails after TryAcquire succeeds, VRAM budget must roll back.
     spy.alloc_calls = 0;
     spy.fail_alloc = true;
-    EXPECT_EQ(rhi->UploadPixelFrame(frame, false), qv::rhi::kInvalidTexture);
+    const auto premul_tex = rhi->UploadPixelFrame(frame, false);
+    ASSERT_NE(premul_tex, qv::rhi::kInvalidTexture);
+    EXPECT_TRUE(rhi->IsTexturePremultiplied(premul_tex));
+    EXPECT_EQ(spy.alloc_calls, 0u);
+    rhi->ReleaseTexture(premul_tex);
+    ASSERT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes, static_cast<size_t>(0));
+
+    // 2. Oversized frame (> MaxTextureExtent) triggers CPU downsample: VRAM denial must skip CPU alloc,
+    //    and CPU alloc failure after TryAcquire succeeds must roll back VRAM budget cleanly.
+    const uint32_t over_w = rhi->MaxTextureExtent() + 16u;
+    auto oversized = MakeSolidBgraFrame(over_w, 1u, 180, 90, 45, 255);
+    ASSERT_TRUE(gov->TryAcquire(qv::core::BudgetDomain::GpuVramPool, cap));
+    spy.alloc_calls = 0;
+    spy.fail_alloc = false;
+    EXPECT_EQ(rhi->UploadPixelFrame(oversized, false), qv::rhi::kInvalidTexture);
+    EXPECT_EQ(spy.alloc_calls, 0u);
+    gov->Release(qv::core::BudgetDomain::GpuVramPool, cap);
+    ASSERT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes, static_cast<size_t>(0));
+
+    spy.alloc_calls = 0;
+    spy.fail_alloc = true;
+    EXPECT_EQ(rhi->UploadPixelFrame(oversized, false), qv::rhi::kInvalidTexture);
     EXPECT_EQ(spy.alloc_calls, 1u);
     EXPECT_EQ(gov->GetStats(qv::core::BudgetDomain::GpuVramPool).current_bytes, static_cast<size_t>(0));
 }
