@@ -47,6 +47,7 @@ enum class CursorShape : uint8_t {
     Default = 0,
     Hand = 1,
     SizeAll = 2,
+    SizeNS = 3,
 };
 
 } // namespace qv::core

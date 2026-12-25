@@ -445,6 +445,8 @@ add_library(qv_ui STATIC
     ui/src/info_histogram.cpp
     ui/src/minimap_view.cpp
     ui/src/gallery_filmstrip.cpp
+    ui/src/gallery_hotspot.cpp
+    ui/src/gallery_grid_input.cpp
     ui/src/gallery_view.cpp
     ui/src/gallery_detail_format.cpp
     ui/src/ui_root.cpp
@@ -469,6 +471,7 @@ add_library(qv_pal_win32 STATIC
     pal_win32/src/win_dwrite_rasterizer.cpp
     pal_win32/src/win_window.cpp
     pal_win32/src/win_window_input.cpp
+    pal_win32/src/win_window_sizing.cpp
     pal_win32/src/display_color_monitor.cpp
     pal_win32/src/explorer_cursor.cpp
     pal_win32/src/webview_svg_host.cpp
@@ -507,6 +510,7 @@ add_executable(QuickView7 WIN32
     app/viewer_media_bridge.cpp
     app/viewer_toolbar_commands.cpp
     app/viewer_gallery_bridge.cpp
+    app/viewer_gallery_metadata.cpp
     app/viewer_metadata_bridge.cpp
     app/viewer_info_meta.cpp
     app/viewer_thumb_cache.cpp
@@ -604,6 +608,7 @@ if(TARGET GTest::gtest_main)
         app/viewer_media_bridge.cpp
         app/viewer_toolbar_commands.cpp
         app/viewer_gallery_bridge.cpp
+        app/viewer_gallery_metadata.cpp
         app/viewer_metadata_bridge.cpp
         app/viewer_info_meta.cpp
         app/viewer_thumb_cache.cpp
@@ -623,6 +628,7 @@ if(TARGET GTest::gtest_main)
         app/viewer_media_bridge.cpp
         app/viewer_toolbar_commands.cpp
         app/viewer_gallery_bridge.cpp
+        app/viewer_gallery_metadata.cpp
         app/viewer_metadata_bridge.cpp
         app/viewer_info_meta.cpp
         app/viewer_thumb_cache.cpp

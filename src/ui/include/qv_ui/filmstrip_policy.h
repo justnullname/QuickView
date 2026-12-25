@@ -11,6 +11,10 @@ enum class FilmstripSuspendReason : uint16_t {
     CropMode       = 1u << 2,
     Settings       = 1u << 3,
     Slideshow      = 1u << 4,
+    Help           = 1u << 5,
+    Compare        = 1u << 6,
+    Peek           = 1u << 7,
+    Overlay        = 1u << 8,
 };
 
 // Pure policy state machine aligned with QuickView v6 FilmstripPolicy rules:

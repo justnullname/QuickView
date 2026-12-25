@@ -273,6 +273,7 @@ public:
     void SetTimerMs(uint32_t timer_id, uint32_t elapse_ms) noexcept override { if (HWND h = Hwnd()) ::SetTimer(h, static_cast<UINT_PTR>(timer_id), elapse_ms, nullptr); }
     void KillTimerId(uint32_t timer_id) noexcept override { if (HWND h = Hwnd()) ::KillTimer(h, static_cast<UINT_PTR>(timer_id)); }
     void SetCursorShape(qv::core::CursorShape shape) noexcept override { if (active_cursor_ != shape) { active_cursor_ = shape; detail::ApplyWin32CursorShape(shape); } }
+    void SetMinTrackSizePx(int32_t min_w, int32_t min_h) noexcept override { min_track_w_ = std::max<int32_t>(0, min_w); min_track_h_ = std::max<int32_t>(0, min_h); }
     void Close() noexcept override { if (HWND h = Hwnd()) ::PostMessageW(h, WM_CLOSE, 0, 0); }
 
 private:
@@ -362,6 +363,9 @@ private:
             case WM_NCPAINT:
                 if (!hydrated_) return 0;
                 break;
+            case WM_GETMINMAXINFO:
+                detail::ApplyMinTrackSize(hwnd, min_track_w_, min_track_h_, reinterpret_cast<void*>(lp));
+                return 0;
             case WM_NCCALCSIZE:
                 if (!::IsIconic(hwnd)) {
                     if (wp && ::IsZoomed(hwnd) && !fullscreen_) {
@@ -580,6 +584,7 @@ private:
     qv::core::CursorShape  active_cursor_ = qv::core::CursorShape::Default;
     uint64_t        last_minimize_ms_ = 0;
     RECT            saved_window_rect_{100, 100, 900, 700};
+    int32_t         min_track_w_ = 0, min_track_h_ = 0;
 };
 
 } // namespace

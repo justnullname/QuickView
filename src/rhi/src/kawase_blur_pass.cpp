@@ -199,11 +199,12 @@ void SdfUiBatcher::ExecuteKawasePassIfNeeded(HWND native_hwnd,
     if (!blur_cache_.EnsurePyramid(*cache, device, vp_w, vp_h, bdesc.Format)) return;
 
     const float k_scale = std::clamp((blur_radius_px_ / 18.0f) * dpi_scale_, 0.5f, 2.2f);
+    const bool need_cloud = has_cloud_prim_;
     const bool same_snapshot = cache->snapshot_valid &&
                                (cache->last_blurred_epoch == canvas_epoch) &&
                                (std::fabs(cache->last_blur_k_scale - k_scale) <= 1e-4f) &&
                                (std::fabs(cache->last_blur_dpi_scale - dpi_scale_) <= 1e-4f);
-    if (same_snapshot && cache->snapshot_full_viewport) {
+    if (same_snapshot && cache->snapshot_full_viewport && (!need_cloud || cache->cloud_valid)) {
         out_blur_reused = true;
         return;
     }
@@ -264,8 +265,8 @@ void SdfUiBatcher::ExecuteKawasePassIfNeeded(HWND native_hwnd,
         return false;
     };
 
-    bool force_full_viewport = false;
-    if (same_snapshot) {
+    bool force_full_viewport = need_cloud;
+    if (same_snapshot && !force_full_viewport) {
         bool all_covered = true;
         for (const auto& p : prims_) {
             BlurCoverageRect req{};
@@ -471,6 +472,24 @@ void SdfUiBatcher::ExecuteKawasePassIfNeeded(HWND native_hwnd,
                   cache->down_levels[2].srv.Get(), cache->down_levels[2].w, cache->down_levels[2].h,
                   cache->down_levels[1].rtv.Get(), cache->down_levels[1].w, cache->down_levels[1].h, 1.25f * k_scale, false,
                   sr_n ? sr_u0 : nullptr, sr_n);
+
+    if (need_cloud) {
+        RunKawasePass(ctx, ps_kawase_down_.Get(),
+                      cache->down_levels[2].srv.Get(), cache->down_levels[2].w, cache->down_levels[2].h,
+                      cache->cloud_levels[0].rtv.Get(), cache->cloud_levels[0].w, cache->cloud_levels[0].h, 1.5f * k_scale, false,
+                      nullptr, 0u);
+        RunKawasePass(ctx, ps_kawase_down_.Get(),
+                      cache->cloud_levels[0].srv.Get(), cache->cloud_levels[0].w, cache->cloud_levels[0].h,
+                      cache->cloud_levels[1].rtv.Get(), cache->cloud_levels[1].w, cache->cloud_levels[1].h, 1.5f * k_scale, false,
+                      nullptr, 0u);
+        RunKawasePass(ctx, ps_kawase_up_.Get(),
+                      cache->cloud_levels[1].srv.Get(), cache->cloud_levels[1].w, cache->cloud_levels[1].h,
+                      cache->cloud_levels[0].rtv.Get(), cache->cloud_levels[0].w, cache->cloud_levels[0].h, 1.5f * k_scale, false,
+                      nullptr, 0u);
+        cache->cloud_valid = true;
+    } else {
+        cache->cloud_valid = false;
+    }
 
     if (use_roi) {
         ctx->RSSetState(rast_no_cull_.Get());

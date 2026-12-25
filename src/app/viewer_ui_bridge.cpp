@@ -356,58 +356,40 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
         const auto tb_state = ViewerToolbarCommands::BuildRuntimeState(*session, *this);
         const auto panels = gallery_bridge_->PreparePanelsContext(*session, *this, false);
         qv::core::CommandContext cctx{0u, tb_state.active_when_mask, {}, {}};
-
-        if (ev.type == qv::core::InputEventType::MouseMove) {
-            const auto res = ui_root_.HandlePointerMove(
-                px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale,
-                tb_state, session->cmd_bus_.get(), &panels, session->input_arbiter_.get(), raw_dpi);
+        const bool is_grid = ui_root_.Gallery().IsFullGrid();
+        if (is_grid && ev.button == qv::core::MouseButton::Right &&
+            (ev.type == qv::core::InputEventType::MouseDown || ev.type == qv::core::InputEventType::MouseMove || ev.type == qv::core::InputEventType::MouseUp)) return;
+        if (ev.type == qv::core::InputEventType::MouseMove && !session->dragging_window_) {
+            const auto res = ui_root_.HandlePointerMove(px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale, tb_state, session->cmd_bus_.get(), &panels, session->input_arbiter_.get(), raw_dpi);
             providers_.window->SetCursorShape(res.cursor);
             gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
-            if (ui_root_.Toolbar().IsAnimating() || gallery_bridge_->HasPendingUploads()) SyncUiAnimTimer(true);
+            if (ui_root_.Toolbar().IsAnimating() || ui_root_.Gallery().NeedsAnimTick() || gallery_bridge_->HasPendingUploads()) SyncUiAnimTimer(true);
             if (res.needs_redraw && providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
             if (res.consumed) return;
-        } else if ((ev.type == qv::core::InputEventType::MouseDown ||
-                    ev.type == qv::core::InputEventType::MouseDblClick) &&
-                   ev.button == qv::core::MouseButton::Left) {
-            const bool ctrl = (ev.mods & qv::core::MOD_CTRL) != 0;
-            const bool shift = (ev.mods & qv::core::MOD_SHIFT) != 0;
+        } else if ((ev.type == qv::core::InputEventType::MouseDown || ev.type == qv::core::InputEventType::MouseDblClick) && ev.button == qv::core::MouseButton::Left) {
             const bool dbl = (ev.type == qv::core::InputEventType::MouseDblClick);
-            const auto res = ui_root_.HandlePointerDown(
-                px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale,
-                tb_state, session->cmd_bus_.get(), cctx, &panels, session->input_arbiter_.get(),
-                ctrl, shift, dbl, raw_dpi);
+            const auto res = ui_root_.HandlePointerDown(px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale, tb_state, session->cmd_bus_.get(), cctx, &panels, session->input_arbiter_.get(), (ev.mods & qv::core::MOD_CTRL) != 0, (ev.mods & qv::core::MOD_SHIFT) != 0, dbl, raw_dpi);
             if (res.consumed) providers_.window->SetCursorShape(res.cursor);
             gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
-            if (res.toggled_tile_grid && providers_.services && providers_.services->rhi) {
-                providers_.services->rhi->SetDebugTileBordersOverride(ui_root_.Hud().IsTileGridEnabled());
-            }
-            if (res.speed_changed) {
-                anim_speed_ = res.new_speed;
-                char sbuf[48]{};
-                const auto sp = qv::ui::GetString(ActiveLanguage(), qv::ui::StringId::Toolbar_Tooltip_AnimSpeed);
-                std::snprintf(sbuf, sizeof(sbuf), "%.*s %.2gx", static_cast<int>(sp.size()), sp.data(), static_cast<double>(anim_speed_));
-                ShowTransientOsd(sbuf, now_ms);
-            }
-            if (ui_root_.Toolbar().IsAnimating() || gallery_bridge_->HasPendingUploads()) SyncUiAnimTimer(true);
+            if (res.toggled_tile_grid && providers_.services && providers_.services->rhi) providers_.services->rhi->SetDebugTileBordersOverride(ui_root_.Hud().IsTileGridEnabled());
+            if (res.speed_changed) { anim_speed_ = res.new_speed; char sbuf[48]{}; const auto sp = qv::ui::GetString(ActiveLanguage(), qv::ui::StringId::Toolbar_Tooltip_AnimSpeed); std::snprintf(sbuf, sizeof(sbuf), "%.*s %.2gx", static_cast<int>(sp.size()), sp.data(), static_cast<double>(anim_speed_)); ShowTransientOsd(sbuf, now_ms); }
+            if (ui_root_.Toolbar().IsAnimating() || ui_root_.Gallery().NeedsAnimTick() || gallery_bridge_->HasPendingUploads()) SyncUiAnimTimer(true);
             if (res.needs_redraw && providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
-            if (res.consumed && !res.allow_window_drag) return;
-        } else if (ev.type == qv::core::InputEventType::MouseUp &&
-                   ev.button == qv::core::MouseButton::Left) {
-            const auto res = ui_root_.HandlePointerUp(
-                px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale,
-                tb_state, session->cmd_bus_.get(), cctx, &panels, raw_dpi);
+            if (res.allow_window_drag) {
+                if (!providers_.window->IsFullscreen() && !providers_.window->IsMaximized()) { POINT pt{}; ::GetCursorPos(&pt); session->win_drag_start_cursor_[0] = pt.x; session->win_drag_start_cursor_[1] = pt.y; int32_t wr[4]{}; providers_.window->GetWindowRectPx(wr); session->win_drag_start_pos_[0] = wr[0]; session->win_drag_start_pos_[1] = wr[1]; session->dragging_window_ = true; }
+                return;
+            }
+            if (res.consumed || (is_grid && dbl)) return;
+        } else if (ev.type == qv::core::InputEventType::MouseUp && ev.button == qv::core::MouseButton::Left && !session->dragging_window_) {
+            const auto res = ui_root_.HandlePointerUp(px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale, tb_state, session->cmd_bus_.get(), cctx, &panels, raw_dpi, session->input_arbiter_.get());
             gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
-            if (ui_root_.Toolbar().IsAnimating()) SyncUiAnimTimer(true);
+            if (ui_root_.Toolbar().IsAnimating() || ui_root_.Gallery().NeedsAnimTick()) SyncUiAnimTimer(true);
             if (res.needs_redraw && providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
-            if (res.consumed) return;
-        } else if (ev.type == qv::core::InputEventType::MouseWheel ||
-                   ev.type == qv::core::InputEventType::MouseHWheel) {
-            const float dx = (ev.type == qv::core::InputEventType::MouseHWheel) ? ev.wheel_delta : 0.0f;
-            const float dy = (ev.type == qv::core::InputEventType::MouseWheel) ? ev.wheel_delta : 0.0f;
-            const auto res = ui_root_.HandleWheel(
-                px, py, dx, dy, now_ms,
-                static_cast<float>(cw), static_cast<float>(ch), ui_scale, &panels, ev.mods);
+            if (res.consumed || is_grid) return;
+        } else if (ev.type == qv::core::InputEventType::MouseWheel || ev.type == qv::core::InputEventType::MouseHWheel) {
+            const auto res = ui_root_.HandleWheel(px, py, (ev.type == qv::core::InputEventType::MouseHWheel) ? ev.wheel_delta : 0.0f, (ev.type == qv::core::InputEventType::MouseWheel) ? ev.wheel_delta : 0.0f, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale, &panels, ev.mods);
             gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
+            if (ui_root_.Gallery().NeedsAnimTick()) SyncUiAnimTimer(true);
             if (res.needs_redraw && providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
             if (res.consumed) return;
         }
@@ -529,6 +511,7 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
 
     const bool keep_anim = ui_root_.Update(now_ms, static_cast<float>(cw), static_cast<float>(ch),
                                            dpi, tb_state, cmd_bus, panels_ptr) ||
+                           ui_root_.Gallery().NeedsAnimTick() ||
                            (gallery_bridge_ && gallery_bridge_->HasPendingUploads()) ||
                            (providers_.titan && providers_.titan->IsMasterBuilding());
     if (session && gallery_bridge_) {

@@ -51,19 +51,17 @@ struct alignas(16) GlyphQuadGpu {
     uint32_t _pad[2];
 };
 static_assert(sizeof(GlyphQuadGpu) == 48);
+constexpr uint32_t kCbSlotBytes = 256u;
+constexpr uint32_t kCbSlotConsts = kCbSlotBytes / 16u;
+constexpr uint32_t kMaxCbSlots = 256u;
 
-constexpr uint32_t kCbSlotBytes = 256u, kCbSlotConsts = 16u, kMaxCbSlots = 256u;
-
-bool EnsureDynCBuffer(ID3D11Device* dev, uint32_t needed_slots, uint32_t& cap_slots, ComRef<ID3D11Buffer>& out) noexcept {
-    if (needed_slots <= cap_slots && out) return true;
-    const uint32_t new_cap = std::min<uint32_t>(kMaxCbSlots, std::max<uint32_t>(16u, std::max(needed_slots, cap_slots * 2u)));
-    if (new_cap < needed_slots) return false;
-    D3D11_BUFFER_DESC bd{new_cap * kCbSlotBytes, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0u, 0u};
-    ComRef<ID3D11Buffer> buf;
-    if (FAILED(dev->CreateBuffer(&bd, nullptr, buf.Put()))) return false;
-    out = std::move(buf);
-    cap_slots = new_cap;
-    return true;
+bool CreateDynCBuffer(ID3D11Device* dev, uint32_t bytes, ComRef<ID3D11Buffer>& out) noexcept {
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = bytes;
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    return SUCCEEDED(dev->CreateBuffer(&bd, nullptr, out.Put()));
 }
 
 template <typename T>
@@ -73,28 +71,6 @@ void MapUpload(ID3D11DeviceContext* ctx, ID3D11Buffer* buf, const T& v) noexcept
         std::memcpy(m.pData, &v, sizeof(T));
         ctx->Unmap(buf, 0);
     }
-}
-
-template <typename UniformT, typename OpVecT>
-bool UploadCb1Slots(ID3D11Device* dev, ID3D11DeviceContext* ctx, uint32_t& cap_slots,
-                    ComRef<ID3D11Buffer>& buf, const OpVecT& ops, uint8_t kind_val, UniformT u) noexcept {
-    uint32_t op_count = 0u;
-    for (const auto& op : ops) {
-        if (static_cast<uint8_t>(op.kind) == kind_val && op.count > 0u) ++op_count;
-    }
-    if (op_count == 0u || op_count > kMaxCbSlots || !EnsureDynCBuffer(dev, op_count, cap_slots, buf)) return false;
-    D3D11_MAPPED_SUBRESOURCE m{};
-    if (FAILED(ctx->Map(buf.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
-    auto* base = static_cast<uint8_t*>(m.pData);
-    uint32_t slot = 0u;
-    for (const auto& op : ops) {
-        if (static_cast<uint8_t>(op.kind) == kind_val && op.count > 0u) {
-            u.base_instance = op.start;
-            std::memcpy(base + static_cast<size_t>(slot++) * kCbSlotBytes, &u, sizeof(u));
-        }
-    }
-    ctx->Unmap(buf.Get(), 0);
-    return true;
 }
 
 } // namespace
@@ -112,11 +88,13 @@ bool SdfUiBatcher::Initialize(ID3D11Device* device) noexcept {
         return false;
     }
 
-    if (!EnsureDynCBuffer(device, 16u, cb_sdf_cap_, cb_sdf_) ||
-        !EnsureDynCBuffer(device, 16u, cb_glyph_cap_, cb_glyph_)) {
+    if (!CreateDynCBuffer(device, kCbSlotBytes, cb_sdf_) ||
+        !CreateDynCBuffer(device, kCbSlotBytes, cb_glyph_)) {
         Shutdown();
         return false;
     }
+    cb_sdf_cap_slots_ = 1u;
+    cb_glyph_cap_slots_ = 1u;
 
     D3D11_SAMPLER_DESC sd{};
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -184,8 +162,8 @@ void SdfUiBatcher::Shutdown() noexcept {
     blend_opaque_.Reset();
     samp_linear_.Reset();
     cb_glyph_.Reset(); cb_sdf_.Reset(); cb_kawase_.Reset();
-    cb_glyph_cap_ = 0u; cb_sdf_cap_ = 0u;
-    ctx1_.Reset(); ctx1_src_ = nullptr;
+    cb_sdf_cap_slots_ = 0u; cb_glyph_cap_slots_ = 0u;
+    last_ctx_ = nullptr; last_ctx1_.Reset();
     ps_glyph_.Reset(); vs_glyph_.Reset();
     ps_sdf_.Reset(); vs_sdf_.Reset();
     ps_kawase_luma_.Reset(); ps_kawase_up_.Reset(); ps_kawase_down_.Reset(); vs_kawase_.Reset();
@@ -197,6 +175,7 @@ void SdfUiBatcher::ResetFrame() noexcept {
     quads_.clear();
     draw_ops_.clear();
     active_glass_count_ = 0u;
+    has_cloud_prim_ = false;
     adaptive_glyph_luma_ = false;
     atlas_.BeginFrame();
     frame_atlas_compaction_epoch_ = atlas_.CompactionEpoch();
@@ -221,6 +200,7 @@ void SdfUiBatcher::PushPrimitive(const SdfPrimitive& prim) {
     prims_.push_back(prim);
     if (prim.glass_strength > 0.001f) {
         ++active_glass_count_;
+        if (prim.blur_mix > 1.005f) has_cloud_prim_ = true;
     }
 }
 
@@ -381,6 +361,18 @@ bool SdfUiBatcher::EnsureQuadBuffer(ID3D11Device* device, uint32_t count) noexce
     return true;
 }
 
+bool SdfUiBatcher::EnsureCbSlots(ID3D11Device* device, ComRef<ID3D11Buffer>& buf, uint32_t& cap_slots,
+                                 uint32_t need_slots, uint32_t stride_bytes) noexcept {
+    if (need_slots <= cap_slots && buf) return true;
+    if (need_slots > kMaxCbSlots) return false;
+    const uint32_t new_slots = std::min<uint32_t>(kMaxCbSlots, std::max<uint32_t>(4u, need_slots));
+    ComRef<ID3D11Buffer> next_buf;
+    if (!CreateDynCBuffer(device, new_slots * stride_bytes, next_buf)) return false;
+    buf = std::move(next_buf);
+    cap_slots = new_slots;
+    return true;
+}
+
 void SdfUiBatcher::ExecutePasses(HWND native_hwnd,
                                  ID3D11Device* device,
                                  ID3D11DeviceContext* ctx,
@@ -512,81 +504,92 @@ void SdfUiBatcher::ExecutePasses(HWND native_hwnd,
         }
     }
 
-    if (ctx != ctx1_src_) {
-        ctx1_.Reset();
-        ctx1_src_ = ctx;
+    if (last_ctx_ != ctx) {
+        last_ctx_ = ctx;
+        last_ctx1_.Reset();
         D3D11_FEATURE_DATA_D3D11_OPTIONS opts{};
         if (SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &opts, sizeof(opts))) && opts.ConstantBufferOffsetting) {
-            (void)ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(ctx1_.Put()));
+            (void)ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(last_ctx1_.Put()));
         }
     }
-
-    const bool use_cb1_sdf = ctx1_ && prim_ready &&
-        UploadCb1Slots(device, ctx, cb_sdf_cap_, cb_sdf_, draw_ops_, static_cast<uint8_t>(DrawOpKind::Sdf), su);
-    const bool use_cb1_glyph = ctx1_ && quad_ready &&
-        UploadCb1Slots(device, ctx, cb_glyph_cap_, cb_glyph_, draw_ops_, static_cast<uint8_t>(DrawOpKind::Glyph), gu);
-
-    ID3D11ShaderResourceView* sdf_vs_srvs[3] = {prim_srv_.Get(), nullptr, snapshot_fresh ? blur_slot->luma_grid.srv.Get() : nullptr};
-    ID3D11ShaderResourceView* sdf_ps_srvs[4] = {
-        prim_srv_.Get(),
-        snapshot_fresh ? blur_slot->down_levels[1].srv.Get() : nullptr,
-        snapshot_fresh ? blur_slot->luma_grid.srv.Get() : nullptr,
-        snapshot_fresh ? blur_slot->scene_srv.Get() : nullptr
+    uint32_t sdf_op_cnt = 0u, glyph_op_cnt = 0u;
+    for (const auto& op : draw_ops_) {
+        if (op.kind == DrawOpKind::Sdf && prim_ready && op.count > 0u) ++sdf_op_cnt;
+        else if (op.kind == DrawOpKind::Glyph && quad_ready && op.count > 0u) ++glyph_op_cnt;
+    }
+    const bool use_cb1 = (last_ctx1_.Get() != nullptr);
+    auto upload_cb = [&](ComRef<ID3D11Buffer>& buf, uint32_t& cap, uint32_t n_ops, DrawOpKind kind, auto& u) noexcept {
+        if (!use_cb1 || n_ops == 0u || !EnsureCbSlots(device, buf, cap, n_ops, kCbSlotBytes)) return false;
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (FAILED(ctx->Map(buf.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
+        uint32_t s = 0u;
+        for (const auto& op : draw_ops_) {
+            if (op.kind != kind || op.count == 0u) continue;
+            u.base_instance = op.start;
+            std::memcpy(static_cast<uint8_t*>(m.pData) + (s++) * kCbSlotBytes, &u, sizeof(u));
+        }
+        ctx->Unmap(buf.Get(), 0);
+        return true;
     };
-    ID3D11ShaderResourceView* glyph_vs_srvs[1] = {quad_srv_.Get()};
-    ID3D11ShaderResourceView* glyph_ps_srvs[2] = {nullptr, atlas_.Srv()};
-
-    enum class ActivePipe : uint8_t { None = 0, Sdf = 1, Glyph = 2 };
-    ActivePipe active_pipe = ActivePipe::None;
+    auto bind_cb = [&](ID3D11Buffer* buf, bool use_off, uint32_t& slot, auto& u, uint32_t start) noexcept {
+        ID3D11Buffer* cbs[1] = {buf};
+        if (use_off) {
+            const UINT fc = (slot++) * kCbSlotConsts, nc = kCbSlotConsts;
+            last_ctx1_->VSSetConstantBuffers1(0, 1, cbs, &fc, &nc);
+            last_ctx1_->PSSetConstantBuffers1(0, 1, cbs, &fc, &nc);
+        } else {
+            u.base_instance = start;
+            MapUpload(ctx, buf, u);
+            ctx->VSSetConstantBuffers(0, 1, cbs);
+            ctx->PSSetConstantBuffers(0, 1, cbs);
+        }
+    };
+    const bool sdf_cb1 = upload_cb(cb_sdf_, cb_sdf_cap_slots_, sdf_op_cnt, DrawOpKind::Sdf, su);
+    const bool glyph_cb1 = upload_cb(cb_glyph_, cb_glyph_cap_slots_, glyph_op_cnt, DrawOpKind::Glyph, gu);
+    enum class ActivePipe : uint8_t { None, Sdf, Tex, Glyph };
+    ActivePipe active = ActivePipe::None;
     uint32_t sdf_slot = 0u, glyph_slot = 0u;
-    auto bind_vs_cb1 = [&](ID3D11Buffer* cb, uint32_t& slot) noexcept {
-        const UINT first = slot++ * kCbSlotConsts, num = kCbSlotConsts;
-        ctx1_->VSSetConstantBuffers1(0, 1, &cb, &first, &num);
-    };
-
+    ID3D11ShaderResourceView* const cloud_srv = snapshot_fresh
+        ? (blur_slot->cloud_valid ? blur_slot->cloud_levels[0].srv.Get() : blur_slot->down_levels[1].srv.Get())
+        : nullptr;
     for (const auto& op : draw_ops_) {
         if (op.kind == DrawOpKind::Sdf) {
             if (!prim_ready || op.count == 0u) continue;
-            ID3D11Buffer* cb = cb_sdf_.Get();
-            if (active_pipe != ActivePipe::Sdf) {
-                if (!use_cb1_sdf) ctx->VSSetConstantBuffers(0, 1, &cb);
-                ctx->PSSetConstantBuffers(0, 1, &cb);
+            if (active != ActivePipe::Sdf) {
                 ctx->VSSetSamplers(0, 1, samps);
                 ctx->VSSetShader(vs_sdf_.Get(), nullptr, 0);
                 ctx->PSSetShader(ps_sdf_.Get(), nullptr, 0);
-                ctx->VSSetShaderResources(0, 3, sdf_vs_srvs);
-                ctx->PSSetShaderResources(0, 4, sdf_ps_srvs);
-                active_pipe = ActivePipe::Sdf;
+                ID3D11ShaderResourceView* vs_srvs[3] = {prim_srv_.Get(), nullptr, snapshot_fresh ? blur_slot->luma_grid.srv.Get() : nullptr};
+                ID3D11ShaderResourceView* ps_srvs[5] = {prim_srv_.Get(), snapshot_fresh ? blur_slot->down_levels[1].srv.Get() : nullptr,
+                    snapshot_fresh ? blur_slot->luma_grid.srv.Get() : nullptr, snapshot_fresh ? blur_slot->scene_srv.Get() : nullptr, cloud_srv};
+                ctx->VSSetShaderResources(0, 3, vs_srvs);
+                ctx->PSSetShaderResources(0, 5, ps_srvs);
+                active = ActivePipe::Sdf;
             }
-            if (use_cb1_sdf) { bind_vs_cb1(cb, sdf_slot); }
-            else { su.base_instance = op.start; MapUpload(ctx, cb, su); }
+            bind_cb(cb_sdf_.Get(), sdf_cb1, sdf_slot, su, op.start);
             ctx->DrawInstanced(6, op.count, 0, 0);
         } else if (op.kind == DrawOpKind::Tex) {
-            if (tex_pool != nullptr) {
-                tex_pass_.DrawRange(ctx, tex_pool, tex_quads_.data() + op.start, op.count, vp_w, vp_h, is_hdr_scrgb);
-                active_pipe = ActivePipe::None;
-            }
+            if (tex_pool) { tex_pass_.DrawRange(ctx, tex_pool, tex_quads_.data() + op.start, op.count, vp_w, vp_h, is_hdr_scrgb); active = ActivePipe::Tex; }
         } else {
             if (!quad_ready || op.count == 0u) continue;
-            ID3D11Buffer* cb = cb_glyph_.Get();
-            if (active_pipe != ActivePipe::Glyph) {
-                if (!use_cb1_glyph) ctx->VSSetConstantBuffers(0, 1, &cb);
-                ctx->PSSetConstantBuffers(0, 1, &cb);
+            if (active != ActivePipe::Glyph) {
                 ctx->VSSetShader(vs_glyph_.Get(), nullptr, 0);
                 ctx->PSSetShader(ps_glyph_.Get(), nullptr, 0);
-                ctx->VSSetShaderResources(0, 1, glyph_vs_srvs);
-                ctx->PSSetShaderResources(0, 2, glyph_ps_srvs);
-                active_pipe = ActivePipe::Glyph;
+                ID3D11ShaderResourceView* vs_srvs[1] = {quad_srv_.Get()};
+                ID3D11ShaderResourceView* ps_srvs[2] = {nullptr, atlas_.Srv()};
+                ctx->VSSetShaderResources(0, 1, vs_srvs);
+                ctx->PSSetShaderResources(0, 2, ps_srvs);
+                active = ActivePipe::Glyph;
             }
-            if (use_cb1_glyph) { bind_vs_cb1(cb, glyph_slot); }
-            else { gu.base_instance = op.start; MapUpload(ctx, cb, gu); }
+            bind_cb(cb_glyph_.Get(), glyph_cb1, glyph_slot, gu, op.start);
             ctx->DrawInstanced(6, op.count, 0, 0);
         }
     }
-
-    ID3D11ShaderResourceView* null_srvs[4] = {};
+    ID3D11ShaderResourceView* null_srvs[5] = {};
     ID3D11SamplerState* null_samps[1] = {nullptr};
-    ctx->VSSetShaderResources(0, 3, null_srvs); ctx->VSSetSamplers(0, 1, null_samps); ctx->PSSetShaderResources(0, 4, null_srvs);
+    ctx->VSSetShaderResources(0, 3, null_srvs);
+    ctx->VSSetSamplers(0, 1, null_samps);
+    ctx->PSSetShaderResources(0, 5, null_srvs);
 
     if (timer) timer->MarkUiEnd(ctx, has_prims || has_tex || has_quads);
 }

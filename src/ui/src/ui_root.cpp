@@ -21,7 +21,11 @@ void UiRoot::SetExclusiveOverlayOpen(bool open, uint64_t now_ms, qv::core::Input
         toolbar_.ForceHide();
         info_panel_.CancelDrag();
         minimap_.CancelDrag();
+        gallery_.CancelDrag();
+        gallery_.SetModalSuspended(true, false, -1, now_ms, FilmstripSuspendReason::Overlay);
     } else if (was_open) {
+        gallery_.SetModalSuspended(false, gallery_.Config().always_show_filmstrip,
+                                   gallery_.SelectedIndex(), now_ms, FilmstripSuspendReason::Overlay);
         NotifyOverlayClosed(now_ms, arbiter);
     }
 }
@@ -76,6 +80,7 @@ UiPointerOutcome UiRoot::HandlePointerMove(float x_px, float y_px, uint64_t now_
         out.needs_redraw = out.needs_redraw || ga.needs_redraw;
         if (ga.consumed) {
             out.consumed = true;
+            out.cursor = ga.cursor;
             if (gallery_.IsFullGrid()) return out;
         }
     }
@@ -231,7 +236,8 @@ UiPointerOutcome UiRoot::HandlePointerUp(float x_px, float y_px, uint64_t now_ms
                                          qv::core::CommandBus* cmd_bus,
                                          const qv::core::CommandContext& cmd_ctx,
                                          const UiPanelsContext* panels,
-                                         float raw_dpi_scale) noexcept {
+                                         float raw_dpi_scale,
+                                         qv::core::InputArbiter* arbiter) noexcept {
     UiPointerOutcome out{};
     const float top_inset = ComputeTopInsetPx(viewport_w_px, viewport_h_px, dpi_scale, panels);
 
@@ -260,9 +266,11 @@ UiPointerOutcome UiRoot::HandlePointerUp(float x_px, float y_px, uint64_t now_ms
 
     if (panels && panels->gallery) {
         const auto ga = gallery_.OnPointerUp(x_px, y_px, now_ms, viewport_w_px, viewport_h_px, dpi_scale, *panels->gallery);
+        if (ga.closed_overlay) NotifyOverlayClosed(now_ms, arbiter);
         if (ga.consumed) {
             out.consumed = true;
             out.needs_redraw = ga.needs_redraw;
+            out.gallery_open_index = ga.open_index;
             return out;
         }
     }
@@ -281,7 +289,7 @@ UiPointerOutcome UiRoot::HandleWheel(float x_px, float y_px, float delta_x, floa
                                      const UiPanelsContext* panels, uint8_t mods) noexcept {
     UiPointerOutcome out{};
     if (panels && panels->gallery) {
-        const auto ga = gallery_.OnWheel(x_px, y_px, delta_y, now_ms, viewport_w_px, viewport_h_px, dpi_scale, *panels->gallery);
+        const auto ga = gallery_.OnWheel(x_px, y_px, delta_y, now_ms, viewport_w_px, viewport_h_px, dpi_scale, *panels->gallery, mods);
         if (ga.consumed) {
             out.consumed = true;
             out.needs_redraw = ga.needs_redraw;
@@ -334,6 +342,7 @@ void UiRoot::HandlePointerLeave(uint64_t now_ms) noexcept {
 void UiRoot::HandleFocusLost(uint64_t now_ms, qv::core::InputArbiter* arbiter) noexcept {
     info_panel_.CancelDrag();
     minimap_.CancelDrag();
+    gallery_.CancelDrag();
     HandlePointerLeave(now_ms);
     if (toolbar_.IsSpeedPopupOpen()) {
         toolbar_.SetSpeedPopupOpen(false);
@@ -344,7 +353,7 @@ void UiRoot::HandleFocusLost(uint64_t now_ms, qv::core::InputArbiter* arbiter) n
 bool UiRoot::HasVisibleUi(const UiPanelsContext* panels, float dpi_scale) const noexcept {
     const bool info_vis = info_panel_.IsVisible() && !exclusive_overlay_open_ && !gallery_.IsFullGrid();
     if (toolbar_.IsVisible() || osd_.IsVisible() || debug_hud_.IsVisible() ||
-        info_vis || gallery_.IsVisible()) {
+        info_vis || gallery_.IsVisible() || gallery_.IsTopHotspotVisualVisible()) {
         return true;
     }
     if (panels && panels->minimap && minimap_.IsVisible(*panels->minimap, dpi_scale)) {
@@ -371,8 +380,8 @@ void UiRoot::EmitWithTokens(qv::rhi::ISdfUiBatcher& batcher,
 
     const float top_inset = ComputeTopInsetPx(viewport_w_px, viewport_h_px, tokens.dpi_scale, panels);
 
-    // Z-order 1: Gallery / Filmstrip
-    if (gallery_.IsVisible() && panels && panels->gallery) {
+    // Z-order 1: Gallery / Filmstrip / Top Hotspot Icon
+    if ((gallery_.IsVisible() || gallery_.IsTopHotspotVisualVisible()) && panels && panels->gallery) {
         gallery_.Emit(batcher, tokens, viewport_w_px, viewport_h_px, *panels->gallery);
     }
 
@@ -415,7 +424,7 @@ void UiRoot::EmitWithTokens(qv::rhi::ISdfUiBatcher& batcher,
         tip_alpha = toolbar_.Opacity();
     } else if (!exclusive_overlay_open_ && !gallery_.IsFullGrid() && info_panel_.GetHoveredTooltip(anchor, tip)) {
         has_tip = true;
-    } else if (gallery_.GetHoveredTooltip(anchor, tip, tokens.resolved_language)) {
+    } else if (gallery_.GetHoveredTooltip(anchor, tip, tokens.resolved_language, panels ? panels->gallery : nullptr)) {
         has_tip = true;
     }
     if (has_tip) {

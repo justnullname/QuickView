@@ -178,6 +178,7 @@ bool DCompPresenter::EnsureSwapChain(IDXGIFactory2* factory, ID3D11Device* devic
 
     if (slot->backdrop_attached) {
         UpdateBackdropBounds(*slot);
+        dcomp_dirty_ = true;
     }
 
     if (slot->takeover_committed) {
@@ -251,9 +252,9 @@ bool DCompPresenter::CommitAtomicTakeover(IDCompositionDevice* dcomp_dev, HWND h
     if (FAILED(slot->dcomp_target->SetRoot(slot->root_visual.Get()))) return false;
     dcomp_dirty_ = true;
     if (FAILED(dcomp_dev->Commit())) return false;
-    dcomp_dirty_ = false;
 
     slot->takeover_committed = true;
+    dcomp_dirty_ = false;
     DestroyFrame0Gdi(*slot);
 
     if (slot->transparent_backdrop) {
@@ -265,7 +266,10 @@ bool DCompPresenter::CommitAtomicTakeover(IDCompositionDevice* dcomp_dev, HWND h
 void DCompPresenter::SetTransparentBackdrop(HWND hwnd, bool transparent) noexcept {
     WindowSlot* slot = GetOrCreateSlot(hwnd);
     if (!slot) return;
-    slot->transparent_backdrop = transparent;
+    if (slot->transparent_backdrop != transparent) {
+        slot->transparent_backdrop = transparent;
+        dcomp_dirty_ = true;
+    }
     if (transparent && slot->takeover_committed) {
         ScrubRedirectionBitmap(hwnd);
     }
@@ -497,6 +501,7 @@ void DCompPresenter::RemoveWindow(IDCompositionDevice* dcomp_dev, ID3D11DeviceCo
     if (ctx) {
         ctx->Flush();
     }
+    dcomp_dirty_ = true;
     if (dcomp_dev && SUCCEEDED(dcomp_dev->Commit())) {
         dcomp_dirty_ = false;
     }
@@ -524,7 +529,7 @@ void DCompPresenter::ResetGpuResources() noexcept {
         s.webview_attached = false;
         s.webview_visible = false;
     }
-    dcomp_dirty_ = false;
+    dcomp_dirty_ = true;
 }
 
 } // namespace qv::rhi::detail

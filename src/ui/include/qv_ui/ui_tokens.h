@@ -16,7 +16,8 @@ enum class SurfaceVariant : uint8_t {
     MicaHost      = 3, // zero internal blur/fill, lets Win11 system Mica shine through
     SubCard       = 4, // nested subtle container inside FrostedPanel / DockedEdgeBar / SolidUtility
     LiquidDroplet = 5, // Interactive hover liquid lens droplet (shares SceneTex, zero idle cost)
-    DockedEdgeBar = 6  // Edge-flush docked glass bar (Filmstrip / FullGrid): zero shadow, crisp edge bevel
+    DockedEdgeBar = 6, // Edge-flush docked glass bar: zero shadow, crisp edge bevel
+    AmbientCloud  = 7  // iOS luminous melted color-cloud glass for large overlays & floating islands
 };
 
 struct UiTokens {
@@ -76,7 +77,8 @@ struct UiTokens {
     float    surface_opacity_scale = 1.0f;
     uint32_t capsule_tint = 0x2E1C1F26u;
     uint32_t frosted_tint = 0x6B181B22u;
-    uint32_t docked_edge_tint = 0x6B181B22u;
+    uint32_t docked_edge_tint = 0x4A1D222Eu;
+    uint32_t ambient_cloud_tint = 0x451D222Eu;
     uint32_t solid_utility_fill = 0xCC101216u;
     uint32_t subcard_fill = 0x1EFFFFFFu;
     uint32_t secondary_fill = 0xB022262Eu;

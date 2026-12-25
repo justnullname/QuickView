@@ -57,14 +57,32 @@ if(NOT TARGET ZLIB::ZLIB)
 endif()
 target_link_libraries(tinyexr PRIVATE ZLIB::ZLIB)
 
+set(TINYEXR_SIMD_SOURCES
+    src/exr_simd_neon.c
+    src/exr_simd_x86.c
+    src/exr_util_simd_neon.c
+    src/exr_util_simd_x86.c
+)
+set(TINYEXR_COLD_SOURCES ${TINYEXR_SOURCES})
+list(REMOVE_ITEM TINYEXR_COLD_SOURCES ${TINYEXR_SIMD_SOURCES})
+
 if(MSVC OR CMAKE_C_COMPILER_ID MATCHES "Clang")
     target_compile_options(tinyexr PRIVATE
         /W0
-        $<$<CONFIG:Release>:/O2 /Gw /Gy /Zc:inline>
+        $<$<CONFIG:Release>:/Gw /Gy /Zc:inline>
     )
     if(CMAKE_C_COMPILER_ID MATCHES "Clang")
         target_compile_options(tinyexr PRIVATE
             $<$<CONFIG:Release>:/clang:-fno-ident /clang:-fno-unwind-tables /clang:-fno-asynchronous-unwind-tables /clang:-flto=full>
         )
+        set(_tinyexr_cold_opt "/clang:-Oz")
+    else()
+        set(_tinyexr_cold_opt "/O1")
     endif()
+    set_property(SOURCE ${TINYEXR_SIMD_SOURCES} APPEND PROPERTY
+        COMPILE_OPTIONS "$<$<CONFIG:Release>:/O2>"
+    )
+    set_property(SOURCE ${TINYEXR_COLD_SOURCES} APPEND PROPERTY
+        COMPILE_OPTIONS "$<$<CONFIG:Release>:${_tinyexr_cold_opt}>"
+    )
 endif()

@@ -85,6 +85,41 @@ TEST(SdfAtlasTests, ShelfPackAtlasTriggersLruEvictionWhenFull) {
     EXPECT_EQ(atlas->GetStats().hit_count, hits_before + 1ull);
 }
 
+TEST(SdfAtlasTests, FlatHashIndexPreservesHotEntriesAcrossRepeatedEvictions) {
+    auto atlas = qv::rhi::CreateCpuGlyphAtlasForTesting(128u, 128u);
+    ASSERT_NE(atlas, nullptr);
+    std::vector<uint8_t> bmp(16u * 16u, 180u);
+    qv::rhi::GlyphQuad q{};
+    std::vector<float> expected_u0(200u, -1.0f);
+
+    // Push 200 distinct glyphs across frames (forces multiple rehashes + LRU compactions).
+    for (uint32_t i = 0u; i < 200u; ++i) {
+        atlas->BeginFrame();
+        qv::rhi::GlyphKey k{};
+        k.font_face_hash = 0xCAFEBABE12340000ull;
+        k.glyph_id = i + 1u;
+        k.font_size_px_x4 = 64u;
+        ASSERT_TRUE(atlas->AcquireGlyphQuad(k, bmp.data(), 16u, 16u, 16u, 0.0f, 0.0f, 0xFFFFFFFFu, q));
+        expected_u0[i] = q.uv_rect[0];
+    }
+    const auto st = atlas->GetStats();
+    EXPECT_GT(st.eviction_count, 50ull);
+
+    // Recent glyphs must hit immediately without adding misses.
+    const uint64_t misses_before = st.miss_count;
+    const uint64_t hits_before = st.hit_count;
+    for (uint32_t i = 195u; i < 200u; ++i) {
+        qv::rhi::GlyphKey k{};
+        k.font_face_hash = 0xCAFEBABE12340000ull;
+        k.glyph_id = i + 1u;
+        k.font_size_px_x4 = 64u;
+        ASSERT_TRUE(atlas->AcquireGlyphQuad(k, bmp.data(), 16u, 16u, 16u, 0.0f, 0.0f, 0xFFFFFFFFu, q));
+        EXPECT_GT(q.uv_rect[2], q.uv_rect[0]);
+    }
+    EXPECT_EQ(atlas->GetStats().miss_count, misses_before);
+    EXPECT_EQ(atlas->GetStats().hit_count, hits_before + 5ull);
+}
+
 TEST(SdfAtlasTests, VectorIconRegistrationAndCachingInAtlas) {
     auto atlas = qv::rhi::CreateCpuGlyphAtlasForTesting(256u, 256u);
     ASSERT_TRUE(atlas->RegisterVectorIcon(qv::rhi::IconPathDesc{"grid", "M 3 3 H 21 V 21 H 3 Z", 24.0f}));

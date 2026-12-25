@@ -387,11 +387,14 @@ void ViewerSession::OpenPathInSession(std::string_view path_utf8, bool bring_to_
     view_.transform = qv::core::TransformState{}; qv::core::CancelSmoothZoom(view_);
     if (services_.file_system->IsDirectory(path_utf8)) { (void)navigator_->OpenDirectory(path_utf8); }
     else { (void)navigator_->SeedSingleFile(path_utf8); (void)navigator_->HydrateDirectory(); }
+    RebindDirectoryWatcherForDrop(path_utf8);
     if (bring_to_front) ::SetForegroundWindow(static_cast<HWND>(window_->NativeHandle()));
     if (const auto* cur = navigator_->CurrentItem()) {
         frame_cache_->SetCurrentIndex(navigator_->CurrentIndex());
         SubmitActiveDecode(navigator_->CurrentIndex(), cur->full_path_utf8,
                            services_.rhi && services_.rhi->IsTakeoverCommitted(window_->NativeHandle()));
+    } else {
+        ResetCanvasForEmptyFolder();
     }
 }
 

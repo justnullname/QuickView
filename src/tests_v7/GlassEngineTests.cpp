@@ -593,4 +593,135 @@ TEST(GlassEngineTests, UiScalePresetsOverrideDpiSupport400AutoAndMatchInputHitbo
     EXPECT_GT(cap4.h, cap3.h * 1.25f);
 }
 
+TEST(GlassEngineTests, WarpAmbientCloudMeltsHighContrastPreservesColorAndHandlesExtremes) {
+    constexpr uint32_t kW = 512u;
+    constexpr uint32_t kH = 256u;
+
+    // 1) Busy high-contrast colorful checkerboard (vivid cyan / sunset orange).
+    std::vector<uint8_t> busy_bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+    for (uint32_t y = 0; y < kH; ++y) {
+        for (uint32_t x = 0; x < kW; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * kW + x) * 4u;
+            const bool alt = (((x / 8u) + (y / 8u)) & 1u) != 0u;
+            busy_bg[idx + 0] = alt ? 250u : 20u;
+            busy_bg[idx + 1] = alt ? 110u : 210u;
+            busy_bg[idx + 2] = alt ? 35u : 245u;
+            busy_bg[idx + 3] = 255u;
+        }
+    }
+    // 2) Pure white, pure black, and transparent (A=0) backdrops.
+    std::vector<uint8_t> white_bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+    std::vector<uint8_t> black_bg(static_cast<size_t>(kW) * kH * 4u, 0u);
+    for (size_t i = 3u; i < black_bg.size(); i += 4u) black_bg[i] = 255u;
+    std::vector<uint8_t> trans_bg(static_cast<size_t>(kW) * kH * 4u, 0u);
+
+    qv::core::AppConfig cfg{};
+    cfg.glass_enabled = true;
+    cfg.glass_preset = 0; // Crystal -> AmbientCloud blur_mix = 1.92
+    qv::core::SystemThemeSnapshot sys{};
+    sys.system_is_dark = true;
+    const auto tok = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-US");
+    auto p_cloud = tok.BuildSurfacePrimitive(
+        qv::ui::SurfaceVariant::AmbientCloud, qv::ui::Rect{0.0f, 0.0f, float(kW), float(kH)}, 0.0f, 1.0f);
+    EXPECT_GT(p_cloud.blur_mix, 1.5f);
+    EXPECT_LE(p_cloud.blur_mix, 2.0f);
+    p_cloud.noise_alpha = 0.0f;
+    p_cloud.specular_alpha = 0.0f;
+
+    std::vector<uint8_t> out_busy, out_white, out_black, out_trans;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, busy_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_cloud, 1u), 1.0f, true, out_busy));
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, white_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_cloud, 1u), 1.0f, true, out_white));
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, black_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_cloud, 1u), 1.0f, true, out_black));
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, trans_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_cloud, 1u), 1.0f, true, out_trans));
+
+    // (a) Melted variance drops sharply relative to source checkerboard.
+    auto compute_luma_var = [&](const std::vector<uint8_t>& img) -> double {
+        double sum = 0.0, sum2 = 0.0;
+        size_t n = 0u;
+        for (uint32_t y = 80u; y < 176u; ++y) {
+            for (uint32_t x = 160u; x < 352u; ++x) {
+                const size_t i = (static_cast<size_t>(y) * kW + x) * 4u;
+                const double l = (0.2126 * img[i] + 0.7152 * img[i + 1] + 0.0722 * img[i + 2]) / 255.0;
+                sum += l; sum2 += l * l; ++n;
+            }
+        }
+        const double mean = sum / static_cast<double>(n);
+        return std::max(0.0, sum2 / static_cast<double>(n) - mean * mean);
+    };
+    const double src_var = compute_luma_var(busy_bg);
+    const double dst_var = compute_luma_var(out_busy);
+    EXPECT_LT(dst_var, src_var * 0.15);
+
+    // (b) Color presence / warmth preserved (not crushed to gray mud or dead black).
+    const size_t mid_i = (128u * kW + 256u) * 4u;
+    const float mid_luma = (0.2126f * out_busy[mid_i] + 0.7152f * out_busy[mid_i + 1] + 0.0722f * out_busy[mid_i + 2]) / 255.0f;
+    EXPECT_GT(mid_luma, 0.18f);
+    EXPECT_LT(mid_luma, 0.58f);
+
+    // (c) Pure white backdrop compresses smoothly to readable luminous dark-glass band (no blinding white).
+    const float w_luma = (0.2126f * out_white[mid_i] + 0.7152f * out_white[mid_i + 1] + 0.0722f * out_white[mid_i + 2]) / 255.0f;
+    EXPECT_GT(w_luma, 0.22f);
+    EXPECT_LT(w_luma, 0.52f);
+
+    // (d) Pure black backdrop lifts subtly into velvety dark glass (not dead 0).
+    EXPECT_GT(out_black[mid_i + 2], out_black[mid_i + 0]); // cool blue-slate velvet lift
+    EXPECT_GE(out_black[mid_i + 2], 12u);
+
+    // (e) Transparent backdrop (A=0) stays translucent (does NOT become opaque black).
+    EXPECT_LT(out_trans[mid_i + 3], 128u);
+}
+
+TEST(GlassEngineTests, WarpAmbientCloudSameEpochPromotionFromCapsuleThenSteadyReuse) {
+    constexpr uint32_t kW = 512u;
+    constexpr uint32_t kH = 256u;
+    std::vector<uint8_t> vivid_bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+    for (uint32_t y = 0; y < kH; ++y) {
+        for (uint32_t x = 0; x < kW; ++x) {
+            const size_t i = (static_cast<size_t>(y) * kW + x) * 4u;
+            vivid_bg[i + 0] = static_cast<uint8_t>((x * 255u) / kW);
+            vivid_bg[i + 1] = 180u;
+            vivid_bg[i + 2] = static_cast<uint8_t>(255u - (x * 255u) / kW);
+            vivid_bg[i + 3] = 255u;
+        }
+    }
+
+    qv::core::AppConfig cfg{};
+    cfg.glass_enabled = true;
+    qv::core::SystemThemeSnapshot sys{};
+    sys.system_is_dark = true;
+    const auto tok = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-US");
+
+    auto p_cap = tok.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ClearCapsule, qv::ui::Rect{200.0f, 16.0f, 112.0f, 32.0f});
+    auto p_cloud = tok.BuildSurfacePrimitive(qv::ui::SurfaceVariant::AmbientCloud, qv::ui::Rect{0.0f, 0.0f, float(kW), float(kH)}, 0.0f, 1.0f);
+    p_cloud.noise_alpha = 0.0f;
+    p_cloud.specular_alpha = 0.0f;
+
+    const qv::rhi::SdfPrimitive f1[] = {p_cap};
+    const qv::rhi::SdfPrimitive f2[] = {p_cloud};
+    const qv::rhi::WarpSdfUiFrameSpec seq[] = {
+        {vivid_bg.data(), f1, 77u, 1.0f, true, 18.0f},
+        {vivid_bg.data(), f2, 77u, 1.0f, true, 18.0f},
+        {vivid_bg.data(), f2, 77u, 1.0f, true, 18.0f},
+        {vivid_bg.data(), f2, 77u, 1.0f, true, 26.0f},
+    };
+    std::vector<qv::rhi::WarpSdfUiFrameResult> res;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiSequenceOffscreenWarpForTesting(kW, kH, seq, res));
+    ASSERT_EQ(res.size(), 4u);
+    EXPECT_TRUE(res[0].blur_ran);
+    EXPECT_TRUE(res[1].blur_ran);   // Same-epoch promotion populates cloud_levels[0..1]
+    EXPECT_FALSE(res[2].blur_ran);  // Steady-state reuses cloud snapshot
+    EXPECT_TRUE(res[2].blur_reused);
+    EXPECT_TRUE(res[3].blur_ran);   // Blur radius change invalidates cloud snapshot
+
+    // Left vs right of gradient cloud must retain clear chromatic hue separation (not monochrome).
+    const size_t left_i = (128u * kW + 64u) * 4u;
+    const size_t right_i = (128u * kW + 448u) * 4u;
+    EXPECT_GT(int(res[1].rgba8[left_i + 2]), int(res[1].rgba8[left_i + 0]) + 15);
+    EXPECT_GT(int(res[1].rgba8[right_i + 0]), int(res[1].rgba8[right_i + 2]) + 15);
+}
+
 } // namespace

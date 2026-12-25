@@ -32,7 +32,7 @@ void AppendDetailColumn(std::string& dst, std::string_view seg) {
 
 void GalleryView::ApplyConfig(const qv::core::AppConfig& cfg, bool apply_startup_state) noexcept {
     GalleryConfig gc{};
-    gc.trigger_mode = std::clamp(cfg.gallery_trigger_mode, 0, 2);
+    gc.trigger_mode = std::clamp(cfg.gallery_trigger_mode, 0, 3);
     gc.always_show_filmstrip = cfg.show_filmstrip;
     gc.expand_on_click_only = cfg.gallery_expand_on_click;
     gc.keep_visible_on_thumb_click = cfg.gallery_keep_on_thumb_click;
@@ -49,6 +49,8 @@ void GalleryView::ApplyConfig(const qv::core::AppConfig& cfg, bool apply_startup
 
 void GalleryView::SetConfig(const GalleryConfig& cfg, bool apply_startup_state) noexcept {
     cfg_ = cfg;
+    cfg_.trigger_mode = std::clamp(cfg_.trigger_mode, 0, 3);
+    cfg_.filmstrip_height_dp = std::clamp(cfg_.filmstrip_height_dp, 80.0f, 300.0f);
     view_style_ = (cfg_.view_style == 1) ? GalleryViewStyle::Detail : GalleryViewStyle::Grid;
     if (cfg_.thumbnail_size_px <= 0) {
         auto_cols_ = true;
@@ -70,7 +72,8 @@ void GalleryView::SetConfig(const GalleryConfig& cfg, bool apply_startup_state) 
 bool GalleryView::ConsumePendingConfigWriteback(GalleryPendingWriteback& out) noexcept {
     if (!pending_writeback_.thumb_size_dirty &&
         !pending_writeback_.view_style_dirty &&
-        !pending_writeback_.pin_dirty) {
+        !pending_writeback_.pin_dirty &&
+        !pending_writeback_.filmstrip_height_dirty) {
         return false;
     }
     out = pending_writeback_;
@@ -79,18 +82,46 @@ bool GalleryView::ConsumePendingConfigWriteback(GalleryPendingWriteback& out) no
 }
 
 float GalleryView::BackdropOpacityScale() const noexcept {
-    if (cfg_.backdrop_opacity_pct <= 0.5f) return 1.0f;
-    return std::clamp(cfg_.backdrop_opacity_pct * 0.01f, 0.05f, 1.0f);
+    if (cfg_.backdrop_opacity_pct < 10.0f) return 1.0f;
+    return std::clamp(cfg_.backdrop_opacity_pct * 0.01f, 0.10f, 1.0f);
 }
 
-std::string GalleryView::FormatFileTimeUtc(int64_t filetime_100ns) noexcept {
+int32_t GalleryView::ComputeDetailColumnCount(float avail_w_px, float dpi_scale,
+                                              uint32_t columns_mask) noexcept {
+    const float s = (dpi_scale > 0.25f) ? dpi_scale : 1.0f;
+    const uint32_t mask = columns_mask & 0x3Fu;
+    int bit_count = 0;
+    for (uint32_t m = mask; m != 0u; m &= (m - 1u)) ++bit_count;
+    float min_col_w = 320.0f * s;
+    if (bit_count >= 5) min_col_w = 480.0f * s;
+    else if (bit_count >= 3) min_col_w = 400.0f * s;
+    return std::clamp<int32_t>(static_cast<int32_t>(avail_w_px / (min_col_w + 1e-5f)), 1, 4);
+}
+
+std::string_view GalleryView::ParentDirPathUtf8(std::string_view full_path) noexcept {
+    if (full_path.empty()) return {};
+    const size_t last_sep = full_path.find_last_of("\\/");
+    if (last_sep == std::string_view::npos || last_sep == 0u) return {};
+    std::string_view dir = full_path.substr(0u, last_sep);
+    while (dir.size() > 3u && (dir.back() == '\\' || dir.back() == '/')) {
+        dir.remove_suffix(1u);
+    }
+    return dir;
+}
+
+std::string GalleryView::FormatFileTimeLocal(int64_t filetime_100ns, int32_t utc_offset_minutes) noexcept {
     // Windows FILETIME: 100ns ticks since 1601-01-01; Unix epoch offset = 11644473600s.
     static constexpr int64_t kTicksPerSec = 10000000LL;
     static constexpr int64_t kWinToUnixSec = 11644473600LL;
     if (filetime_100ns <= kWinToUnixSec * kTicksPerSec) return {};
-    const int64_t unix_sec = (filetime_100ns / kTicksPerSec) - kWinToUnixSec;
-    const int64_t days_total = unix_sec / 86400LL;
-    const int64_t rem_sec = unix_sec % 86400LL;
+    const int64_t offset_sec = static_cast<int64_t>(utc_offset_minutes) * 60LL;
+    const int64_t local_sec = (filetime_100ns / kTicksPerSec) - kWinToUnixSec + offset_sec;
+    int64_t days_total = local_sec / 86400LL;
+    int64_t rem_sec = local_sec % 86400LL;
+    if (rem_sec < 0) {
+        rem_sec += 86400LL;
+        --days_total;
+    }
     const int32_t hour = static_cast<int32_t>(rem_sec / 3600LL);
     const int32_t minute = static_cast<int32_t>((rem_sec % 3600LL) / 60LL);
 
@@ -112,9 +143,15 @@ std::string GalleryView::FormatFileTimeUtc(int64_t filetime_100ns) noexcept {
     return std::string(buf);
 }
 
+std::string GalleryView::FormatFileTimeUtc(int64_t filetime_100ns) noexcept {
+    return FormatFileTimeLocal(filetime_100ns, 0);
+}
+
 std::string GalleryView::FormatDetailMetadataLine(const GalleryItemView& item,
                                                   uint32_t columns_mask,
-                                                  Language lang) noexcept {
+                                                  Language lang,
+                                                  int32_t utc_offset_minutes,
+                                                  bool include_location) noexcept {
     std::string out;
     // bit0: Resolution
     if ((columns_mask & 0x01u) != 0u && item.image_width > 0u && item.image_height > 0u) {
@@ -131,13 +168,13 @@ std::string GalleryView::FormatDetailMetadataLine(const GalleryItemView& item,
         const std::string_view fmt = !item.format_utf8.empty() ? item.format_utf8 : item.ext_upper;
         AppendDetailColumn(out, fmt);
     }
-    // bit3: Location (parent folder)
-    if ((columns_mask & 0x08u) != 0u && !item.full_path_utf8.empty()) {
+    // bit3: Location (parent folder name when inline)
+    if (include_location && (columns_mask & 0x08u) != 0u && !item.full_path_utf8.empty()) {
         AppendDetailColumn(out, ParentFolderNameUtf8(item.full_path_utf8));
     }
-    // bit4: Modified Time
+    // bit4: Modified Time (local offset supplied by PAL)
     if ((columns_mask & 0x10u) != 0u && item.mtime_100ns > 0) {
-        AppendDetailColumn(out, FormatFileTimeUtc(item.mtime_100ns));
+        AppendDetailColumn(out, FormatFileTimeLocal(item.mtime_100ns, utc_offset_minutes));
     }
     // bit5: Entropy
     if ((columns_mask & 0x20u) != 0u && item.entropy_bits > 0.001f) {
@@ -177,31 +214,94 @@ std::string_view GalleryView::LocalizedPinTooltip(bool pinned, Language lang) no
     return GetString(lang, pinned ? StringId::Toolbar_Tooltip_Unpin : StringId::Toolbar_Tooltip_Pin);
 }
 
-bool GalleryView::GetHoveredTooltip(Rect& out_anchor, std::string_view& out_text, Language lang) const noexcept {
+namespace {
+
+std::string TailEllipsizePathUtf8(std::string_view path, float max_w, float font_px,
+                                  const qv::rhi::ISdfUiBatcher* batcher) {
+    if (path.empty() || max_w <= 1.0f || !batcher) return std::string(path);
+    if (batcher->MeasureTextWidthPx(path, font_px, "", false) <= max_w) {
+        return std::string(path);
+    }
+    static constexpr std::string_view kEll = "...";
+    size_t lo = 0u;
+    size_t hi = path.size();
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2u;
+        // Align to UTF-8 lead byte
+        size_t start = mid;
+        while (start < path.size() && (static_cast<unsigned char>(path[start]) & 0xC0u) == 0x80u) {
+            ++start;
+        }
+        std::string cand(kEll);
+        cand.append(path.substr(start));
+        if (batcher->MeasureTextWidthPx(cand, font_px, "", false) <= max_w) {
+            hi = mid;
+        } else {
+            lo = mid + 1u;
+        }
+    }
+    while (lo < path.size() && (static_cast<unsigned char>(path[lo]) & 0xC0u) == 0x80u) {
+        ++lo;
+    }
+    std::string out(kEll);
+    out.append(path.substr(lo));
+    return out;
+}
+
+} // namespace
+
+bool GalleryView::GetHoveredTooltip(Rect& out_anchor, std::string_view& out_text,
+                                    Language lang, const GalleryDataSource* src) const noexcept {
     if (mode_ == GalleryMode::Filmstrip && pin_hovered_ && !last_pin_rect_.Empty()) {
         out_anchor = last_pin_rect_;
         out_text = LocalizedPinTooltip(pinned_, lang);
         return true;
+    }
+    if ((mode_ == GalleryMode::Filmstrip || mode_ == GalleryMode::FullGrid) &&
+        hovered_index_ >= 0 && src && static_cast<size_t>(hovered_index_) < src->items.size() &&
+        !last_hovered_item_rect_.Empty()) {
+        const auto& it = src->items[static_cast<size_t>(hovered_index_)];
+        cached_tooltip_.assign(it.name_utf8);
+        if (it.image_width > 0u && it.image_height > 0u) {
+            char dbuf[40]{};
+            std::snprintf(dbuf, sizeof(dbuf), "  (%u\xC3\x97%u)", it.image_width, it.image_height);
+            cached_tooltip_ += dbuf;
+        }
+        out_anchor = last_hovered_item_rect_;
+        out_text = cached_tooltip_;
+        return !cached_tooltip_.empty();
     }
     return false;
 }
 
 void GalleryView::EmitDetailCardText(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
                                      const Rect& cell, const Rect& thumb_rect,
-                                     const GalleryItemView& item) const noexcept {
+                                     const GalleryItemView& item,
+                                     int32_t utc_offset_minutes) const noexcept {
     const float s = (tokens.dpi_scale > 0.25f) ? tokens.dpi_scale : 1.0f;
     const float body_px = tokens.font_body_dip * s;
     const float caption_px = tokens.font_caption_dip * s;
     const float tx = thumb_rect.Right() + DpToPx(12.0f, s);
-    const float tw = std::max(DpToPx(20.0f, s), cell.Right() - tx - DpToPx(12.0f, s));
+    // Leave room on the right for the 24dp hover preview button.
+    const float tw = std::max(DpToPx(20.0f, s), cell.Right() - tx - DpToPx(34.0f, s));
     const std::string name = InfoPanel::MiddleEllipsizeUtf8(item.name_utf8, tw, body_px, &batcher);
     batcher.PushTextRun(name, tx, cell.y + DpToPx(8.0f, s), tw, body_px,
                         tokens.fg_normal, tokens.locale_bcp47, false);
 
-    const std::string meta = FormatDetailMetadataLine(item, cfg_.detail_columns_mask, tokens.resolved_language);
+    const bool show_loc_line = ((cfg_.detail_columns_mask & 0x08u) != 0u) && !item.full_path_utf8.empty();
+    const std::string meta = FormatDetailMetadataLine(
+        item, cfg_.detail_columns_mask, tokens.resolved_language, utc_offset_minutes, false);
     if (!meta.empty()) {
         batcher.PushTextRun(meta, tx, cell.y + DpToPx(28.0f, s), tw, caption_px,
                             tokens.fg_muted, tokens.locale_bcp47, false);
+    }
+    if (show_loc_line && cell.h >= DpToPx(64.0f, s)) {
+        const std::string_view dir = ParentDirPathUtf8(item.full_path_utf8);
+        if (!dir.empty()) {
+            const std::string ell = TailEllipsizePathUtf8(dir, tw, caption_px, &batcher);
+            batcher.PushTextRun(ell, tx, cell.y + DpToPx(46.0f, s), tw, caption_px,
+                                ScaleColorAlpha(tokens.fg_muted, 0.78f), tokens.locale_bcp47, false);
+        }
     }
 }
 
@@ -254,9 +354,10 @@ void GalleryView::ToggleMultiSelect(size_t index, size_t total, bool shift_range
 
 void GalleryView::EmitGridBottomBar(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
                                     float vp_w, const GridMetrics& gm) const noexcept {
+    (void)vp_w;
     const float s = (tokens.dpi_scale > 0.25f) ? tokens.dpi_scale : 1.0f;
     const float caption_px = tokens.font_caption_dip * s;
-    widgets::DrawDivider(batcher, tokens, Rect{0.0f, gm.bar_rect.y, vp_w, 1.0f}, false, 0.85f);
+    widgets::DrawSurface(batcher, tokens, SurfaceVariant::ClearCapsule, gm.bar_rect, gm.bar_rect.h * 0.5f, 1.0f);
 
     const float mode_ic = DpToPx(16.0f, s);
     const Rect mode_rects[2] = {gm.grid_btn_rect, gm.detail_btn_rect};

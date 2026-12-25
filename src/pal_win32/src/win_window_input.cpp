@@ -91,6 +91,8 @@ void ApplyWin32CursorShape(qv::core::CursorShape shape) noexcept {
         res = IDC_HAND;
     } else if (shape == qv::core::CursorShape::SizeAll) {
         res = IDC_SIZEALL;
+    } else if (shape == qv::core::CursorShape::SizeNS) {
+        res = IDC_SIZENS;
     }
     ::SetCursor(::LoadCursorW(nullptr, res));
 }

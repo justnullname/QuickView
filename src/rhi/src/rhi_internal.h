@@ -347,7 +347,7 @@ private:
     void UpdateBackdropBounds(WindowSlot& slot) noexcept;
 
     std::vector<WindowSlot> slots_;
-    bool                    dcomp_dirty_ = false;
+    bool                    dcomp_dirty_ = true;
 };
 
 class GlyphIconAtlas final : public IGlyphAtlas {
@@ -382,7 +382,6 @@ public:
 
 private:
     static constexpr uint32_t kGutterPx = 1u;
-    static constexpr uint32_t kEmptySlot = 0xFFFFFFFFu;
 
     struct Shelf {
         uint32_t y = 0;
@@ -411,10 +410,11 @@ private:
         float       viewbox_size = 24.0f;
     };
 
-    uint32_t LookupEntryIndex(const GlyphKey& key) const noexcept;
-    void InsertIntoIndexTable(uint32_t entry_idx);
-    void RebuildIndexTable();
     const Entry* FindAndTouch(const GlyphKey& key) noexcept;
+    int32_t FindEntryIndex(const GlyphKey& key) const noexcept;
+    void RebuildHashIndex() noexcept;
+    void InsertHashEntry(const GlyphKey& key, uint32_t entry_idx) noexcept;
+    static uint64_t HashGlyphKey(const GlyphKey& key) noexcept;
     bool AllocateShelfRect(uint32_t req_w, uint32_t req_h, uint32_t& out_x, uint32_t& out_y) noexcept;
     void EvictLruAndCompact(uint32_t needed_w, uint32_t needed_h);
     void FillQuad(const Entry& e, float dst_x, float dst_y,
@@ -432,7 +432,7 @@ private:
     std::vector<uint8_t>             cpu_pixels_;
     std::vector<Shelf>               shelves_;
     std::vector<Entry>               entries_;
-    std::vector<uint32_t>            index_table_;
+    std::vector<uint32_t>            hash_slots_;
     std::vector<DirtyRect>           dirty_rects_;
     std::vector<RegisteredIcon>      icons_;
     ComRef<ID3D11Texture2D>          gpu_tex_;
@@ -552,8 +552,9 @@ struct WindowBlurCache {
     HWND                             hwnd = nullptr;
     ComRef<ID3D11Texture2D>          scene_tex;
     ComRef<ID3D11ShaderResourceView> scene_srv;
-    BlurPyramidLevel                 down_levels[3]{}; // 1/2, 1/4 (reused as BgBlurTex upsample target), 1/8
-    BlurPyramidLevel                 luma_grid{};      // 1/16 (RG8: luma, alpha)
+    BlurPyramidLevel                 down_levels[3]{};  // 1/2, 1/4 (also BgBlurTex after Pass 5), 1/8
+    BlurPyramidLevel                 cloud_levels[2]{}; // 1/16 (BgCloudTex), 1/32
+    BlurPyramidLevel                 luma_grid{};       // 1/16 (RG8: luma, alpha)
     uint32_t                         vp_w = 0u;
     uint32_t                         vp_h = 0u;
     DXGI_FORMAT                      scene_fmt = DXGI_FORMAT_UNKNOWN;
@@ -562,6 +563,7 @@ struct WindowBlurCache {
     float                            last_blur_dpi_scale = 0.0f;
     bool                             snapshot_valid = false;
     bool                             snapshot_full_viewport = false;
+    bool                             cloud_valid = false;
     BlurCoverageRect                 covered_rects[4]{};
     uint32_t                         covered_rect_count = 0u;
     uint32_t                         alloc_count = 0u;
@@ -649,6 +651,8 @@ private:
                                    uint64_t canvas_epoch, bool& out_blur_ran, bool& out_blur_reused) noexcept;
     bool EnsurePrimBuffer(ID3D11Device* device, uint32_t count) noexcept;
     bool EnsureQuadBuffer(ID3D11Device* device, uint32_t count) noexcept;
+    bool EnsureCbSlots(ID3D11Device* device, ComRef<ID3D11Buffer>& buf, uint32_t& cap_slots,
+                       uint32_t need_slots, uint32_t stride_bytes) noexcept;
 
     struct QueuedQuad {
         GlyphQuad quad{};
@@ -671,6 +675,7 @@ private:
     float                         blur_radius_px_ = 18.0f;
     float                         dpi_scale_ = 1.0f;
     uint32_t                      active_glass_count_ = 0u;
+    bool                          has_cloud_prim_ = false;
     uint64_t                      frame_atlas_compaction_epoch_ = 0u;
     bool                          last_blur_ran_ = false;
     bool                          last_blur_reused_ = false;
@@ -694,10 +699,10 @@ private:
     ComRef<ID3D11Buffer>          cb_kawase_;
     ComRef<ID3D11Buffer>          cb_sdf_;
     ComRef<ID3D11Buffer>          cb_glyph_;
-    uint32_t                      cb_sdf_cap_ = 0u;
-    uint32_t                      cb_glyph_cap_ = 0u;
-    ComRef<ID3D11DeviceContext1>  ctx1_;
-    ID3D11DeviceContext*          ctx1_src_ = nullptr;
+    uint32_t                      cb_sdf_cap_slots_ = 0u;
+    uint32_t                      cb_glyph_cap_slots_ = 0u;
+    ID3D11DeviceContext*          last_ctx_ = nullptr;
+    ComRef<ID3D11DeviceContext1>  last_ctx1_;
     ComRef<ID3D11SamplerState>    samp_linear_;
     ComRef<ID3D11BlendState>      blend_opaque_;
     ComRef<ID3D11BlendState>      blend_premul_;

@@ -147,7 +147,7 @@ QV_CFG_INT  (navigator_align_x,          "minimap",  "align_x",                 
 QV_CFG_INT  (navigator_align_y,          "minimap",  "align_y",                     0, 0, 1,            Portable, kDomMinimap)
 
 QV_CFG_BOOL (show_filmstrip,             "gallery",  "always_show_filmstrip",       false,              Portable, kDomGallery)
-QV_CFG_INT  (gallery_trigger_mode,       "gallery",  "trigger_mode",                1, 0, 2,            Portable, kDomGallery)
+QV_CFG_INT  (gallery_trigger_mode,       "gallery",  "trigger_mode",                1, 0, 3,            Portable, kDomGallery)
 QV_CFG_BOOL (gallery_expand_on_click,    "gallery",  "expand_on_click_only",        true,               Portable, kDomGallery)
 QV_CFG_BOOL (gallery_keep_on_thumb_click,"gallery",  "keep_visible_on_thumb_click", false,              Portable, kDomGallery)
 QV_CFG_FLOAT(gallery_trigger_area_h,     "gallery",  "trigger_area_height",         20.0f, 5.0f, 100.0f,Portable, kDomGallery)

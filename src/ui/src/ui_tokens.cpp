@@ -133,7 +133,8 @@ void PopulateTokensFromPalette(UiTokens& t,
         t.border_strong = 0x52FFFFFFu;
         t.capsule_tint = glass_enabled ? 0x2E1C1F26u : 0xF21C1E24u;
         t.frosted_tint = glass_enabled ? 0x6B181B22u : 0xF51C1E24u;
-        t.docked_edge_tint = glass_enabled ? 0x6B181B22u : 0xF5181B22u;
+        t.docked_edge_tint = glass_enabled ? 0x4A1D222Eu : 0xF5181B22u;
+        t.ambient_cloud_tint = glass_enabled ? 0x451D222Eu : 0xF5181B22u;
         t.solid_utility_fill = 0xCC101216u;
         t.subcard_fill = 0x1EFFFFFFu;
     } else {
@@ -146,7 +147,8 @@ void PopulateTokensFromPalette(UiTokens& t,
         t.border_strong = 0x3D000000u;
         t.capsule_tint = glass_enabled ? 0x36F4F7FCu : 0xF5EEF1F6u;
         t.frosted_tint = glass_enabled ? 0x7DF4F6FAu : 0xF7F4F6FAu;
-        t.docked_edge_tint = glass_enabled ? 0x7DF4F6FAu : 0xF7F4F6FAu;
+        t.docked_edge_tint = glass_enabled ? 0x68F3F6FBu : 0xF7F4F6FAu;
+        t.ambient_cloud_tint = glass_enabled ? 0x64F3F6FBu : 0xF7F4F6FAu;
         t.solid_utility_fill = 0xCC101216u;
         t.subcard_fill = 0x14000000u;
     }
@@ -283,6 +285,9 @@ UiTokens BuildUiTokens(const qv::core::AppConfig& cfg,
         t.docked_edge_tint = ApplyTintDensityAndCustomRgb(
             t.docked_edge_tint, t.glass_tint_density_mul, custom_tint,
             cfg.glass_custom_tint_r, cfg.glass_custom_tint_g, cfg.glass_custom_tint_b, t.is_dark);
+        t.ambient_cloud_tint = ApplyTintDensityAndCustomRgb(
+            t.ambient_cloud_tint, t.glass_tint_density_mul, custom_tint,
+            cfg.glass_custom_tint_r, cfg.glass_custom_tint_g, cfg.glass_custom_tint_b, t.is_dark);
     }
 
     return t;
@@ -377,12 +382,41 @@ qv::rhi::SdfPrimitive UiTokens::BuildSurfacePrimitive(SurfaceVariant variant,
             p.shadow_alpha = 0.0f;
             if (glass_enabled) {
                 p.glass_strength = op;
-                p.blur_mix = std::clamp(0.48f * glass_frost_mul, 0.0f, 0.98f);
+                p.blur_mix = std::clamp(1.0f + 0.85f * glass_frost_mul, 1.0f, 2.0f);
                 p.edge_width_px = 9.0f * dpi_scale;
                 p.refraction_px = 7.5f * dpi_scale * glass_refraction_mul;
                 p.dispersion_px = std::clamp(0.04f * glass_dispersion_mul, 0.0f, 0.14f);
                 p.specular_alpha = std::clamp((is_dark ? 0.36f : 0.42f) * glass_specular_mul * spec_border_k * op, 0.0f, 1.0f);
-                p.noise_alpha = 0.007f * op;
+                p.noise_alpha = 0.009f * op;
+            } else {
+                p.glass_strength = 0.0f;
+                p.blur_mix = 0.0f;
+            }
+            break;
+        }
+        case SurfaceVariant::AmbientCloud: {
+            const float req_r = (corner_radius_px >= 0.0f) ? corner_radius_px : radius_lg;
+            p.corner_radius = resolve_radius(req_r);
+            const bool is_island = (p.corner_radius > 0.5f);
+            p.squircle_n = is_island ? 4.0f : 2.0f;
+            p.fill_rgba8 = glass_enabled ? ambient_cloud_tint : ScaleColorAlpha(ambient_cloud_tint, op);
+            p.border_rgba8 = (glass_enabled || !glass_show_borders || !is_island) ? 0u : ScaleColorAlpha(border_subtle, op);
+            p.border_width = (glass_enabled || !glass_show_borders || !is_island) ? 0.0f : std::max(1.0f, 1.0f * dpi_scale);
+            if (is_island) {
+                p.shadow_sigma = 8.0f * dpi_scale;
+                p.shadow_alpha = std::clamp((is_dark ? 0.24f : 0.12f) * glass_shadow_mul * op, 0.0f, 0.85f);
+            } else {
+                p.shadow_sigma = 0.0f;
+                p.shadow_alpha = 0.0f;
+            }
+            if (glass_enabled) {
+                p.glass_strength = op;
+                p.blur_mix = std::clamp(0.35f + 1.57f * glass_frost_mul, 0.35f, 2.0f);
+                p.edge_width_px = 12.0f * dpi_scale;
+                p.refraction_px = 12.0f * dpi_scale * glass_refraction_mul;
+                p.dispersion_px = std::clamp((is_island ? 0.06f : 0.04f) * glass_dispersion_mul, 0.0f, 0.14f);
+                p.specular_alpha = std::clamp((is_dark ? 0.44f : 0.52f) * glass_specular_mul * spec_border_k * op, 0.0f, 1.0f);
+                p.noise_alpha = 0.011f * op;
             } else {
                 p.glass_strength = 0.0f;
                 p.blur_mix = 0.0f;

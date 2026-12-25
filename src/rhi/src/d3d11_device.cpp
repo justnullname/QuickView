@@ -91,7 +91,7 @@ public:
             factory_.Get(), device_.Get(), static_cast<HWND>(native_hwnd), width, height, hdr_scrgb);
         if (context_) context_->Flush();
         pending_release_flush_ = false;
-        if (dcomp_device_ && SUCCEEDED(dcomp_device_->Commit())) presenter_.ClearDCompDirty();
+        if (dcomp_device_ && presenter_.IsDCompDirty() && SUCCEEDED(dcomp_device_->Commit())) presenter_.ClearDCompDirty();
     }
 
     bool IsSwapChainHdrScRgb(void* native_hwnd) const noexcept override {

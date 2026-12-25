@@ -92,10 +92,15 @@ ViewerSession::~ViewerSession() {
 
 void ViewerSession::TeardownActiveMediaAndJobs() noexcept {
     if (window_) {
+        window_->KillTimerId(kTimerFrame0Fallback);
         window_->KillTimerId(kTimerAnimFrame);
         window_->KillTimerId(kTimerSvgRoi);
         window_->KillTimerId(kTimerTitanDebounce);
         window_->KillTimerId(kTimerRapidFlip);
+    }
+    if (boot_slot_) {
+        boot_slot_->bound_window.store(nullptr, std::memory_order_release);
+        boot_slot_.reset();
     }
     uint64_t next_gen = 0;
     if (services_.scheduler) {
@@ -120,6 +125,46 @@ void ViewerSession::TeardownActiveMediaAndJobs() noexcept {
         services_.rhi->SetWebViewVisualTransform(window_->NativeHandle(), false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
     }
     InvalidateSvgRoi();
+}
+
+void ViewerSession::RebindDirectoryWatcherForDrop(std::string_view path_utf8) noexcept {
+    if (!window_ || services_.bench.mode != BenchMode::None) return;
+    std::string_view dir = path_utf8;
+    if (services_.file_system && !services_.file_system->IsDirectory(path_utf8)) {
+        const size_t sep = path_utf8.find_last_of("\\/");
+        dir = (sep == std::string_view::npos) ? std::string_view{} : path_utf8.substr(0, sep);
+    }
+    if (dir_watcher_) {
+        dir_watcher_->Stop();
+        dir_watcher_.reset();
+    }
+    if (!dir.empty()) {
+        dir_watcher_ = qv::pal::CreateWin32FileWatcher();
+        if (dir_watcher_) {
+            (void)dir_watcher_->WatchDirectory(dir, [](void* ctx) {
+                auto* self = static_cast<ViewerSession*>(ctx);
+                if (self->window_) self->window_->PostWindowAppMsg(kMsgDirChanged, 0, 0);
+            }, this);
+        }
+    }
+}
+
+void ViewerSession::ResetCanvasForEmptyFolder() noexcept {
+    if (services_.rhi && primary_tex_ != qv::rhi::kInvalidTexture) {
+        services_.rhi->ReleaseTexture(primary_tex_);
+    }
+    primary_tex_ = qv::rhi::kInvalidTexture;
+    primary_tex_vram_bytes_ = 0u;
+    boot_full_frame_.Release();
+    img_raw_w_ = 0u;
+    img_raw_h_ = 0u;
+    img_logical_w_ = 0u;
+    img_logical_h_ = 0u;
+    if (window_) {
+        window_->SetTitle("QuickView");
+        RenderCanvasGpu(false);
+        window_->Invalidate();
+    }
 }
 
 bool ViewerSession::TryStoreDecodeResult(std::unique_ptr<AsyncDecodeResult> res) noexcept {

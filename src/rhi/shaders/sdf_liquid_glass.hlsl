@@ -33,6 +33,7 @@ StructuredBuffer<SdfPrimitiveGpu> b_prims     : register(t0);
 Texture2D<float4>                 t_bg_wide   : register(t1); // 1/4-res Dual Kawase blur (BgBlurTex)
 Texture2D<float2>                 t_luma_grid : register(t2); // 1/16 low-frequency backdrop (luma, alpha)
 Texture2D<float4>                 t_scene     : register(t3); // Sharp backdrop copy (SceneTex)
+Texture2D<float4>                 t_bg_cloud  : register(t4); // 1/16-res silky Dual Kawase color cloud (BgCloudTex)
 SamplerState                      s_linear    : register(s0);
 
 struct VSOut {
@@ -330,8 +331,11 @@ float4 PSMain(VSOut inp) : SV_Target {
         // Center zone (t <= 0.001 and no ripple): single sample, zero chromatic dispersion.
         float disp_frac = clamp(p.params1.w, 0.0f, 0.14f);
         float d_shift = disp_frac * shift * t;
-        float blur_mix = saturate(p.params3.x);
+        float raw_blur_mix = p.params3.x;
+        float blur_mix = saturate(raw_blur_mix);
+        float cloud_t = saturate(raw_blur_mix - 1.0f);
         float eff_blur_mix = blur_mix * (1.0f - 0.65f * t * t);
+        float eff_cloud_t = cloud_t * (1.0f - 0.35f * t * t);
         float rim_soft = (t > 0.01f) ? (0.85f * dpi_scale * profile) : 0.0f;
 
         float4 sharp_s;
@@ -345,33 +349,55 @@ float4 PSMain(VSOut inp) : SV_Target {
         }
 
         float4 bg_sample = sharp_s;
-        if (eff_blur_mix > 0.005f) {
-            float4 blur_s = t_bg_wide.SampleLevel(s_linear, saturate((inp.px_pos + off_px) * inv_viewport_size), 0.0f);
-            bg_sample = lerp(sharp_s, blur_s, eff_blur_mix);
+        if (eff_blur_mix > 0.005f || eff_cloud_t > 0.005f) {
+            float2 bg_uv = saturate((inp.px_pos + off_px) * inv_viewport_size);
+            float4 blur_s = t_bg_wide.SampleLevel(s_linear, bg_uv, 0.0f);
+            float4 cloud_s = (eff_cloud_t > 0.005f)
+                                 ? t_bg_cloud.SampleLevel(s_linear, bg_uv, 0.0f)
+                                 : blur_s;
+            float4 wide_s = lerp(blur_s, cloud_s, eff_cloud_t);
+            bg_sample = lerp(sharp_s, wide_s, max(eff_blur_mix, eff_cloud_t));
         }
 
         // Transparent/Mica canvas protection: never treat RGBA(0,0,0,0) as opaque solid black!
         float bg_a = saturate(bg_sample.a);
         float3 bg_rgb = (bg_a > 0.01f) ? saturate(bg_sample.rgb / max(bg_a, 0.01f)) : float3(0.0f, 0.0f, 0.0f);
 
-        // Vibrancy boost (Atrium): keeps refracted photography crystal clear and rich.
-        float bg_luma = dot(bg_rgb, float3(0.2126f, 0.7152f, 0.0722f));
-        bg_rgb = saturate(lerp(bg_luma.xxx, bg_rgb, 1.18f) * 1.04f);
-
-        // Symmetric Dark/Light theme optical adaptation via 50% container average + 50% local LumaGrid blend:
-        // Balances container-wide unity with strong local contrast readability on busy / split-tone photos.
         float fill_luma = dot(fill_col.rgb, float3(0.2126f, 0.7152f, 0.0722f));
         bool is_dark_glass = (fill_luma < 0.50f);
         bool is_droplet = (p.params3.x < 0.12f);
         bool ambient_dimmer = (p.params0.y >= 0.0f);
 
+        // Vibrancy boost (Atrium + iOS luminous cloud boost): keeps refracted & melted hues rich.
+        float bg_luma = dot(bg_rgb, float3(0.2126f, 0.7152f, 0.0722f));
+        float sat_boost = lerp(1.18f, is_dark_glass ? 1.72f : 1.55f, cloud_t);
+        bg_rgb = saturate(lerp(bg_luma.xxx, bg_rgb, sat_boost) * lerp(1.04f, 1.06f, cloud_t));
+
+        // iOS luminous tone compression for large ambient cloud surfaces (replaces muddy dark paint).
+        if (cloud_t > 0.005f) {
+            if (is_dark_glass) {
+                float l = max(dot(bg_rgb, float3(0.2126f, 0.7152f, 0.0722f)), 1e-4f);
+                float l_comp = (l / (1.0f + 1.15f * l)) * 0.92f;
+                float3 cloud_rgb = bg_rgb * (l_comp / l) +
+                                   float3(0.032f, 0.036f, 0.048f) * (1.0f - saturate(l * 2.5f));
+                bg_rgb = lerp(bg_rgb, saturate(cloud_rgb), cloud_t);
+            } else {
+                float3 pastel = lerp(float3(0.84f, 0.87f, 0.92f), bg_rgb, 0.48f);
+                float lum_post = dot(bg_rgb, float3(0.2126f, 0.7152f, 0.0722f));
+                bg_rgb = lerp(bg_rgb, saturate(pastel), cloud_t * (1.0f - 0.35f * smoothstep(0.55f, 0.95f, lum_post)));
+            }
+        }
+
+        // Symmetric Dark/Light theme optical adaptation via 50% container average + 50% local LumaGrid blend:
+        // Balances container-wide unity with strong local contrast readability on busy / split-tone photos.
         float spec_boost = 1.0f;
         if (ambient_dimmer) {
             float2 la_local = t_luma_grid.SampleLevel(s_linear, saturate(inp.px_pos * inv_viewport_size), 0.0f);
             float2 la = lerp(inp.la_container, la_local, 0.50f);
             if (is_dark_glass) {
                 float bright_t = smoothstep(0.52f, 0.98f, la.x) * smoothstep(0.45f, 0.85f, la.y);
-                bg_rgb *= lerp(1.0f, 0.63f, bright_t);
+                float dim_factor = lerp(1.0f, 0.63f, bright_t);
+                bg_rgb *= lerp(dim_factor, 1.0f, cloud_t);
                 if (is_droplet) {
                     bg_rgb = saturate(bg_rgb + 0.085f);
                     spec_boost = 1.0f + 0.25f * bright_t;
@@ -380,7 +406,7 @@ float4 PSMain(VSOut inp) : SV_Target {
                 }
             } else {
                 float dark_t = (1.0f - smoothstep(0.05f, 0.45f, la.x)) * smoothstep(0.35f, 0.80f, la.y);
-                bg_rgb = lerp(bg_rgb, float3(0.84f, 0.86f, 0.90f), 0.78f * dark_t);
+                bg_rgb = lerp(bg_rgb, float3(0.84f, 0.86f, 0.90f), 0.78f * dark_t * (1.0f - cloud_t));
                 if (is_droplet) {
                     bg_rgb = saturate(bg_rgb + lerp(-0.035f, 0.06f, dark_t));
                 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "qv_core/config_store.h"
+#include "qv_core/types.h"
 #include "qv_rhi/rhi_device.h"
 #include "qv_rhi/sdf_ui.h"
 #include "qv_ui/filmstrip_policy.h"
@@ -39,7 +40,7 @@ struct GalleryItemView {
 };
 
 struct GalleryConfig {
-    int32_t  trigger_mode = 1;                  // 0=Hover Auto, 1=Hover Hotspot Delay, 2=Click Hotspot
+    int32_t  trigger_mode = 1;                  // 0=Hover Auto, 1=Hover Hotspot Delay, 2=Click Hotspot, 3=Disabled
     bool     always_show_filmstrip = false;
     bool     expand_on_click_only = true;
     bool     keep_visible_on_thumb_click = false;
@@ -49,7 +50,7 @@ struct GalleryConfig {
     int32_t  thumbnail_size_px = 0;             // 0=Auto columns, >0=manual px
     float    filmstrip_height_dp = 140.0f;
     int32_t  view_style = 0;                    // 0=Grid, 1=Detail
-    float    backdrop_opacity_pct = 0.0f;       // 0=default UiTokens opacity, 1..100=override %
+    float    backdrop_opacity_pct = 0.0f;       // 0=default UiTokens opacity, 10..100=override %
     uint32_t detail_columns_mask = 0x3Fu;       // bit0=Res, bit1=Size, bit2=Format, bit3=Loc, bit4=Modified, bit5=Entropy
 };
 
@@ -60,6 +61,8 @@ struct GalleryPendingWriteback {
     int32_t view_style = 0;
     bool    pin_dirty = false;
     bool    always_show_filmstrip = false;
+    bool    filmstrip_height_dirty = false;
+    float   filmstrip_height_dp = 140.0f;
 };
 
 struct GalleryThumbInfo {
@@ -78,17 +81,19 @@ struct GalleryDataSource {
     uint32_t                         main_img_oriented_w = 0;
     uint32_t                         main_img_oriented_h = 0;
     bool                             always_show_filmstrip = false;
+    int32_t                          local_utc_offset_minutes = 0;
     GalleryThumbLookupFn             lookup_thumb = nullptr;
     GalleryVisibleRangeFn            notify_visible_range = nullptr;
     void*                            user_ctx = nullptr;
 };
 
 struct GalleryAction {
-    bool    consumed = false;
-    bool    needs_redraw = false;
-    bool    closed_overlay = false;
-    bool    allow_window_drag = false;
-    int32_t open_index = -1; // >= 0 when user clicks/activates an item to view
+    bool                  consumed = false;
+    bool                  needs_redraw = false;
+    bool                  closed_overlay = false;
+    bool                  allow_window_drag = false;
+    int32_t               open_index = -1; // >= 0 when user clicks/activates an item to view
+    qv::core::CursorShape cursor = qv::core::CursorShape::Default;
 };
 
 // Pure C++23 Gallery & Filmstrip view consuming M3-B1 widgets (FrostedPanel, Button, Slider,
@@ -97,10 +102,15 @@ class GalleryView {
 public:
     static constexpr float    kHotspotWidthDp = 400.0f;
     static constexpr float    kHotspotHeightDp = 40.0f;
+    static constexpr float    kHotspotIconSizeDp = 18.0f;
+    static constexpr float    kHotspotIconYDp = 8.0f;
     static constexpr float    kLeaveToleranceDp = 40.0f;
-    static constexpr float    kBottomBarHeightDp = 32.0f;
+    static constexpr float    kFilmstripTopMarginDp = 8.0f;
+    static constexpr float    kBottomBarHeightDp = 38.0f;
+    static constexpr float    kResizeBorderHitDp = 5.0f;
     static constexpr float    kThumbMinPx = 80.0f;
     static constexpr float    kThumbMaxPx = 300.0f;
+    static constexpr float    kThumbAutoResetPx = 140.0f;
     static constexpr float    kThumbTierThresholdPx = 210.0f;
     static constexpr uint32_t kThumbTierSmall = 320u;
     static constexpr uint32_t kThumbTierLarge = 512u;
@@ -114,10 +124,17 @@ public:
     bool IsFullGrid() const noexcept { return mode_ == GalleryMode::FullGrid; }
     bool IsPinned() const noexcept { return pinned_; }
     bool IsTopHotspotActive() const noexcept { return hovering_hotspot_ && mode_ == GalleryMode::Hidden; }
+    bool IsTopHotspotVisualVisible() const noexcept;
+    bool NeedsAnimTick() const noexcept;
+    bool IsDraggingAny() const noexcept;
     uint32_t AppliedThumbTierPx() const noexcept { return applied_thumb_tier_; }
     float PreferredThumbSizePx() const noexcept { return preferred_thumb_px_; }
+    float FilmstripHeightDp() const noexcept { return cfg_.filmstrip_height_dp; }
     bool IsAutoColumns() const noexcept { return auto_cols_; }
     int32_t SelectedIndex() const noexcept { return selected_index_; }
+    int32_t HoveredIndex() const noexcept { return hovered_index_; }
+    float FilmstripScrollX() const noexcept { return film_scroll_x_; }
+    float GridScrollY() const noexcept { return grid_scroll_y_; }
     const FilmstripPolicy& Policy() const noexcept { return policy_; }
 
     void Open(GalleryMode target_mode, int32_t active_index, uint64_t now_ms) noexcept;
@@ -128,6 +145,8 @@ public:
     void SetViewStyle(GalleryViewStyle style) noexcept { view_style_ = style; }
     void SetPreferredThumbSizePx(float size_px, uint64_t now_ms) noexcept;
     void SetAutoColumns(bool enabled) noexcept { auto_cols_ = enabled; }
+    void SetDoubleClickWindowMs(uint32_t ms) noexcept { dblclick_window_ms_ = (ms > 0u) ? ms : 500u; }
+    void CancelDrag() noexcept;
 
     void ApplyConfig(const qv::core::AppConfig& cfg, bool apply_startup_state = false) noexcept;
     void SetConfig(const GalleryConfig& cfg, bool apply_startup_state = false) noexcept;
@@ -135,19 +154,26 @@ public:
     bool ConsumePendingConfigWriteback(GalleryPendingWriteback& out) noexcept;
 
     // 6-column detail formatter & 8-language localized labels (pure C++23, directly unit-testable).
+    static int32_t ComputeDetailColumnCount(float avail_w_px, float dpi_scale, uint32_t columns_mask) noexcept;
+    static std::string_view ParentDirPathUtf8(std::string_view full_path) noexcept;
     static std::string FormatDetailMetadataLine(const GalleryItemView& item,
                                                 uint32_t columns_mask,
-                                                Language lang) noexcept;
+                                                Language lang,
+                                                int32_t utc_offset_minutes = 0,
+                                                bool include_location = true) noexcept;
     static std::string FormatFileTimeUtc(int64_t filetime_100ns) noexcept;
+    static std::string FormatFileTimeLocal(int64_t filetime_100ns, int32_t utc_offset_minutes) noexcept;
     static std::string_view LocalizedAutoLabel(Language lang) noexcept;
     static std::string FormatSelectedCount(size_t count, Language lang) noexcept;
     static std::string_view LocalizedCloudBadge(Language lang) noexcept;
     static std::string_view LocalizedEmptyState(Language lang) noexcept;
     static std::string_view LocalizedPinTooltip(bool pinned, Language lang) noexcept;
-    bool GetHoveredTooltip(Rect& out_anchor, std::string_view& out_text, Language lang) const noexcept;
+    bool GetHoveredTooltip(Rect& out_anchor, std::string_view& out_text, Language lang,
+                           const GalleryDataSource* src = nullptr) const noexcept;
 
-    // Modal suspend hook (Settings/Crop/Help/etc.).
-    void SetModalSuspended(bool suspended, bool always_show_cfg, int32_t active_index, uint64_t now_ms) noexcept;
+    // Modal suspend hook (Settings/Crop/Help/Compare/Peek/Overlay).
+    void SetModalSuspended(bool suspended, bool always_show_cfg, int32_t active_index, uint64_t now_ms,
+                           FilmstripSuspendReason reason = FilmstripSuspendReason::ModalOverlay) noexcept;
 
     // Height reserved at top of viewport when Filmstrip is pinned (0 when unpinned or hidden).
     float PinnedTopInsetPx(float viewport_w_px, float viewport_h_px, float dpi_scale,
@@ -166,7 +192,7 @@ public:
     bool IsMultiSelected(size_t index) const noexcept;
     void ClearMultiSelection() noexcept;
 
-    // Periodic tick for window-size suspend policy, 3000ms recenter cooldown, and 150ms slider tier debounce.
+    // Periodic tick for window-size suspend policy, 3000ms recenter cooldown, inertia, dwell, and 150ms slider tier debounce.
     bool Update(uint64_t now_ms,
                 float viewport_w_px, float viewport_h_px, float dpi_scale,
                 const GalleryDataSource& src) noexcept;
@@ -186,7 +212,7 @@ public:
 
     GalleryAction OnWheel(float x_px, float y_px, float delta_y, uint64_t now_ms,
                           float viewport_w_px, float viewport_h_px, float dpi_scale,
-                          const GalleryDataSource& src) noexcept;
+                          const GalleryDataSource& src, uint8_t mods = 0u) noexcept;
 
     // Pure virtual-key codes (using standard VK values: Left=0x25, Up=0x26, Right=0x27, Down=0x28, Return=0x0D, Escape=0x1B).
     GalleryAction OnKeyDown(uint32_t vk_code, uint64_t now_ms,
@@ -204,8 +230,11 @@ private:
     struct GridMetrics {
         int32_t cols = 4;
         int32_t rows = 0;
+        int32_t min_cols = 2;
+        int32_t max_cols = 12;
         float   pad_px = 16.0f;
         float   gap_px = 12.0f;
+        float   avail_w_px = 100.0f;
         float   cell_w = 140.0f;
         float   cell_h = 140.0f;
         float   content_h = 0.0f;
@@ -227,6 +256,7 @@ private:
         float gap_px = 12.0f;
         float side_margin_px = 40.0f;
         float strip_h_px = 150.0f;
+        float island_r = 18.0f;
         Rect  strip_rect{};
         Rect  thumbs_clip{};
         Rect  pin_rect{};
@@ -235,12 +265,40 @@ private:
         Rect  handle_rect{};
     };
 
+    // Hotspot helpers (implemented in gallery_hotspot.cpp)
+    Rect ComputeHotspotNeckRect(float vp_w, float dpi) const noexcept;
+    Rect ComputeHotspotIconRect(float vp_w, float dpi) const noexcept;
+    Rect ComputeHotspotIconHitRect(float vp_w, float dpi) const noexcept;
+    GalleryAction UpdateHotspotOnMove(float x_px, float y_px, uint64_t now_ms,
+                                      float vp_w, float vp_h, float dpi,
+                                      const GalleryDataSource& src) noexcept;
+    GalleryAction TryClickHotspot(float x_px, float y_px, uint64_t now_ms,
+                                  float vp_w, float vp_h, float dpi,
+                                  const GalleryDataSource& src) noexcept;
+    void EmitTopHotspot(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
+                        float vp_w, float vp_h) noexcept;
+
+    // Grid input & card geometry helpers (implemented in gallery_grid_input.cpp)
+    Rect ComputeGridCellRect(const GridMetrics& gm, size_t idx) const noexcept;
+    Rect ComputeDetailThumbRect(const Rect& cell, float dpi) const noexcept;
+    Rect ComputeCardPreviewBtnRect(const Rect& cell, float dpi) const noexcept;
+    int32_t HitTestGridItem(float x_px, float y_px, const GridMetrics& gm, size_t count,
+                            float dpi, bool& out_hit_checkbox, bool& out_hit_preview,
+                            bool& out_hit_detail_thumb) const noexcept;
+    GalleryAction OnGridPointerMove(float x_px, float y_px, uint64_t now_ms,
+                                    float vp_w, float vp_h, float dpi,
+                                    const GalleryDataSource& src) noexcept;
+    GalleryAction OnGridPointerDown(float x_px, float y_px, uint64_t now_ms,
+                                    bool ctrl_down, bool shift_down, bool is_double_click,
+                                    float vp_w, float vp_h, float dpi,
+                                    const GalleryDataSource& src) noexcept;
+    GalleryAction OnGridPointerUp(float x_px, float y_px, uint64_t now_ms) noexcept;
+    float SnapGridSliderThumbPx(const GridMetrics& gm, float x_px) const noexcept;
+
     FilmMetrics ComputeFilmMetrics(float vp_w, float vp_h, float dpi,
                                    const GalleryDataSource& src) const noexcept;
     GridMetrics ComputeGridMetrics(float vp_w, float vp_h, float dpi, size_t count) const noexcept;
     int32_t HitTestFilmstripItem(float x_px, float y_px, const FilmMetrics& fm, size_t count) const noexcept;
-    int32_t HitTestGridItem(float x_px, float y_px, const GridMetrics& gm, size_t count,
-                            bool& out_hit_checkbox) const noexcept;
     void EnsureSelectionVisibleFilmstrip(const FilmMetrics& fm, size_t count) noexcept;
     void EnsureSelectionVisibleGrid(const GridMetrics& gm, size_t count) noexcept;
     void ToggleMultiSelect(size_t index, size_t total, bool shift_range) noexcept;
@@ -251,7 +309,7 @@ private:
                       float vp_w, float vp_h, const GalleryDataSource& src) noexcept;
     void EmitDetailCardText(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
                             const Rect& cell, const Rect& thumb_rect,
-                            const GalleryItemView& item) const noexcept;
+                            const GalleryItemView& item, int32_t utc_offset_minutes) const noexcept;
     void EmitEmptyState(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
                         const Rect& area) const noexcept;
     void EmitGridBottomBar(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
@@ -271,22 +329,36 @@ private:
     FilmstripPolicy      policy_{};
     bool                 pinned_ = false;
     bool                 auto_cols_ = true;
-    float                preferred_thumb_px_ = 150.0f;
+    float                preferred_thumb_px_ = kThumbAutoResetPx;
     uint32_t             applied_thumb_tier_ = kThumbTierSmall;
     bool                 slider_tier_dirty_ = false;
     uint64_t             slider_last_change_ms_ = 0u;
     uint64_t             hotspot_enter_ms_ = 0u;
+    uint64_t             hotspot_last_tick_ms_ = 0u;
+    float                hotspot_dwell_progress_ = 0.0f;
+    bool                 hotspot_icon_hovered_ = false;
+    bool                 suppress_hover_until_leave_ = false;
+    uint64_t             expand_hover_enter_ms_ = 0u;
     uint64_t             filmstrip_leave_ms_ = 0u;
     Rect                 last_pin_rect_{};
+    Rect                 last_hovered_item_rect_{};
+    mutable std::string  cached_tooltip_{};
 
     int32_t              selected_index_ = -1;
     int32_t              hovered_index_ = -1;
+    bool                 preview_btn_hovered_ = false;
     int32_t              last_synced_nav_ = -2;
     int32_t              multi_anchor_ = -1;
+    int32_t              last_toggled_idx_ = -1;
+    uint8_t              last_toggled_prev_state_ = 0u;
+    uint64_t             last_toggled_ms_ = 0u;
+    uint32_t             dblclick_window_ms_ = 500u;
     std::vector<uint8_t> multi_selected_;
 
     float                film_scroll_x_ = 0.0f;
     float                film_max_scroll_x_ = 0.0f;
+    float                film_velocity_x_ = 0.0f;
+    uint64_t             film_last_inertia_ms_ = 0u;
     float                grid_scroll_y_ = 0.0f;
     float                grid_max_scroll_y_ = 0.0f;
 
@@ -297,8 +369,21 @@ private:
     bool                 arrow_left_hovered_ = false;
     bool                 arrow_right_hovered_ = false;
     bool                 handle_hovered_ = false;
+    bool                 border_resize_hovered_ = false;
     bool                 dragging_handle_ = false;
     float                handle_drag_start_y_ = 0.0f;
+    bool                 resizing_filmstrip_ = false;
+    float                resize_start_y_ = 0.0f;
+    float                resize_start_height_dp_ = 140.0f;
+    bool                 body_drag_pending_ = false;
+    bool                 body_dragging_h_ = false;
+    bool                 body_dragging_v_ = false;
+    float                body_drag_start_x_ = 0.0f;
+    float                body_drag_start_y_ = 0.0f;
+    float                body_drag_last_x_ = 0.0f;
+    uint64_t             body_drag_last_ms_ = 0u;
+    bool                 body_drag_moved_ = false;
+    int32_t              body_drag_down_idx_ = -1;
 
     int32_t              seg_hovered_ = -1;
     bool                 auto_hovered_ = false;

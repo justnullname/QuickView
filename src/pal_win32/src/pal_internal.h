@@ -34,6 +34,7 @@ const DwmApiTable& GetDwmApi() noexcept;
 void DetachDefaultIme(HWND hwnd) noexcept;
 uint32_t QueryWindowDpiDynamic(HWND hwnd) noexcept;
 void ClampMaximizedBounds(HWND hwnd, RECT& io_rect) noexcept;
+void ApplyMinTrackSize(HWND hwnd, int32_t min_w, int32_t min_h, void* lparam_mmi) noexcept;
 void EnableShellFileDrop(HWND hwnd) noexcept;
 std::string ExtractFirstDroppedFileUtf8(HANDLE hdrop) noexcept;
 void ApplyImmersiveDarkFrame(HWND hwnd) noexcept;
