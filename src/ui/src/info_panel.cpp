@@ -74,8 +74,8 @@ Rect InfoPanel::ComputePanelRect(float viewport_w_px,
         panel_w = std::clamp(non_text_w + detail::MeasureUtf8WidthInfo(line, font_px, batcher),
                              min_panel_w, max_panel_w);
     } else {
-        // v6 compact InfoPanel blueprint: no title header bar, starts directly at Row 0 (File),
-        // icon(18dp) + label(54dp) + value, 18dp compact row height, width clamped to 230..310dp.
+        // v6 compact InfoPanel blueprint: no title header bar; top-right '-'/'x' occupy 4..20dp,
+        // Row 0 (File) starts cleanly at 24dp for top breathing room and full-width filenames.
         const float pad = DpToPx(8.0f, s);
         const float row_h = DpToPx(18.0f, s);
         const float icon_col_w = DpToPx(18.0f, s);
@@ -89,13 +89,12 @@ Rect InfoPanel::ComputePanelRect(float viewport_w_px,
             if (!r.value_sub.empty()) {
                 w += detail::MeasureUtf8WidthInfo(r.value_sub, font_px, batcher) + DpToPx(8.0f, s);
             }
-            if (i == 0u) w += DpToPx(38.0f, s); // Room for top-right '-' and 'x' buttons
             max_row_w = std::max(max_row_w, w);
         }
         const float max_panel_w = std::max(DpToPx(120.0f, s), std::min(DpToPx(310.0f, s), max_right - min_left));
         const float min_panel_w = std::min(DpToPx(230.0f, s), max_panel_w);
         panel_w = std::clamp(max_row_w, min_panel_w, max_panel_w);
-        panel_h = DpToPx(6.0f, s) + static_cast<float>(rows_.size()) * row_h + DpToPx(8.0f, s);
+        panel_h = DpToPx(24.0f, s) + static_cast<float>(rows_.size()) * row_h + DpToPx(8.0f, s);
         if (data.has_histogram && ShouldShowHistogram()) {
             panel_h += DpToPx(74.0f, s);
         }
@@ -198,6 +197,9 @@ InfoPanelAction InfoPanel::OnPointerMove(float x_px, float y_px,
     }
 
     act.consumed = panel_rect_.Contains(x_px, y_px);
+    if (gps_link_hovered_) {
+        act.cursor = qv::core::CursorShape::Hand;
+    }
     act.needs_redraw = (toggle_hovered_ != prev_t) || (close_hovered_ != prev_c) ||
                        (gps_coord_hovered_ != prev_gc) || (gps_link_hovered_ != prev_gl) ||
                        (hovered_row_ != prev_r);
@@ -384,11 +386,11 @@ void InfoPanel::Emit(qv::rhi::ISdfUiBatcher& batcher,
 
     const float pad = DpToPx(8.0f, s);
     const float btn_sz = DpToPx(16.0f, s);
-    const float btn_y = panel_rect_.y + DpToPx(5.0f, s);
+    const float btn_y = panel_rect_.y + DpToPx(4.0f, s);
     close_btn_rect_ = Rect{panel_rect_.Right() - DpToPx(5.0f, s) - btn_sz, btn_y, btn_sz, btn_sz};
     toggle_btn_rect_ = Rect{close_btn_rect_.x - DpToPx(3.0f, s) - btn_sz, btn_y, btn_sz, btn_sz};
 
-    // Key-value grid: icon(18dp) + label(54dp) + value, compact 18dp rows starting directly at File.
+    // Key-value grid: icon(18dp) + label(54dp) + value, compact 18dp rows starting at 24dp below top edge.
     const float icon_col_w = DpToPx(18.0f, s);
     const float label_col_w = DpToPx(54.0f, s);
     const float row_h = DpToPx(18.0f, s);
@@ -396,9 +398,9 @@ void InfoPanel::Emit(qv::rhi::ISdfUiBatcher& batcher,
     const float value_max_w = std::max(DpToPx(40.0f, s), panel_rect_.Right() - pad - value_x);
     BuildRows(data, value_max_w, font_px, &batcher, s);
 
-    float cur_y = panel_rect_.y + DpToPx(6.0f, s);
+    float cur_y = panel_rect_.y + DpToPx(24.0f, s);
     const float icon_sz = DpToPx(12.0f, s);
-    const uint32_t icon_col = ScaleColorAlpha(tokens.fg_muted, 0.88f);
+    const uint32_t icon_col = tokens.fg_normal;
     for (size_t i = 0; i < rows_.size(); ++i) {
         auto& row = rows_[i];
         row.rect_px = Rect{panel_rect_.x + pad * 0.5f, cur_y, panel_rect_.w - pad, row_h};
@@ -418,7 +420,7 @@ void InfoPanel::Emit(qv::rhi::ISdfUiBatcher& batcher,
         batcher.PushTextRun(row.label, panel_rect_.x + pad + icon_col_w, ty, label_col_w - DpToPx(3.0f, s),
                             font_px, tokens.fg_muted, tokens.locale_bcp47, false);
 
-        const float row_val_w = (i == 0u) ? std::max(DpToPx(12.0f, s), value_max_w - DpToPx(38.0f, s)) : value_max_w;
+        const float row_val_w = value_max_w;
         const uint32_t val_col = row.is_hdr_pro_toggle ? tokens.accent : tokens.fg_normal;
         const uint32_t sub_col = row.is_hdr_pro_toggle ? tokens.accent : tokens.fg_muted;
         if (row.display_sub.empty()) {
@@ -506,21 +508,16 @@ void InfoPanel::Emit(qv::rhi::ISdfUiBatcher& batcher,
             batcher.PushTextRun(gline, gps_coord_rect_.x, gps_y + DpToPx(2.0f, s),
                                 gps_coord_rect_.w, font_px, tokens.fg_normal, tokens.locale_bcp47, false);
 
-            const float link_w = std::min(DpToPx(85.0f, s), std::max(DpToPx(32.0f, s), panel_rect_.w - pad * 2.0f));
+            const float measured_link_w = detail::MeasureUtf8WidthInfo("OpenMap", font_px, &batcher) + DpToPx(2.0f, s);
+            const float max_link_w = std::max(DpToPx(32.0f, s), panel_rect_.w - pad * 2.0f);
+            const float link_w = std::clamp(measured_link_w, DpToPx(32.0f, s), max_link_w);
             gps_link_rect_ = Rect{panel_rect_.Right() - pad - link_w, line2_y, link_w, line_h};
             if (data.has_gps_alt) {
-                const float alt_w = std::max(DpToPx(16.0f, s), panel_rect_.w - pad * 2.0f - DpToPx(90.0f, s));
+                const float alt_w = std::max(DpToPx(16.0f, s), gps_link_rect_.x - (panel_rect_.x + pad) - DpToPx(8.0f, s));
                 char aline[64]{};
                 std::snprintf(aline, sizeof(aline), "Alt: %.1fm", data.gps_alt_m);
                 batcher.PushTextRun(aline, panel_rect_.x + pad, line2_y + DpToPx(2.0f, s),
-                                    alt_w, font_px, tokens.fg_muted, tokens.locale_bcp47, false);
-            }
-            if (gps_link_hovered_) {
-                qv::rhi::SdfPrimitive hl{};
-                gps_link_rect_.ToArray(hl.rect);
-                hl.corner_radius = DpToPx(4.0f, s);
-                hl.fill_rgba8 = tokens.bg_hover;
-                batcher.PushPrimitive(hl);
+                                    alt_w, font_px, tokens.fg_normal, tokens.locale_bcp47, false);
             }
             const uint32_t link_col = gps_link_hovered_ ? tokens.accent_hover : tokens.accent;
             batcher.PushTextRun("OpenMap", gps_link_rect_.x, line2_y + DpToPx(2.0f, s),

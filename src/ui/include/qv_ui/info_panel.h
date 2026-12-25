@@ -1,5 +1,6 @@
 #pragma once
 #include "qv_core/config_store.h"
+#include "qv_core/types.h"
 #include "qv_rhi/rhi_device.h"
 #include "qv_rhi/sdf_ui.h"
 #include "qv_ui/i18n_strings.h"
@@ -129,9 +130,10 @@ struct InfoPanelAction {
     uint8_t     new_align_y = 0;
     float       new_offset_x_dp = 16.0f;
     float       new_offset_y_dp = 32.0f;
-    std::string copy_text_utf8;
-    std::string copy_osd_utf8;
-    std::string open_url_utf8;
+    std::string           copy_text_utf8;
+    std::string           copy_osd_utf8;
+    std::string           open_url_utf8;
+    qv::core::CursorShape cursor = qv::core::CursorShape::Default;
 };
 
 struct InfoPanelRow {

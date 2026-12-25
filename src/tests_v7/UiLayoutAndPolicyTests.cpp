@@ -1004,19 +1004,25 @@ TEST(UiLayoutAndPolicyTests, MinimapHoverOnlyUnbackedCloseButtonAndRedHighlight)
 
 TEST(UiLayoutAndPolicyTests, InfoPanelLite22TokensAnimatedHdrProScaleOverlayAndDragCancel) {
     struct SpyInfoBatcher final : public qv::rhi::ISdfUiBatcher {
-        struct Run { std::string text; float x = 0.0f; float w = 0.0f; };
+        struct Run { std::string text; float x = 0.0f; float w = 0.0f; uint32_t col = 0u; };
+        struct Icon { std::string id; uint32_t col = 0u; };
         std::vector<Run> runs;
+        std::vector<Icon> icons;
+        uint32_t prim_count = 0u;
         void SetGlassBlurEnabled(bool, float) noexcept override {}
         void SetDpiScale(float) noexcept override {}
-        void PushPrimitive(const qv::rhi::SdfPrimitive&) override {}
+        void PushPrimitive(const qv::rhi::SdfPrimitive&) override { ++prim_count; }
         void PushGlyphQuad(const qv::rhi::GlyphQuad&) override {}
-        void PushTextRun(std::string_view t, float x, float, float w, float, uint32_t, std::string_view, bool) override {
-            runs.push_back(Run{std::string(t), x, w});
+        void PushTextRun(std::string_view t, float x, float, float w, float, uint32_t c, std::string_view, bool) override {
+            runs.push_back(Run{std::string(t), x, w, c});
         }
         bool RegisterVectorIcon(const qv::rhi::IconPathDesc&) override { return true; }
-        bool PushVectorIcon(std::string_view, float, float, float, uint32_t) override { return true; }
+        bool PushVectorIcon(std::string_view id, float, float, float, uint32_t c) override {
+            icons.push_back(Icon{std::string(id), c});
+            return true;
+        }
         uint32_t ActiveGlassCount() const noexcept override { return 0u; }
-        uint32_t ActivePrimitiveCount() const noexcept override { return 0u; }
+        uint32_t ActivePrimitiveCount() const noexcept override { return prim_count; }
         uint32_t ActiveGlyphCount() const noexcept override { return 0u; }
         void FlushUiPasses(void*) override {}
     };
@@ -1047,6 +1053,7 @@ TEST(UiLayoutAndPolicyTests, InfoPanelLite22TokensAnimatedHdrProScaleOverlayAndD
     d.exposure_program_utf8 = "Aperture Priority";
     d.software_utf8 = "Lightroom";
     d.has_gps = true; d.gps_lat = 35.6812; d.gps_lon = 139.7671;
+    d.has_gps_alt = true; d.gps_alt_m = 42.5;
     d.raw_status_utf8 = "RAW";
     d.hdr_pro.is_hdr_content = true;
     d.hdr_pro.dynamic_range_utf8 = "Ultra HDR (Gain Map)";
@@ -1128,14 +1135,37 @@ TEST(UiLayoutAndPolicyTests, InfoPanelLite22TokensAnimatedHdrProScaleOverlayAndD
     EXPECT_TRUE(pro_up.copy_text_utf8.empty());
     EXPECT_TRUE(panel.IsHdrProExpanded());
 
+    // Clear row hover before measuring idle primitive count, then verify OpenMap hover adds 0 box prims.
+    panel.OnPointerLeave();
     sb.runs.clear();
+    sb.icons.clear();
+    sb.prim_count = 0u;
     panel.Emit(sb, tokens, 1280.0f, 800.0f, 0.0f, d);
     EXPECT_GE(panel.Rows().size(), 16u);
 
-    // Row 0 value never overlaps '-' button (panel.Right() - 40dp)
-    const float min_btn_left = panel.LastPanelRect().Right() - qv::ui::DpToPx(40.0f, 1.0f);
-    ASSERT_GE(sb.runs.size(), 2u);
-    EXPECT_LE(sb.runs[1].x + sb.runs[1].w, min_btn_left + 0.5f);
+    // Row 0 sits cleanly below top-right '-'/'x' buttons (24dp top breathing room > 20dp button bottom)
+    ASSERT_FALSE(panel.Rows().empty());
+    EXPECT_GE(panel.Rows()[0].rect_px.y, panel.LastPanelRect().y + qv::ui::DpToPx(22.0f, 1.0f));
+    // Row icons use crisp fg_normal (not dimmed fg_muted), and Alt matches GPS fg_normal
+    ASSERT_FALSE(sb.icons.empty());
+    EXPECT_EQ(sb.icons[0].col, tokens.fg_normal);
+    bool found_alt_fg_normal = false;
+    for (const auto& run : sb.runs) {
+        if (run.text.rfind("Alt:", 0u) == 0u) {
+            EXPECT_EQ(run.col, tokens.fg_normal);
+            found_alt_fg_normal = true;
+        }
+    }
+    EXPECT_TRUE(found_alt_fg_normal);
+    // Hovering OpenMap switches cursor to Hand and adds ZERO rectangular background box primitive
+    const uint32_t idle_prims = sb.prim_count;
+    const auto link_r = panel.LastGpsLinkRect();
+    ASSERT_FALSE(link_r.Empty());
+    const auto link_mv = panel.OnPointerMove(link_r.CenterX(), link_r.CenterY(), 1280.0f, 800.0f, 1.0f, 0.0f, d);
+    EXPECT_EQ(link_mv.cursor, qv::core::CursorShape::Hand);
+    sb.prim_count = 0u;
+    panel.Emit(sb, tokens, 1280.0f, 800.0f, 0.0f, d);
+    EXPECT_EQ(sb.prim_count, idle_prims);
 
     // R8 & R10: UiRoot exclusive overlay suppression + HandleFocusLost drag cancel
     qv::ui::UiRoot root;

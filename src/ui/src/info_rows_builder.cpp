@@ -118,11 +118,9 @@ void PushInfoRowItem(std::vector<InfoPanelRow>& rows,
     r.copy_label = r.label;
     r.copy_osd_id = copy_osd_id;
 
-    // Consistent Row 0 top-right '-' and 'x' button reserve across layout, truncation, and draw.
-    const float max_w = io_first_row
-                            ? std::max(DpToPx(12.0f, s), value_max_w_px - DpToPx(38.0f, s))
-                            : value_max_w_px;
+    (void)s;
     io_first_row = false;
+    const float max_w = value_max_w_px;
 
     float main_max_w = max_w;
     float sub_max_w = 0.0f;

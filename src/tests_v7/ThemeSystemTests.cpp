@@ -216,14 +216,19 @@ TEST(ThemeSystemTests, InfoPanelEmitScalesTextIconsAndRowReserveAcrossDpi) {
         EXPECT_NEAR(batcher.primitives.back().rect[2], qv::ui::DpToPx(1.0f, 2.0f), 1e-3f);
     }
 
-    // Row 0 button reserve scales with DpToPx(38.0f, s) at 300% scale.
+    // Row 0 sits below top-right '-'/'x' buttons (24dp breathing room), so full value_max_w is available
+    // without losing 38dp to button reserve; long filenames still truncate cleanly at 300% scale.
     {
         qv::ui::InfoPanel panel;
         qv::ui::InfoPanelData d{};
-        d.file_name_utf8 = "ABCDEFGHIJKLMNOP"; // 16 chars
+        d.file_name_utf8 = "ABCDEFGHIJKLMNOP"; // 16 chars -> ~295.7px <= 300px, fits cleanly now
         panel.BuildRows(d, 300.0f, 33.0f, nullptr, 3.0f);
         ASSERT_EQ(panel.Rows().size(), 1u);
-        // Available width for Row 0 is 300 - DpToPx(38, 3) = 186px; 16 * 0.56 * 33 = 295.7px -> must truncate.
+        EXPECT_FALSE(panel.Rows()[0].truncated);
+
+        d.file_name_utf8 = "ABCDEFGHIJKLMNOPQR"; // 18 chars -> ~332.6px > 300px, must truncate
+        panel.BuildRows(d, 300.0f, 33.0f, nullptr, 3.0f);
+        ASSERT_EQ(panel.Rows().size(), 1u);
         EXPECT_TRUE(panel.Rows()[0].truncated);
     }
 }

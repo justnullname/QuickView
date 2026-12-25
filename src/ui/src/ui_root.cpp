@@ -88,7 +88,10 @@ UiPointerOutcome UiRoot::HandlePointerMove(float x_px, float y_px, uint64_t now_
         }
         const auto ia = info_panel_.OnPointerMove(x_px, y_px, viewport_w_px, viewport_h_px, dpi_scale, top_inset, *panels->info, raw_dpi_scale);
         out.needs_redraw = out.needs_redraw || ia.needs_redraw;
-        if (ia.consumed) out.consumed = true;
+        if (ia.consumed) {
+            out.consumed = true;
+            out.cursor = ia.cursor;
+        }
     }
 
     if (!gallery_.IsFullGrid() && panels && panels->minimap) {
