@@ -148,6 +148,7 @@ bool DCompPresenter::EnsureSwapChain(IDXGIFactory2* factory, ID3D11Device* devic
         }
         if (slot->swapchain_visual) {
             (void)slot->swapchain_visual->SetContent(slot->swap_chain.Get());
+            dcomp_dirty_ = true;
         }
     }
 
@@ -248,7 +249,9 @@ bool DCompPresenter::CommitAtomicTakeover(IDCompositionDevice* dcomp_dev, HWND h
 
     if (FAILED(slot->swapchain_visual->SetContent(slot->swap_chain.Get()))) return false;
     if (FAILED(slot->dcomp_target->SetRoot(slot->root_visual.Get()))) return false;
+    dcomp_dirty_ = true;
     if (FAILED(dcomp_dev->Commit())) return false;
+    dcomp_dirty_ = false;
 
     slot->takeover_committed = true;
     DestroyFrame0Gdi(*slot);
@@ -277,7 +280,8 @@ void DCompPresenter::SetRootOpacity(IDCompositionDevice* dcomp_dev, HWND hwnd, f
         if (SUCCEEDED(dcomp_dev->CreateEffectGroup(fx.Put()))) {
             (void)fx->SetOpacity(slot->root_opacity);
             (void)slot->root_visual->SetEffect(fx.Get());
-            (void)dcomp_dev->Commit();
+            dcomp_dirty_ = true;
+            if (SUCCEEDED(dcomp_dev->Commit())) dcomp_dirty_ = false;
         }
     }
 }
@@ -289,6 +293,7 @@ IDCompositionVisual* DCompPresenter::GetOrCreateWebViewVisual(
     if (!slot) return nullptr;
     if (!slot->webview_visual) {
         if (FAILED(dcomp_dev->CreateVisual(slot->webview_visual.Put()))) return nullptr;
+        dcomp_dirty_ = true;
     }
     return slot->webview_visual.Get();
 }
@@ -308,6 +313,7 @@ void DCompPresenter::UpdateBackdropBounds(WindowSlot& slot) noexcept {
     m._22 = static_cast<float>(std::max<uint32_t>(1u, h));
     (void)slot.backdrop_transform->SetMatrix(m);
     (void)slot.backdrop_visual->SetTransform(slot.backdrop_transform.Get());
+    dcomp_dirty_ = true;
 }
 
 void DCompPresenter::SyncBackdropVisual(IDCompositionDevice* dcomp_dev, ID3D11DeviceContext* ctx,
@@ -318,6 +324,7 @@ void DCompPresenter::SyncBackdropVisual(IDCompositionDevice* dcomp_dev, ID3D11De
         if (slot.backdrop_attached && slot.backdrop_visual) {
             (void)slot.root_visual->RemoveVisual(slot.backdrop_visual.Get());
             slot.backdrop_attached = false;
+            dcomp_dirty_ = true;
         }
         return;
     }
@@ -373,6 +380,7 @@ void DCompPresenter::SyncBackdropVisual(IDCompositionDevice* dcomp_dev, ID3D11De
         IDCompositionVisual* ref = slot.webview_attached ? slot.webview_visual.Get() : slot.swapchain_visual.Get();
         if (SUCCEEDED(slot.root_visual->AddVisual(slot.backdrop_visual.Get(), FALSE, ref))) {
             slot.backdrop_attached = true;
+            dcomp_dirty_ = true;
         }
     }
 }
@@ -395,7 +403,8 @@ void DCompPresenter::SetWebViewVisualTransform(
             slot->webview_attached = false;
         }
         slot->webview_visible = false;
-        (void)dcomp_dev->Commit();
+        dcomp_dirty_ = true;
+        if (SUCCEEDED(dcomp_dev->Commit())) dcomp_dirty_ = false;
         return;
     }
 
@@ -432,7 +441,8 @@ void DCompPresenter::SetWebViewVisualTransform(
     if (bg_changed && slot->takeover_committed && slot->transparent_backdrop) {
         ScrubRedirectionBitmap(hwnd);
     }
-    (void)dcomp_dev->Commit();
+    dcomp_dirty_ = true;
+    if (SUCCEEDED(dcomp_dev->Commit())) dcomp_dirty_ = false;
 }
 
 bool DCompPresenter::IsTakeoverCommitted(HWND hwnd) const noexcept {
@@ -477,16 +487,18 @@ void DCompPresenter::RemoveWindow(IDCompositionDevice* dcomp_dev, ID3D11DeviceCo
     DestroyFrame0Gdi(*it);
     if (it->dcomp_target) {
         (void)it->dcomp_target->SetRoot(nullptr);
+        dcomp_dirty_ = true;
     }
     if (it->swapchain_visual) {
         (void)it->swapchain_visual->SetContent(nullptr);
+        dcomp_dirty_ = true;
     }
     slots_.erase(it);
     if (ctx) {
         ctx->Flush();
     }
-    if (dcomp_dev) {
-        (void)dcomp_dev->Commit();
+    if (dcomp_dev && SUCCEEDED(dcomp_dev->Commit())) {
+        dcomp_dirty_ = false;
     }
 }
 
@@ -512,6 +524,7 @@ void DCompPresenter::ResetGpuResources() noexcept {
         s.webview_attached = false;
         s.webview_visible = false;
     }
+    dcomp_dirty_ = false;
 }
 
 } // namespace qv::rhi::detail

@@ -290,7 +290,7 @@ void SdfUiBatcher::ExecuteKawasePassIfNeeded(HWND native_hwnd,
 
     // Build up to 4 merged padded glass ROIs so dynamic zoom/pan only copies & blurs
     // the ~3-8% screen area actually covered by glass capsules instead of 100% of the viewport.
-    // Kawase multi-pass tap reach is (28.5 * k_scale + 7.5) full-res px for up_levels_[0] plus
+    // Kawase multi-pass tap reach is (28.5 * k_scale + 7.5) full-res px for down_levels[1] plus
     // per-mip scissor quantization and luma_grid 1/16 bilinear margins.
     const LONG apron_pad = static_cast<LONG>(
         std::ceil(std::max(28.5f * k_scale + 28.0f, 8.5f * k_scale + 50.0f)));
@@ -399,14 +399,14 @@ void SdfUiBatcher::ExecuteKawasePassIfNeeded(HWND native_hwnd,
                 !propagate_scissor(sr_d2[i], cache->down_levels[2].w, cache->down_levels[2].h,
                                    cache->luma_grid.w, cache->luma_grid.h, 0.5f, sr_lg[i]) ||
                 !propagate_scissor(sr_d2[i], cache->down_levels[2].w, cache->down_levels[2].h,
-                                   cache->up_levels[0].w, cache->up_levels[0].h,
+                                   cache->down_levels[1].w, cache->down_levels[1].h,
                                    2.0f * std::max(1.25f * k_scale, 0.5f), sr_u0[i])) {
                 use_roi = false;
                 break;
             }
 
             D3D11_RECT uv_full{}, lg_full{};
-            (void)propagate_scissor(sr_u0[i], cache->up_levels[0].w, cache->up_levels[0].h, vp_w, vp_h, 0.0f, uv_full);
+            (void)propagate_scissor(sr_u0[i], cache->down_levels[1].w, cache->down_levels[1].h, vp_w, vp_h, 0.0f, uv_full);
             (void)propagate_scissor(sr_lg[i], cache->luma_grid.w, cache->luma_grid.h, vp_w, vp_h, 0.0f, lg_full);
 
             const LONG sx0 = (rois[i].x0 <= 0) ? 0 : std::min(rois[i].x0 + 1, max_w);
@@ -469,7 +469,7 @@ void SdfUiBatcher::ExecuteKawasePassIfNeeded(HWND native_hwnd,
 
     RunKawasePass(ctx, ps_kawase_up_.Get(),
                   cache->down_levels[2].srv.Get(), cache->down_levels[2].w, cache->down_levels[2].h,
-                  cache->up_levels[0].rtv.Get(), cache->up_levels[0].w, cache->up_levels[0].h, 1.25f * k_scale, false,
+                  cache->down_levels[1].rtv.Get(), cache->down_levels[1].w, cache->down_levels[1].h, 1.25f * k_scale, false,
                   sr_n ? sr_u0 : nullptr, sr_n);
 
     if (use_roi) {

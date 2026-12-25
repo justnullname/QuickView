@@ -968,4 +968,110 @@ TEST(SdfAtlasTests, UiTexturedQuadAll8D4StatesMatchUberCanvas) {
     rhi->ReleaseTexture(h_tex);
 }
 
+TEST(SdfAtlasTests, GlyphAtlasFlatHashLookupsAcrossHitsMissesGrowthAndCompaction) {
+    auto atlas = qv::rhi::CreateCpuGlyphAtlasForTesting(256u, 256u);
+    ASSERT_NE(atlas, nullptr);
+
+    std::vector<uint8_t> bmp(12u * 12u, 210u);
+    qv::rhi::GlyphQuad quad{};
+
+    // Insert > 64 distinct entries to force flat index_table_ growth/rehash without evicting yet.
+    std::vector<qv::rhi::GlyphKey> keys;
+    std::vector<std::array<float, 4>> uvs;
+    keys.reserve(96u);
+    uvs.reserve(96u);
+    for (uint32_t i = 0u; i < 96u; ++i) {
+        qv::rhi::GlyphKey k{};
+        k.font_face_hash = 0x10000000ull + (i & 3u);
+        k.glyph_id = 10u + (i >> 2u);
+        k.font_size_px_x4 = static_cast<uint16_t>(48u + ((i & 1u) * 8u));
+        k.subpixel_bin = static_cast<uint8_t>(i & 3u);
+        k.is_cleartype = ((i & 4u) != 0u);
+        ASSERT_TRUE(atlas->AcquireGlyphQuad(k, bmp.data(), 12u, 12u, 12u, 0.0f, 0.0f, 0xFFFFFFFFu, quad));
+        keys.push_back(k);
+        uvs.push_back({quad.uv_rect[0], quad.uv_rect[1], quad.uv_rect[2], quad.uv_rect[3]});
+    }
+    EXPECT_EQ(atlas->GetStats().miss_count, 96ull);
+    EXPECT_EQ(atlas->GetStats().entry_count, 96u);
+
+    // Every inserted key must hit with exact UV rect and zero additional misses.
+    const uint64_t hits_before = atlas->GetStats().hit_count;
+    for (size_t i = 0; i < keys.size(); ++i) {
+        ASSERT_TRUE(atlas->AcquireGlyphQuad(keys[i], bmp.data(), 12u, 12u, 12u, 0.0f, 0.0f, 0xFFFFFFFFu, quad));
+        EXPECT_FLOAT_EQ(quad.uv_rect[0], uvs[i][0]);
+        EXPECT_FLOAT_EQ(quad.uv_rect[1], uvs[i][1]);
+        EXPECT_FLOAT_EQ(quad.uv_rect[2], uvs[i][2]);
+        EXPECT_FLOAT_EQ(quad.uv_rect[3], uvs[i][3]);
+    }
+    EXPECT_EQ(atlas->GetStats().hit_count, hits_before + keys.size());
+    EXPECT_EQ(atlas->GetStats().miss_count, 96ull);
+
+    // Keys differing only in subpixel_bin or is_cleartype must miss cleanly (no aliasing).
+    qv::rhi::GlyphKey variant = keys[0];
+    variant.is_cleartype = !variant.is_cleartype;
+    ASSERT_TRUE(atlas->AcquireGlyphQuad(variant, bmp.data(), 12u, 12u, 12u, 0.0f, 0.0f, 0xFFFFFFFFu, quad));
+    EXPECT_EQ(atlas->GetStats().miss_count, 97ull);
+
+    // Overflow across multiple frames to trigger repeated LRU compactions and index_table_ rebuilds.
+    std::vector<uint8_t> big_bmp(32u * 32u, 180u);
+    for (uint32_t i = 1u; i <= 80u; ++i) {
+        atlas->BeginFrame();
+        qv::rhi::GlyphKey k{0xFEEDFACEull, i, 128u, 0u, false};
+        ASSERT_TRUE(atlas->AcquireGlyphQuad(k, big_bmp.data(), 32u, 32u, 32u, 0.0f, 0.0f, 0xFFFFFFFFu, quad));
+    }
+    EXPECT_GT(atlas->GetStats().eviction_count, 0ull);
+
+    // Most recent glyph must hit after compaction; evicted early glyph must re-insert cleanly.
+    const uint64_t hits_after_compact = atlas->GetStats().hit_count;
+    qv::rhi::GlyphKey recent{0xFEEDFACEull, 80u, 128u, 0u, false};
+    ASSERT_TRUE(atlas->AcquireGlyphQuad(recent, big_bmp.data(), 32u, 32u, 32u, 0.0f, 0.0f, 0xFFFFFFFFu, quad));
+    EXPECT_EQ(atlas->GetStats().hit_count, hits_after_compact + 1ull);
+
+    const uint64_t misses_before_reinsert = atlas->GetStats().miss_count;
+    ASSERT_TRUE(atlas->AcquireGlyphQuad(keys[0], bmp.data(), 12u, 12u, 12u, 0.0f, 0.0f, 0xFFFFFFFFu, quad));
+    EXPECT_EQ(atlas->GetStats().miss_count, misses_before_reinsert + 1ull);
+}
+
+TEST(SdfAtlasTests, BlurPyramidReusesDownLevel1AcrossDynamicAndReusedFrames) {
+    constexpr uint32_t kW = 256u;
+    constexpr uint32_t kH = 128u;
+    std::vector<uint8_t> split_bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+    for (uint32_t y = 0u; y < kH; ++y) {
+        for (uint32_t x = 0u; x < kW; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * kW + x) * 4u;
+            const bool left = (x < kW / 2u);
+            split_bg[idx + 0] = left ? 240u : 20u;
+            split_bg[idx + 1] = left ? 40u : 200u;
+            split_bg[idx + 2] = left ? 40u : 240u;
+            split_bg[idx + 3] = 255u;
+        }
+    }
+
+    const qv::core::ThemePalette dark_pal{};
+    const auto tok = qv::ui::ResolveUiTokens(dark_pal, 1.0f, "en-us", true, 1.0f);
+    const qv::rhi::SdfPrimitive panel = tok.BuildSurfacePrimitive(
+        qv::ui::SurfaceVariant::FrostedPanel, qv::ui::Rect{64.0f, 24.0f, 128.0f, 80.0f}, 14.0f, 1.0f);
+
+    const qv::rhi::WarpSdfUiFrameSpec seq[3] = {
+        {split_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&panel, 1u), 1u, 1.0f, true, 18.0f},
+        {split_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&panel, 1u), 1u, 1.0f, true, 18.0f},
+        {split_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&panel, 1u), 2u, 1.0f, true, 18.0f},
+    };
+    std::vector<qv::rhi::WarpSdfUiFrameResult> out;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiSequenceOffscreenWarpForTesting(kW, kH, seq, out));
+    ASSERT_EQ(out.size(), 3u);
+    EXPECT_TRUE(out[0].blur_ran);
+    EXPECT_FALSE(out[0].blur_reused);
+    EXPECT_FALSE(out[1].blur_ran);
+    EXPECT_TRUE(out[1].blur_reused);
+    EXPECT_TRUE(out[2].blur_ran);
+    EXPECT_EQ(out[0].rgba8, out[1].rgba8);
+    EXPECT_EQ(out[0].rgba8, out[2].rgba8);
+
+    // Center pixel on the color seam must show blurred mixing of red/cyan (neither pure left nor pure right).
+    const size_t c = (64u * kW + 128u) * 4u;
+    EXPECT_GT(out[0].rgba8[c + 0], 50u);
+    EXPECT_GT(out[0].rgba8[c + 2], 50u);
+}
+
 } // namespace

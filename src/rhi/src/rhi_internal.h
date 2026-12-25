@@ -3,6 +3,7 @@
 #include "qv_rhi/sdf_ui.h"
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11_1.h>
 #include <dxgi1_6.h>
 #include <dcomp.h>
 #include <atomic>
@@ -292,6 +293,8 @@ public:
                                    float offset_x, float offset_y, float scale_x, float scale_y,
                                    float clip_w, float clip_h, uint32_t backdrop_rgba8) noexcept;
     bool IsTakeoverCommitted(HWND hwnd) const noexcept;
+    bool IsDCompDirty() const noexcept { return dcomp_dirty_; }
+    void ClearDCompDirty() noexcept { dcomp_dirty_ = false; }
     bool IsSwapChainHdrScRgb(HWND hwnd) const noexcept;
     ID3D11Texture2D* GetBackBufferTex(HWND hwnd) const noexcept;
     ID3D11RenderTargetView* GetRtv(HWND hwnd) const noexcept;
@@ -339,11 +342,12 @@ private:
     const WindowSlot* FindSlot(HWND hwnd) const noexcept;
     static void DestroyFrame0Gdi(WindowSlot& slot) noexcept;
     static void FillRedirectionSolid(HWND hwnd, uint32_t rgba8) noexcept;
-    static void SyncBackdropVisual(IDCompositionDevice* dcomp_dev, ID3D11DeviceContext* ctx,
-                                   WindowSlot& slot, uint32_t rgba8) noexcept;
-    static void UpdateBackdropBounds(WindowSlot& slot) noexcept;
+    void SyncBackdropVisual(IDCompositionDevice* dcomp_dev, ID3D11DeviceContext* ctx,
+                            WindowSlot& slot, uint32_t rgba8) noexcept;
+    void UpdateBackdropBounds(WindowSlot& slot) noexcept;
 
     std::vector<WindowSlot> slots_;
+    bool                    dcomp_dirty_ = false;
 };
 
 class GlyphIconAtlas final : public IGlyphAtlas {
@@ -378,6 +382,7 @@ public:
 
 private:
     static constexpr uint32_t kGutterPx = 1u;
+    static constexpr uint32_t kEmptySlot = 0xFFFFFFFFu;
 
     struct Shelf {
         uint32_t y = 0;
@@ -406,6 +411,9 @@ private:
         float       viewbox_size = 24.0f;
     };
 
+    uint32_t LookupEntryIndex(const GlyphKey& key) const noexcept;
+    void InsertIntoIndexTable(uint32_t entry_idx);
+    void RebuildIndexTable();
     const Entry* FindAndTouch(const GlyphKey& key) noexcept;
     bool AllocateShelfRect(uint32_t req_w, uint32_t req_h, uint32_t& out_x, uint32_t& out_y) noexcept;
     void EvictLruAndCompact(uint32_t needed_w, uint32_t needed_h);
@@ -424,6 +432,7 @@ private:
     std::vector<uint8_t>             cpu_pixels_;
     std::vector<Shelf>               shelves_;
     std::vector<Entry>               entries_;
+    std::vector<uint32_t>            index_table_;
     std::vector<DirtyRect>           dirty_rects_;
     std::vector<RegisteredIcon>      icons_;
     ComRef<ID3D11Texture2D>          gpu_tex_;
@@ -543,8 +552,7 @@ struct WindowBlurCache {
     HWND                             hwnd = nullptr;
     ComRef<ID3D11Texture2D>          scene_tex;
     ComRef<ID3D11ShaderResourceView> scene_srv;
-    BlurPyramidLevel                 down_levels[3]{}; // 1/2, 1/4, 1/8
-    BlurPyramidLevel                 up_levels[1]{};   // 1/4 (BgBlurTex)
+    BlurPyramidLevel                 down_levels[3]{}; // 1/2, 1/4 (reused as BgBlurTex upsample target), 1/8
     BlurPyramidLevel                 luma_grid{};      // 1/16 (RG8: luma, alpha)
     uint32_t                         vp_w = 0u;
     uint32_t                         vp_h = 0u;
@@ -686,6 +694,10 @@ private:
     ComRef<ID3D11Buffer>          cb_kawase_;
     ComRef<ID3D11Buffer>          cb_sdf_;
     ComRef<ID3D11Buffer>          cb_glyph_;
+    uint32_t                      cb_sdf_cap_ = 0u;
+    uint32_t                      cb_glyph_cap_ = 0u;
+    ComRef<ID3D11DeviceContext1>  ctx1_;
+    ID3D11DeviceContext*          ctx1_src_ = nullptr;
     ComRef<ID3D11SamplerState>    samp_linear_;
     ComRef<ID3D11BlendState>      blend_opaque_;
     ComRef<ID3D11BlendState>      blend_premul_;

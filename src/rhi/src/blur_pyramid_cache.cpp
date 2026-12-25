@@ -61,13 +61,6 @@ void BlurPyramidCache::ReleaseSlotResources(WindowBlurCache& slot) noexcept {
         l.w = 0u;
         l.h = 0u;
     }
-    for (auto& l : slot.up_levels) {
-        l.srv.Reset();
-        l.rtv.Reset();
-        l.tex.Reset();
-        l.w = 0u;
-        l.h = 0u;
-    }
     slot.luma_grid.srv.Reset();
     slot.luma_grid.rtv.Reset();
     slot.luma_grid.tex.Reset();
@@ -82,7 +75,8 @@ void BlurPyramidCache::ReleaseSlotResources(WindowBlurCache& slot) noexcept {
 bool BlurPyramidCache::EnsurePyramid(WindowBlurCache& slot, ID3D11Device* device,
                                      uint32_t w, uint32_t h, DXGI_FORMAT scene_fmt) noexcept {
     if (slot.vp_w == w && slot.vp_h == h && slot.scene_fmt == scene_fmt &&
-        slot.scene_tex && slot.down_levels[0].tex && slot.up_levels[0].tex && slot.luma_grid.tex) {
+        slot.scene_tex && slot.down_levels[0].tex && slot.down_levels[1].tex &&
+        slot.down_levels[2].tex && slot.luma_grid.tex) {
         return true;
     }
     ReleaseSlotResources(slot);
@@ -121,14 +115,6 @@ bool BlurPyramidCache::EnsurePyramid(WindowBlurCache& slot, ID3D11Device* device
             ReleaseSlotResources(slot);
             return false;
         }
-    }
-
-    slot.up_levels[0].w = slot.down_levels[1].w;
-    slot.up_levels[0].h = slot.down_levels[1].h;
-    if (!CreateRtTex(device, slot.up_levels[0].w, slot.up_levels[0].h, pyr_fmt,
-                     slot.up_levels[0].tex, slot.up_levels[0].rtv, slot.up_levels[0].srv)) {
-        ReleaseSlotResources(slot);
-        return false;
     }
 
     slot.luma_grid.w = std::max<uint32_t>(1u, (slot.down_levels[2].w + 1u) / 2u);
