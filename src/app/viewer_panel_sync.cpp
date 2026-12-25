@@ -84,6 +84,7 @@ void ViewerPanelSync::SyncFromConfigStore(qv::core::ConfigStore& store,
             }
         }
         arbiter->SetConfig(acfg);
+        root.Gallery().SetDoubleClickWindowMs(acfg.sys_dblclick_ms);
     }
 
     initialized_ = true;
@@ -118,6 +119,7 @@ void ViewerPanelSync::FlushWritebacks(qv::core::ConfigStore& store,
             if (wb.thumb_size_dirty) cfg.gallery_thumbnail_size = wb.thumb_size_px;
             if (wb.view_style_dirty) cfg.gallery_view_style = wb.view_style;
             if (wb.pin_dirty) cfg.show_filmstrip = wb.always_show_filmstrip;
+            if (wb.filmstrip_height_dirty) cfg.gallery_filmstrip_height = wb.filmstrip_height_dp;
         });
         last_gallery_epoch_ = store.DomainEpoch(qv::core::kDomGallery);
     }

@@ -153,7 +153,8 @@ void ViewerInputRouter::RegisterCommands(ViewerSession& session, ViewerUiBridge&
 uint32_t ViewerInputRouter::ComputeWhenMask(const ViewerSession& session,
                                             const ViewerUiBridge& ui_bridge) const noexcept {
     uint32_t mask = ViewerToolbarCommands::ComputeWhenMask(session);
-    if (ui_bridge.Root().Gallery().IsVisible()) {
+    const auto& gal = ui_bridge.Root().Gallery();
+    if (gal.IsFullGrid() || (gal.IsFilmstrip() && !gal.IsPinned())) {
         mask |= qv::core::WHEN_IS_GALLERY_OPEN;
     }
     return mask;
@@ -226,11 +227,12 @@ void ViewerInputRouter::HandleViewerKeyDown(ViewerSession& session,
         (void)session.cmd_bus_->Dispatch(kCmdExit, cctx);
         return;
     }
-    if (ev.vk_code == VK_HOME && !ctrl && !alt) {
+    const bool in_full_grid = ui_bridge.Root().Gallery().IsFullGrid();
+    if (!in_full_grid && ev.vk_code == VK_HOME && !ctrl && !alt) {
         (void)session.cmd_bus_->DispatchByKey("nav.first", cctx);
         return;
     }
-    if (ev.vk_code == VK_END && !ctrl && !alt) {
+    if (!in_full_grid && ev.vk_code == VK_END && !ctrl && !alt) {
         (void)session.cmd_bus_->DispatchByKey("nav.last", cctx);
         return;
     }
@@ -239,19 +241,24 @@ void ViewerInputRouter::HandleViewerKeyDown(ViewerSession& session,
     if (!ctrl && !alt) {
         switch (ev.vk_code) {
             case 'R':
+                if (in_full_grid) return;
                 (void)session.cmd_bus_->DispatchByKey(
                     shift ? "transform.rotate_left" : "transform.rotate_right", cctx);
                 return;
             case 'H':
+                if (in_full_grid) return;
                 (void)session.cmd_bus_->DispatchByKey("transform.flip_h", cctx);
                 return;
             case 'V':
+                if (in_full_grid) return;
                 (void)session.cmd_bus_->DispatchByKey("transform.flip_v", cctx);
                 return;
             case 'Z':
+                if (in_full_grid) return;
                 (void)session.cmd_bus_->DispatchByKey("view.zoom_100", cctx);
                 return;
             case 'F':
+                if (in_full_grid) return;
                 (void)session.cmd_bus_->DispatchByKey("view.fit", cctx);
                 return;
             case VK_F11:
@@ -430,6 +437,13 @@ void ViewerInputRouter::HandleInput(ViewerSession& session,
 
     if (raw_ev.type == qv::core::InputEventType::MouseWheel) {
         HandleMouseWheelZoom(session, ui_bridge, raw_ev, now_ms);
+        return;
+    }
+    if (ui_bridge.Root().Gallery().IsFullGrid() &&
+        raw_ev.button == qv::core::MouseButton::Right &&
+        (raw_ev.type == qv::core::InputEventType::MouseDown ||
+         raw_ev.type == qv::core::InputEventType::MouseMove ||
+         raw_ev.type == qv::core::InputEventType::MouseUp)) {
         return;
     }
 

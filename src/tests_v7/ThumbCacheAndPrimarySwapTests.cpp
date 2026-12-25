@@ -76,6 +76,12 @@ struct ViewerSessionTestAccessor {
         s.client_w_ = cw;
         s.client_h_ = ch;
     }
+    static void SetBootSlot(ViewerSession& s, std::shared_ptr<BootFrameSlot> slot) noexcept {
+        s.boot_slot_ = std::move(slot);
+    }
+    static bool HasBootSlot(const ViewerSession& s) noexcept { return s.boot_slot_ != nullptr; }
+    static void SetPrimaryTex(ViewerSession& s, qv::rhi::RhiTextureHandle h) noexcept { s.primary_tex_ = h; }
+    static void ResetEmptyFolder(ViewerSession& s) noexcept { s.ResetCanvasForEmptyFolder(); }
 };
 
 } // namespace qv::app
@@ -1455,6 +1461,58 @@ TEST(ThumbCacheAndPrimarySwapTests, MinimapSessionCursorResetToggleOsdDockWriteb
     EXPECT_EQ(spy_ptr->armed_timers[ViewerSession::kTimerSvgRoi], 50u);
     ViewerSessionTestAccessor::Teardown(wv_session);
     wv_services.rhi->OnWindowDestroyed(wv_hwnd);
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, GalleryMinSizeWindowClampAndDropReset) {
+    // 1. ComputeFullGridMinClientSizePx clamps to monitor work area
+    const int32_t work[4] = {0, 0, 800, 600};
+    int32_t mw = 0, mh = 0;
+    qv::pal::ComputeFullGridMinClientSizePx(1200.0f, 1.0f, work, mw, mh);
+    EXPECT_EQ(mw, 800);
+    EXPECT_EQ(mh, 600);
+    qv::pal::ComputeFullGridMinClientSizePx(600.0f, 1.0f, work, mw, mh);
+    EXPECT_EQ(mw, 600);
+    EXPECT_EQ(mh, 450);
+
+    // 2. TeardownActiveMediaAndJobs kills kTimerFrame0Fallback and detaches boot_slot_
+    AppServices services{};
+    services.platform = qv::pal::CreateWin32Platform();
+    services.file_system = qv::pal::CreateWin32FileSystem();
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.scheduler = qv::core::CreateJobScheduler(2);
+    services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    auto rhi_up = std::make_unique<MockRhiDevice>(services.governor.get());
+    MockRhiDevice* rhi_ptr = rhi_up.get();
+    services.rhi = std::move(rhi_up);
+
+    ViewerSession session(services);
+    auto mock_win_up = std::make_unique<MockWindow>();
+    MockWindow* mock_win = mock_win_up.get();
+    ViewerSessionTestAccessor::SetWindow(session, std::move(mock_win_up));
+
+    auto slot = std::make_shared<qv::app::BootFrameSlot>();
+    slot->bound_window.store(mock_win, std::memory_order_release);
+    ViewerSessionTestAccessor::SetBootSlot(session, slot);
+
+    ViewerSessionTestAccessor::Teardown(session);
+    EXPECT_FALSE(ViewerSessionTestAccessor::HasBootSlot(session));
+    EXPECT_EQ(slot->bound_window.load(std::memory_order_acquire), nullptr);
+    EXPECT_NE(std::find(mock_win->killed_timers.begin(), mock_win->killed_timers.end(),
+                        ViewerSession::kTimerFrame0Fallback),
+              mock_win->killed_timers.end());
+
+    // 3. ResetCanvasForEmptyFolder releases primary_tex_ and clears dimensions/title
+    uint8_t px[16]{};
+    const auto frame = MakeLightweightFrame(2u, 2u, qv::core::PixelFormat::BGRA8, px);
+    const auto h = rhi_ptr->UploadPixelFrame(frame, false);
+    ASSERT_NE(h, qv::rhi::kInvalidTexture);
+    ViewerSessionTestAccessor::SetPrimaryTex(session, h);
+    ViewerSessionTestAccessor::SetImageAndClientSize(session, 100u, 80u, 1280u, 720u);
+    ViewerSessionTestAccessor::ResetEmptyFolder(session);
+    EXPECT_EQ(ViewerSessionTestAccessor::PrimaryTex(session), qv::rhi::kInvalidTexture);
+    EXPECT_EQ(ViewerSessionTestAccessor::LogicalWidth(session), 0u);
+    EXPECT_EQ(ViewerSessionTestAccessor::LogicalHeight(session), 0u);
+    EXPECT_EQ(mock_win->last_title, "QuickView");
 }
 
 } // namespace

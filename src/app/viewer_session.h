@@ -144,6 +144,8 @@ private:
     void RefreshWindowTitle() noexcept;
     void HandleDecodeFailure(const AsyncDecodeResult& res);
     void TeardownActiveMediaAndJobs() noexcept;
+    void RebindDirectoryWatcherForDrop(std::string_view path_utf8) noexcept;
+    void ResetCanvasForEmptyFolder() noexcept;
     void InvalidateSvgRoi() noexcept;
     void CompleteBenchFlipStep(bool error);
     void TriggerNextBenchFlipStep();

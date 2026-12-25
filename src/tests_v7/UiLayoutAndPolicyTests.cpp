@@ -1190,4 +1190,210 @@ TEST(UiLayoutAndPolicyTests, InfoPanelLite22TokensAnimatedHdrProScaleOverlayAndD
     EXPECT_FALSE(up_after_loss.info_dock_changed);
 }
 
+TEST(UiLayoutAndPolicyTests, GalleryTriggerModeDisabledAndHotspotDwellRipple) {
+    qv::ui::GalleryView gv;
+    std::vector<qv::ui::GalleryItemView> items(4);
+    for (auto& it : items) it.name_utf8 = "photo.jpg";
+    qv::ui::GalleryDataSource src{};
+    src.items = items;
+    src.active_nav_index = 1;
+
+    // Mode 3 (Disabled): zero trigger, zero hotspot visual
+    qv::ui::GalleryConfig cfg{};
+    cfg.trigger_mode = 3;
+    gv.SetConfig(cfg);
+    (void)gv.OnPointerMove(640.0f, 10.0f, 100u, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_FALSE(gv.IsTopHotspotVisualVisible());
+    EXPECT_FALSE(gv.NeedsAnimTick());
+    EXPECT_EQ(gv.Mode(), qv::ui::GalleryMode::Hidden);
+    const auto dis_click = gv.OnPointerDown(640.0f, 15.0f, 110u, false, false, false, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_FALSE(dis_click.consumed);
+
+    // Mode 1 (Hotspot Hover): neck shows icon; icon hit arms dwell ripple; direct click opens
+    cfg.trigger_mode = 1;
+    cfg.dwell_time_sec = 0.20f;
+    gv.SetConfig(cfg);
+    (void)gv.OnPointerMove(520.0f, 20.0f, 200u, 1280.0f, 720.0f, 1.0f, src); // inside 400x40 neck, outside 18dp icon
+    EXPECT_TRUE(gv.IsTopHotspotVisualVisible());
+    EXPECT_FALSE(gv.NeedsAnimTick());
+    // Move directly over top-center 18dp icon at (640, 17)
+    (void)gv.OnPointerMove(640.0f, 17.0f, 220u, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_TRUE(gv.NeedsAnimTick());
+    EXPECT_TRUE(gv.Update(320u, 1280.0f, 720.0f, 1.0f, src)); // mid-dwell ripple
+    EXPECT_EQ(gv.Mode(), qv::ui::GalleryMode::Hidden);
+    (void)gv.Update(450u, 1280.0f, 720.0f, 1.0f, src); // past dwell -> opens Filmstrip
+    EXPECT_EQ(gv.Mode(), qv::ui::GalleryMode::Filmstrip);
+
+    // Explicit user close suppresses re-pop until leaving neck zone
+    gv.Close(true);
+    (void)gv.OnPointerMove(640.0f, 17.0f, 500u, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_FALSE(gv.NeedsAnimTick());
+    const auto m1_click = gv.OnPointerDown(640.0f, 17.0f, 510u, false, false, false, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_TRUE(m1_click.consumed);
+    EXPECT_EQ(gv.Mode(), qv::ui::GalleryMode::Filmstrip);
+
+    // Mode 2 (Click Hotspot) opens on direct click
+    gv.Close(true);
+    cfg.trigger_mode = 2;
+    gv.SetConfig(cfg);
+    (void)gv.OnPointerMove(640.0f, 17.0f, 600u, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_TRUE(gv.IsTopHotspotVisualVisible());
+    const auto m2_click = gv.OnPointerDown(640.0f, 17.0f, 610u, false, false, false, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_TRUE(m2_click.consumed);
+    EXPECT_EQ(gv.Mode(), qv::ui::GalleryMode::Filmstrip);
+}
+
+TEST(UiLayoutAndPolicyTests, GalleryFilmstripExitDelayKeyboardAndDragResize) {
+    qv::ui::GalleryView gv;
+    std::vector<qv::ui::GalleryItemView> items(8);
+    for (size_t i = 0; i < items.size(); ++i) items[i].name_utf8 = "img.jpg";
+    qv::ui::GalleryDataSource src{};
+    src.items = items;
+    src.active_nav_index = 2;
+
+    qv::ui::GalleryConfig cfg{};
+    cfg.exit_delay_sec = 0.50f;
+    cfg.expand_on_click_only = false;
+    cfg.dwell_time_sec = 0.20f;
+    cfg.filmstrip_height_dp = 140.0f;
+    cfg.keep_visible_on_thumb_click = false;
+    gv.SetConfig(cfg);
+    gv.Open(qv::ui::GalleryMode::Filmstrip, 2, 1000u);
+
+    // Direct filmstrip_height_dp sizing without -24dp offset
+    const float h140 = gv.FilmstripHeightPx(1280.0f, 720.0f, 1.0f, 1920, 1080);
+    EXPECT_GT(h140, 170.0f);
+
+    // Unpinned Filmstrip handles Left/Right + Enter
+    const auto right = gv.OnKeyDown(0x27u, 1010u, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_TRUE(right.consumed);
+    EXPECT_EQ(gv.SelectedIndex(), 3);
+    const auto enter = gv.OnKeyDown(0x0Du, 1020u, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_TRUE(enter.consumed);
+    EXPECT_EQ(enter.open_index, 3);
+    EXPECT_EQ(gv.Mode(), qv::ui::GalleryMode::Hidden);
+
+    // Pinned Filmstrip: Esc MUST return unconsumed (keeps pinned Filmstrip docked)
+    gv.SetPinned(true);
+    gv.Open(qv::ui::GalleryMode::Filmstrip, 2, 1100u);
+    const auto esc_pinned = gv.OnKeyDown(0x1Bu, 1110u, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_FALSE(esc_pinned.consumed);
+    EXPECT_TRUE(gv.IsFilmstrip());
+
+    // Border resize (+/-5dp): returns SizeNS cursor and marks filmstrip_height_dirty
+    const auto mv_border = gv.OnPointerMove(200.0f, h140, 1120u, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_EQ(mv_border.cursor, qv::core::CursorShape::SizeNS);
+    (void)gv.OnPointerDown(200.0f, h140, 1130u, false, false, false, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_TRUE(gv.IsDraggingAny());
+    gv.CancelDrag();
+    EXPECT_FALSE(gv.IsDraggingAny());
+    (void)gv.OnPointerDown(200.0f, h140, 1140u, false, false, false, 1280.0f, 720.0f, 1.0f, src);
+    (void)gv.OnPointerMove(200.0f, h140 + 40.0f, 1150u, 1280.0f, 720.0f, 1.0f, src);
+    (void)gv.OnPointerUp(200.0f, h140 + 40.0f, 1160u, 1280.0f, 720.0f, 1.0f, src);
+    qv::ui::GalleryPendingWriteback wb{};
+    ASSERT_TRUE(gv.ConsumePendingConfigWriteback(wb));
+    EXPECT_TRUE(wb.filmstrip_height_dirty);
+    EXPECT_NEAR(wb.filmstrip_height_dp, 180.0f, 1.0f);
+
+    // Unpinned OnPointerLeave arms exit_delay_sec and closes reliably after delay
+    gv.SetPinned(false);
+    gv.OnPointerLeave(2000u);
+    EXPECT_TRUE(gv.NeedsAnimTick());
+    (void)gv.Update(2200u, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_TRUE(gv.IsFilmstrip());
+    (void)gv.Update(2600u, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_EQ(gv.Mode(), qv::ui::GalleryMode::Hidden);
+}
+
+TEST(UiLayoutAndPolicyTests, GalleryFullGridSelectionPreviewZoomAndDetail) {
+    qv::ui::GalleryView gv;
+    std::vector<qv::ui::GalleryItemView> items(6);
+    for (size_t i = 0; i < items.size(); ++i) {
+        items[i].name_utf8 = "photo.jpg";
+        items[i].full_path_utf8 = "C:/Album/Sub/photo.jpg";
+        items[i].image_width = 1920u;
+        items[i].image_height = 1080u;
+        items[i].size_bytes = 204800u;
+        items[i].ext_upper = "JPG";
+    }
+    qv::ui::GalleryDataSource src{};
+    src.items = items;
+    src.active_nav_index = 0;
+
+    qv::ui::GalleryConfig cfg{};
+    cfg.backdrop_opacity_pct = 5.0f; // < 10% threshold falls back to default 1.0
+    gv.SetConfig(cfg);
+    gv.Open(qv::ui::GalleryMode::FullGrid, 0, 100u);
+
+    // Empty bottom bar space allows borderless window drag
+    const auto bar_drag = gv.OnPointerDown(200.0f, 704.0f, 110u, false, false, false, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_TRUE(bar_drag.consumed);
+    EXPECT_TRUE(bar_drag.allow_window_drag);
+
+    // Ctrl+Wheel zooms thumbnail size by +/-15px and clears auto_cols_
+    EXPECT_TRUE(gv.IsAutoColumns());
+    const auto w_in = gv.OnWheel(400.0f, 300.0f, 1.0f, 120u, 1280.0f, 720.0f, 1.0f, src, qv::core::MOD_CTRL);
+    EXPECT_TRUE(w_in.consumed);
+    EXPECT_FALSE(gv.IsAutoColumns());
+    EXPECT_FLOAT_EQ(gv.PreferredThumbSizePx(), 155.0f);
+
+    // Clicking Auto resets to 140dp
+    (void)gv.OnPointerDown(555.0f, 704.0f, 130u, false, false, false, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_TRUE(gv.IsAutoColumns());
+    EXPECT_FLOAT_EQ(gv.PreferredThumbSizePx(), 140.0f);
+
+    // Single click on card body when MultiSelectedCount()==0 opens immediately
+    const auto open_single = gv.OnPointerDown(100.0f, 100.0f, 140u, false, false, false, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_EQ(open_single.open_index, 0);
+
+    // Multi-select mode: Ctrl+click enters multi-select, body click toggles, dblclick reverts & opens
+    gv.Open(qv::ui::GalleryMode::FullGrid, 0, 200u);
+    (void)gv.OnPointerDown(100.0f, 100.0f, 210u, true, false, false, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_EQ(gv.MultiSelectedCount(), 1u);
+    EXPECT_TRUE(gv.IsMultiSelected(0u));
+    (void)gv.OnPointerDown(100.0f, 100.0f, 220u, false, false, false, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_FALSE(gv.IsMultiSelected(0u));
+    const auto dbl_rev = gv.OnPointerDown(100.0f, 100.0f, 250u, false, false, true, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_EQ(dbl_rev.open_index, 0);
+    EXPECT_TRUE(gv.IsMultiSelected(0u)); // reverted first click toggle before opening!
+
+    // Adaptive Detail columns & local timestamp formatting
+    EXPECT_EQ(qv::ui::GalleryView::ComputeDetailColumnCount(1000.0f, 1.0f, 0x3Fu), 2);
+    EXPECT_EQ(qv::ui::GalleryView::ComputeDetailColumnCount(1000.0f, 1.0f, 0x03u), 3);
+    EXPECT_EQ(qv::ui::GalleryView::ParentDirPathUtf8("C:/Album/Sub/photo.jpg"), "C:/Album/Sub");
+    const int64_t ft_2025 = (1735689600LL + 11644473600LL) * 10000000LL; // 2025-01-01 00:00 UTC
+    EXPECT_EQ(qv::ui::GalleryView::FormatFileTimeLocal(ft_2025, 480), "2025-01-01 08:00");
+    EXPECT_EQ(qv::ui::GalleryView::FormatFileTimeLocal(ft_2025, -300), "2024-12-31 19:00");
+
+    // End-to-end UiRoot Filmstrip click: HandlePointerUp must forward gallery_open_index & arm 350ms guard
+    qv::ui::UiRoot root;
+    root.Gallery().Open(qv::ui::GalleryMode::Filmstrip, 0, 500u);
+    qv::ui::UiPanelsContext pctx{};
+    pctx.gallery = &src;
+    qv::ui::ToolbarRuntimeState tb{};
+    const auto bus = qv::core::CreateCommandBus();
+    const qv::core::CommandContext cctx{0u, qv::core::WHEN_HAS_IMAGE, {}, {}};
+    qv::core::InputArbiterConfig acfg{};
+    acfg.enable_double_click_toggle = false;
+    auto arb = qv::core::CreateInputArbiter(acfg);
+    const auto dn = root.HandlePointerDown(100.0f, 80.0f, 520u, 1280.0f, 720.0f, 1.0f, tb, bus.get(), cctx, &pctx, arb.get());
+    EXPECT_TRUE(dn.consumed);
+    EXPECT_EQ(dn.gallery_open_index, -1);
+    const auto up = root.HandlePointerUp(100.0f, 80.0f, 540u, 1280.0f, 720.0f, 1.0f, tb, bus.get(), cctx, &pctx, 1.0f, arb.get());
+    EXPECT_TRUE(up.consumed);
+    EXPECT_EQ(up.gallery_open_index, 0);
+    EXPECT_EQ(root.Gallery().Mode(), qv::ui::GalleryMode::Hidden);
+    qv::core::InputEvent ev_dn{};
+    ev_dn.type = qv::core::InputEventType::MouseDown;
+    ev_dn.button = qv::core::MouseButton::Left;
+    ev_dn.timestamp_ms = 600u;
+    ev_dn.x_dip = 640.0f;
+    ev_dn.y_dip = 400.0f;
+    (void)arb->Process(ev_dn, qv::core::WHEN_HAS_IMAGE);
+    qv::core::InputEvent ev_up = ev_dn;
+    ev_up.type = qv::core::InputEventType::MouseUp;
+    ev_up.timestamp_ms = 620u;
+    EXPECT_EQ(arb->Process(ev_up, qv::core::WHEN_HAS_IMAGE).outcome, qv::core::InputOutcome::ConsumedOnly);
+}
+
 } // namespace

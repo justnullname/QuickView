@@ -57,6 +57,7 @@ std::string UppercaseExt(std::string_view ext_lower) {
 ViewerGalleryBridge::ViewerGalleryBridge()
     : alive_(std::make_shared<std::atomic<bool>>(true)) {
     env_m3b2_all_open_ = EnvIsOne(L"QV7_M3B2_ALL_OPEN");
+    local_utc_offset_min_ = qv::pal::QueryLocalUtcOffsetMinutes();
 }
 
 ViewerGalleryBridge::~ViewerGalleryBridge() {
@@ -78,10 +79,13 @@ void ViewerGalleryBridge::ReleaseGpuResources(qv::rhi::IRhiDevice* rhi) noexcept
 void ViewerGalleryBridge::SyncGalleryVisibilityCache(ViewerSession& session,
                                                      ViewerUiBridge& ui_bridge) noexcept {
     const bool visible = ui_bridge.Root().Gallery().IsVisible();
-    if (!visible) {
-        if (was_gallery_visible_ || !thumb_cache_.empty() || HasPendingUploads()) {
-            EvictAllThumbnails(session.services_.rhi.get());
-        }
+    const bool want_ent = ui_bridge.Root().Gallery().IsFullGrid() &&
+                          ui_bridge.Root().Gallery().ViewStyle() == qv::ui::GalleryViewStyle::Detail &&
+                          (ui_bridge.Root().Gallery().Config().detail_columns_mask & 0x20u) != 0u;
+    want_detail_entropy_.store(want_ent, std::memory_order_release);
+    SyncFullGridWindowBounds(session, ui_bridge);
+    if (!visible && (was_gallery_visible_ || !thumb_cache_.empty() || HasPendingUploads())) {
+        EvictAllThumbnails(session.services_.rhi.get());
     }
     was_gallery_visible_ = visible;
 }
@@ -183,6 +187,11 @@ bool ViewerGalleryBridge::HandleKeyDown(ViewerSession& session, ViewerUiBridge& 
             root.Gallery().ToggleFilmstrip(idx, now_ms);
             if (was_open && !root.Gallery().IsVisible()) {
                 root.NotifyOverlayClosed(now_ms, session.input_arbiter_.get());
+                if (auto* cfg = ui_bridge.ActiveConfig(); cfg && cfg->show_filmstrip) {
+                    session.services_.config_store.Mutate(qv::core::kDomGallery, [](qv::core::AppConfig& c) {
+                        c.show_filmstrip = false;
+                    });
+                }
             }
             SyncGalleryVisibilityCache(session, ui_bridge);
             SyncPinnedFilmstripCanvasShift(session, ui_bridge);
@@ -500,6 +509,7 @@ void ViewerGalleryBridge::SyncGalleryItems(ViewerSession& session, ViewerUiBridg
     gallery_src_.main_img_oriented_h = vd.height;
     const auto* cfg = ui_bridge.ActiveConfig();
     gallery_src_.always_show_filmstrip = env_m3b2_all_open_ || (cfg && cfg->show_filmstrip);
+    gallery_src_.local_utc_offset_minutes = local_utc_offset_min_;
 
     if (!session.navigator_) {
         gallery_items_.clear();
@@ -514,10 +524,7 @@ void ViewerGalleryBridge::SyncGalleryItems(ViewerSession& session, ViewerUiBridg
     const uint64_t nav_gen = session.navigator_->Generation();
     if (nav_gen != gallery_synced_gen_) {
         gallery_synced_gen_ = nav_gen;
-        {
-            std::lock_guard<std::mutex> lk(thumb_mtx_);
-            failed_thumbs_.clear();
-        }
+        EvictAllThumbnails(session.services_.rhi.get());
         const auto nav_items = session.navigator_->Items();
         gallery_ext_storage_.clear();
         gallery_ext_storage_.reserve(nav_items.size());

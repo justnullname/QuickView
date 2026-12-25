@@ -133,7 +133,7 @@ void PopulateTokensFromPalette(UiTokens& t,
         t.border_strong = 0x52FFFFFFu;
         t.capsule_tint = glass_enabled ? 0x2E1C1F26u : 0xF21C1E24u;
         t.frosted_tint = glass_enabled ? 0x6B181B22u : 0xF51C1E24u;
-        t.docked_edge_tint = glass_enabled ? 0x6B181B22u : 0xF5181B22u;
+        t.docked_edge_tint = glass_enabled ? 0x8A14171Eu : 0xF5181B22u;
         t.solid_utility_fill = 0xCC101216u;
         t.subcard_fill = 0x1EFFFFFFu;
     } else {
@@ -146,7 +146,7 @@ void PopulateTokensFromPalette(UiTokens& t,
         t.border_strong = 0x3D000000u;
         t.capsule_tint = glass_enabled ? 0x36F4F7FCu : 0xF5EEF1F6u;
         t.frosted_tint = glass_enabled ? 0x7DF4F6FAu : 0xF7F4F6FAu;
-        t.docked_edge_tint = glass_enabled ? 0x7DF4F6FAu : 0xF7F4F6FAu;
+        t.docked_edge_tint = glass_enabled ? 0x9CF4F6FAu : 0xF7F4F6FAu;
         t.solid_utility_fill = 0xCC101216u;
         t.subcard_fill = 0x14000000u;
     }
@@ -377,7 +377,7 @@ qv::rhi::SdfPrimitive UiTokens::BuildSurfacePrimitive(SurfaceVariant variant,
             p.shadow_alpha = 0.0f;
             if (glass_enabled) {
                 p.glass_strength = op;
-                p.blur_mix = std::clamp(0.48f * glass_frost_mul, 0.0f, 0.98f);
+                p.blur_mix = std::clamp(0.90f * glass_frost_mul, 0.0f, 0.98f);
                 p.edge_width_px = 9.0f * dpi_scale;
                 p.refraction_px = 7.5f * dpi_scale * glass_refraction_mul;
                 p.dispersion_px = std::clamp(0.04f * glass_dispersion_mul, 0.0f, 0.14f);

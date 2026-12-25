@@ -83,6 +83,8 @@ public:
     ViewerMetadataBridge& MetadataBridge() noexcept { return metadata_bridge_; }
 
     static bool CopyUtf8ToClipboard(std::string_view text_utf8) noexcept;
+    void SyncFullGridWindowBounds(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept;
+    bool WantDetailEntropy() const noexcept { return want_detail_entropy_.load(std::memory_order_acquire); }
 
 private:
     struct ThumbCacheEntry {
@@ -99,6 +101,9 @@ private:
         std::string          path_utf8;
         uint32_t             tier_px = 0;
         qv::core::PixelFrame frame;
+        uint32_t             probed_w = 0;
+        uint32_t             probed_h = 0;
+        float                entropy_bits = 0.0f;
     };
 
     struct InFlightKey {
@@ -162,7 +167,11 @@ private:
     size_t                             max_thumb_cache_bytes_ = kMaxThumbCacheBytes;
     uint64_t                           thumb_lru_tick_ = 0;
     std::atomic<uint64_t>              thumb_epoch_{0};
+    std::atomic<bool>                  want_detail_entropy_{false};
     bool                               was_gallery_visible_ = false;
+    bool                               fullgrid_sizing_active_ = false;
+    int32_t                            fullgrid_saved_rect_[4] = {};
+    int32_t                            local_utc_offset_min_ = 0;
     mutable std::mutex                 thumb_mtx_;
     std::vector<InFlightKey>           in_flight_;
     std::vector<PendingThumbUpload>    pending_uploads_;

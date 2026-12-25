@@ -10,6 +10,11 @@
 
 namespace qv::app {
 
+bool ProbeGalleryHeaderDimensionsFromSource(qv::core::IByteSource& src, qv::codecs::CodecRegistry& codecs,
+                                            std::string_view ext_lower, uint32_t& out_w, uint32_t& out_h,
+                                            const bool* cancel_flag) noexcept;
+float ComputeThumbnailShannonEntropyBits(const qv::core::PixelFrame& frame) noexcept;
+
 namespace {
 
 inline uint8_t FloatToSrgbU8(float v) noexcept {
@@ -318,31 +323,26 @@ void ViewerGalleryBridge::RequestVisibleThumbs(size_t first_idx, size_t last_idx
         job.run_fn = [](void* raw, const bool* cancel_flag) {
             auto* c = static_cast<ThumbJobCtx*>(raw);
             qv::core::PixelFrame frame;
-            bool ok = false;
-            bool record_failure = false;
+            uint32_t probed_w = 0u, probed_h = 0u;
+            float entropy_bits = 0.0f;
+            bool ok = false, record_failure = false;
             const bool cancelled = (cancel_flag && *cancel_flag);
             if (!cancelled && c->alive->load(std::memory_order_acquire) &&
                 c->epoch == c->self->thumb_epoch_.load(std::memory_order_acquire) &&
                 !c->platform->IsCloudPlaceholder(c->path_utf8)) {
                 if (auto src = c->platform->OpenByteSource(c->path_utf8, false)) {
+                    (void)ProbeGalleryHeaderDimensionsFromSource(*src, *c->codecs, c->ext_lower, probed_w, probed_h, cancel_flag);
                     qv::codecs::DecodeRequest req{};
-                    req.target_max_edge = c->tier_px;
-                    req.is_thumbnail = true;
-                    req.fast_first_frame_preview = true;
-                    req.allow_yuv_output = false;
-                    req.cancel_flag = cancel_flag;
-                    auto r = ViewerMediaBridge::DecodeWithPalFallback(
-                        *c->codecs, *c->platform, *src, c->ext_lower, req);
+                    req.target_max_edge = c->tier_px; req.is_thumbnail = true;
+                    req.fast_first_frame_preview = true; req.allow_yuv_output = false; req.cancel_flag = cancel_flag;
+                    auto r = ViewerMediaBridge::DecodeWithPalFallback(*c->codecs, *c->platform, *src, c->ext_lower, req);
                     if (r.has_value() && r->IsValid()) {
                         frame = std::move(*r);
                         DownscaleThumbnailFrameIfNeeded(frame, c->tier_px);
+                        if (c->self->WantDetailEntropy()) entropy_bits = ComputeThumbnailShannonEntropyBits(frame);
                         ok = true;
-                    } else if (!(cancel_flag && *cancel_flag)) {
-                        record_failure = true;
-                    }
-                } else if (!(cancel_flag && *cancel_flag)) {
-                    record_failure = true;
-                }
+                    } else if (!(cancel_flag && *cancel_flag)) record_failure = true;
+                } else if (!(cancel_flag && *cancel_flag)) record_failure = true;
             }
             if (c->alive->load(std::memory_order_acquire)) {
                 std::lock_guard<std::mutex> lk(c->self->thumb_mtx_);
@@ -352,11 +352,10 @@ void ViewerGalleryBridge::RequestVisibleThumbs(size_t first_idx, size_t last_idx
                 }), infl.end());
                 c->in_flight_released = true;
                 const bool same_epoch = (c->epoch == c->self->thumb_epoch_.load(std::memory_order_acquire));
-                const bool cancelled_now = (cancel_flag && *cancel_flag);
-                if (ok && same_epoch && !cancelled_now) {
+                if (ok && same_epoch && !(cancel_flag && *cancel_flag)) {
                     c->self->pending_uploads_.push_back(PendingThumbUpload{
-                        std::move(c->path_utf8), c->tier_px, std::move(frame)});
-                } else if (record_failure && same_epoch && !cancelled_now) {
+                        std::move(c->path_utf8), c->tier_px, std::move(frame), probed_w, probed_h, entropy_bits});
+                } else if (record_failure && same_epoch && !(cancel_flag && *cancel_flag)) {
                     c->self->RecordFailedThumbLocked(c->path_utf8, 0u);
                 }
             }
@@ -458,6 +457,10 @@ bool ViewerGalleryBridge::PumpPendingThumbUploads(qv::rhi::IRhiDevice* rhi,
 
     bool uploaded_any = false;
     for (auto& item : batch) {
+        if (item.probed_w > 0u && item.probed_h > 0u) { item.frame.source_width = item.probed_w; item.frame.source_height = item.probed_h; }
+        if (item.entropy_bits > 0.001f) {
+            for (auto& gv : gallery_items_) if (gv.full_path_utf8 == item.path_utf8) { gv.entropy_bits = item.entropy_bits; break; }
+        }
         if (CacheThumbnailFrame(rhi, item.path_utf8, item.tier_px, item.frame)) {
             uploaded_any = true;
         } else {

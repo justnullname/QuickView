@@ -346,7 +346,7 @@ TEST(ThemeSystemTests, GalleryAndFilmstripScaleTextAndHitTestsAtHighDpi) {
         const float strip_h = gv.FilmstripHeightPx(3840.0f, 2160.0f, s, 0u, 0u);
         const float side_margin = qv::ui::DpToPx(40.0f, s);
         // Bottom edge of cell 0 sits near strip_h - gap - 8dp; click in the lower quarter of cell 0.
-        const float pref_cell_dp = std::clamp(gv.Config().filmstrip_height_dp - 24.0f, 64.0f, 260.0f);
+        const float pref_cell_dp = std::clamp(gv.Config().filmstrip_height_dp, 80.0f, 300.0f);
         const float cell_dp = qv::ui::FilmstripPolicy::ComputeAdaptiveCellDp(pref_cell_dp, 3840.0f, 2160.0f, s, 0u, 0u);
         const float cell_px = qv::ui::DpToPx(cell_dp, s);
         const float gap_px = std::max(qv::ui::DpToPx(8.0f, s), std::floor(cell_px * 0.10f + 0.5f));
@@ -354,8 +354,11 @@ TEST(ThemeSystemTests, GalleryAndFilmstripScaleTextAndHitTestsAtHighDpi) {
         ASSERT_LT(cell_y + cell_px, strip_h);
 
         // Click 2px above the bottom of cell 0 (would miss if HitTestFilmstripItem used unscaled DpToPx(4, 1)).
-        const auto act = gv.OnPointerDown(side_margin + cell_px * 0.5f, cell_y + cell_px - 2.0f,
-                                          3010u, false, false, false, 3840.0f, 2160.0f, s, src);
+        const float cx = side_margin + cell_px * 0.5f;
+        const float cy = cell_y + cell_px - 2.0f;
+        const auto down = gv.OnPointerDown(cx, cy, 3010u, false, false, false, 3840.0f, 2160.0f, s, src);
+        EXPECT_TRUE(down.consumed);
+        const auto act = gv.OnPointerUp(cx, cy, 3020u, 3840.0f, 2160.0f, s, src);
         EXPECT_TRUE(act.consumed);
         EXPECT_EQ(act.open_index, 0);
     }

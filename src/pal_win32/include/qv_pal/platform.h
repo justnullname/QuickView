@@ -184,6 +184,7 @@ public:
     virtual void SetTimerMs(uint32_t timer_id, uint32_t elapse_ms) noexcept = 0;
     virtual void KillTimerId(uint32_t timer_id) noexcept = 0;
     virtual void SetCursorShape(qv::core::CursorShape shape) noexcept { (void)shape; }
+    virtual void SetMinTrackSizePx(int32_t min_w, int32_t min_h) noexcept { (void)min_w; (void)min_h; }
     virtual void Close() noexcept = 0;
 };
 
@@ -248,6 +249,10 @@ qv::core::SystemThemeSnapshot QueryWin32SystemTheme() noexcept;
 std::string_view DetectSystemLocaleBcp47() noexcept;
 void DwmFlushSync() noexcept;
 bool OpenExternalUrlUtf8(std::string_view url_utf8) noexcept;
+int32_t QueryLocalUtcOffsetMinutes() noexcept;
+void ComputeFullGridMinClientSizePx(float min_size_dp, float dpi_scale,
+                                    const int32_t work_area[4],
+                                    int32_t& out_w, int32_t& out_h) noexcept;
 
 // Platform service factories.
 std::unique_ptr<IPlatform> CreateWin32Platform();

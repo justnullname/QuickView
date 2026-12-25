@@ -117,7 +117,8 @@ public:
                                      qv::core::CommandBus* cmd_bus,
                                      const qv::core::CommandContext& cmd_ctx,
                                      const UiPanelsContext* panels = nullptr,
-                                     float raw_dpi_scale = 0.0f) noexcept;
+                                     float raw_dpi_scale = 0.0f,
+                                     qv::core::InputArbiter* arbiter = nullptr) noexcept;
 
     UiPointerOutcome HandleWheel(float x_px, float y_px, float delta_x, float delta_y, uint64_t now_ms,
                                  float viewport_w_px, float viewport_h_px, float dpi_scale,
