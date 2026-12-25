@@ -1325,10 +1325,14 @@ TEST(UiLayoutAndPolicyTests, GalleryFullGridSelectionPreviewZoomAndDetail) {
     gv.SetConfig(cfg);
     gv.Open(qv::ui::GalleryMode::FullGrid, 0, 100u);
 
-    // Empty bottom bar space allows borderless window drag
+    // Empty whitespace left of floating bottom capsule yields borderless window drag
     const auto bar_drag = gv.OnPointerDown(200.0f, 704.0f, 110u, false, false, false, 1280.0f, 720.0f, 1.0f, src);
     EXPECT_TRUE(bar_drag.consumed);
     EXPECT_TRUE(bar_drag.allow_window_drag);
+    // Empty padding inside floating bottom capsule also yields borderless window drag
+    const auto pill_drag = gv.OnPointerDown(550.0f, 687.0f, 112u, false, false, false, 1280.0f, 720.0f, 1.0f, src);
+    EXPECT_TRUE(pill_drag.consumed);
+    EXPECT_TRUE(pill_drag.allow_window_drag);
 
     // Ctrl+Wheel zooms thumbnail size by +/-15px and clears auto_cols_
     EXPECT_TRUE(gv.IsAutoColumns());
@@ -1337,8 +1341,8 @@ TEST(UiLayoutAndPolicyTests, GalleryFullGridSelectionPreviewZoomAndDetail) {
     EXPECT_FALSE(gv.IsAutoColumns());
     EXPECT_FLOAT_EQ(gv.PreferredThumbSizePx(), 155.0f);
 
-    // Clicking Auto resets to 140dp
-    (void)gv.OnPointerDown(555.0f, 704.0f, 130u, false, false, false, 1280.0f, 720.0f, 1.0f, src);
+    // Clicking Auto inside centered floating pill [465,668,350,38] resets to 140dp
+    (void)gv.OnPointerDown(581.0f, 687.0f, 130u, false, false, false, 1280.0f, 720.0f, 1.0f, src);
     EXPECT_TRUE(gv.IsAutoColumns());
     EXPECT_FLOAT_EQ(gv.PreferredThumbSizePx(), 140.0f);
 

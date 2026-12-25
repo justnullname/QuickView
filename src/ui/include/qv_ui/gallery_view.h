@@ -105,7 +105,8 @@ public:
     static constexpr float    kHotspotIconSizeDp = 18.0f;
     static constexpr float    kHotspotIconYDp = 8.0f;
     static constexpr float    kLeaveToleranceDp = 40.0f;
-    static constexpr float    kBottomBarHeightDp = 32.0f;
+    static constexpr float    kFilmstripTopMarginDp = 8.0f;
+    static constexpr float    kBottomBarHeightDp = 38.0f;
     static constexpr float    kResizeBorderHitDp = 5.0f;
     static constexpr float    kThumbMinPx = 80.0f;
     static constexpr float    kThumbMaxPx = 300.0f;
@@ -255,6 +256,7 @@ private:
         float gap_px = 12.0f;
         float side_margin_px = 40.0f;
         float strip_h_px = 150.0f;
+        float island_r = 18.0f;
         Rect  strip_rect{};
         Rect  thumbs_clip{};
         Rect  pin_rect{};

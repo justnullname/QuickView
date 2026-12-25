@@ -20,7 +20,57 @@ uint64_t HashIconId64(std::string_view s) noexcept {
     return h | 0x8000000000000000ull; // Distinguish icon namespace from DWrite font hashes
 }
 
+constexpr uint32_t kEmptyHashSlot = 0xFFFFFFFFu;
+
 } // namespace
+
+uint64_t GlyphIconAtlas::HashGlyphKey(const GlyphKey& k) noexcept {
+    uint64_t h = k.font_face_hash ^ (static_cast<uint64_t>(k.glyph_id) * 0x9E3779B97F4A7C15ull);
+    h ^= (static_cast<uint64_t>(k.font_size_px_x4) << 16u) |
+         (static_cast<uint64_t>(k.subpixel_bin) << 8u) |
+         static_cast<uint64_t>(k.is_cleartype ? 1u : 0u);
+    h ^= h >> 30u;
+    h *= 0xBF58476D1CE4E5B9ull;
+    h ^= h >> 27u;
+    h *= 0x94D049BB133111EBull;
+    h ^= h >> 31u;
+    return h;
+}
+
+void GlyphIconAtlas::RebuildHashIndex() noexcept {
+    size_t cap = 64u;
+    while (cap < entries_.size() * 2u + 16u) cap <<= 1u;
+    hash_slots_.assign(cap, kEmptyHashSlot);
+    const size_t mask = cap - 1u;
+    for (uint32_t i = 0u; i < static_cast<uint32_t>(entries_.size()); ++i) {
+        size_t pos = static_cast<size_t>(HashGlyphKey(entries_[i].key)) & mask;
+        while (hash_slots_[pos] != kEmptyHashSlot) pos = (pos + 1u) & mask;
+        hash_slots_[pos] = i;
+    }
+}
+
+void GlyphIconAtlas::InsertHashEntry(const GlyphKey& key, uint32_t entry_idx) noexcept {
+    if (hash_slots_.empty() || (entries_.size() * 2u > hash_slots_.size())) {
+        RebuildHashIndex();
+        return;
+    }
+    const size_t mask = hash_slots_.size() - 1u;
+    size_t pos = static_cast<size_t>(HashGlyphKey(key)) & mask;
+    while (hash_slots_[pos] != kEmptyHashSlot) pos = (pos + 1u) & mask;
+    hash_slots_[pos] = entry_idx;
+}
+
+int32_t GlyphIconAtlas::FindEntryIndex(const GlyphKey& key) const noexcept {
+    if (hash_slots_.empty()) return -1;
+    const size_t mask = hash_slots_.size() - 1u;
+    size_t pos = static_cast<size_t>(HashGlyphKey(key)) & mask;
+    for (;;) {
+        const uint32_t idx = hash_slots_[pos];
+        if (idx == kEmptyHashSlot) return -1;
+        if (entries_[idx].key == key) return static_cast<int32_t>(idx);
+        pos = (pos + 1u) & mask;
+    }
+}
 
 GlyphIconAtlas::GlyphIconAtlas(uint32_t width, uint32_t height) noexcept
     : width_(std::max<uint32_t>(64u, width)),
@@ -122,18 +172,16 @@ GlyphKey GlyphIconAtlas::MakeIconKey(std::string_view icon_id, float size_px) no
 
 bool GlyphIconAtlas::ResolveUvRect(const GlyphKey& key, float out_uv_rect[4]) const noexcept {
     if (!out_uv_rect) return false;
-    for (const auto& e : entries_) {
-        if (e.key == key) {
-            const float inv_w = 1.0f / static_cast<float>(width_);
-            const float inv_h = 1.0f / static_cast<float>(height_);
-            out_uv_rect[0] = static_cast<float>(e.x) * inv_w;
-            out_uv_rect[1] = static_cast<float>(e.y) * inv_h;
-            out_uv_rect[2] = static_cast<float>(e.x + e.w) * inv_w;
-            out_uv_rect[3] = static_cast<float>(e.y + e.h) * inv_h;
-            return true;
-        }
-    }
-    return false;
+    const int32_t idx = FindEntryIndex(key);
+    if (idx < 0) return false;
+    const auto& e = entries_[static_cast<size_t>(idx)];
+    const float inv_w = 1.0f / static_cast<float>(width_);
+    const float inv_h = 1.0f / static_cast<float>(height_);
+    out_uv_rect[0] = static_cast<float>(e.x) * inv_w;
+    out_uv_rect[1] = static_cast<float>(e.y) * inv_h;
+    out_uv_rect[2] = static_cast<float>(e.x + e.w) * inv_w;
+    out_uv_rect[3] = static_cast<float>(e.y + e.h) * inv_h;
+    return true;
 }
 
 bool GlyphIconAtlas::AcquireIconQuad(std::string_view icon_id, float x, float y, float size_px,
@@ -242,6 +290,7 @@ bool GlyphIconAtlas::AcquireGlyphQuad(const GlyphKey& key, const uint8_t* alpha_
     e.h = h;
     e.last_used_frame = frame_tick_;
     entries_.push_back(e);
+    InsertHashEntry(e.key, static_cast<uint32_t>(entries_.size() - 1u));
 
     FillQuad(e, bearing_x, bearing_y, color_rgba8, out_quad);
     return true;
@@ -260,14 +309,12 @@ GlyphAtlasStats GlyphIconAtlas::GetStats() const noexcept {
 }
 
 const GlyphIconAtlas::Entry* GlyphIconAtlas::FindAndTouch(const GlyphKey& key) noexcept {
-    for (auto& e : entries_) {
-        if (e.key == key) {
-            e.last_used_frame = frame_tick_;
-            ++hit_count_;
-            return &e;
-        }
-    }
-    return nullptr;
+    const int32_t idx = FindEntryIndex(key);
+    if (idx < 0) return nullptr;
+    auto& e = entries_[static_cast<size_t>(idx)];
+    e.last_used_frame = frame_tick_;
+    ++hit_count_;
+    return &e;
 }
 
 bool GlyphIconAtlas::AllocateShelfRect(uint32_t req_w, uint32_t req_h,
@@ -373,6 +420,7 @@ void GlyphIconAtlas::EvictLruAndCompact(uint32_t needed_w, uint32_t needed_h) {
     shelves_.swap(new_shelves);
     next_shelf_y_ = new_next_y;
     entries_.swap(kept);
+    RebuildHashIndex();
     ++compaction_epoch_;
     dirty_full_upload_ = true;
     dirty_rects_.clear();

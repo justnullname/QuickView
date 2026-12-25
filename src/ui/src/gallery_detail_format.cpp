@@ -354,9 +354,10 @@ void GalleryView::ToggleMultiSelect(size_t index, size_t total, bool shift_range
 
 void GalleryView::EmitGridBottomBar(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
                                     float vp_w, const GridMetrics& gm) const noexcept {
+    (void)vp_w;
     const float s = (tokens.dpi_scale > 0.25f) ? tokens.dpi_scale : 1.0f;
     const float caption_px = tokens.font_caption_dip * s;
-    widgets::DrawDivider(batcher, tokens, Rect{0.0f, gm.bar_rect.y, vp_w, 1.0f}, false, 0.85f);
+    widgets::DrawSurface(batcher, tokens, SurfaceVariant::ClearCapsule, gm.bar_rect, gm.bar_rect.h * 0.5f, 1.0f);
 
     const float mode_ic = DpToPx(16.0f, s);
     const Rect mode_rects[2] = {gm.grid_btn_rect, gm.detail_btn_rect};

@@ -114,7 +114,7 @@ float GalleryView::FilmstripHeightPx(float viewport_w_px, float viewport_h_px, f
         pref_cell_dp, viewport_w_px, viewport_h_px, s, img_w, img_h);
     const float cell_px = DpToPx(cell_dp, s);
     const float gap_px = std::max(DpToPx(8.0f, s), std::floor(cell_px * 0.10f + 0.5f));
-    return cell_px + gap_px * 2.0f + DpToPx(12.0f, s);
+    return DpToPx(kFilmstripTopMarginDp, s) + cell_px + gap_px * 2.0f + DpToPx(12.0f, s);
 }
 
 float GalleryView::PinnedTopInsetPx(float viewport_w_px, float viewport_h_px, float dpi_scale,
@@ -130,26 +130,29 @@ GalleryView::FilmMetrics GalleryView::ComputeFilmMetrics(float vp_w, float vp_h,
     const float pref_cell_dp = std::clamp(cfg_.filmstrip_height_dp, 80.0f, 300.0f);
     const float cell_dp = FilmstripPolicy::ComputeAdaptiveCellDp(
         pref_cell_dp, vp_w, vp_h, s, src.main_img_oriented_w, src.main_img_oriented_h);
+    const float top_m = DpToPx(kFilmstripTopMarginDp, s);
+    const bool narrow = (vp_w < DpToPx(520.0f, s));
+    const float outer_x = DpToPx(narrow ? 6.0f : 10.0f, s);
+    const float inner_side = DpToPx(40.0f, s);
     fm.cell_px = DpToPx(cell_dp, s);
     fm.gap_px = std::max(DpToPx(8.0f, s), std::floor(fm.cell_px * 0.10f + 0.5f));
-    fm.cell_y_px = fm.gap_px + DpToPx(4.0f, s);
-    fm.side_margin_px = DpToPx(40.0f, s);
+    fm.island_r = DpToPx(narrow ? 14.0f : 18.0f, s);
+    fm.cell_y_px = top_m + fm.gap_px + DpToPx(4.0f, s);
+    fm.side_margin_px = outer_x + inner_side;
     fm.strip_h_px = fm.cell_px + fm.gap_px * 2.0f + DpToPx(12.0f, s);
-    fm.strip_rect = Rect{0.0f, 0.0f, vp_w, fm.strip_h_px};
-    fm.thumbs_clip = Rect{fm.side_margin_px - DpToPx(4.0f, s), DpToPx(4.0f, s),
-                          std::max(0.0f, vp_w - fm.side_margin_px * 2.0f + DpToPx(8.0f, s)),
+    fm.strip_rect = Rect{outer_x, top_m, std::max(DpToPx(80.0f, s), vp_w - outer_x * 2.0f), fm.strip_h_px};
+    fm.thumbs_clip = Rect{fm.side_margin_px - DpToPx(4.0f, s), top_m + DpToPx(4.0f, s),
+                          std::max(0.0f, fm.strip_rect.w - inner_side * 2.0f + DpToPx(8.0f, s)),
                           fm.strip_h_px - DpToPx(8.0f, s)};
     const float pin_sz = DpToPx(24.0f, s);
-    fm.pin_rect = Rect{DpToPx(8.0f, s), DpToPx(8.0f, s), pin_sz, pin_sz};
-    const float arr_w = DpToPx(28.0f, s);
-    const float arr_h = DpToPx(44.0f, s);
-    const float arr_y = std::floor((fm.strip_h_px - arr_h) * 0.5f + 0.5f);
-    fm.left_arrow_rect = Rect{DpToPx(6.0f, s), arr_y, arr_w, arr_h};
-    fm.right_arrow_rect = Rect{vp_w - DpToPx(6.0f, s) - arr_w, arr_y, arr_w, arr_h};
-    const float handle_w = DpToPx(48.0f, s);
-    const float handle_h = DpToPx(20.0f, s);
-    fm.handle_rect = Rect{std::floor((vp_w - handle_w) * 0.5f + 0.5f),
-                          fm.strip_h_px - DpToPx(2.0f, s), handle_w, handle_h};
+    fm.pin_rect = Rect{outer_x + DpToPx(8.0f, s), top_m + DpToPx(8.0f, s), pin_sz, pin_sz};
+    const float arr_w = DpToPx(28.0f, s), arr_h = DpToPx(44.0f, s);
+    const float arr_y = top_m + std::floor((fm.strip_h_px - arr_h) * 0.5f + 0.5f);
+    fm.left_arrow_rect = Rect{outer_x + DpToPx(6.0f, s), arr_y, arr_w, arr_h};
+    fm.right_arrow_rect = Rect{fm.strip_rect.Right() - DpToPx(6.0f, s) - arr_w, arr_y, arr_w, arr_h};
+    const float handle_w = DpToPx(48.0f, s), handle_h = DpToPx(20.0f, s);
+    fm.handle_rect = Rect{std::floor(fm.strip_rect.CenterX() - handle_w * 0.5f + 0.5f),
+                          fm.strip_rect.Bottom() - DpToPx(2.0f, s), handle_w, handle_h};
     return fm;
 }
 
@@ -169,9 +172,10 @@ int32_t GalleryView::HitTestFilmstripItem(float x_px, float y_px,
 void GalleryView::EnsureSelectionVisibleFilmstrip(const FilmMetrics& fm, size_t count) noexcept {
     if (selected_index_ < 0 || static_cast<size_t>(selected_index_) >= count) return;
     const float stride = fm.cell_px + fm.gap_px;
-    const float total_w = fm.side_margin_px * 2.0f + static_cast<float>(count) * stride - fm.gap_px;
+    const float local_m = fm.side_margin_px - fm.strip_rect.x;
+    const float total_w = local_m * 2.0f + static_cast<float>(count) * stride - fm.gap_px;
     film_max_scroll_x_ = std::max(0.0f, total_w - fm.strip_rect.w);
-    const float item_cx = fm.side_margin_px + static_cast<float>(selected_index_) * stride + fm.cell_px * 0.5f;
+    const float item_cx = local_m + static_cast<float>(selected_index_) * stride + fm.cell_px * 0.5f;
     film_scroll_x_ = std::clamp(item_cx - fm.strip_rect.w * 0.5f, 0.0f, film_max_scroll_x_);
 }
 
@@ -325,20 +329,20 @@ void GalleryView::EmitFilmstrip(qv::rhi::ISdfUiBatcher& batcher, const UiTokens&
     const FilmMetrics fm = ComputeFilmMetrics(vp_w, vp_h, s, src);
     const size_t count = src.items.size();
     const float stride = fm.cell_px + fm.gap_px;
-    const float total_w = (count > 0u) ? (fm.side_margin_px * 2.0f + static_cast<float>(count) * stride - fm.gap_px) : 0.0f;
-    film_max_scroll_x_ = std::max(0.0f, total_w - vp_w);
+    const float local_m = fm.side_margin_px - fm.strip_rect.x;
+    const float total_w = (count > 0u) ? (local_m * 2.0f + static_cast<float>(count) * stride - fm.gap_px) : 0.0f;
+    film_max_scroll_x_ = std::max(0.0f, total_w - fm.strip_rect.w);
     film_scroll_x_ = std::clamp(film_scroll_x_, 0.0f, film_max_scroll_x_);
 
     last_pin_rect_ = fm.pin_rect;
-    widgets::DrawSurface(batcher, tokens, SurfaceVariant::DockedEdgeBar, fm.strip_rect, 0.0f, BackdropOpacityScale());
-    widgets::DrawDivider(batcher, tokens, Rect{0.0f, fm.strip_h_px - 1.0f, vp_w, 1.0f}, false, 0.85f);
+    widgets::DrawSurface(batcher, tokens, SurfaceVariant::AmbientCloud, fm.strip_rect, fm.island_r, BackdropOpacityScale());
 
     if (count == 0u) EmitEmptyState(batcher, tokens, fm.strip_rect);
     if (count > 0u) {
-        const size_t first_idx = (film_scroll_x_ > fm.side_margin_px)
-                                     ? static_cast<size_t>((film_scroll_x_ - fm.side_margin_px) / stride)
+        const size_t first_idx = (film_scroll_x_ > local_m)
+                                     ? static_cast<size_t>((film_scroll_x_ - local_m) / stride)
                                      : 0u;
-        const size_t last_idx = std::min(count - 1u, static_cast<size_t>((film_scroll_x_ + vp_w) / stride) + 1u);
+        const size_t last_idx = std::min(count - 1u, static_cast<size_t>((film_scroll_x_ + fm.strip_rect.w) / stride) + 1u);
         const size_t center_idx = (selected_index_ >= 0 && static_cast<size_t>(selected_index_) < count)
                                       ? static_cast<size_t>(selected_index_)
                                       : ((first_idx + last_idx) / 2u);
@@ -420,7 +424,7 @@ void GalleryView::EmitFilmstrip(qv::rhi::ISdfUiBatcher& batcher, const UiTokens&
     const float h_cx = fm.handle_rect.CenterX();
     const float pill_w = DpToPx(32.0f, s);
     const float pill_h = std::max(1.5f, DpToPx(1.8f, s));
-    const float pill_y = fm.strip_h_px + DpToPx(4.5f, s);
+    const float pill_y = fm.strip_rect.Bottom() + DpToPx(4.5f, s);
     const float sh_off = std::max(1.0f, std::round(DpToPx(1.0f, s)));
     const uint32_t sh_col = tokens.is_dark ? 0x99000000u : 0xB8FFFFFFu;
     const uint32_t fg_col = (handle_hovered_ || border_resize_hovered_ || resizing_filmstrip_)

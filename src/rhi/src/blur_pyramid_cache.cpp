@@ -46,6 +46,7 @@ const WindowBlurCache* BlurPyramidCache::Find(HWND hwnd) const noexcept {
 void BlurPyramidCache::InvalidateSlotSnapshot(WindowBlurCache& slot) noexcept {
     slot.snapshot_valid = false;
     slot.snapshot_full_viewport = false;
+    slot.cloud_valid = false;
     slot.covered_rect_count = 0u;
     slot.last_blur_k_scale = 0.0f;
     slot.last_blur_dpi_scale = 0.0f;
@@ -61,7 +62,7 @@ void BlurPyramidCache::ReleaseSlotResources(WindowBlurCache& slot) noexcept {
         l.w = 0u;
         l.h = 0u;
     }
-    for (auto& l : slot.up_levels) {
+    for (auto& l : slot.cloud_levels) {
         l.srv.Reset();
         l.rtv.Reset();
         l.tex.Reset();
@@ -82,7 +83,9 @@ void BlurPyramidCache::ReleaseSlotResources(WindowBlurCache& slot) noexcept {
 bool BlurPyramidCache::EnsurePyramid(WindowBlurCache& slot, ID3D11Device* device,
                                      uint32_t w, uint32_t h, DXGI_FORMAT scene_fmt) noexcept {
     if (slot.vp_w == w && slot.vp_h == h && slot.scene_fmt == scene_fmt &&
-        slot.scene_tex && slot.down_levels[0].tex && slot.up_levels[0].tex && slot.luma_grid.tex) {
+        slot.scene_tex && slot.down_levels[0].tex && slot.down_levels[1].tex &&
+        slot.down_levels[2].tex && slot.cloud_levels[0].tex && slot.cloud_levels[1].tex &&
+        slot.luma_grid.tex) {
         return true;
     }
     ReleaseSlotResources(slot);
@@ -123,12 +126,19 @@ bool BlurPyramidCache::EnsurePyramid(WindowBlurCache& slot, ID3D11Device* device
         }
     }
 
-    slot.up_levels[0].w = slot.down_levels[1].w;
-    slot.up_levels[0].h = slot.down_levels[1].h;
-    if (!CreateRtTex(device, slot.up_levels[0].w, slot.up_levels[0].h, pyr_fmt,
-                     slot.up_levels[0].tex, slot.up_levels[0].rtv, slot.up_levels[0].srv)) {
-        ReleaseSlotResources(slot);
-        return false;
+    // Dual-scale cloud chain: 1/16 (BgCloudTex) <-> 1/32 (~40KB @ 1080p), replacing redundant 1/4 up_levels (~518KB).
+    uint32_t cw = slot.down_levels[2].w;
+    uint32_t ch = slot.down_levels[2].h;
+    for (int i = 0; i < 2; ++i) {
+        cw = std::max<uint32_t>(1u, (cw + 1u) / 2u);
+        ch = std::max<uint32_t>(1u, (ch + 1u) / 2u);
+        slot.cloud_levels[i].w = cw;
+        slot.cloud_levels[i].h = ch;
+        if (!CreateRtTex(device, cw, ch, pyr_fmt,
+                         slot.cloud_levels[i].tex, slot.cloud_levels[i].rtv, slot.cloud_levels[i].srv)) {
+            ReleaseSlotResources(slot);
+            return false;
+        }
     }
 
     slot.luma_grid.w = std::max<uint32_t>(1u, (slot.down_levels[2].w + 1u) / 2u);

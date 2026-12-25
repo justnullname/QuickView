@@ -14,8 +14,14 @@ GalleryView::GridMetrics GalleryView::ComputeGridMetrics(float vp_w, float vp_h,
     gm.bar_h = DpToPx(kBottomBarHeightDp, s);
     gm.checkbox_hit_px = DpToPx(26.0f, s);
     const float sb_w = DpToPx(12.0f, s);
-    gm.grid_rect = Rect{0.0f, 0.0f, vp_w, std::max(0.0f, vp_h - gm.bar_h)};
-    gm.bar_rect = Rect{0.0f, std::max(0.0f, vp_h - gm.bar_h), vp_w, gm.bar_h};
+    gm.grid_rect = Rect{0.0f, 0.0f, vp_w, vp_h};
+    const bool has_msel = (MultiSelectedCount() > 0u);
+    const float bar_w = std::min(std::max(DpToPx(180.0f, s), vp_w - DpToPx(32.0f, s)),
+                                 DpToPx(has_msel ? 430.0f : 350.0f, s));
+    const float bar_bottom_m = DpToPx(14.0f, s);
+    gm.bar_rect = Rect{std::floor((vp_w - bar_w) * 0.5f + 0.5f),
+                       std::max(0.0f, vp_h - gm.bar_h - bar_bottom_m),
+                       bar_w, gm.bar_h};
     gm.scrollbar_rect = Rect{std::max(0.0f, vp_w - sb_w - DpToPx(2.0f, s)), DpToPx(6.0f, s),
                              sb_w, std::max(0.0f, gm.grid_rect.h - DpToPx(12.0f, s))};
 
@@ -38,24 +44,31 @@ GalleryView::GridMetrics GalleryView::ComputeGridMetrics(float vp_w, float vp_h,
     }
 
     gm.rows = (count > 0u) ? static_cast<int32_t>((count + static_cast<size_t>(gm.cols) - 1u) / static_cast<size_t>(gm.cols)) : 0;
-    gm.content_h = gm.pad_px * 2.0f + ((gm.rows > 0) ? (static_cast<float>(gm.rows) * (gm.cell_h + gm.gap_px) - gm.gap_px) : 0.0f);
+    gm.content_h = gm.pad_px * 2.0f + DpToPx(56.0f, s) +
+                   ((gm.rows > 0) ? (static_cast<float>(gm.rows) * (gm.cell_h + gm.gap_px) - gm.gap_px) : 0.0f);
 
     const float bar_cy = gm.bar_rect.CenterY();
     const float mode_hit = DpToPx(22.0f, s);
     const float mode_y = bar_cy - mode_hit * 0.5f;
-    gm.grid_btn_rect = Rect{DpToPx(15.0f, s), mode_y, mode_hit, mode_hit};
-    gm.detail_btn_rect = Rect{DpToPx(45.0f, s), mode_y, mode_hit, mode_hit};
-
-    const float slider_w = DpToPx(120.0f, s);
-    const float slider_h = DpToPx(20.0f, s);
-    gm.slider_rect = Rect{std::floor(vp_w * 0.5f - slider_w * 0.5f + 0.5f), bar_cy - slider_h * 0.5f, slider_w, slider_h};
-
-    const float auto_w = DpToPx(36.0f, s);
-    const float auto_h = DpToPx(22.0f, s);
-    gm.auto_rect = Rect{gm.slider_rect.x - auto_w - DpToPx(8.0f, s), bar_cy - auto_h * 0.5f, auto_w, auto_h};
+    gm.grid_btn_rect = Rect{gm.bar_rect.x + DpToPx(14.0f, s), mode_y, mode_hit, mode_hit};
+    gm.detail_btn_rect = Rect{gm.bar_rect.x + DpToPx(42.0f, s), mode_y, mode_hit, mode_hit};
 
     const float close_hit = DpToPx(22.0f, s);
-    gm.close_rect = Rect{vp_w - DpToPx(16.0f, s) - close_hit, bar_cy - close_hit * 0.5f, close_hit, close_hit};
+    gm.close_rect = Rect{gm.bar_rect.Right() - DpToPx(14.0f, s) - close_hit, bar_cy - close_hit * 0.5f, close_hit, close_hit};
+
+    const float center_left = gm.detail_btn_rect.Right() + DpToPx(12.0f, s);
+    const float center_right = gm.close_rect.x - DpToPx(12.0f, s) - (has_msel ? DpToPx(64.0f, s) : 0.0f);
+    const float auto_w = DpToPx(36.0f, s);
+    const float auto_h = DpToPx(22.0f, s);
+    const float auto_gap = DpToPx(8.0f, s);
+    const float plus_reserve = DpToPx(18.0f, s);
+    const float slider_w = std::clamp(center_right - center_left - auto_w - auto_gap - plus_reserve,
+                                      DpToPx(60.0f, s), DpToPx(120.0f, s));
+    const float group_w = auto_w + auto_gap + slider_w + plus_reserve;
+    const float group_x = std::floor((center_left + center_right - group_w) * 0.5f + 0.5f);
+    const float slider_h = DpToPx(20.0f, s);
+    gm.auto_rect = Rect{group_x, bar_cy - auto_h * 0.5f, auto_w, auto_h};
+    gm.slider_rect = Rect{gm.auto_rect.Right() + auto_gap, bar_cy - slider_h * 0.5f, slider_w, slider_h};
     return gm;
 }
 
@@ -148,7 +161,7 @@ GalleryAction GalleryView::OnPointerMove(float x_px, float y_px, uint64_t now_ms
     }
 
     // 40dp expanded leave tolerance band below filmstrip edge with exit_delay_sec grace.
-    const float leave_limit_y = fm.strip_h_px + DpToPx(kLeaveToleranceDp, s);
+    const float leave_limit_y = fm.strip_rect.Bottom() + DpToPx(kLeaveToleranceDp, s);
     if (!pinned_ && y_px > leave_limit_y) {
         expand_hover_enter_ms_ = 0u;
         if (filmstrip_leave_ms_ == 0u) filmstrip_leave_ms_ = now_ms;
@@ -174,7 +187,9 @@ GalleryAction GalleryView::OnPointerMove(float x_px, float y_px, uint64_t now_ms
     arrow_right_hovered_ = (film_scroll_x_ < film_max_scroll_x_ - 1.0f) && fm.right_arrow_rect.Contains(x_px, y_px);
     handle_hovered_ = fm.handle_rect.Contains(x_px, y_px);
     const float resize_tol = DpToPx(kResizeBorderHitDp, s);
-    border_resize_hovered_ = !handle_hovered_ && std::fabs(y_px - fm.strip_h_px) <= resize_tol;
+    border_resize_hovered_ = !handle_hovered_ &&
+                             x_px >= fm.strip_rect.x && x_px <= fm.strip_rect.Right() &&
+                             std::fabs(y_px - fm.strip_rect.Bottom()) <= resize_tol;
     hovered_index_ = (!pin_hovered_ && !arrow_left_hovered_ && !arrow_right_hovered_ && !handle_hovered_ && !border_resize_hovered_)
                          ? HitTestFilmstripItem(x_px, y_px, fm, src.items.size())
                          : -1;
@@ -222,7 +237,9 @@ GalleryAction GalleryView::OnPointerDown(float x_px, float y_px, uint64_t now_ms
     const FilmMetrics fm = ComputeFilmMetrics(vp_w, vp_h, s, src);
     const float resize_tol = DpToPx(kResizeBorderHitDp, s);
     const bool on_handle = fm.handle_rect.Contains(x_px, y_px);
-    const bool on_resize_border = !on_handle && std::fabs(y_px - fm.strip_h_px) <= resize_tol;
+    const bool on_resize_border = !on_handle &&
+                                  x_px >= fm.strip_rect.x && x_px <= fm.strip_rect.Right() &&
+                                  std::fabs(y_px - fm.strip_rect.Bottom()) <= resize_tol;
     if (!fm.strip_rect.Contains(x_px, y_px) && !on_handle && !on_resize_border) {
         return act;
     }
@@ -341,7 +358,7 @@ void GalleryView::EmitFullGrid(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& 
     grid_max_scroll_y_ = std::max(0.0f, gm.content_h - gm.grid_rect.h);
     grid_scroll_y_ = std::clamp(grid_scroll_y_, 0.0f, grid_max_scroll_y_);
 
-    widgets::DrawSurface(batcher, tokens, SurfaceVariant::DockedEdgeBar, Rect{0.0f, 0.0f, vp_w, vp_h}, 0.0f,
+    widgets::DrawSurface(batcher, tokens, SurfaceVariant::AmbientCloud, Rect{0.0f, 0.0f, vp_w, vp_h}, 0.0f,
                          BackdropOpacityScale());
 
     if (count == 0u) EmitEmptyState(batcher, tokens, gm.grid_rect);
