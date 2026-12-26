@@ -90,14 +90,7 @@ int32_t GalleryView::HitTestGridItem(float x_px, float y_px, const GridMetrics& 
 
 float GalleryView::SnapGridSliderThumbPx(const GridMetrics& gm, float x_px) const noexcept {
     const float v01 = widgets::SliderValueFromX(gm.slider_rect, x_px);
-    if (gm.max_cols > gm.min_cols && gm.avail_w_px > 1.0f) {
-        const float span = static_cast<float>(gm.max_cols - gm.min_cols);
-        const int32_t cols = gm.max_cols - static_cast<int32_t>(std::lround(v01 * span));
-        const int32_t clamped_cols = std::clamp(cols, gm.min_cols, gm.max_cols);
-        const float col_w = gm.avail_w_px / static_cast<float>(clamped_cols);
-        return std::clamp(col_w, kThumbMinPx, kThumbMaxPx);
-    }
-    return kThumbMinPx + v01 * (kThumbMaxPx - kThumbMinPx);
+    return std::clamp(kThumbMinPx + v01 * (kThumbMaxPx - kThumbMinPx), kThumbMinPx, kThumbMaxPx);
 }
 
 GalleryAction GalleryView::OnGridPointerMove(float x_px, float y_px, uint64_t now_ms,

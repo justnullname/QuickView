@@ -145,6 +145,8 @@ TEST(InputArbiterTests, RightButtonDeadzoneAndEdgeClampedGestureWheelOrigin) {
     EXPECT_EQ(r_wheel.outcome, InputOutcome::UpdateGestureWheel);
     EXPECT_GE(r_wheel.gesture_visual_center_x, 100.0f); // Visually clamped inward
     EXPECT_EQ(r_wheel.gesture_sector, 2);               // True East sector relative to x=10!
+    EXPECT_FLOAT_EQ(r_wheel.delta_x_dip, 40.0f);
+    EXPECT_FLOAT_EQ(r_wheel.delta_y_dip, 0.0f);
 
     rup.x_dip = 50.0f;
     rup.y_dip = 400.0f;

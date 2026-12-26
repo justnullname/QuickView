@@ -5,6 +5,7 @@
 #include "viewer_gallery_bridge.h"
 #include "viewer_input_router.h"
 #include "viewer_media_bridge.h"
+#include "viewer_modal_bridge.h"
 #include "viewer_panel_sync.h"
 #include "viewer_session.h"
 #include "viewer_titan_bridge.h"
@@ -66,7 +67,8 @@ ViewerUiBridge::ViewerUiBridge()
       panel_sync_(std::make_unique<ViewerPanelSync>()),
       gallery_bridge_(std::make_unique<ViewerGalleryBridge>()),
       input_router_(std::make_unique<ViewerInputRouter>()),
-      context_menu_(std::make_unique<ViewerContextMenu>()) {
+      context_menu_(std::make_unique<ViewerContextMenu>()),
+      modal_bridge_(std::make_unique<ViewerModalBridge>()) {
     config_bridge_->LoadRuntimeEnvOverrides();
     std::string val;
     if (ReadEnvUtf8(L"QV7_HUD_OPEN", val) && val == "1") ui_root_.Hud().SetVisible(true);
@@ -98,7 +100,7 @@ ViewerUiBridge::~ViewerUiBridge() {
 
 void ViewerUiBridge::WrapWindowCallbacks(qv::pal::WindowCallbacks& io_cb) noexcept {
     orig_cb_ctx_ = io_cb.user_ctx; orig_on_timer_ = io_cb.on_timer; orig_on_app_message_ = io_cb.on_app_message; orig_on_close_requested_ = io_cb.on_close_requested;
-    io_cb.on_input = &ViewerUiBridge::OnInputThunk; io_cb.on_timer = &ViewerUiBridge::OnTimerThunk; io_cb.on_app_message = &ViewerUiBridge::OnAppMessageThunk;
+    io_cb.on_input = &ViewerUiBridge::OnInputThunk; io_cb.on_ime_composition = &ViewerUiBridge::OnImeCompositionThunk; io_cb.on_timer = &ViewerUiBridge::OnTimerThunk; io_cb.on_app_message = &ViewerUiBridge::OnAppMessageThunk;
     io_cb.on_theme_changed = &ViewerUiBridge::OnThemeChangedThunk; io_cb.on_close_requested = &ViewerUiBridge::OnCloseRequestedThunk;
 }
 
@@ -126,6 +128,7 @@ void ViewerUiBridge::AttachProviders(const UiTelemetryProviders& providers) noex
             ViewerToolbarCommands::RegisterAll(*session, *this);
             ViewerContextMenu::RegisterCommands(*session, *this);
             if (input_router_) input_router_->RegisterCommands(*session, *this);
+            if (modal_bridge_) modal_bridge_->RegisterCommands(*session, *this);
         }
     }
 }
@@ -257,6 +260,7 @@ bool ViewerUiBridge::IsContextMenuOpen() const noexcept { return context_menu_ &
 void ViewerUiBridge::OpenContextMenuAtClientDip(float x, float y, uint64_t t) noexcept { if (auto* s = static_cast<ViewerSession*>(orig_cb_ctx_); s && context_menu_) context_menu_->OpenAtClientDip(*s, *this, x, y, t); }
 void ViewerUiBridge::DismissContextMenu(uint64_t t, bool g) noexcept { if (context_menu_) context_menu_->Dismiss(static_cast<ViewerSession*>(orig_cb_ctx_), this, t, g); }
 void ViewerUiBridge::OnInputThunk(void* ctx, const qv::core::InputEvent& ev) { if (auto* s = FindBridge(ctx)) s->HandleInput(ev); }
+void ViewerUiBridge::OnImeCompositionThunk(void* ctx, std::string_view c, uint32_t cur) { if (auto* s = FindBridge(ctx); s && s->modal_bridge_) s->modal_bridge_->HandleImeComposition(*static_cast<ViewerSession*>(ctx), *s, c, cur); }
 void ViewerUiBridge::OnTimerThunk(void* ctx, uint32_t id) { if (auto* s = FindBridge(ctx)) s->HandleTimer(id); }
 void ViewerUiBridge::OnAppMessageThunk(void* ctx, uint32_t msg, uint64_t wp, int64_t lp) {
     if (auto* s = FindBridge(ctx)) { if (msg == ViewerGalleryBridge::kMsgMetadataReady) { if (s->gallery_bridge_ && s->gallery_bridge_->OnMetadataReadyMessage(wp) && s->providers_.request_redraw) s->providers_.request_redraw(s->providers_.redraw_ctx); } else if (s->orig_on_app_message_) s->orig_on_app_message_(s->orig_cb_ctx_, msg, wp, lp); }
@@ -331,10 +335,8 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
         if (ev.type == qv::core::InputEventType::MouseWheel || ev.type == qv::core::InputEventType::MouseHWheel) { context_menu_->Dismiss(session, this, now_ms, false); return; }
     }
 
-    if (ev.type == qv::core::InputEventType::KeyDown ||
-        ev.type == qv::core::InputEventType::KeyUp ||
-        ev.type == qv::core::InputEventType::ImeStart ||
-        ev.type == qv::core::InputEventType::ImeEnd) {
+    if (modal_bridge_ && modal_bridge_->HandleInput(*session, *this, ev, now_ms)) return;
+    if (ev.type == qv::core::InputEventType::KeyDown || ev.type == qv::core::InputEventType::KeyUp || ev.type == qv::core::InputEventType::ImeStart || ev.type == qv::core::InputEventType::ImeEnd) {
         if (input_router_) input_router_->HandleInput(*session, *this, ev, now_ms);
         return;
     }
@@ -581,6 +583,7 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
         snap_ptr = &snap;
     }
 
+    if (session && modal_bridge_) modal_bridge_->SyncImeAnchor(*session, *this);
     ui_root_.EmitWithTokens(batcher, tokens, static_cast<float>(cw), static_cast<float>(ch),
                             tb_state, cmd_bus, snap_ptr, panels_ptr);
     if (gallery_bridge_ && gallery_bridge_->HasActiveThumbWork()) SyncUiAnimTimer(true);

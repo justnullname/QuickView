@@ -576,4 +576,75 @@ TEST(PalAndRouterTests, Win32WindowDirectDestructionClearsUserDataAndWindow) {
     EXPECT_FALSE(::IsWindow(hwnd));
 }
 
+TEST(PalAndRouterTests, Win32ImeFocusAttachDetachAndSurrogateCharSmoke) {
+    struct ImeTestCtx {
+        std::vector<uint32_t> chars;
+        std::string           last_comp;
+        uint32_t              ime_starts = 0u;
+        uint32_t              ime_ends = 0u;
+    } ctx{};
+
+    qv::pal::WindowCreateDesc desc{};
+    desc.title_utf8 = "QuickView7ImeSmokeTest";
+    desc.width = 400;
+    desc.height = 300;
+
+    qv::pal::WindowCallbacks cb{};
+    cb.user_ctx = &ctx;
+    cb.on_input = [](void* raw, const qv::core::InputEvent& ev) {
+        auto* c = static_cast<ImeTestCtx*>(raw);
+        if (ev.type == qv::core::InputEventType::CharInput) c->chars.push_back(ev.utf32_char);
+        else if (ev.type == qv::core::InputEventType::ImeStart) ++c->ime_starts;
+        else if (ev.type == qv::core::InputEventType::ImeEnd) ++c->ime_ends;
+    };
+    cb.on_ime_composition = [](void* raw, std::string_view comp_utf8, uint32_t) {
+        static_cast<ImeTestCtx*>(raw)->last_comp.assign(comp_utf8);
+    };
+
+    auto platform = qv::pal::CreateWin32Platform();
+    ASSERT_NE(platform, nullptr);
+    auto wnd = qv::pal::CreateWin32Window(desc, cb);
+    ASSERT_NE(wnd, nullptr);
+    HWND hwnd = static_cast<HWND>(wnd->NativeHandle());
+    ASSERT_NE(hwnd, nullptr);
+
+    using PFN_ImmGetContext = HANDLE(WINAPI*)(HWND);
+    using PFN_ImmReleaseContext = BOOL(WINAPI*)(HWND, HANDLE);
+    HMODULE imm = ::LoadLibraryExW(L"imm32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    ASSERT_NE(imm, nullptr);
+    auto fn_get = reinterpret_cast<PFN_ImmGetContext>(reinterpret_cast<void*>(::GetProcAddress(imm, "ImmGetContext")));
+    auto fn_rel = reinterpret_cast<PFN_ImmReleaseContext>(reinterpret_cast<void*>(::GetProcAddress(imm, "ImmReleaseContext")));
+    ASSERT_NE(fn_get, nullptr);
+    ASSERT_NE(fn_rel, nullptr);
+
+    // Post-Frame-0 hydration detaches default HIMC so single-key hotkeys never pop IME.
+    wnd->ApplyPostFrame0Hydration(false);
+    HANDLE h_detached = fn_get(hwnd);
+    EXPECT_EQ(h_detached, nullptr);
+
+    // Focus-anchored IME attaches HIMC cleanly.
+    qv::pal::ImeAnchor on{true, 120.0f, 96.0f, 20.0f};
+    platform->UpdateImeAnchor(hwnd, on);
+    HANDLE h_attached = fn_get(hwnd);
+    EXPECT_NE(h_attached, nullptr);
+    if (h_attached) fn_rel(hwnd, h_attached);
+
+    // UTF-16 surrogate pair assembly via WM_CHAR -> U+1F600 (😀), control chars ignored.
+    ::SendMessageW(hwnd, WM_CHAR, 0x000Du, 0); // Enter ignored
+    ::SendMessageW(hwnd, WM_CHAR, 0xD83Du, 0); // High surrogate
+    ::SendMessageW(hwnd, WM_CHAR, 0xDE00u, 0); // Low surrogate
+    ::SendMessageW(hwnd, WM_CHAR, 0x4E2Du, 0); // '中'
+    ASSERT_EQ(ctx.chars.size(), 2u);
+    EXPECT_EQ(ctx.chars[0], 0x1F600u);
+    EXPECT_EQ(ctx.chars[1], 0x4E2Du);
+
+    // Blur detaches HIMC back to hotkey-safe state.
+    qv::pal::ImeAnchor off{false, 0.0f, 0.0f, 16.0f};
+    platform->UpdateImeAnchor(hwnd, off);
+    EXPECT_EQ(fn_get(hwnd), nullptr);
+
+    wnd.reset();
+    ::FreeLibrary(imm);
+}
+
 } // namespace

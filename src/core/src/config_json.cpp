@@ -278,17 +278,29 @@ void ReadStructuredPortable(yyjson_val* root, AppConfig& cfg) noexcept {
         if (yyjson_val* gw4 = yyjson_obj_get(inp, "gesture_wheel_4"); yyjson_is_arr(gw4)) {
             size_t idx = 0, max = 0;
             yyjson_val* item = nullptr;
+            bool any_non_empty = false;
             yyjson_arr_foreach(gw4, idx, max, item) {
                 if (idx >= 4u) break;
                 ReadActionField(item, cfg.gesture_wheel_actions4[idx]);
+                if (!cfg.gesture_wheel_actions4[idx].empty()) any_non_empty = true;
+            }
+            if (!any_non_empty) {
+                const auto& d4 = ConfigStore::DefaultGestureWheelActions4();
+                for (size_t i = 0; i < 4u; ++i) cfg.gesture_wheel_actions4[i].assign(d4[i]);
             }
         }
         if (yyjson_val* gw8 = yyjson_obj_get(inp, "gesture_wheel_8"); yyjson_is_arr(gw8)) {
             size_t idx = 0, max = 0;
             yyjson_val* item = nullptr;
+            bool any_non_empty = false;
             yyjson_arr_foreach(gw8, idx, max, item) {
                 if (idx >= 8u) break;
                 ReadActionField(item, cfg.gesture_wheel_actions8[idx]);
+                if (!cfg.gesture_wheel_actions8[idx].empty()) any_non_empty = true;
+            }
+            if (!any_non_empty) {
+                const auto& d8 = ConfigStore::DefaultGestureWheelActions8();
+                for (size_t i = 0; i < 8u; ++i) cfg.gesture_wheel_actions8[i].assign(d8[i]);
             }
         }
     }

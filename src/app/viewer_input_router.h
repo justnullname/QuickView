@@ -39,10 +39,6 @@ private:
                             ViewerUiBridge& ui_bridge,
                             float zoom_factor,
                             uint64_t now_ms) noexcept;
-    void ShowGestureSectorOsd(const ViewerSession& session,
-                              ViewerUiBridge& ui_bridge,
-                              int32_t sector,
-                              uint64_t now_ms) noexcept;
     void CommitGestureSector(ViewerSession& session,
                              int32_t sector,
                              const qv::core::CommandContext& cctx) noexcept;
@@ -57,7 +53,6 @@ private:
     bool             warp_decode_pending_ = false;
     bool             right_zoom_active_ = false;
     qv::core::PointF right_zoom_anchor_px_{};
-    int32_t          last_gesture_sector_ = -2;
     float            last_click_x_dip_ = 0.0f;
     float            last_click_vp_w_dip_ = 0.0f;
 };

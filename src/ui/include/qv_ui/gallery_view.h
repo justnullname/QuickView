@@ -112,8 +112,11 @@ public:
     static constexpr float    kThumbMaxPx = 300.0f;
     static constexpr float    kThumbAutoResetPx = 140.0f;
     static constexpr float    kThumbTierThresholdPx = 210.0f;
+    static constexpr float    kThumbMicroMaxCellPx = 125.0f;
+    static constexpr uint32_t kThumbTierMicro = 160u;
     static constexpr uint32_t kThumbTierSmall = 320u;
     static constexpr uint32_t kThumbTierLarge = 512u;
+    static uint32_t ResolveThumbTierPx(float pref_dp, float dpi_scale) noexcept;
     static constexpr uint64_t kSliderDebounceMs = 150u;
     static constexpr uint64_t kRecenterCooldownMs = 3000u;
 

@@ -61,22 +61,6 @@ const ShellDropApi& GetShellDropApi() noexcept {
 
 } // namespace
 
-void DetachDefaultIme(HWND hwnd) noexcept {
-    using PFN_ImmAssociateContext = HANDLE(WINAPI*)(HWND, HANDLE);
-    static PFN_ImmAssociateContext s_fn = nullptr;
-    static std::once_flag s_once;
-    std::call_once(s_once, []() {
-        HMODULE mod = LoadSysDll(L"imm32.dll");
-        if (mod) {
-            s_fn = reinterpret_cast<PFN_ImmAssociateContext>(
-                reinterpret_cast<void*>(::GetProcAddress(mod, "ImmAssociateContext")));
-        }
-    });
-    if (s_fn && hwnd) {
-        (void)s_fn(hwnd, nullptr);
-    }
-}
-
 uint32_t QueryWindowDpiDynamic(HWND hwnd) noexcept {
     using PFN_GetDpiForWindow = UINT(WINAPI*)(HWND);
     static PFN_GetDpiForWindow s_fn = nullptr;

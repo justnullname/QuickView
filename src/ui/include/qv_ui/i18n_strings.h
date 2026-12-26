@@ -32,7 +32,8 @@ enum class StringId : uint16_t {
     Context_ThemeAndGlass, Context_ThemeSystem, Context_ThemeDark, Context_ThemeLight,
     Context_GlassToggle, Context_GlassCrystal, Context_GlassFrosted, Context_SettingsComingSoon,
     Context_TransparentOverlay, Context_NavLoop, Context_MenuBackdropAcrylic, Context_MenuBackdropMica,
-    Context_MenuBackdropMicaAlt,
+    Context_MenuBackdropMicaAlt, Common_Cancel, Common_Confirm, Gesture_Action_NavFirst,
+    Gesture_Action_NavLast, Gesture_Action_Help, Gesture_Action_NavPrev, Gesture_Action_NavNext,
     Count
 };
 

@@ -11,11 +11,11 @@ extern const char kI18nBlob_en[] =
     "HUD Gallery\0" "Lite Info Panel\0" "Full Info Panel\0" "Fullscreen\0"
     "View\0" "Delete\0" "Sort By\0" "Navigation Order\0"
     "Ascending\0" "Descending\0" "Settings...\0" "Exit\0"
-    "Previous (Left)\0" "Next (Right)\0" "Rotate Left (Shift+R)\0" "Rotate Right (R)\0"
-    "Flip Horizontal (H)\0" "Gallery (T)\0" "Info Panel\0" "Pin Toolbar\0"
+    "Previous\0" "Next\0" "Rotate Left\0" "Rotate Right\0"
+    "Flip Horizontal\0" "Gallery\0" "Info Panel\0" "Pin Toolbar\0"
     "Unpin Toolbar\0" "Play Animation\0" "Pause Animation\0" "Previous Frame / Page\0"
     "Next Frame / Page\0" "Animation Speed\0" "Copied!\0" "Coordinates copied!\0"
-    "File path copied!\0" "Zoom: \0" "Playing\0" "Paused (Inspector Mode: Alt+Left/Right to Seek)\0"
+    "File path copied!\0" "Zoom: \0" "Playing\0" "Paused\0"
     "Show Minimap\0" "Off\0" "On\0" "Name\0"
     "Date Modified\0" "Date Taken (EXIF)\0" "Size\0" "Type\0"
     "Auto\0" "Edge definition (Laplacian Variance)\0" "Crisp edges, high detail\0" "Soft focus or motion blur\0"
@@ -28,7 +28,8 @@ extern const char kI18nBlob_en[] =
     "Theme & Glass\0" "Follow System\0" "Dark\0" "Light\0"
     "Liquid Glass\0" "Crystal\0" "Frosted\0" "Settings panel coming soon\0"
     "Transparent Overlay\0" "Loop Navigation\0" "Menu: Acrylic\0" "Menu: Mica\0"
-    "Menu: Mica Alt\0";
+    "Menu: Mica Alt\0" "Cancel\0" "Confirm\0" "First\0"
+    "Last\0" "Help\0" "Previous\0" "Next\0";
 extern const size_t kI18nBlobLen_en = sizeof(kI18nBlob_en) - 1u;
 
 } // namespace qv::ui::detail

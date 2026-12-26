@@ -34,11 +34,17 @@ GalleryView::GridMetrics GalleryView::ComputeGridMetrics(float vp_w, float vp_h,
         gm.cell_w = (gm.avail_w_px - gm.gap_px * static_cast<float>(gm.cols - 1)) / static_cast<float>(gm.cols);
         gm.cell_h = DpToPx(std::clamp(preferred_thumb_px_ * 0.54f, 70.0f, 112.0f), s);
     } else {
-        const float target_w = auto_cols_ ? DpToPx(kThumbAutoResetPx, s) : DpToPx(preferred_thumb_px_, s);
-        gm.min_cols = std::clamp<int32_t>(static_cast<int32_t>(gm.avail_w_px / DpToPx(kThumbMaxPx, s)), 2, 12);
-        gm.max_cols = std::clamp<int32_t>(static_cast<int32_t>(gm.avail_w_px / DpToPx(kThumbMinPx, s)), gm.min_cols, 24);
-        gm.cols = std::clamp<int32_t>(static_cast<int32_t>(std::lround(gm.avail_w_px / std::max(1.0f, target_w))), gm.min_cols, gm.max_cols);
         gm.gap_px = DpToPx(12.0f, s);
+        const float target_w = auto_cols_ ? DpToPx(kThumbAutoResetPx, s) : DpToPx(preferred_thumb_px_, s);
+        gm.min_cols = std::clamp<int32_t>(
+            static_cast<int32_t>(std::floor((gm.avail_w_px + gm.gap_px) / (DpToPx(kThumbMaxPx, s) + gm.gap_px))),
+            2, 24);
+        gm.max_cols = std::clamp<int32_t>(
+            static_cast<int32_t>(std::floor((gm.avail_w_px + gm.gap_px) / (DpToPx(kThumbMinPx, s) + gm.gap_px))),
+            gm.min_cols, 64);
+        gm.cols = std::clamp<int32_t>(
+            static_cast<int32_t>(std::lround((gm.avail_w_px + gm.gap_px) / std::max(1.0f, target_w + gm.gap_px))),
+            gm.min_cols, gm.max_cols);
         gm.cell_w = (gm.avail_w_px - gm.gap_px * static_cast<float>(gm.cols - 1)) / static_cast<float>(gm.cols);
         gm.cell_h = gm.cell_w;
     }

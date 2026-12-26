@@ -6,6 +6,11 @@
 
 namespace qv::rhi { class IGlyphRasterizer; }
 
+namespace qv::pal {
+struct ImeAnchor;
+struct WindowCallbacks;
+} // namespace qv::pal
+
 namespace qv::pal::detail {
 
 struct OsVersionInfo {
@@ -32,6 +37,11 @@ struct DwmApiTable {
 const DwmApiTable& GetDwmApi() noexcept;
 
 void DetachDefaultIme(HWND hwnd) noexcept;
+void UpdateWindowImeAnchor(void* native_hwnd, const ImeAnchor& anchor) noexcept;
+bool HandleWindowImeOrCharMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                  bool window_active, const WindowCallbacks& cb,
+                                  LRESULT& out_result) noexcept;
+void CleanupWindowIme(HWND hwnd) noexcept;
 uint32_t QueryWindowDpiDynamic(HWND hwnd) noexcept;
 void ClampMaximizedBounds(HWND hwnd, RECT& io_rect) noexcept;
 void ApplyMinTrackSize(HWND hwnd, int32_t min_w, int32_t min_h, void* lparam_mmi) noexcept;

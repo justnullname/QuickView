@@ -23,11 +23,11 @@ class ViewerUiBridge;
 // Win32 clipboard copy, and M3-B2 keyboard shortcuts without touching any frozen .cpp files.
 class ViewerGalleryBridge {
 public:
-    static constexpr size_t   kMaxThumbCacheEntries = 96u;
-    static constexpr size_t   kMaxThumbCacheBytes = 32ull * 1024ull * 1024ull;
+    static constexpr size_t   kMaxThumbCacheEntries = 1400u;
+    static constexpr size_t   kMaxThumbCacheBytes = 256ull * 1024ull * 1024ull;
     static constexpr size_t   kMaxFailedThumbEntries = 512u;
     static constexpr size_t   kMaxInFlightThumbs = 4u;
-    static constexpr uint32_t kMaxUploadsPerFrame = 3u;
+    static constexpr uint32_t kMaxUploadsPerFrame = 12u;
     static constexpr uint32_t kMsgMetadataReady = ViewerMetadataBridge::kMsgMetadataReady;
 
     ViewerGalleryBridge();
@@ -94,6 +94,7 @@ private:
         uint32_t                  w = 0;
         uint32_t                  h = 0;
         uint64_t                  last_use_tick = 0;
+        uint64_t                  last_visible_seq = 0;
         size_t                    gpu_bytes = 0;
     };
 
@@ -166,6 +167,7 @@ private:
     size_t                             thumb_cache_bytes_ = 0;
     size_t                             max_thumb_cache_bytes_ = kMaxThumbCacheBytes;
     uint64_t                           thumb_lru_tick_ = 0;
+    uint64_t                           gallery_visible_frame_seq_ = 0;
     std::atomic<uint64_t>              thumb_epoch_{0};
     std::atomic<bool>                  want_detail_entropy_{false};
     bool                               was_gallery_visible_ = false;

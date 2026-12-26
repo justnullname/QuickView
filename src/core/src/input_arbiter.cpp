@@ -330,6 +330,8 @@ private:
 
             if (gesture_active_) {
                 res.outcome = InputOutcome::UpdateGestureWheel;
+                res.delta_x_dip = dx_total;
+                res.delta_y_dip = dy_total;
                 res.gesture_visual_center_x = visual_center_x_;
                 res.gesture_visual_center_y = visual_center_y_;
                 // Contract 03#5: Compute sector angle from TRUE press origin (down_x_, down_y_),

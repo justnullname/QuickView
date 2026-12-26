@@ -83,6 +83,12 @@ void GalleryView::SetPinned(bool pinned) noexcept {
     if (pinned_) policy_.dismissed_by_user = false;
 }
 
+uint32_t GalleryView::ResolveThumbTierPx(float pref_dp, float dpi_scale) noexcept {
+    if (pref_dp >= kThumbTierThresholdPx) return kThumbTierLarge;
+    const float s = (dpi_scale > 0.25f) ? dpi_scale : 1.0f;
+    return (DpToPx(pref_dp, s) <= kThumbMicroMaxCellPx) ? kThumbTierMicro : kThumbTierSmall;
+}
+
 void GalleryView::SetPreferredThumbSizePx(float size_px, uint64_t now_ms) noexcept {
     preferred_thumb_px_ = std::clamp(size_px, kThumbMinPx, kThumbMaxPx);
     slider_tier_dirty_ = true;
@@ -239,9 +245,7 @@ bool GalleryView::Update(uint64_t now_ms,
 
     if (slider_tier_dirty_) {
         if (!slider_dragging_ && now_ms >= slider_last_change_ms_ + kSliderDebounceMs) {
-            applied_thumb_tier_ = (preferred_thumb_px_ >= kThumbTierThresholdPx)
-                                      ? kThumbTierLarge
-                                      : kThumbTierSmall;
+            applied_thumb_tier_ = ResolveThumbTierPx(preferred_thumb_px_, dpi_scale);
             slider_tier_dirty_ = false;
             pending_writeback_.thumb_size_dirty = true;
             pending_writeback_.thumb_size_px = auto_cols_ ? 0 : static_cast<int32_t>(std::lround(preferred_thumb_px_));

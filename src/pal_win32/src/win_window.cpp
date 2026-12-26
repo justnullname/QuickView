@@ -428,12 +428,9 @@ private:
                 mouse_tracking_ = false;
                 detail::EmitSimpleInputEvent(cb_, qv::core::InputEventType::FocusLost, window_active_);
                 break;
-            case WM_IME_STARTCOMPOSITION:
-                detail::EmitSimpleInputEvent(cb_, qv::core::InputEventType::ImeStart, window_active_);
-                break;
-            case WM_IME_ENDCOMPOSITION:
-                detail::EmitSimpleInputEvent(cb_, qv::core::InputEventType::ImeEnd, window_active_);
-                break;
+            case WM_IME_STARTCOMPOSITION: case WM_IME_COMPOSITION: case WM_IME_ENDCOMPOSITION: case WM_CHAR: {
+                LRESULT r = 0; if (detail::HandleWindowImeOrCharMessage(hwnd, msg, wp, lp, window_active_, cb_, r)) return r; break;
+            }
             case WM_SETCURSOR:
                 if (LOWORD(lp) == HTCLIENT) { detail::ApplyWin32CursorShape(active_cursor_); return TRUE; }
                 break;
@@ -553,8 +550,8 @@ private:
                 ::DestroyWindow(hwnd);
                 return 0;
             case WM_DESTROY:
-                ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                hwnd_.store(nullptr, std::memory_order_release);
+                detail::CleanupWindowIme(hwnd);
+                ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0); hwnd_.store(nullptr, std::memory_order_release);
                 if (cb_.on_destroyed) cb_.on_destroyed(cb_.user_ctx, hwnd);
                 return 0;
             default:

@@ -67,6 +67,7 @@ class ViewerSession {
     friend class ViewerMetadataBridge;
     friend class ViewerInputRouter;
     friend class ViewerContextMenu;
+    friend class ViewerModalBridge;
     friend struct ViewerSessionTestAccessor;
 public:
     static constexpr uint32_t kMsgGpuReady = 1u;        // WM_APP + 1 (matches D3D11RhiDevice)
@@ -101,6 +102,7 @@ public:
     bool JumpToIndexAndDecode(size_t target_index);
     bool IsAlive() const noexcept { return alive_; }
     qv::pal::IWindow* Window() const noexcept { return window_.get(); }
+    const qv::core::CommandBus* Commands() const noexcept { return cmd_bus_.get(); }
 
 private:
     struct AsyncDecodeResult {

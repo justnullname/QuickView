@@ -30,6 +30,19 @@ void UiRoot::SetExclusiveOverlayOpen(bool open, uint64_t now_ms, qv::core::Input
     }
 }
 
+void UiRoot::SyncModalOverlayState(uint64_t now_ms, qv::core::InputArbiter* arbiter) noexcept {
+    const bool any_modal = confirm_dialog_.IsOpen();
+    if (any_modal != exclusive_overlay_open_) {
+        SetExclusiveOverlayOpen(any_modal, now_ms, arbiter);
+    }
+}
+
+void UiRoot::OpenConfirmDialog(const ConfirmDialogView::OpenDesc& desc, uint64_t now_ms,
+                               qv::core::InputArbiter* arbiter) {
+    confirm_dialog_.Open(desc);
+    SyncModalOverlayState(now_ms, arbiter);
+}
+
 void UiRoot::NotifyOverlayClosed(uint64_t now_ms, qv::core::InputArbiter* arbiter) noexcept {
     if (arbiter) {
         arbiter->NotifyOverlayClosed(now_ms);
@@ -62,6 +75,12 @@ UiPointerOutcome UiRoot::HandlePointerMove(float x_px, float y_px, uint64_t now_
                                            qv::core::InputArbiter* arbiter,
                                            float raw_dpi_scale) noexcept {
     UiPointerOutcome out{};
+    if (confirm_dialog_.IsOpen()) {
+        const auto ma = confirm_dialog_.OnPointerMove(x_px, y_px, viewport_w_px, viewport_h_px, dpi_scale);
+        out.consumed = ma.consumed;
+        out.needs_redraw = ma.needs_redraw;
+        return out;
+    }
     if (debug_hud_.IsVisible()) {
         const bool over_grid = debug_hud_.HitTestGridButton(x_px, y_px);
         if (over_grid != prev_grid_hovered_) {
@@ -144,6 +163,13 @@ UiPointerOutcome UiRoot::HandlePointerDown(float x_px, float y_px, uint64_t now_
                                            bool is_double_click,
                                            float raw_dpi_scale) noexcept {
     UiPointerOutcome out{};
+    if (confirm_dialog_.IsOpen()) {
+        const auto ma = confirm_dialog_.OnPointerDown(x_px, y_px, viewport_w_px, viewport_h_px, dpi_scale);
+        if (ma.closed) SyncModalOverlayState(now_ms, arbiter);
+        out.consumed = ma.consumed;
+        out.needs_redraw = ma.needs_redraw;
+        return out;
+    }
     if (debug_hud_.IsVisible()) {
         if (debug_hud_.HitTestGridButton(x_px, y_px)) {
             debug_hud_.ToggleTileGrid();
@@ -239,6 +265,10 @@ UiPointerOutcome UiRoot::HandlePointerUp(float x_px, float y_px, uint64_t now_ms
                                          float raw_dpi_scale,
                                          qv::core::InputArbiter* arbiter) noexcept {
     UiPointerOutcome out{};
+    if (confirm_dialog_.IsOpen()) {
+        out.consumed = true;
+        return out;
+    }
     const float top_inset = ComputeTopInsetPx(viewport_w_px, viewport_h_px, dpi_scale, panels);
 
     const auto ia = info_panel_.OnPointerUp(x_px, y_px, viewport_w_px, viewport_h_px, dpi_scale, top_inset, raw_dpi_scale);
@@ -288,6 +318,10 @@ UiPointerOutcome UiRoot::HandleWheel(float x_px, float y_px, float delta_x, floa
                                      float viewport_w_px, float viewport_h_px, float dpi_scale,
                                      const UiPanelsContext* panels, uint8_t mods) noexcept {
     UiPointerOutcome out{};
+    if (confirm_dialog_.IsOpen()) {
+        out.consumed = true;
+        return out;
+    }
     if (panels && panels->gallery) {
         const auto ga = gallery_.OnWheel(x_px, y_px, delta_y, now_ms, viewport_w_px, viewport_h_px, dpi_scale, *panels->gallery, mods);
         if (ga.consumed) {
@@ -318,6 +352,13 @@ UiPointerOutcome UiRoot::HandleKeyDown(uint32_t vk_code, uint64_t now_ms,
                                        const UiPanelsContext* panels,
                                        qv::core::InputArbiter* arbiter) noexcept {
     UiPointerOutcome out{};
+    if (confirm_dialog_.IsOpen()) {
+        const auto ma = confirm_dialog_.OnKeyDown(vk_code);
+        if (ma.closed) SyncModalOverlayState(now_ms, arbiter);
+        out.consumed = ma.consumed;
+        out.needs_redraw = ma.needs_redraw;
+        return out;
+    }
     if (panels && panels->gallery) {
         const auto ga = gallery_.OnKeyDown(vk_code, now_ms, viewport_w_px, viewport_h_px, dpi_scale, *panels->gallery);
         if (ga.closed_overlay) NotifyOverlayClosed(now_ms, arbiter);
@@ -333,6 +374,7 @@ void UiRoot::HandlePointerLeave(uint64_t now_ms) noexcept {
     info_panel_.OnPointerLeave();
     minimap_.OnPointerLeave();
     gallery_.OnPointerLeave(now_ms);
+    confirm_dialog_.OnPointerLeave();
     if (prev_grid_hovered_) {
         prev_grid_hovered_ = false;
         debug_hud_.SetGridButtonHovered(false);
@@ -343,6 +385,7 @@ void UiRoot::HandleFocusLost(uint64_t now_ms, qv::core::InputArbiter* arbiter) n
     info_panel_.CancelDrag();
     minimap_.CancelDrag();
     gallery_.CancelDrag();
+    gesture_wheel_.Hide();
     HandlePointerLeave(now_ms);
     if (toolbar_.IsSpeedPopupOpen()) {
         toolbar_.SetSpeedPopupOpen(false);
@@ -353,7 +396,8 @@ void UiRoot::HandleFocusLost(uint64_t now_ms, qv::core::InputArbiter* arbiter) n
 bool UiRoot::HasVisibleUi(const UiPanelsContext* panels, float dpi_scale) const noexcept {
     const bool info_vis = info_panel_.IsVisible() && !exclusive_overlay_open_ && !gallery_.IsFullGrid();
     if (toolbar_.IsVisible() || osd_.IsVisible() || debug_hud_.IsVisible() ||
-        info_vis || gallery_.IsVisible() || gallery_.IsTopHotspotVisualVisible()) {
+        info_vis || gallery_.IsVisible() || gallery_.IsTopHotspotVisualVisible() ||
+        gesture_wheel_.IsActive() || confirm_dialog_.IsOpen()) {
         return true;
     }
     if (panels && panels->minimap && minimap_.IsVisible(*panels->minimap, dpi_scale)) {
@@ -415,7 +459,18 @@ void UiRoot::EmitWithTokens(qv::rhi::ISdfUiBatcher& batcher,
         debug_hud_.Emit(batcher, viewport_w_px, viewport_h_px, tokens.dpi_scale, *hud_snap);
     }
 
+    // Z-order 6.5: GPU SDF radial gesture wheel (0 primitives when inactive)
+    if (gesture_wheel_.IsActive()) {
+        gesture_wheel_.Emit(batcher, tokens, viewport_w_px, viewport_h_px);
+    }
+
+    // Z-order 6.8: AmbientCloud Confirm Dialog
+    if (confirm_dialog_.IsOpen()) {
+        confirm_dialog_.Emit(batcher, tokens, viewport_w_px, viewport_h_px);
+    }
+
     // Z-order 7: Hover tooltip above all controls (with vertical OSD avoidance)
+    if (exclusive_overlay_open_) return;
     Rect anchor{};
     std::string_view tip{};
     float tip_alpha = 1.0f;

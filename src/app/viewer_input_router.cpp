@@ -1,6 +1,7 @@
 #include "viewer_input_router.h"
 #include "viewer_gallery_bridge.h"
 #include "viewer_media_bridge.h"
+#include "viewer_modal_bridge.h"
 #include "viewer_session.h"
 #include "viewer_titan_bridge.h"
 #include "viewer_toolbar_commands.h"
@@ -29,28 +30,6 @@ constexpr uint32_t kCmdExit = 2016u;
 std::string_view ExtractFileName(std::string_view p) noexcept {
     const size_t pos = p.find_last_of("\\/");
     return (pos == std::string_view::npos) ? p : p.substr(pos + 1);
-}
-
-std::string_view GestureDirectionLabel(int32_t sector, bool eight_way) noexcept {
-    static constexpr std::string_view kDir4[4] = {"Up", "Right", "Down", "Left"};
-    static constexpr std::string_view kDir8[8] = {
-        "Up", "Up-Right", "Right", "Down-Right", "Down", "Down-Left", "Left", "Up-Left"
-    };
-    if (sector < 0) return "Cancel";
-    if (eight_way) {
-        return (sector < 8) ? kDir8[sector] : "";
-    }
-    return (sector < 4) ? kDir4[sector] : "";
-}
-
-std::string_view LookupGestureAction(const qv::core::AppConfig& cfg, int32_t sector) noexcept {
-    if (sector < 0) return {};
-    if (cfg.gesture_wheel_mode == 1) {
-        return (sector < 8) ? std::string_view(cfg.gesture_wheel_actions8[static_cast<size_t>(sector)])
-                            : std::string_view{};
-    }
-    return (sector < 4) ? std::string_view(cfg.gesture_wheel_actions4[static_cast<size_t>(sector)])
-                        : std::string_view{};
 }
 
 } // namespace
@@ -381,37 +360,12 @@ void ViewerInputRouter::ApplyRightDragZoom(ViewerSession& session,
     ViewerToolbarCommands::ShowZoomOsd(session, ui_bridge, now_ms);
 }
 
-void ViewerInputRouter::ShowGestureSectorOsd(const ViewerSession& session,
-                                             ViewerUiBridge& ui_bridge,
-                                             int32_t sector,
-                                             uint64_t now_ms) noexcept {
-    if (sector == last_gesture_sector_) return;
-    last_gesture_sector_ = sector;
-    const auto& cfg = session.services_.config_store.Config();
-    const bool eight_way = (cfg.gesture_wheel_mode == 1);
-    const std::string_view dir = GestureDirectionLabel(sector, eight_way);
-    const std::string_view act = LookupGestureAction(cfg, sector);
-    char buf[96]{};
-    if (sector < 0) {
-        std::snprintf(buf, sizeof(buf), "Gesture: Cancel");
-    } else if (!act.empty()) {
-        std::snprintf(buf, sizeof(buf), "Gesture [%.*s]: %.*s",
-                      static_cast<int>(dir.size()), dir.data(),
-                      static_cast<int>(act.size()), act.data());
-    } else {
-        std::snprintf(buf, sizeof(buf), "Gesture [%.*s]",
-                      static_cast<int>(dir.size()), dir.data());
-    }
-    ui_bridge.ShowTransientOsd(buf, now_ms, 800u);
-}
-
 void ViewerInputRouter::CommitGestureSector(ViewerSession& session,
                                             int32_t sector,
                                             const qv::core::CommandContext& cctx) noexcept {
-    last_gesture_sector_ = -2;
     if (sector < 0 || !session.cmd_bus_) return;
     const auto& cfg = session.services_.config_store.Config();
-    const std::string_view action_key = LookupGestureAction(cfg, sector);
+    const std::string_view action_key = ViewerModalBridge::LookupGestureAction(cfg, sector);
     if (!action_key.empty()) {
         (void)session.cmd_bus_->DispatchByKey(action_key, cctx);
     }
@@ -433,7 +387,7 @@ void ViewerInputRouter::HandleInput(ViewerSession& session,
         (void)session.input_arbiter_->Process(raw_ev, when_mask);
         session.dragging_window_ = false;
         right_zoom_active_ = false;
-        last_gesture_sector_ = -2;
+        if (auto* mb = ui_bridge.ModalBridge()) mb->HideGestureWheel(session, ui_bridge);
         FlushWarpFinalDecode(session);
         return;
     }
@@ -454,6 +408,7 @@ void ViewerInputRouter::HandleInput(ViewerSession& session,
     ev.timestamp_ms = now_ms;
     ev.viewport_w_dip = static_cast<float>(session.client_w_) / raw_dpi;
     ev.viewport_h_dip = static_cast<float>(session.client_h_) / raw_dpi;
+    if (auto* mb = ui_bridge.ModalBridge()) ev.text_input_focused = mb->IsTextInputFocused();
 
     const auto res = session.input_arbiter_->Process(ev, when_mask);
     if (res.arm_timer_ms > 0u) {
@@ -534,9 +489,10 @@ void ViewerInputRouter::HandleInput(ViewerSession& session,
             }
             break;
         case qv::core::InputOutcome::UpdateGestureWheel:
-            ShowGestureSectorOsd(session, ui_bridge, res.gesture_sector, now_ms);
+            if (auto* mb = ui_bridge.ModalBridge()) mb->UpdateGestureWheel(session, ui_bridge, res, raw_dpi);
             break;
         case qv::core::InputOutcome::CommitGestureWheel:
+            if (auto* mb = ui_bridge.ModalBridge()) mb->HideGestureWheel(session, ui_bridge);
             CommitGestureSector(session, res.gesture_sector, cctx);
             break;
         case qv::core::InputOutcome::ShowContextMenu:

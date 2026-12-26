@@ -404,8 +404,7 @@ public:
     }
 
     void UpdateImeAnchor(void* native_hwnd, const ImeAnchor& anchor) noexcept override {
-        (void)native_hwnd;
-        (void)anchor;
+        detail::UpdateWindowImeAnchor(native_hwnd, anchor);
     }
 
     ~Win32Platform() override {

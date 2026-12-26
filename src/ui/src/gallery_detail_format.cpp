@@ -57,7 +57,7 @@ void GalleryView::SetConfig(const GalleryConfig& cfg, bool apply_startup_state) 
     } else {
         auto_cols_ = false;
         preferred_thumb_px_ = std::clamp(static_cast<float>(cfg_.thumbnail_size_px), kThumbMinPx, kThumbMaxPx);
-        applied_thumb_tier_ = (preferred_thumb_px_ >= kThumbTierThresholdPx) ? kThumbTierLarge : kThumbTierSmall;
+        applied_thumb_tier_ = ResolveThumbTierPx(preferred_thumb_px_, 1.0f);
     }
     if (apply_startup_state) {
         pinned_ = cfg_.always_show_filmstrip;

@@ -152,6 +152,9 @@ public:
         CommitMutation(domain_mask);
     }
 
+    static const std::array<std::string_view, 4>& DefaultGestureWheelActions4() noexcept;
+    static const std::array<std::string_view, 8>& DefaultGestureWheelActions8() noexcept;
+
     AppConfig&       Config() noexcept { return config_; }
     const AppConfig& Config() const noexcept { return config_; }
 

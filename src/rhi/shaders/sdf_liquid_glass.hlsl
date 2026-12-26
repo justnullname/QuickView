@@ -219,6 +219,50 @@ float4 PSMain(VSOut inp) : SV_Target {
         }
     }
 
+    // Analytic non-box SDF primitives multiplexed via negative smin_k (zero struct/batcher changes).
+    if (p.params2.z < -0.5f) {
+        float4 a_fill = UnpackArgb8(p.colors.x);
+        if (p.params2.z > -1.5f) {
+            // Mode smin_k == -1.0f: analytic radial ring-sector wedge + glowing outer rim accent arc.
+            float4 a_rim = UnpackArgb8(p.colors.y);
+            float2 w_center = p.rect.xy + p.rect.zw * 0.5f;
+            float outer_r = p.params0.x;
+            float inner_r = p.params2.w;
+            float ca = p.partner_rect.x;
+            float ha = p.partner_rect.y;
+            float rim_w = p.partner_rect.z;
+            float arc_inset = p.partner_rect.w;
+            float2 v = inp.px_pos - w_center;
+            float r = length(v);
+            float ang = (r > 1e-4f) ? atan2(v.y, v.x) : ca;
+            float da = abs(atan2(sin(ang - ca), cos(ang - ca)));
+            float d_ang = (da - ha) * max(r, 1.0f);
+            float d_ring = max(inner_r - r, r - outer_r);
+            float wedge_cov = saturate(0.5f - max(d_ring, d_ang));
+            float rad_t = saturate((r - inner_r) / max(outer_r - inner_r, 1.0f));
+            float fill_a = saturate(a_fill.a * lerp(0.76f, 1.18f, rad_t)) * wedge_cov;
+            float d_arc_ang = (da - max(ha - arc_inset, 0.0f)) * max(r, 1.0f);
+            float d_arc_r = max((outer_r - rim_w) - r, r - outer_r);
+            float arc_cov = (rim_w > 0.1f) ? saturate(0.5f - max(d_arc_r, d_arc_ang)) : 0.0f;
+            float rim_a = a_rim.a * arc_cov;
+            float out_a = rim_a + fill_a * (1.0f - rim_a);
+            if (out_a <= 0.0005f) discard;
+            float3 out_rgb = (a_rim.rgb * rim_a + a_fill.rgb * fill_a * (1.0f - rim_a)) / out_a;
+            return float4(SrgbToScRgbIfNeeded(out_rgb) * out_a, saturate(out_a));
+        }
+        // Mode smin_k <= -1.5f (-2.0f): analytic anti-aliased line segment.
+        float2 seg_a = p.partner_rect.xy;
+        float2 seg_b = p.partner_rect.zw;
+        float hw = max(p.params0.z * 0.5f, 0.5f);
+        float2 pa = inp.px_pos - seg_a;
+        float2 ba = seg_b - seg_a;
+        float h = saturate(dot(pa, ba) / max(dot(ba, ba), 1e-6f));
+        float cov = saturate(0.5f - (length(pa - ba * h) - hw));
+        float out_a = a_fill.a * cov;
+        if (out_a <= 0.0005f) discard;
+        return float4(SrgbToScRgbIfNeeded(a_fill.rgb) * out_a, saturate(out_a));
+    }
+
     float d = SdfScene(inp.px_pos, p, inp.corner_profs);
     float fill_cov = saturate(0.5f - d);
     float border_w = max(p.params0.z, 0.0f);

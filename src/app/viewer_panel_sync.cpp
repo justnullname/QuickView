@@ -80,6 +80,8 @@ void ViewerPanelSync::SyncFromConfigStore(qv::core::ConfigStore& store,
             std::clamp(cfg.split_nav_dblclick_delay_ms, 100, 500));
         acfg.sys_dblclick_ms = (sys_dblclick_ms > 0u) ? sys_dblclick_ms : 500u;
         acfg.gesture_sector_count = (cfg.gesture_wheel_mode == 1) ? 8u : 4u;
+        acfg.gesture_cancel_radius_dip = 28.0f;
+        acfg.gesture_wheel_radius_dip = (cfg.gesture_wheel_mode == 1) ? 138.0f : 114.0f;
         acfg.enable_gesture_wheel = true;
         for (const auto& rule : cfg.mouse_gestures) {
             if (rule.mod1 == 0 && rule.mod2 == 0 &&

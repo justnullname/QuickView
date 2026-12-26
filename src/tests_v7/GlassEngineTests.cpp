@@ -765,4 +765,75 @@ TEST(GlassEngineTests, PopupWindowPooledLifecycleAndDCompTakeover) {
     popup.reset();
 }
 
+TEST(GlassEngineTests, WarpAnalyticRadialWedgeAndLineSegmentRenderCrisply) {
+    constexpr uint32_t kW = 256u;
+    constexpr uint32_t kH = 256u;
+    std::vector<uint8_t> bg(static_cast<size_t>(kW) * kH * 4u, 0u);
+    for (size_t i = 0; i < bg.size(); i += 4u) {
+        bg[i + 0u] = 16u;  // R (RGBA8)
+        bg[i + 1u] = 18u;  // G
+        bg[i + 2u] = 22u;  // B
+        bg[i + 3u] = 255u; // A
+    }
+
+    // 1. Analytic radial ring-sector wedge (smin_k = -1.0f) centered at (128, 128), +X sector.
+    qv::rhi::SdfPrimitive wedge{};
+    wedge.rect[0] = 28.0f;
+    wedge.rect[1] = 28.0f;
+    wedge.rect[2] = 200.0f;
+    wedge.rect[3] = 200.0f;
+    wedge.corner_radius = 100.0f;
+    wedge.squircle_n = 2.0f;
+    wedge.glass_strength = 0.0f;
+    wedge.smin_k = -1.0f;
+    wedge.partner_corner_radius = 28.0f;
+    wedge.partner_rect[0] = 0.0f;                  // center angle (+X)
+    wedge.partner_rect[1] = 0.78539816f;           // half angle (pi/4)
+    wedge.partner_rect[2] = 3.0f;                  // outer rim arc thickness (px)
+    wedge.partner_rect[3] = 0.02f;                 // angular inset (rad)
+    wedge.fill_rgba8 = 0x552288FFu;                // translucent blue fill
+    wedge.border_rgba8 = 0xFF2288FFu;              // solid blue outer rim arc
+
+    std::vector<uint8_t> out_w;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, bg.data(), std::span<const qv::rhi::SdfPrimitive>(&wedge, 1u), 1.0f, false, out_w));
+
+    auto px = [&](const std::vector<uint8_t>& buf, uint32_t x, uint32_t y, uint32_t c) -> int {
+        return static_cast<int>(buf[(static_cast<size_t>(y) * kW + x) * 4u + c]);
+    };
+    const int bg_b = px(bg, 128u, 128u, 2u);
+    const int interior_b = px(out_w, 128u + 64u, 128u, 2u);
+    const int rim_b = px(out_w, 128u + 98u, 128u, 2u);
+    const int opposite_b = px(out_w, 128u - 64u, 128u, 2u);
+    const int hole_b = px(out_w, 128u, 128u, 2u);
+    EXPECT_GT(interior_b, bg_b + 35);
+    EXPECT_GT(rim_b, interior_b + 40);
+    EXPECT_EQ(opposite_b, bg_b);
+    EXPECT_EQ(hole_b, bg_b);
+
+    // 2. Analytic anti-aliased line segment (smin_k = -2.0f) from (40, 40) to (216, 216).
+    qv::rhi::SdfPrimitive seg{};
+    seg.rect[0] = 40.0f;
+    seg.rect[1] = 40.0f;
+    seg.rect[2] = 176.0f;
+    seg.rect[3] = 176.0f;
+    seg.squircle_n = 2.0f;
+    seg.border_width = 2.0f;
+    seg.glass_strength = 0.0f;
+    seg.smin_k = -2.0f;
+    seg.partner_rect[0] = 40.0f;
+    seg.partner_rect[1] = 40.0f;
+    seg.partner_rect[2] = 216.0f;
+    seg.partner_rect[3] = 216.0f;
+    seg.fill_rgba8 = 0xFFFF6622u; // solid orange (R=0xFF, G=0x66, B=0x22)
+
+    std::vector<uint8_t> out_s;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, bg.data(), std::span<const qv::rhi::SdfPrimitive>(&seg, 1u), 1.0f, false, out_s));
+
+    const int bg_r = px(bg, 128u, 128u, 0u);
+    EXPECT_GT(px(out_s, 128u, 128u, 0u), 220);
+    EXPECT_EQ(px(out_s, 128u, 60u, 0u), bg_r);
+}
+
 } // namespace

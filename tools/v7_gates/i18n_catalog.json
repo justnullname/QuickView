@@ -981,54 +981,54 @@
       "fr": "Failed to save file. File locked?"
     },
     "Toolbar_Tooltip_Prev": {
-      "en": "Previous (Left)",
-      "zh_cn": "上一张 (方向键左)",
-      "zh_tw": "上一張 (方向鍵左)",
-      "ja": "前へ (左)",
-      "ru": "Предыдущее (Влево)",
-      "de": "Vorheriges (Links)",
-      "es": "Anterior (Izquierda)",
-      "fr": "Previous (Left)"
+      "en": "Previous",
+      "zh_cn": "上一张",
+      "zh_tw": "上一張",
+      "ja": "前へ",
+      "ru": "Предыдущее",
+      "de": "Vorheriges",
+      "es": "Anterior",
+      "fr": "Previous"
     },
     "Toolbar_Tooltip_Next": {
-      "en": "Next (Right)",
-      "zh_cn": "下一张 (方向键右)",
-      "zh_tw": "下一張 (方向鍵右)",
-      "ja": "次へ (右)",
-      "ru": "Следующее (Вправо)",
-      "de": "Nächstes (Rechts)",
-      "es": "Siguiente (Derecha)",
-      "fr": "Next (Right)"
+      "en": "Next",
+      "zh_cn": "下一张",
+      "zh_tw": "下一張",
+      "ja": "次へ",
+      "ru": "Следующее",
+      "de": "Nächstes",
+      "es": "Siguiente",
+      "fr": "Next"
     },
     "Toolbar_Tooltip_RotateL": {
-      "en": "Rotate Left (Shift+R)",
-      "zh_cn": "向左旋转 (Shift+R)",
-      "zh_tw": "向左旋轉 (Shift+R)",
-      "ja": "左に回転 (Shift+R)",
-      "ru": "Повернуть влево (Shift+R)",
-      "de": "Links drehen (Shift+R)",
-      "es": "Girar izquierda (Shift+R)",
-      "fr": "Rotate Left (Shift+R)"
+      "en": "Rotate Left",
+      "zh_cn": "向左旋转",
+      "zh_tw": "向左旋轉",
+      "ja": "左に回転",
+      "ru": "Повернуть влево",
+      "de": "Links drehen",
+      "es": "Girar izquierda",
+      "fr": "Rotate Left"
     },
     "Toolbar_Tooltip_RotateR": {
-      "en": "Rotate Right (R)",
-      "zh_cn": "向右旋转 (R)",
-      "zh_tw": "向右旋轉 (R)",
-      "ja": "右に回転 (R)",
-      "ru": "Повернуть вправо (R)",
-      "de": "Rechts drehen (R)",
-      "es": "Girar derecha (R)",
-      "fr": "Rotate Right (R)"
+      "en": "Rotate Right",
+      "zh_cn": "向右旋转",
+      "zh_tw": "向右旋轉",
+      "ja": "右に回転",
+      "ru": "Повернуть вправо",
+      "de": "Rechts drehen",
+      "es": "Girar derecha",
+      "fr": "Rotate Right"
     },
     "Toolbar_Tooltip_FlipH": {
-      "en": "Flip Horizontal (H)",
-      "zh_cn": "水平翻转 (H)",
-      "zh_tw": "水平翻轉 (H)",
-      "ja": "左右反転 (H)",
-      "ru": "Отразить по горизонтали (H)",
-      "de": "Horizontal spiegeln (H)",
-      "es": "Voltear horizontal (H)",
-      "fr": "Flip Horizontal (H)"
+      "en": "Flip Horizontal",
+      "zh_cn": "水平翻转",
+      "zh_tw": "水平翻轉",
+      "ja": "左右反転",
+      "ru": "Отразить по горизонтали",
+      "de": "Horizontal spiegeln",
+      "es": "Voltear horizontal",
+      "fr": "Flip Horizontal"
     },
     "Toolbar_Tooltip_Lock": {
       "en": "Lock Window (Temp)",
@@ -1071,14 +1071,14 @@
       "fr": "Mode multipage : DÉSACTIVÉ — Basculer navigation et galerie vers les pages internes"
     },
     "Toolbar_Tooltip_Gallery": {
-      "en": "Gallery (T)",
-      "zh_cn": "缩略图 (T)",
-      "zh_tw": "縮圖 (T)",
-      "ja": "ギャラリー (T)",
-      "ru": "Галерея (T)",
-      "de": "Galerie (T)",
-      "es": "Galería (T)",
-      "fr": "Gallery (T)"
+      "en": "Gallery",
+      "zh_cn": "缩略图",
+      "zh_tw": "縮圖",
+      "ja": "ギャラリー",
+      "ru": "Галерея",
+      "de": "Galerie",
+      "es": "Galería",
+      "fr": "Gallery"
     },
     "Toolbar_Tooltip_Info": {
       "en": "Info Panel",
@@ -1171,44 +1171,44 @@
       "fr": "Afficher les zones hors gamme"
     },
     "Toolbar_Tooltip_CropCopy": {
-      "en": "Copy Selection (Ctrl+C)",
-      "zh_cn": "复制选区 (Ctrl+C)",
-      "zh_tw": "複製選區 (Ctrl+C)",
-      "ja": "選択範囲をコピー (Ctrl+C)",
-      "ru": "Скопировать выделение (Ctrl+C)",
-      "de": "Auswahl kopieren (Strg+C)",
-      "es": "Copiar selección (Ctrl+C)",
-      "fr": "Copier la sélection (Ctrl+C)"
+      "en": "Copy Selection",
+      "zh_cn": "复制选区",
+      "zh_tw": "複製選區",
+      "ja": "選択範囲をコピー",
+      "ru": "Скопировать выделение",
+      "de": "Auswahl kopieren",
+      "es": "Copiar selección",
+      "fr": "Copier la sélection"
     },
     "Toolbar_Tooltip_CropSave": {
-      "en": "Save (Ctrl+S)",
-      "zh_cn": "保存 (Ctrl+S)",
-      "zh_tw": "儲存 (Ctrl+S)",
-      "ja": "保存 (Ctrl+S)",
-      "ru": "Сохранить (Ctrl+S)",
-      "de": "Speichern (Strg+S)",
-      "es": "Guardar (Ctrl+S)",
-      "fr": "Enregistrer (Ctrl+S)"
+      "en": "Save",
+      "zh_cn": "保存",
+      "zh_tw": "儲存",
+      "ja": "保存",
+      "ru": "Сохранить",
+      "de": "Speichern",
+      "es": "Guardar",
+      "fr": "Enregistrer"
     },
     "Toolbar_Tooltip_CropApply": {
-      "en": "Apply (Enter)",
-      "zh_cn": "应用 (Enter)",
-      "zh_tw": "應用 (Enter)",
-      "ja": "適用 (Enter)",
-      "ru": "Применить (Enter)",
-      "de": "Anwenden (Enter)",
-      "es": "Aplicar (Enter)",
-      "fr": "Appliquer (Enter)"
+      "en": "Apply",
+      "zh_cn": "应用",
+      "zh_tw": "應用",
+      "ja": "適用",
+      "ru": "Применить",
+      "de": "Anwenden",
+      "es": "Aplicar",
+      "fr": "Appliquer"
     },
     "Toolbar_Tooltip_CropCancel": {
-      "en": "Exit (Esc)",
-      "zh_cn": "退出 (Esc)",
-      "zh_tw": "退出 (Esc)",
-      "ja": "終了 (Esc)",
-      "ru": "Выход (Esc)",
-      "de": "Beenden (Esc)",
-      "es": "Salir (Esc)",
-      "fr": "Quitter (Esc)"
+      "en": "Exit",
+      "zh_cn": "退出",
+      "zh_tw": "退出",
+      "ja": "終了",
+      "ru": "Выход",
+      "de": "Beenden",
+      "es": "Salir",
+      "fr": "Quitter"
     },
     "Toolbar_Tooltip_OverlayAlphaUp": {
       "en": "Increase Opacity",
@@ -1801,14 +1801,14 @@
       "fr": "Playing"
     },
     "OSD_AnimPaused": {
-      "en": "Paused (Inspector Mode: Alt+Left/Right to Seek)",
-      "zh_cn": "已暂停 (检查模式: Alt+左右方向键逐帧查看)",
-      "zh_tw": "已暫停 (檢查模式: Alt+左右方向鍵逐幀查看)",
-      "ja": "一時停止中 (インスペクターモード: Alt+Left/Right でシーク)",
-      "ru": "Пауза (Alt+Влево/Вправо - покадровый просмотр)",
-      "de": "Pausiert (Alt+Links/Rechts zum Suchen)",
-      "es": "Pausado (Alt+Izquierda/Derecha para buscar)",
-      "fr": "Paused (Inspector Mode: Alt+Left/Right to Seek)"
+      "en": "Paused",
+      "zh_cn": "已暂停",
+      "zh_tw": "已暫停",
+      "ja": "一時停止中",
+      "ru": "Пауза",
+      "de": "Pausiert",
+      "es": "Pausado",
+      "fr": "Paused"
     },
     "OSD_AnimDirtyOn": {
       "en": "Dirty Rect: ON",
@@ -5191,14 +5191,14 @@
       "fr": "Transparency"
     },
     "Settings_Label_DebugHUD": {
-      "en": "Enable Debug HUD (F12)",
-      "zh_cn": "启用调试 HUD (F12)",
-      "zh_tw": "啟用偵錯 HUD (F12)",
-      "ja": "デバッグ HUD を有効化 (F12)",
-      "ru": "Включить отладочный HUD (F12)",
-      "de": "Debug-HUD aktivieren (F12)",
-      "es": "Habilitar HUD de depuración (F12)",
-      "fr": "Activer le HUD de débogage (F12)"
+      "en": "Enable Debug HUD",
+      "zh_cn": "启用调试 HUD",
+      "zh_tw": "啟用偵錯 HUD",
+      "ja": "デバッグ HUD を有効化",
+      "ru": "Включить отладочный HUD",
+      "de": "Debug-HUD aktivieren",
+      "es": "Habilitar HUD de depuración",
+      "fr": "Activer le HUD de débogage"
     },
     "Settings_Label_Prefetch": {
       "en": "Prefetch System",
@@ -5361,14 +5361,14 @@
       "fr": "Signaler un problème"
     },
     "Settings_Link_Hotkeys": {
-      "en": "Help (F1)",
-      "zh_cn": "帮助 (F1)",
+      "en": "Help",
+      "zh_cn": "帮助",
       "zh_tw": "快速鍵",
-      "ja": "ヘルプ (F1)",
-      "ru": "Горячие клавиши (F1)",
+      "ja": "ヘルプ",
+      "ru": "Горячие клавиши",
       "de": "Tastenkürzel",
       "es": "Atajos de teclado",
-      "fr": "Aide (F1)"
+      "fr": "Aide"
     },
     "Settings_Label_Version": {
       "en": "Version",
@@ -6451,14 +6451,14 @@
       "fr": "Import"
     },
     "Toolbar_Tooltip_CompareSave": {
-      "en": "Save / Export (S)",
-      "zh_cn": "保存/导出图像 (S)",
-      "zh_tw": "儲存/匯出影像 (S)",
-      "ja": "画像を保存/エクスポート (S)",
-      "ru": "Сохранить / Экспорт (S)",
-      "de": "Bild speichern / exportieren (S)",
-      "es": "Guardar / Exportar (S)",
-      "fr": "Enregistrer / Exporter (S)"
+      "en": "Save / Export",
+      "zh_cn": "保存/导出图像",
+      "zh_tw": "儲存/匯出影像",
+      "ja": "画像を保存/エクスポート",
+      "ru": "Сохранить / Экспорт",
+      "de": "Bild speichern / exportieren",
+      "es": "Guardar / Exportar",
+      "fr": "Enregistrer / Exporter"
     },
     "Dialog_MultiLineInputHint": {
       "en": "[Ctrl+Enter] Submit / Save",
@@ -7871,24 +7871,24 @@
       "fr": "Reconnaître le texte (OCR)"
     },
     "Toolbar_Tooltip_OcrCopy": {
-      "en": "Copy Text (Ctrl+C)",
-      "zh_cn": "复制文字 (Ctrl+C)",
-      "zh_tw": "複製文字 (Ctrl+C)",
-      "ja": "テキストをコピー (Ctrl+C)",
-      "ru": "Копировать текст (Ctrl+C)",
-      "de": "Text kopieren (Strg+C)",
-      "es": "Copiar texto (Ctrl+C)",
-      "fr": "Copier le texte (Ctrl+C)"
+      "en": "Copy Text",
+      "zh_cn": "复制文字",
+      "zh_tw": "複製文字",
+      "ja": "テキストをコピー",
+      "ru": "Копировать текст",
+      "de": "Text kopieren",
+      "es": "Copiar texto",
+      "fr": "Copier le texte"
     },
     "Toolbar_Tooltip_OcrSelectAll": {
-      "en": "Select All (Ctrl+A)",
-      "zh_cn": "全选文字 (Ctrl+A)",
-      "zh_tw": "全選文字 (Ctrl+A)",
-      "ja": "すべて選択 (Ctrl+A)",
-      "ru": "Выделить всё (Ctrl+A)",
-      "de": "Alles auswählen (Strg+A)",
-      "es": "Seleccionar todo (Ctrl+A)",
-      "fr": "Tout sélectionner (Ctrl+A)"
+      "en": "Select All",
+      "zh_cn": "全选文字",
+      "zh_tw": "全選文字",
+      "ja": "すべて選択",
+      "ru": "Выделить всё",
+      "de": "Alles auswählen",
+      "es": "Seleccionar todo",
+      "fr": "Tout sélectionner"
     },
     "Settings_Header_Ocr": {
       "en": "Text Recognition (OCR)",
@@ -8399,6 +8399,76 @@
       "de": "Menü: Mica Alt",
       "es": "Menú: Mica Alt",
       "fr": "Menu : Mica Alt"
+    },
+    "Common_Cancel": {
+      "en": "Cancel",
+      "zh_cn": "取消",
+      "zh_tw": "取消",
+      "ja": "キャンセル",
+      "ru": "Отмена",
+      "de": "Abbrechen",
+      "es": "Cancelar",
+      "fr": "Annuler"
+    },
+    "Common_Confirm": {
+      "en": "Confirm",
+      "zh_cn": "确认",
+      "zh_tw": "確認",
+      "ja": "確認",
+      "ru": "Подтвердить",
+      "de": "Bestätigen",
+      "es": "Confirmar",
+      "fr": "Confirmer"
+    },
+    "Gesture_Action_NavFirst": {
+      "en": "First",
+      "zh_cn": "首张",
+      "zh_tw": "首張",
+      "ja": "最初",
+      "ru": "Первое",
+      "de": "Erstes",
+      "es": "Primera",
+      "fr": "Première"
+    },
+    "Gesture_Action_NavLast": {
+      "en": "Last",
+      "zh_cn": "末张",
+      "zh_tw": "末張",
+      "ja": "最後",
+      "ru": "Последнее",
+      "de": "Letztes",
+      "es": "Última",
+      "fr": "Dernière"
+    },
+    "Gesture_Action_Help": {
+      "en": "Help",
+      "zh_cn": "帮助",
+      "zh_tw": "說明",
+      "ja": "ヘルプ",
+      "ru": "Справка",
+      "de": "Hilfe",
+      "es": "Ayuda",
+      "fr": "Aide"
+    },
+    "Gesture_Action_NavPrev": {
+      "en": "Previous",
+      "zh_cn": "上一张",
+      "zh_tw": "上一張",
+      "ja": "前へ",
+      "ru": "Предыдущее",
+      "de": "Zurück",
+      "es": "Anterior",
+      "fr": "Précédent"
+    },
+    "Gesture_Action_NavNext": {
+      "en": "Next",
+      "zh_cn": "下一张",
+      "zh_tw": "下一張",
+      "ja": "次へ",
+      "ru": "Следующее",
+      "de": "Weiter",
+      "es": "Siguiente",
+      "fr": "Suivant"
     }
   }
 }

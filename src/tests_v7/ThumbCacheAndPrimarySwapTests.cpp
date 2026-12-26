@@ -1515,4 +1515,84 @@ TEST(ThumbCacheAndPrimarySwapTests, GalleryMinSizeWindowClampAndDropReset) {
     EXPECT_EQ(mock_win->last_title, "QuickView");
 }
 
+TEST(ThumbCacheAndPrimarySwapTests, FullscreenGalleryZeroVisibleEvictionAndOffscreenCleanup) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.governor->ConfigureForHardware(16ull * 1024ull * 1024ull * 1024ull, 0ull);
+    services.platform = qv::pal::CreateWin32Platform();
+    services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    services.scheduler = qv::core::CreateJobScheduler(1);
+    auto fs = std::make_unique<MockThumbFileSystem>();
+    constexpr size_t kTotalItems = 1500u;
+    for (size_t i = 0u; i < kTotalItems; ++i) {
+        char name[64]{};
+        std::snprintf(name, sizeof(name), "img_%04zu.png", i);
+        fs->entries.push_back({name, std::string("C:/qv_fullgrid_test/") + name, 100u, static_cast<uint64_t>(i), false, false});
+    }
+    services.file_system = std::move(fs);
+    auto mock_rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+    MockRhiDevice* rhi_ptr = mock_rhi.get();
+    services.rhi = std::move(mock_rhi);
+
+    ViewerSession session(services);
+    ViewerSessionTestAccessor::SetWindow(session, std::make_unique<MockWindow>());
+    auto* nav = ViewerSessionTestAccessor::Navigator(session);
+    auto* ui = ViewerSessionTestAccessor::UiBridge(session);
+    auto* gb = ViewerSessionTestAccessor::GalleryBridge(session);
+    ASSERT_NE(nav, nullptr);
+    ASSERT_NE(ui, nullptr);
+    ASSERT_NE(gb, nullptr);
+
+    ASSERT_TRUE(nav->OpenDirectory("C:/qv_fullgrid_test"));
+    ui->Root().Gallery().Open(qv::ui::GalleryMode::FullGrid, 0, 1000u);
+    auto panels = gb->PreparePanelsContext(session, *ui, false);
+    ASSERT_NE(panels.gallery, nullptr);
+    ASSERT_EQ(panels.gallery->items.size(), kTotalItems);
+    ASSERT_NE(panels.gallery->notify_visible_range, nullptr);
+    ASSERT_NE(panels.gallery->lookup_thumb, nullptr);
+
+    uint8_t dummy = 0;
+    // 1. 4K min-thumb worst case: 1,050 simultaneous visible 160x160 BGRA8 cards (~102.5 MiB <= 256 MiB, <= 1400 entries).
+    panels.gallery->notify_visible_range(panels.gallery->user_ctx, 0u, 1049u, 525u, 160u);
+    for (size_t i = 0u; i < 1050u; ++i) {
+        auto tf = MakeLightweightFrame(160u, 160u, qv::core::PixelFormat::BGRA8, &dummy);
+        ASSERT_TRUE(gb->CacheThumbnailFrame(rhi_ptr, std::string(panels.gallery->items[i].full_path_utf8), 160u, tf));
+    }
+    EXPECT_EQ(gb->ThumbCacheEntryCount(), 1050u);
+    EXPECT_LE(gb->ThumbCacheBytes(), ViewerGalleryBridge::kMaxThumbCacheBytes);
+
+    // Every visible card including top row (0..40) must remain valid with zero self-eviction.
+    panels.gallery->notify_visible_range(panels.gallery->user_ctx, 0u, 1049u, 525u, 160u);
+    for (size_t i = 0u; i < 1050u; ++i) {
+        EXPECT_NE(panels.gallery->lookup_thumb(panels.gallery->user_ctx, i, 160u).tex_handle,
+                  qv::rhi::kInvalidTexture) << "Top/visible 4K card evicted at index " << i;
+    }
+
+    // 2. Scroll down so [0..449] go off-screen and upload [1050..1449]: off-screen entries evict cleanly while [450..1449] stay intact.
+    panels.gallery->notify_visible_range(panels.gallery->user_ctx, 450u, 1449u, 950u, 160u);
+    for (size_t i = 450u; i < 1050u; ++i) {
+        EXPECT_NE(panels.gallery->lookup_thumb(panels.gallery->user_ctx, i, 160u).tex_handle,
+                  qv::rhi::kInvalidTexture);
+    }
+    for (size_t i = 1050u; i < 1450u; ++i) {
+        auto tf = MakeLightweightFrame(160u, 160u, qv::core::PixelFormat::BGRA8, &dummy);
+        ASSERT_TRUE(gb->CacheThumbnailFrame(rhi_ptr, std::string(panels.gallery->items[i].full_path_utf8), 160u, tf));
+    }
+    EXPECT_LE(gb->ThumbCacheEntryCount(), ViewerGalleryBridge::kMaxThumbCacheEntries);
+    EXPECT_LE(gb->ThumbCacheBytes(), ViewerGalleryBridge::kMaxThumbCacheBytes);
+    for (size_t i = 450u; i < 1450u; ++i) {
+        EXPECT_NE(panels.gallery->lookup_thumb(panels.gallery->user_ctx, i, 160u).tex_handle,
+                  qv::rhi::kInvalidTexture) << "Visible scrolled 4K card evicted at index " << i;
+    }
+    EXPECT_EQ(panels.gallery->lookup_thumb(panels.gallery->user_ctx, 0u, 160u).tex_handle,
+              qv::rhi::kInvalidTexture);
+
+    // 3. Closing gallery releases all cached textures cleanly to 0 B.
+    gb->EvictAllThumbnails(rhi_ptr);
+    EXPECT_EQ(gb->ThumbCacheEntryCount(), 0u);
+    EXPECT_EQ(gb->ThumbCacheBytes(), 0u);
+    EXPECT_EQ(rhi_ptr->LiveTextureCount(), 0u);
+    ViewerSessionTestAccessor::Teardown(session);
+}
+
 } // namespace

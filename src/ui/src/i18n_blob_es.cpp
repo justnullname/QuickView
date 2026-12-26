@@ -11,11 +11,11 @@ extern const char kI18nBlob_es[] =
     "Galería HUD\0" "Panel de info compacto\0" "Panel de info completo\0" "Pantalla completa\0"
     "Ver\0" "Eliminar\0" "Ordenar por\0" "Orden de navegación\0"
     "Ascendente\0" "Descendente\0" "Configuración...\0" "Salir\0"
-    "Anterior (Izquierda)\0" "Siguiente (Derecha)\0" "Girar izquierda (Shift+R)\0" "Girar derecha (R)\0"
-    "Voltear horizontal (H)\0" "Galería (T)\0" "Panel de información\0" "Fijar barra de herramientas\0"
+    "Anterior\0" "Siguiente\0" "Girar izquierda\0" "Girar derecha\0"
+    "Voltear horizontal\0" "Galería\0" "Panel de información\0" "Fijar barra de herramientas\0"
     "Soltar barra de herramientas\0" "Reproducir animación\0" "Pausar animación\0" "Marco / Página anterior\0"
     "Marco / Página siguiente\0" "Velocidad de animación\0" "¡Copiado!\0" "¡Coordenadas copiadas!\0"
-    "¡Ruta del archivo copiada!\0" "Zoom: \0" "Reproduciendo\0" "Pausado (Alt+Izquierda/Derecha para buscar)\0"
+    "¡Ruta del archivo copiada!\0" "Zoom: \0" "Reproduciendo\0" "Pausado\0"
     "Mostrar minimapa\0" "Desactivado\0" "Activado\0" "Nombre\0"
     "Fecha de modificación\0" "Fecha de captura (EXIF)\0" "Tamaño\0" "Tipo\0"
     "Automático\0" "Edge definition (Laplacian Variance)\0" "Crisp edges, high detail\0" "Soft focus or motion blur\0"
@@ -28,7 +28,8 @@ extern const char kI18nBlob_es[] =
     "Tema y cristal\0" "Seguir sistema\0" "Oscuro\0" "Claro\0"
     "Cristal líquido\0" "Cristal\0" "Esmerilado\0" "Panel de ajustes próximamente\0"
     "Superposición transparente\0" "Navegación en bucle\0" "Menú: Acrílico\0" "Menú: Mica\0"
-    "Menú: Mica Alt\0";
+    "Menú: Mica Alt\0" "Cancelar\0" "Confirmar\0" "Primera\0"
+    "Última\0" "Ayuda\0" "Anterior\0" "Siguiente\0";
 extern const size_t kI18nBlobLen_es = sizeof(kI18nBlob_es) - 1u;
 
 } // namespace qv::ui::detail

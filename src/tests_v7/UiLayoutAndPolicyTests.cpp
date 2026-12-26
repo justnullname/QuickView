@@ -5,16 +5,20 @@
 #include "qv_ui/context_menu_view.h"
 #include "qv_ui/filmstrip_policy.h"
 #include "qv_ui/gallery_view.h"
+#include "qv_ui/gesture_wheel_view.h"
 #include "qv_ui/hud_osd.h"
 #include "qv_ui/icon_library.h"
 #include "qv_ui/info_panel.h"
 #include "qv_ui/minimap_view.h"
+#include "qv_ui/modal_views.h"
+#include "qv_ui/text_field.h"
 #include "qv_ui/toolbar_view.h"
 #include "qv_ui/ui_layout.h"
 #include "qv_ui/ui_root.h"
 #include "qv_ui/ui_tokens.h"
 #include "qv_ui/widgets.h"
 #include "viewer_context_menu.h"
+#include "viewer_modal_bridge.h"
 #include "viewer_session.h"
 #include "viewer_ui_bridge.h"
 #include <gtest/gtest.h>
@@ -1699,6 +1703,376 @@ TEST(UiLayoutAndPolicyTests, ContextMenuV6ContentParityShortcutsSortAndNavLoop) 
     EXPECT_EQ(items[1].type, qv::ui::ContextMenuItemType::Separator); // Consecutive seps collapsed when open_folder hidden
     EXPECT_EQ(items[2].command_key, "core.submenu.view");
     EXPECT_EQ(items[3].command_key, "core.sys.settings"); // Protected from hiding
+}
+
+TEST(UiLayoutAndPolicyTests, TextFieldUtf8ImeIsolationNumericAndAnchor) {
+    struct LocalBatcher final : public qv::rhi::ISdfUiBatcher {
+        std::vector<qv::rhi::SdfPrimitive> prims;
+        std::vector<std::string>           texts;
+        uint32_t                           icons = 0u;
+        void SetGlassBlurEnabled(bool, float) noexcept override {}
+        void SetDpiScale(float) noexcept override {}
+        void PushPrimitive(const qv::rhi::SdfPrimitive& p) override { prims.push_back(p); }
+        void PushGlyphQuad(const qv::rhi::GlyphQuad&) override {}
+        void PushTextRun(std::string_view s, float, float, float, float, uint32_t, std::string_view, bool) override {
+            texts.emplace_back(s);
+        }
+        bool RegisterVectorIcon(const qv::rhi::IconPathDesc&) override { return true; }
+        bool PushVectorIcon(std::string_view, float, float, float, uint32_t) override { ++icons; return true; }
+        uint32_t ActiveGlassCount() const noexcept override { return 0u; }
+        uint32_t ActivePrimitiveCount() const noexcept override { return static_cast<uint32_t>(prims.size()); }
+        uint32_t ActiveGlyphCount() const noexcept override { return 0u; }
+        void FlushUiPasses(void*) override {}
+    };
+
+    qv::ui::TextField tf;
+    tf.SetFocused(true);
+    tf.SetPlaceholder("Search...");
+    EXPECT_TRUE(tf.InsertUtf8("A\xE4\xB8\xAD""B")); // "A中B" (1+3+1 = 5 bytes)
+    EXPECT_EQ(tf.Text(), "A\xE4\xB8\xAD""B");
+    EXPECT_EQ(tf.CaretByte(), 5u);
+
+    // Move left by codepoint over 'B' and '中', delete forward '中'.
+    EXPECT_TRUE(tf.OnKeyDown(0x25u, 0u).consumed); // Left -> byte 4
+    EXPECT_EQ(tf.CaretByte(), 4u);
+    EXPECT_TRUE(tf.OnKeyDown(0x25u, 0u).consumed); // Left -> byte 1
+    EXPECT_EQ(tf.CaretByte(), 1u);
+    EXPECT_TRUE(tf.OnKeyDown(0x2Eu, 0u).changed);  // Delete '中'
+    EXPECT_EQ(tf.Text(), "AB");
+
+    // IME pre-edit composition isolates Enter & Esc (must NOT submit/cancel parent modal!).
+    tf.SetComposition("nihao", 3u);
+    EXPECT_TRUE(tf.IsComposing());
+    const auto r_enter = tf.OnKeyDown(0x0Du, 0u);
+    EXPECT_TRUE(r_enter.consumed);
+    EXPECT_FALSE(r_enter.submitted);
+    const auto r_esc = tf.OnKeyDown(0x1Bu, 0u);
+    EXPECT_TRUE(r_esc.consumed);
+    EXPECT_FALSE(r_esc.cancelled);
+
+    // Anchor shifts right when composition cursor is active.
+    const qv::ui::Rect rect{40.0f, 80.0f, 220.0f, 32.0f};
+    const auto anchor_comp = tf.ComputeImeAnchor(rect, 1.5f, 12.0f, "zh-cn");
+    EXPECT_TRUE(anchor_comp.active);
+    EXPECT_GT(anchor_comp.caret_x_px, rect.x + 12.0f);
+    EXPECT_GE(anchor_comp.caret_y_px, rect.y);
+
+    // Clear composition -> Enter submits, Esc cancels, Ctrl+A selects all.
+    tf.ClearComposition();
+    EXPECT_TRUE(tf.OnKeyDown(0x0Du, 0u).submitted);
+    EXPECT_TRUE(tf.OnKeyDown(0x1Bu, 0u).cancelled);
+    EXPECT_TRUE(tf.OnKeyDown('A', qv::core::MOD_CTRL).consumed);
+    EXPECT_EQ(tf.SelectedText(), "AB");
+
+    // Emit draws box + selection + text + caret + clear button.
+    LocalBatcher batcher;
+    const auto tokens = qv::ui::ResolveUiTokens(qv::core::ThemePalette{}, 1.0f, "zh-cn", true, 1.0f);
+    tf.Emit(batcher, tokens, rect, 1.0f);
+    EXPECT_GE(batcher.prims.size(), 3u);
+    EXPECT_GE(batcher.icons, 1u); // clear 'x' button
+
+    // Starting IME composition with active selection replaces selected text cleanly.
+    tf.SetComposition("\xE4\xB8\xAD\xE6\x96\x87", 3u);
+    EXPECT_TRUE(tf.Text().empty());
+    EXPECT_EQ(tf.CompositionText(), "\xE4\xB8\xAD\xE6\x96\x87");
+    EXPECT_EQ(tf.CompositionCursorBytes(), 3u);
+
+    // Numeric-only mode rejects letters and duplicate dots/dashes.
+    qv::ui::TextField num;
+    num.SetNumericOnly(true);
+    EXPECT_TRUE(num.InsertUtf8("-12.5abc.7-"));
+    EXPECT_EQ(num.Text(), "-12.57");
+}
+
+TEST(UiLayoutAndPolicyTests, GestureWheelViewFourAndEightWayAndIdleZeroPrimitives) {
+    struct LocalBatcher final : public qv::rhi::ISdfUiBatcher {
+        std::vector<qv::rhi::SdfPrimitive> prims;
+        std::vector<std::string>           texts;
+        uint32_t                           icons = 0u;
+        bool                               cur_adaptive = false;
+        uint32_t                           adaptive_on_calls = 0u;
+        size_t                             last_tether_op_idx = 0u;
+        size_t                             first_sector_icon_op_idx = 9999u;
+        size_t                             first_sector_text_op_idx = 9999u;
+        size_t                             op_seq = 0u;
+        bool                               all_sector_texts_adaptive = true;
+        bool                               tip_text_adaptive = false;
+        void SetGlassBlurEnabled(bool, float) noexcept override {}
+        void SetDpiScale(float) noexcept override {}
+        void SetAdaptiveGlyphLuma(bool enabled, const float*) noexcept override {
+            cur_adaptive = enabled;
+            if (enabled) ++adaptive_on_calls;
+        }
+        void PushPrimitive(const qv::rhi::SdfPrimitive& p) override {
+            if (p.smin_k < -1.5f) last_tether_op_idx = op_seq;
+            ++op_seq;
+            prims.push_back(p);
+        }
+        void PushGlyphQuad(const qv::rhi::GlyphQuad&) override {}
+        void PushTextRun(std::string_view s, float, float, float, float, uint32_t, std::string_view, bool) override {
+            if (texts.size() < 8u && op_seq < first_sector_text_op_idx) first_sector_text_op_idx = op_seq;
+            if (s == "Next Image") tip_text_adaptive = cur_adaptive;
+            else if (!cur_adaptive) all_sector_texts_adaptive = false;
+            ++op_seq;
+            texts.emplace_back(s);
+        }
+        bool RegisterVectorIcon(const qv::rhi::IconPathDesc&) override { return true; }
+        bool PushVectorIcon(std::string_view id, float, float, float, uint32_t) override {
+            if (id != "ui.close" && op_seq < first_sector_icon_op_idx) first_sector_icon_op_idx = op_seq;
+            ++op_seq;
+            ++icons;
+            return true;
+        }
+        uint32_t ActiveGlassCount() const noexcept override { return 0u; }
+        uint32_t ActivePrimitiveCount() const noexcept override { return static_cast<uint32_t>(prims.size()); }
+        uint32_t ActiveGlyphCount() const noexcept override { return 0u; }
+        void FlushUiPasses(void*) override {}
+    };
+
+    const auto tokens = qv::ui::ResolveUiTokens(qv::core::ThemePalette{}, 1.0f, "en-us", true, 1.0f);
+    const auto canonical_clear = tokens.BuildSurfacePrimitive(
+        qv::ui::SurfaceVariant::ClearCapsule, qv::ui::Rect{0.0f, 0.0f, 200.0f, 40.0f}, 20.0f, 1.0f);
+    qv::ui::GestureWheelView gw;
+    LocalBatcher idle_b;
+    gw.Emit(idle_b, tokens, 1280.0f, 800.0f);
+    EXPECT_FALSE(gw.IsActive());
+    EXPECT_EQ(idle_b.prims.size(), 0u);
+    EXPECT_EQ(idle_b.texts.size(), 0u);
+
+    // Verify exact v6 proportions.
+    EXPECT_FLOAT_EQ(qv::ui::GestureWheelView::kCancelDeadzoneDp, 28.0f);
+    EXPECT_FLOAT_EQ(qv::ui::GestureWheelView::kOuterRadius4Dp, 114.0f);
+    EXPECT_FLOAT_EQ(qv::ui::GestureWheelView::kOuterRadius8Dp, 138.0f);
+
+    // 4-way with cancel deadzone (-1): 1 ClearCapsule disc + 4 analytic dividers + 1 center hub.
+    const std::string_view labels4[4] = {"Fullscreen", "Next", "Gallery", "Prev"};
+    const std::string_view icons4[4] = {"view.fullscreen", "anim.step_next", "view.gallery", "anim.step_prev"};
+    gw.ShowOrUpdate(300.0f, 260.0f, 4u, -1, labels4, icons4, 0.0f, 0.0f);
+    EXPECT_TRUE(gw.IsActive());
+    EXPECT_EQ(gw.ActiveSector(), -1);
+    LocalBatcher b4;
+    gw.Emit(b4, tokens, 1280.0f, 800.0f);
+    ASSERT_EQ(b4.prims.size(), 6u);
+    EXPECT_FLOAT_EQ(b4.prims[0].squircle_n, 2.0f);
+    EXPECT_FLOAT_EQ(b4.prims[0].blur_mix, canonical_clear.blur_mix);
+    EXPECT_EQ(b4.prims[0].fill_rgba8, canonical_clear.fill_rgba8);
+    EXPECT_EQ(b4.icons, 5u);        // 4 sector icons + 1 cancel ui.close icon
+    EXPECT_EQ(b4.texts.size(), 4u);
+
+    // 8-way active with straight tether:
+    // 1 ClearCapsule disc + 1 wedge + 8 dividers + 1 hub + 1 tether + 1 endpoint dot + 1 hub dot + 1 ClearCapsule tip pill.
+    const std::string_view labels8[8] = {"Fullscreen", "Rotate CW", "Next Image", "Actual Size", "Gallery", "Fit", "Prev", ""};
+    const std::string_view icons8[8] = {"view.fullscreen", "transform.rotate_right", "anim.step_next", "view.zoom_100", "view.gallery", "view.fit", "anim.step_prev", ""};
+    gw.ShowOrUpdate(20.0f, 20.0f, 8u, 2, labels8, icons8, 64.0f, 0.0f);
+    EXPECT_EQ(gw.SectorCount(), 8u);
+    EXPECT_EQ(gw.ActiveSector(), 2);
+    EXPECT_FLOAT_EQ(gw.CursorOffsetX(), 64.0f);
+    LocalBatcher b8;
+    gw.Emit(b8, tokens, 1280.0f, 800.0f);
+    ASSERT_EQ(b8.prims.size(), 15u);
+    EXPECT_GE(b8.prims[0].rect[0], 0.0f);
+    EXPECT_GE(b8.prims[0].rect[1], 0.0f);
+    EXPECT_FLOAT_EQ(b8.prims[0].squircle_n, 2.0f);
+    EXPECT_FLOAT_EQ(b8.prims[0].blur_mix, canonical_clear.blur_mix);
+    EXPECT_EQ(b8.prims[0].corner_radius, b8.prims[0].rect[2] * 0.5f);
+    EXPECT_FLOAT_EQ(b8.prims[1].smin_k, -1.0f); // Analytic active radial wedge
+    for (size_t i = 2u; i < 10u; ++i) {
+        EXPECT_FLOAT_EQ(b8.prims[i].smin_k, -2.0f); // Analytic radial divider hairlines
+    }
+    EXPECT_EQ(b8.prims[10].fill_rgba8, 0x52101218u); // Translucent recessed hub (not solid black)
+    EXPECT_FLOAT_EQ(b8.prims[11].smin_k, -2.0f);     // Continuous straight pointer tether
+    // Z-order: tether & dividers strictly BEFORE sector icons & text runs.
+    EXPECT_LT(b8.last_tether_op_idx, b8.first_sector_icon_op_idx);
+    EXPECT_LT(b8.last_tether_op_idx, b8.first_sector_text_op_idx);
+    // ClearCapsule top tip pill: zero painted border, identical optical params to ToolbarView/HudOsd.
+    EXPECT_GT(b8.prims.back().glass_strength, 0.1f);
+    EXPECT_FLOAT_EQ(b8.prims.back().blur_mix, canonical_clear.blur_mix);
+    EXPECT_FLOAT_EQ(b8.prims.back().border_width, 0.0f);
+    EXPECT_EQ(b8.prims.back().border_rgba8, 0u);
+    EXPECT_GE(b8.adaptive_on_calls, 2u);
+    EXPECT_TRUE(b8.all_sector_texts_adaptive);
+    EXPECT_TRUE(b8.tip_text_adaptive);
+    EXPECT_FALSE(b8.texts.empty());
+    EXPECT_EQ(b8.texts.back(), "Next Image");
+
+    gw.Hide();
+    LocalBatcher after_hide;
+    gw.Emit(after_hide, tokens, 1280.0f, 800.0f);
+    EXPECT_EQ(after_hide.prims.size(), 0u);
+}
+
+TEST(UiLayoutAndPolicyTests, Gallery4KSliderZeroToHundredAndMicroTierTransitions) {
+    EXPECT_EQ(qv::ui::GalleryView::ResolveThumbTierPx(80.0f, 1.0f), qv::ui::GalleryView::kThumbTierMicro);
+    EXPECT_EQ(qv::ui::GalleryView::ResolveThumbTierPx(80.0f, 1.5f), qv::ui::GalleryView::kThumbTierMicro);
+    EXPECT_EQ(qv::ui::GalleryView::ResolveThumbTierPx(140.0f, 1.0f), qv::ui::GalleryView::kThumbTierSmall);
+    EXPECT_EQ(qv::ui::GalleryView::ResolveThumbTierPx(250.0f, 1.0f), qv::ui::GalleryView::kThumbTierLarge);
+
+    std::vector<qv::ui::GalleryItemView> items(120);
+    for (auto& it : items) it.name_utf8 = "p.jpg";
+    qv::ui::GalleryDataSource src{};
+    src.items = items;
+    src.active_nav_index = 0;
+
+    // 4K @ 1.0x DPI: dragging slider 0% -> 80dp (>= 40 cols), 100% -> 300dp (no 30% stall).
+    qv::ui::GalleryView gv;
+    gv.Open(qv::ui::GalleryMode::FullGrid, 0, 100u);
+    const float bar_x_1x = std::floor((3840.0f - 350.0f) * 0.5f + 0.5f);
+    const float sl_l_1x = bar_x_1x + 142.0f;
+    const float sl_r_1x = bar_x_1x + 262.0f;
+    const float bar_cy_1x = 2160.0f - 33.0f;
+    (void)gv.OnPointerDown(sl_l_1x + 0.1f, bar_cy_1x, 110u, false, false, false, 3840.0f, 2160.0f, 1.0f, src);
+    EXPECT_NEAR(gv.PreferredThumbSizePx(), 80.0f, 0.5f);
+    (void)gv.OnPointerUp(sl_l_1x + 0.1f, bar_cy_1x, 120u, 3840.0f, 2160.0f, 1.0f, src);
+    (void)gv.Update(300u, 3840.0f, 2160.0f, 1.0f, src);
+    EXPECT_EQ(gv.AppliedThumbTierPx(), qv::ui::GalleryView::kThumbTierMicro);
+    // VK_DOWN from index 0 advances by exact gm.cols (must fit >= 40 columns on 4K @ 1.0x DPI).
+    (void)gv.OnKeyDown(0x28u, 310u, 3840.0f, 2160.0f, 1.0f, src);
+    EXPECT_GE(gv.SelectedIndex(), 40);
+
+    (void)gv.OnPointerDown(sl_r_1x - 0.1f, bar_cy_1x, 400u, false, false, false, 3840.0f, 2160.0f, 1.0f, src);
+    EXPECT_NEAR(gv.PreferredThumbSizePx(), 300.0f, 0.5f);
+    (void)gv.OnPointerUp(sl_r_1x - 0.1f, bar_cy_1x, 410u, 3840.0f, 2160.0f, 1.0f, src);
+    (void)gv.Update(600u, 3840.0f, 2160.0f, 1.0f, src);
+    EXPECT_EQ(gv.AppliedThumbTierPx(), qv::ui::GalleryView::kThumbTierLarge);
+
+    // 4K @ 1.5x DPI: slider still maps linearly from 80dp to 300dp.
+    const float bar_x_15 = std::floor((3840.0f - 350.0f * 1.5f) * 0.5f + 0.5f);
+    const float sl_l_15 = bar_x_15 + 142.0f * 1.5f;
+    const float sl_r_15 = bar_x_15 + 262.0f * 1.5f;
+    const float bar_cy_15 = 2160.0f - 33.0f * 1.5f;
+    (void)gv.OnPointerDown(sl_l_15 + 0.1f, bar_cy_15, 700u, false, false, false, 3840.0f, 2160.0f, 1.5f, src);
+    EXPECT_NEAR(gv.PreferredThumbSizePx(), 80.0f, 0.5f);
+    (void)gv.OnPointerUp(sl_l_15 + 0.1f, bar_cy_15, 710u, 3840.0f, 2160.0f, 1.5f, src);
+    (void)gv.Update(900u, 3840.0f, 2160.0f, 1.5f, src);
+    EXPECT_EQ(gv.AppliedThumbTierPx(), qv::ui::GalleryView::kThumbTierMicro);
+    (void)gv.OnPointerDown(sl_r_15 - 0.1f, bar_cy_15, 920u, false, false, false, 3840.0f, 2160.0f, 1.5f, src);
+    EXPECT_NEAR(gv.PreferredThumbSizePx(), 300.0f, 0.5f);
+}
+
+TEST(UiLayoutAndPolicyTests, ConfirmDialogLifecycleExclusiveOverlayAndOnlineHelp) {
+    struct LocalBatcher final : public qv::rhi::ISdfUiBatcher {
+        std::vector<qv::rhi::SdfPrimitive> prims;
+        std::vector<std::string>           texts;
+        uint32_t                           glass_count = 0u;
+        void SetGlassBlurEnabled(bool, float) noexcept override {}
+        void SetDpiScale(float) noexcept override {}
+        void PushPrimitive(const qv::rhi::SdfPrimitive& p) override {
+            if (p.glass_strength > 0.1f) ++glass_count;
+            prims.push_back(p);
+        }
+        void PushGlyphQuad(const qv::rhi::GlyphQuad&) override {}
+        void PushTextRun(std::string_view s, float, float, float, float, uint32_t, std::string_view, bool) override {
+            texts.emplace_back(s);
+        }
+        bool RegisterVectorIcon(const qv::rhi::IconPathDesc&) override { return true; }
+        bool PushVectorIcon(std::string_view, float, float, float, uint32_t) override { return true; }
+        uint32_t ActiveGlassCount() const noexcept override { return glass_count; }
+        uint32_t ActivePrimitiveCount() const noexcept override { return static_cast<uint32_t>(prims.size()); }
+        uint32_t ActiveGlyphCount() const noexcept override { return 0u; }
+        void FlushUiPasses(void*) override {}
+    };
+
+    qv::ui::UiRoot root;
+    auto arbiter = qv::core::CreateInputArbiter();
+    qv::ui::GalleryDataSource gal_src{};
+    std::vector<qv::ui::GalleryItemView> items(3);
+    for (auto& it : items) it.name_utf8 = "a.png";
+    gal_src.items = items;
+    gal_src.main_img_oriented_w = 1920u;
+    gal_src.main_img_oriented_h = 1080u;
+    qv::ui::UiPanelsContext panels{};
+    panels.gallery = &gal_src;
+    qv::ui::ToolbarRuntimeState tb{};
+    tb.pinned = true;
+
+    root.Gallery().SetPinned(true);
+    root.Gallery().Open(qv::ui::GalleryMode::Filmstrip, 0, 100u);
+    root.Toolbar().ForceShowNow();
+    ASSERT_TRUE(root.Gallery().IsFilmstrip());
+    ASSERT_TRUE(root.Toolbar().IsVisible());
+
+    // ConfirmDialog: opens exclusive overlay (suppresses Toolbar & pinned Filmstrip).
+    struct CbState { int calls = 0; bool result = false; } cb{};
+    qv::ui::ConfirmDialogView::OpenDesc desc{};
+    desc.title_utf8 = "Delete File";
+    desc.message_utf8 = "Move this image to the Recycle Bin?";
+    desc.danger = true;
+    desc.user_ctx = &cb;
+    desc.on_result = [](void* c, bool ok) {
+        auto* s = static_cast<CbState*>(c);
+        ++s->calls;
+        s->result = ok;
+    };
+    root.OpenConfirmDialog(desc, 200u, arbiter.get());
+    EXPECT_TRUE(root.ConfirmDialog().IsOpen());
+    EXPECT_TRUE(root.IsExclusiveOverlayOpen());
+    EXPECT_FALSE(root.Toolbar().IsVisible());
+    EXPECT_FALSE(root.Gallery().IsFilmstrip());
+
+    LocalBatcher mb;
+    const auto tokens = qv::ui::ResolveUiTokens(qv::core::ThemePalette{}, 1.0f, "zh-cn", true, 1.0f);
+    root.EmitWithTokens(mb, tokens, 1280.0f, 800.0f, tb, nullptr, nullptr, &panels);
+    EXPECT_EQ(mb.glass_count, 1u); // Single AmbientCloud modal surface
+    EXPECT_FALSE(mb.texts.empty());
+
+    // Click outside cancels ConfirmDialog, restores pinned Filmstrip, and arms 350ms click-through guard.
+    const auto out_click = root.HandlePointerDown(10.0f, 10.0f, 500u, 1280.0f, 800.0f, 1.0f, tb,
+                                                  nullptr, {}, &panels, arbiter.get());
+    EXPECT_TRUE(out_click.consumed);
+    EXPECT_FALSE(root.ConfirmDialog().IsOpen());
+    EXPECT_FALSE(root.IsExclusiveOverlayOpen());
+    EXPECT_TRUE(root.Gallery().IsFilmstrip());
+    EXPECT_EQ(cb.calls, 1);
+    EXPECT_FALSE(cb.result);
+
+    // Verify 350ms click-through guard immediately after dismiss.
+    qv::core::InputEvent guard_down{};
+    guard_down.type = qv::core::InputEventType::MouseDown;
+    guard_down.button = qv::core::MouseButton::Left;
+    guard_down.timestamp_ms = 650u; // 150ms < 350ms
+    EXPECT_EQ(arbiter->Process(guard_down, qv::core::WHEN_HAS_IMAGE).outcome,
+              qv::core::InputOutcome::ConsumedOnly);
+
+    // Re-open and confirm via Enter.
+    root.OpenConfirmDialog(desc, 1000u, arbiter.get());
+    const auto enter_res = root.HandleKeyDown(0x0Du, 1050u, 1280.0f, 800.0f, 1.0f, &panels, arbiter.get());
+    EXPECT_TRUE(enter_res.consumed);
+    EXPECT_FALSE(root.ConfirmDialog().IsOpen());
+    EXPECT_FALSE(root.IsExclusiveOverlayOpen());
+    EXPECT_EQ(cb.calls, 2);
+    EXPECT_TRUE(cb.result);
+
+    // Verify online help URL & localized gesture helpers (do NOT launch real browser in unit test).
+    EXPECT_TRUE(qv::app::ViewerModalBridge::kOnlineHelpUrl.starts_with("https://"));
+    const auto g_prev_zh = qv::app::ViewerModalBridge::ResolveGestureLabel(qv::ui::Language::ZhCn, "core.nav.prev");
+    const auto g_next_zh = qv::app::ViewerModalBridge::ResolveGestureLabel(qv::ui::Language::ZhCn, "core.nav.next");
+    EXPECT_FALSE(g_prev_zh.empty());
+    EXPECT_FALSE(g_next_zh.empty());
+    EXPECT_EQ(g_prev_zh.find('('), std::string_view::npos);
+    EXPECT_EQ(g_next_zh.find('('), std::string_view::npos);
+    EXPECT_EQ(qv::app::ViewerModalBridge::ResolveGestureLabel(qv::ui::Language::EnUs, "core.nav.prev"), "Previous");
+    EXPECT_EQ(qv::app::ViewerModalBridge::ResolveGestureLabel(qv::ui::Language::EnUs, "core.nav.next"), "Next");
+    EXPECT_EQ(qv::app::ViewerModalBridge::ResolveGestureIcon("core.nav.prev"), "anim.step_prev");
+    EXPECT_EQ(qv::app::ViewerModalBridge::ResolveGestureIcon("core.nav.next"), "anim.step_next");
+    EXPECT_TRUE(qv::app::ViewerModalBridge::ResolveGestureLabel(qv::ui::Language::EnUs, "view.zoom_in").empty());
+    EXPECT_TRUE(qv::app::ViewerModalBridge::ResolveGestureLabel(qv::ui::Language::EnUs, "").empty());
+    // Ensure hardcoded shortcut suffixes are stripped from toolbar tooltips.
+    for (const auto sid : {qv::ui::StringId::Toolbar_Tooltip_Prev, qv::ui::StringId::Toolbar_Tooltip_Next,
+                           qv::ui::StringId::Toolbar_Tooltip_RotateL, qv::ui::StringId::Toolbar_Tooltip_RotateR,
+                           qv::ui::StringId::Toolbar_Tooltip_FlipH, qv::ui::StringId::Toolbar_Tooltip_Gallery,
+                           qv::ui::StringId::OSD_AnimPaused}) {
+        EXPECT_EQ(qv::ui::GetString(qv::ui::Language::ZhCn, sid).find('('), std::string_view::npos);
+        EXPECT_EQ(qv::ui::GetString(qv::ui::Language::EnUs, sid).find('('), std::string_view::npos);
+    }
+
+    // Verify core.sys.help is registered on CommandBus via ViewerModalBridge.
+    qv::app::AppServices services{};
+    services.config_store.SetBenchMode(true);
+    qv::app::ViewerSession session(services);
+    qv::app::ViewerUiBridge ui_bridge;
+    ui_bridge.ModalBridge()->RegisterCommands(session, ui_bridge);
+    ASSERT_NE(session.Commands(), nullptr);
+    EXPECT_NE(session.Commands()->FindByKey("core.sys.help"), nullptr);
 }
 
 } // namespace

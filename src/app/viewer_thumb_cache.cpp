@@ -187,24 +187,18 @@ void ViewerGalleryBridge::RecordFailedThumbLocked(std::string_view path_utf8, ui
             return;
         }
     }
-    if (failed_thumbs_.size() >= kMaxFailedThumbEntries) {
-        failed_thumbs_.erase(failed_thumbs_.begin());
-    }
+    if (failed_thumbs_.size() >= kMaxFailedThumbEntries) failed_thumbs_.erase(failed_thumbs_.begin());
     failed_thumbs_.push_back(FailedThumbEntry{std::string(path_utf8), tier_px});
 }
 
 void ViewerGalleryBridge::EvictAllThumbnails(qv::rhi::IRhiDevice* rhi) noexcept {
     thumb_epoch_.fetch_add(1u, std::memory_order_acq_rel);
     if (rhi) {
-        for (auto& e : thumb_cache_) {
-            if (e.tex != qv::rhi::kInvalidTexture) {
-                rhi->ReleaseTexture(e.tex);
-                e.tex = qv::rhi::kInvalidTexture;
-            }
-        }
+        for (auto& e : thumb_cache_) if (e.tex != qv::rhi::kInvalidTexture) { rhi->ReleaseTexture(e.tex); e.tex = qv::rhi::kInvalidTexture; }
     }
     thumb_cache_.clear();
     thumb_cache_bytes_ = 0u;
+    gallery_visible_frame_seq_ = 0u;
     std::lock_guard<std::mutex> lk(thumb_mtx_);
     pending_uploads_.clear();
     failed_thumbs_.clear();
@@ -219,10 +213,8 @@ qv::ui::GalleryThumbInfo ViewerGalleryBridge::LookupThumb(size_t item_index,
     qv::ui::GalleryThumbInfo best{};
     for (auto& e : thumb_cache_) {
         if (e.path_utf8 == item->full_path_utf8 && e.tex != qv::rhi::kInvalidTexture) {
-            e.last_use_tick = ++thumb_lru_tick_;
-            best.tex_handle = e.tex;
-            best.tex_w = e.w;
-            best.tex_h = e.h;
+            e.last_use_tick = ++thumb_lru_tick_; e.last_visible_seq = gallery_visible_frame_seq_;
+            best.tex_handle = e.tex; best.tex_w = e.w; best.tex_h = e.h;
             if (e.tier_px >= desired_tier_px) return best;
         }
     }
@@ -234,15 +226,19 @@ void ViewerGalleryBridge::RequestVisibleThumbs(size_t first_idx, size_t last_idx
     if (!bound_session_ || !bound_session_->navigator_ || !bound_session_->services_.scheduler ||
         !bound_session_->services_.platform || !bound_session_->services_.codecs) return;
     const size_t n = bound_session_->navigator_->Count();
-    if (n == 0u) return;
-
-    const size_t lo = (first_idx > 2u) ? (first_idx - 2u) : 0u;
-    const size_t hi = std::min(n - 1u, last_idx + 2u);
-
+    if (n == 0u || first_idx >= n) return;
+    ++gallery_visible_frame_seq_;
+    last_idx = std::min(last_idx, n - 1u);
+    if (last_idx < first_idx) last_idx = first_idx;
+    const bool allow_prefetch = (last_idx - first_idx + 1u) < kMaxThumbCacheEntries;
+    const size_t lo = (allow_prefetch && first_idx > 2u) ? (first_idx - 2u) : first_idx;
+    const size_t hi = std::min(n - 1u, allow_prefetch ? (last_idx + 2u) : last_idx);
     std::vector<size_t> order;
     order.reserve(hi - lo + 1u);
     for (size_t i = lo; i <= hi; ++i) order.push_back(i);
-    std::sort(order.begin(), order.end(), [center_idx](size_t a, size_t b) {
+    std::sort(order.begin(), order.end(), [first_idx, last_idx, center_idx](size_t a, size_t b) {
+        const bool va = (a >= first_idx && a <= last_idx), vb = (b >= first_idx && b <= last_idx);
+        if (va != vb) return va;
         const size_t da = (a > center_idx) ? (a - center_idx) : (center_idx - a);
         const size_t db = (b > center_idx) ? (b - center_idx) : (center_idx - b);
         return da < db;
@@ -364,25 +360,28 @@ void ViewerGalleryBridge::RequestVisibleThumbs(size_t first_idx, size_t last_idx
     }
 }
 
-void ViewerGalleryBridge::EvictOldestThumbIfNeeded(qv::rhi::IRhiDevice* rhi,
-                                                   size_t incoming_bytes) noexcept {
+void ViewerGalleryBridge::EvictOldestThumbIfNeeded(qv::rhi::IRhiDevice* rhi, size_t incoming_bytes) noexcept {
+    constexpr size_t kEmergEntries = 1800u, kEmergBytes = 384ull * 1024ull * 1024ull;
     while (!thumb_cache_.empty()) {
         const bool over_count = (thumb_cache_.size() >= kMaxThumbCacheEntries);
-        const bool over_bytes = (incoming_bytes > max_thumb_cache_bytes_) ||
-                                (thumb_cache_bytes_ > max_thumb_cache_bytes_ - incoming_bytes);
+        const bool over_bytes = (incoming_bytes > max_thumb_cache_bytes_) || (thumb_cache_bytes_ > max_thumb_cache_bytes_ - incoming_bytes);
         if (!over_count && !over_bytes) break;
-
-        size_t victim = 0;
-        for (size_t i = 1; i < thumb_cache_.size(); ++i) {
-            if (thumb_cache_[i].last_use_tick < thumb_cache_[victim].last_use_tick) victim = i;
+        size_t victim = thumb_cache_.size(), any_victim = 0u;
+        for (size_t i = 0u; i < thumb_cache_.size(); ++i) {
+            if (thumb_cache_[i].last_use_tick < thumb_cache_[any_victim].last_use_tick) any_victim = i;
+            if (gallery_visible_frame_seq_ > 0u && thumb_cache_[i].last_visible_seq != gallery_visible_frame_seq_) {
+                if (victim == thumb_cache_.size() || thumb_cache_[i].last_use_tick < thumb_cache_[victim].last_use_tick) victim = i;
+            }
+        }
+        if (victim == thumb_cache_.size()) {
+            const bool hard_cap = (max_thumb_cache_bytes_ < kMaxThumbCacheBytes) || (thumb_cache_.size() >= kEmergEntries) ||
+                                  (incoming_bytes > kEmergBytes) || (thumb_cache_bytes_ > kEmergBytes - incoming_bytes);
+            if (!hard_cap && gallery_visible_frame_seq_ > 0u) break;
+            victim = any_victim;
         }
         const size_t victim_bytes = thumb_cache_[victim].gpu_bytes;
-        if (rhi && thumb_cache_[victim].tex != qv::rhi::kInvalidTexture) {
-            rhi->ReleaseTexture(thumb_cache_[victim].tex);
-        }
-        thumb_cache_bytes_ = (thumb_cache_bytes_ >= victim_bytes)
-                                 ? (thumb_cache_bytes_ - victim_bytes)
-                                 : 0u;
+        if (rhi && thumb_cache_[victim].tex != qv::rhi::kInvalidTexture) rhi->ReleaseTexture(thumb_cache_[victim].tex);
+        thumb_cache_bytes_ = (thumb_cache_bytes_ >= victim_bytes) ? (thumb_cache_bytes_ - victim_bytes) : 0u;
         thumb_cache_.erase(thumb_cache_.begin() + static_cast<ptrdiff_t>(victim));
     }
 }
@@ -412,12 +411,8 @@ bool ViewerGalleryBridge::CacheThumbnailFrame(qv::rhi::IRhiDevice* rhi, std::str
     for (size_t i = 0; i < thumb_cache_.size(); ++i) {
         if (thumb_cache_[i].path_utf8 == path_utf8) {
             const size_t old_bytes = thumb_cache_[i].gpu_bytes;
-            if (thumb_cache_[i].tex != qv::rhi::kInvalidTexture) {
-                rhi->ReleaseTexture(thumb_cache_[i].tex);
-            }
-            thumb_cache_bytes_ = (thumb_cache_bytes_ >= old_bytes)
-                                     ? (thumb_cache_bytes_ - old_bytes)
-                                     : 0u;
+            if (thumb_cache_[i].tex != qv::rhi::kInvalidTexture) rhi->ReleaseTexture(thumb_cache_[i].tex);
+            thumb_cache_bytes_ = (thumb_cache_bytes_ >= old_bytes) ? (thumb_cache_bytes_ - old_bytes) : 0u;
             thumb_cache_.erase(thumb_cache_.begin() + static_cast<ptrdiff_t>(i));
             break;
         }
@@ -427,9 +422,8 @@ bool ViewerGalleryBridge::CacheThumbnailFrame(qv::rhi::IRhiDevice* rhi, std::str
     const auto h = rhi->UploadPixelFrame(frame, false);
     if (h == qv::rhi::kInvalidTexture) return false;
 
-    thumb_cache_.push_back(ThumbCacheEntry{
-        std::move(path_utf8), tier_px, h,
-        frame.width, frame.height, ++thumb_lru_tick_, incoming_bytes});
+    thumb_cache_.push_back(ThumbCacheEntry{std::move(path_utf8), tier_px, h, frame.width, frame.height,
+                                           ++thumb_lru_tick_, gallery_visible_frame_seq_, incoming_bytes});
     thumb_cache_bytes_ += incoming_bytes;
     return true;
 }

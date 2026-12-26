@@ -114,3 +114,12 @@
   2. **OpenType 等宽数字特性（`tnum`）**：后续设置页滑块数值与 InfoPanel 动态尺寸若需数字变动不左右抖动，保持系统默认 `Segoe UI` 并开启 OpenType `tnum`（Tabular Figures），无需切换 `Consolas`。
   3. **Debug HUD 与 InfoPanel 默认左上角避让（`src/ui/src/ui_root.cpp`）**：F12 Debug HUD 与 InfoPanel 默认均锚定左上角，后续可按需在 `ComputeTopInsetPx` 增加对 Debug HUD 高度的避让。
   4. **长按方向键 Warp 反馈与双层节流收口（`viewer_session.cpp` / `viewer_input_router.cpp`）**：无边框窗口下 Warp 跃迁仅 `SetTitle` 不可见，且 `viewer_session.cpp:451`（75ms 合并阀）与 `input_arbiter.cpp`（45ms Warp 阀）存在两层重叠节流；后续体验打磨阶段统一补齐轻量 Warp 文件名/序号 OSD 并收口节流逻辑。
+
+## 21. M3-C1 / M3-C2 工程不变量与封箱基线（右键菜单、IME、解析 SDF 手势轮与 4K 画廊）
+- **悬浮液态玻璃统一设计语言铁律**：全仓所有悬浮交互控件（`ToolbarView`、`HudOsd`、画廊底栏、`GestureWheelView` 外盘与顶部 Tip 胶囊）必须直接消费 `UiTokens` 的标准 **`SurfaceVariant::ClearCapsule`**，严禁单组件私自覆写 `blur_mix`/`refraction`/`specular`/`fill_rgba8` 或在液态玻璃外强行叠加硬描边；文字与图标统一包裹 `batcher.SetAdaptiveGlyphLuma(tokens.glass_enabled, rect)`。`FrostedPanel` 专供高密度阅读面板（`InfoPanel`），`AmbientCloud` 专供全屏底衬与悬浮模态岛（`ConfirmDialogView`、M3-C3 设置页）。
+- **无结构膨胀的解析 SDF 扩展通道**：`sdf_liquid_glass.hlsl` 在 `PSMain` 中利用负数 `smin_k` 复用既有 128B `SdfPrimitiveGpu`（`smin_k == -1.0f` 解析径向扇形渐变与外缘光弧；`smin_k <= -1.5f` 解析抗锯齿线段），不修改 `sdf_ui.h` / `sdf_ui_batcher.cpp` 结构体布局，零额外带宽开销。
+- **动态 Win32 IME + 纯 UTF-8 `TextField`**：`win_ime.cpp` 经 `LoadSysDll(L"imm32.dll")` 动态加载（保持 3 静态 DLL），主窗默认解绑 `HIMC` 防单键快捷键误触，文本框聚焦时动态绑定并锚定 `COMPOSITIONFORM` / `CANDIDATEFORM`；`TextField` 在组字期间锁死 `Enter`/`Esc` 防穿透父弹窗。
+- **F1 在线文档策略**：不内置静态帮助浮层（删除 `HelpModalView` 回收 `.rdata`/体积），`F1` 与 `core.sys.help` 统一经动态 `OpenExternalUrlUtf8` 拉起默认浏览器打开在线文档。
+- **4K 全屏画廊零闪烁预算**：引入 `kThumbTierMicro = 160u`（物理格宽 `<= 125px` 省 75% 显存），常温上限 `1,400` 项 / `256 MiB`（全可见视口保护应急天花板 `1,800` 项 / `384 MiB`，每帧上传 `12` 张），淘汰严格优先屏外条目，关闭画廊瞬清归零；列数上限放宽至 `64` 且滑块线性映射 `[80, 300]dp`。
+- **新增贴线文件提醒**：`src/ui/src/gallery_filmstrip.cpp`（596 行）与 `src/app/viewer_thumb_cache.cpp`（589 行）已贴近 600 行软红线，后续严禁追加新功能。
+- **M3-C2 封箱实证基线**：`Debug-ASan` **287 / 287 PASSED**（31 套件）；`check_gates.py` 247 源文件 **0 错误 0 警告**，PE 静态 IAT 稳守 **3 DLL**（`KERNEL32.dll`, `USER32.dll`, `GDI32.dll`）；`Release-LTO` 体积 **`8,176,128 B`（`7.797 MiB`）**（距 `8.50 MiB` 余 ~720 KiB）；`gen_i18n_blobs.py --check` **PASS**（104 键 × 8 语种 = `15.59 KiB`）；`gui_chaos_gate.py --seed 2026` **PASS**（`max_ui_ping = 14.25 ms`, `final_priv = 307.7 MB`）。

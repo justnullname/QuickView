@@ -83,6 +83,30 @@ ConfigStore::ConfigStore() noexcept {
     EnforceInvariants();
 }
 
+const std::array<std::string_view, 4>& ConfigStore::DefaultGestureWheelActions4() noexcept {
+    static constexpr std::array<std::string_view, 4> kDefaults4 = {
+        "core.view.fullscreen", // Up
+        "core.nav.next",        // Right
+        "core.view.gallery",    // Down
+        "core.nav.prev"         // Left
+    };
+    return kDefaults4;
+}
+
+const std::array<std::string_view, 8>& ConfigStore::DefaultGestureWheelActions8() noexcept {
+    static constexpr std::array<std::string_view, 8> kDefaults8 = {
+        "core.view.fullscreen",           // Up
+        "core.transform.rotate_right",    // Up-Right
+        "core.nav.next",                  // Right
+        "core.view.zoom_100",             // Down-Right
+        "core.view.gallery",              // Down
+        "core.view.fit",                  // Down-Left
+        "core.nav.prev",                  // Left
+        "core.transform.rotate_left"      // Up-Left
+    };
+    return kDefaults8;
+}
+
 void ConfigStore::ApplyDefaultsForStructuredFields(AppConfig& cfg) noexcept {
     cfg.window_geometry = WindowGeometry{};
     cfg.geometry_dirty = false;
@@ -90,8 +114,10 @@ void ConfigStore::ApplyDefaultsForStructuredFields(AppConfig& cfg) noexcept {
     cfg.context_menu_layout = ContextMenuLayoutConfig{};
     cfg.mouse_gestures.clear();
     cfg.hotkey_rules.clear();
-    cfg.gesture_wheel_actions4 = {"", "", "", ""};
-    cfg.gesture_wheel_actions8 = {"", "", "", "", "", "", "", ""};
+    const auto& d4 = DefaultGestureWheelActions4();
+    const auto& d8 = DefaultGestureWheelActions8();
+    for (size_t i = 0; i < 4u; ++i) cfg.gesture_wheel_actions4[i].assign(d4[i]);
+    for (size_t i = 0; i < 8u; ++i) cfg.gesture_wheel_actions8[i].assign(d8[i]);
 }
 
 void ConfigStore::ResetToDefaults() noexcept {

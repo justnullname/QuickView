@@ -22,6 +22,7 @@ class ViewerMediaBridge;
 class ViewerGalleryBridge;
 class ViewerInputRouter;
 class ViewerContextMenu;
+class ViewerModalBridge;
 
 struct ToolbarCmdBindCtx {
     ViewerSession*  session = nullptr;
@@ -85,6 +86,7 @@ public:
     const qv::ui::UiRoot& Root() const noexcept { return ui_root_; }
     ViewerGalleryBridge* GalleryBridge() noexcept { return gallery_bridge_.get(); }
     ViewerContextMenu* ContextMenu() noexcept { return context_menu_.get(); }
+    ViewerModalBridge* ModalBridge() noexcept { return modal_bridge_.get(); }
     void OpenContextMenuAtClientDip(float x_dip, float y_dip, uint64_t now_ms) noexcept;
     void DismissContextMenu(uint64_t now_ms, bool arm_guard) noexcept;
     bool IsContextMenuOpen() const noexcept;
@@ -93,6 +95,7 @@ public:
 
 private:
     static void OnInputThunk(void* ctx, const qv::core::InputEvent& ev);
+    static void OnImeCompositionThunk(void* ctx, std::string_view comp_utf8, uint32_t cursor_utf8_bytes);
     static void OnTimerThunk(void* ctx, uint32_t timer_id);
     static void OnAppMessageThunk(void* ctx, uint32_t msg_offset, uint64_t wparam, int64_t lparam);
     static void OnThemeChangedThunk(void* ctx, void* native_hwnd);
@@ -112,6 +115,7 @@ private:
     std::unique_ptr<ViewerGalleryBridge>  gallery_bridge_;
     std::unique_ptr<ViewerInputRouter>    input_router_;
     std::unique_ptr<ViewerContextMenu>    context_menu_;
+    std::unique_ptr<ViewerModalBridge>    modal_bridge_;
     qv::core::ThemePalette                palette_{};
     UiTelemetryProviders     providers_{};
 

@@ -146,6 +146,7 @@ struct WindowCallbacks {
     void (*on_dpi_changed)(void* ctx, void* native_hwnd, uint32_t new_dpi,
                            const int32_t suggested_rect[4]) = nullptr;
     void (*on_input)(void* ctx, const qv::core::InputEvent& ev) = nullptr;
+    void (*on_ime_composition)(void* ctx, std::string_view comp_utf8, uint32_t cursor_utf8_bytes) = nullptr;
     void (*on_timer)(void* ctx, uint32_t timer_id) = nullptr;
     void (*on_drop_file)(void* ctx, std::string_view path_utf8) = nullptr;
     void (*on_app_message)(void* ctx, uint32_t msg_offset, uint64_t wparam, int64_t lparam) = nullptr;

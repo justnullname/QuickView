@@ -6,9 +6,11 @@
 #include "qv_rhi/sdf_ui.h"
 #include "qv_ui/debug_hud.h"
 #include "qv_ui/gallery_view.h"
+#include "qv_ui/gesture_wheel_view.h"
 #include "qv_ui/hud_osd.h"
 #include "qv_ui/info_panel.h"
 #include "qv_ui/minimap_view.h"
+#include "qv_ui/modal_views.h"
 #include "qv_ui/toolbar_view.h"
 #include "qv_ui/ui_tokens.h"
 #include <cstdint>
@@ -74,6 +76,16 @@ public:
 
     GalleryView& Gallery() noexcept { return gallery_; }
     const GalleryView& Gallery() const noexcept { return gallery_; }
+
+    GestureWheelView& GestureWheel() noexcept { return gesture_wheel_; }
+    const GestureWheelView& GestureWheel() const noexcept { return gesture_wheel_; }
+
+    ConfirmDialogView& ConfirmDialog() noexcept { return confirm_dialog_; }
+    const ConfirmDialogView& ConfirmDialog() const noexcept { return confirm_dialog_; }
+
+    void OpenConfirmDialog(const ConfirmDialogView::OpenDesc& desc, uint64_t now_ms,
+                           qv::core::InputArbiter* arbiter);
+    void SyncModalOverlayState(uint64_t now_ms, qv::core::InputArbiter* arbiter) noexcept;
 
     // Tracks modal/exclusive overlay open/close transitions and triggers 350ms guard on close.
     void SetExclusiveOverlayOpen(bool open, uint64_t now_ms, qv::core::InputArbiter* arbiter) noexcept;
@@ -163,14 +175,16 @@ public:
 private:
     float ComputeTopInsetPx(float vp_w, float vp_h, float dpi, const UiPanelsContext* panels) const noexcept;
 
-    ToolbarView toolbar_{};
-    HudOsd      osd_{};
-    DebugHud    debug_hud_{};
-    InfoPanel   info_panel_{};
-    MinimapView minimap_{};
-    GalleryView gallery_{};
-    bool        exclusive_overlay_open_ = false;
-    bool        prev_grid_hovered_ = false;
+    ToolbarView       toolbar_{};
+    HudOsd            osd_{};
+    DebugHud          debug_hud_{};
+    InfoPanel         info_panel_{};
+    MinimapView       minimap_{};
+    GalleryView       gallery_{};
+    GestureWheelView  gesture_wheel_{};
+    ConfirmDialogView confirm_dialog_{};
+    bool              exclusive_overlay_open_ = false;
+    bool              prev_grid_hovered_ = false;
 };
 
 } // namespace qv::ui

@@ -341,6 +341,31 @@ TEST(ConfigStoreTests, MalformedJsonGracefullyFallsBackToDefaults) {
     EXPECT_EQ(store.Config().language_bcp47, "auto");
     EXPECT_TRUE(store.Config().glass_enabled);
 
+    // Default 4-way and 8-way gesture wheel arrays are pre-populated with canonical registered keys.
+    EXPECT_EQ(store.Config().gesture_wheel_actions4[0], "core.view.fullscreen");
+    EXPECT_EQ(store.Config().gesture_wheel_actions4[1], "core.nav.next");
+    EXPECT_EQ(store.Config().gesture_wheel_actions4[2], "core.view.gallery");
+    EXPECT_EQ(store.Config().gesture_wheel_actions4[3], "core.nav.prev");
+    EXPECT_EQ(store.Config().gesture_wheel_actions8[0], "core.view.fullscreen");
+    EXPECT_EQ(store.Config().gesture_wheel_actions8[1], "core.transform.rotate_right");
+    EXPECT_EQ(store.Config().gesture_wheel_actions8[3], "core.view.zoom_100");
+    EXPECT_EQ(store.Config().gesture_wheel_actions8[5], "core.view.fit");
+    EXPECT_EQ(store.Config().gesture_wheel_actions8[7], "core.transform.rotate_left");
+
+    // All-empty gesture arrays from older config.json auto-recover to defaults;
+    // partial user customization preserves explicit empty slots.
+    const std::string all_empty_gw = R"({"schema_version":1,"input":{"gesture_wheel_4":["","","",""],"gesture_wheel_8":["","","","","","","",""]}})";
+    ASSERT_TRUE(store.LoadFromJsonBytes(AsBytes(all_empty_gw)));
+    EXPECT_EQ(store.Config().gesture_wheel_actions4[0], "core.view.fullscreen");
+    EXPECT_EQ(store.Config().gesture_wheel_actions8[1], "core.transform.rotate_right");
+
+    const std::string partial_gw = R"({"schema_version":1,"input":{"gesture_wheel_4":["core.nav.prev","","",""],"gesture_wheel_8":["","","core.view.fit","","","","",""]}})";
+    ASSERT_TRUE(store.LoadFromJsonBytes(AsBytes(partial_gw)));
+    EXPECT_EQ(store.Config().gesture_wheel_actions4[0], "core.nav.prev");
+    EXPECT_EQ(store.Config().gesture_wheel_actions4[1], "");
+    EXPECT_EQ(store.Config().gesture_wheel_actions8[2], "core.view.fit");
+    EXPECT_EQ(store.Config().gesture_wheel_actions8[0], "");
+
     // Valid JSON with wrong field types should ignore bad fields and keep valid ones.
     const std::string mixed = R"({
         "schema_version": 1,
