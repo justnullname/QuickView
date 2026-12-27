@@ -6,6 +6,7 @@
 #include "viewer_input_router.h"
 #include "viewer_media_bridge.h"
 #include "viewer_modal_bridge.h"
+#include "viewer_plugin_bridge.h"
 #include "viewer_settings_bridge.h"
 #include "viewer_panel_sync.h"
 #include "viewer_session.h"
@@ -66,7 +67,7 @@ ViewerUiBridge::ViewerUiBridge()
     : config_bridge_(std::make_unique<ViewerConfigBridge>()),
       panel_sync_(std::make_unique<ViewerPanelSync>()), gallery_bridge_(std::make_unique<ViewerGalleryBridge>()),
       input_router_(std::make_unique<ViewerInputRouter>()), context_menu_(std::make_unique<ViewerContextMenu>()),
-      modal_bridge_(std::make_unique<ViewerModalBridge>()), settings_bridge_(std::make_unique<ViewerSettingsBridge>()) {
+      modal_bridge_(std::make_unique<ViewerModalBridge>()), settings_bridge_(std::make_unique<ViewerSettingsBridge>()), plugin_bridge_(std::make_unique<ViewerPluginBridge>()) {
     config_bridge_->LoadRuntimeEnvOverrides();
     std::string val;
     if (ReadEnvUtf8(L"QV7_HUD_OPEN", val) && val == "1") ui_root_.Hud().SetVisible(true);
@@ -116,6 +117,7 @@ void ViewerUiBridge::OnPostFrame0Hydrated() noexcept {
     if (!providers_.services) return;
     if (providers_.services->bench.mode == BenchMode::FirstFrame) return;
     EnsureHydrated(true);
+    if (plugin_bridge_ && providers_.services->bench.mode == BenchMode::None) { if (auto* s = static_cast<ViewerSession*>(orig_cb_ctx_)) plugin_bridge_->HydratePostFrame0(*s, *this); }
     RefreshSystemTheme();
     if (!providers_.window) return;
     const auto& cfg = providers_.services->config_store.Config();
@@ -180,6 +182,7 @@ void ViewerUiBridge::RefreshSystemTheme() noexcept {
 }
 
 void ViewerUiBridge::DetachFromRhi() noexcept {
+    if (plugin_bridge_ && providers_.services) plugin_bridge_->DetachCallbacks(providers_.services->plugin_host.get());
     SyncUiAnimTimer(false);
     UnregisterBinding(this);
     ui_gpu_resources_bound_ = false;
@@ -236,7 +239,7 @@ void ViewerUiBridge::OnInputThunk(void* ctx, const qv::core::InputEvent& ev) { i
 void ViewerUiBridge::OnImeCompositionThunk(void* ctx, std::string_view c, uint32_t cur) { if (auto* s = FindBridge(ctx); s && s->modal_bridge_) s->modal_bridge_->HandleImeComposition(*static_cast<ViewerSession*>(ctx), *s, c, cur); }
 void ViewerUiBridge::OnTimerThunk(void* ctx, uint32_t id) { if (auto* s = FindBridge(ctx)) s->HandleTimer(id); }
 void ViewerUiBridge::OnAppMessageThunk(void* ctx, uint32_t msg, uint64_t wp, int64_t lp) {
-    if (auto* s = FindBridge(ctx)) { if (msg == ViewerGalleryBridge::kMsgMetadataReady) { if (s->gallery_bridge_ && s->gallery_bridge_->OnMetadataReadyMessage(wp) && s->providers_.request_redraw) s->providers_.request_redraw(s->providers_.redraw_ctx); } else if (s->orig_on_app_message_) s->orig_on_app_message_(s->orig_cb_ctx_, msg, wp, lp); }
+    if (auto* s = FindBridge(ctx)) { if (msg == ViewerPluginBridge::kMsgPluginOsd && s->plugin_bridge_) s->plugin_bridge_->HandlePendingOsdMessage(*s); else if (msg == ViewerGalleryBridge::kMsgMetadataReady) { if (s->gallery_bridge_ && s->gallery_bridge_->OnMetadataReadyMessage(wp) && s->providers_.request_redraw) s->providers_.request_redraw(s->providers_.redraw_ctx); } else if (s->orig_on_app_message_) s->orig_on_app_message_(s->orig_cb_ctx_, msg, wp, lp); }
 }
 void ViewerUiBridge::OnThemeChangedThunk(void* ctx, void*) { if (auto* s = FindBridge(ctx)) { s->RefreshSystemTheme(); if (s->providers_.request_redraw) s->providers_.request_redraw(s->providers_.redraw_ctx); } }
 bool ViewerUiBridge::OnCloseRequestedThunk(void* ctx, void* hwnd) {

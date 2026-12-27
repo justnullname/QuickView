@@ -1,4 +1,5 @@
 #include "viewer_settings_bridge.h"
+#include "viewer_plugin_bridge.h"
 #include "qv_core/hotkey_table.h"
 #include "viewer_modal_bridge.h"
 #include "viewer_session.h"
@@ -71,6 +72,9 @@ void ViewerSettingsBridge::RefreshAffectedSubsystems(ViewerSession& session, Vie
                                                      uint32_t domain_mask) noexcept {
     if ((domain_mask & qv::core::kDomUiTokens) != 0u) {
         ui_bridge.RefreshSystemTheme();
+        if (session.services_.plugin_host) {
+            if (const auto* tok = ui_bridge.ActiveTokens()) session.services_.plugin_host->SetLanguage(tok->locale_bcp47);
+        }
     }
     if ((domain_mask & (qv::core::kDomGeneral | qv::core::kDomGallery)) != 0u && session.navigator_) {
         const auto& cfg = session.services_.config_store.Config();
@@ -198,6 +202,14 @@ void ViewerSettingsBridge::ApplyAction(ViewerSession& session, ViewerUiBridge& u
             break;
         case qv::ui::SettingsActionId::OpenGithub:
             (void)qv::pal::OpenExternalUrlUtf8(kGithubUrl);
+            break;
+        case qv::ui::SettingsActionId::OpenPluginsDir:
+            if (auto* pb = ui_bridge.PluginBridge()) pb->OpenPluginsDirectory(session);
+            break;
+        case qv::ui::SettingsActionId::RescanPlugins:
+            if (auto* pb = ui_bridge.PluginBridge()) pb->RescanPlugins(session, ui_bridge);
+            ui_bridge.RequestUiAnimTick();
+            session.RenderCanvasGpu(false);
             break;
         default: break;
     }

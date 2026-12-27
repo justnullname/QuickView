@@ -9469,6 +9469,26 @@
       "de": "Intelligenter Zoom",
       "es": "Zoom inteligente",
       "fr": "Zoom intelligent"
+    },
+    "Settings_Action_OpenPluginsDir": {
+      "en": "Open Plugins Folder",
+      "zh_cn": "打开插件目录",
+      "zh_tw": "開啟外掛目錄",
+      "ja": "プラグインフォルダを開く",
+      "ru": "Открыть папку плагинов",
+      "de": "Plugin-Ordner öffnen",
+      "es": "Abrir carpeta de plugins",
+      "fr": "Ouvrir dossier plugins"
+    },
+    "Settings_Action_RescanPlugins": {
+      "en": "Rescan",
+      "zh_cn": "重新扫描",
+      "zh_tw": "重新掃描",
+      "ja": "再スキャン",
+      "ru": "Пересканировать",
+      "de": "Neu scannen",
+      "es": "Reescanear",
+      "fr": "Réanalyser"
     }
   }
 }

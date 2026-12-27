@@ -11,6 +11,7 @@
 #include "qv_core/frame_cache.h"
 #include "qv_core/input_arbiter.h"
 #include "qv_core/memory_governor.h"
+#include "qv_core/plugin_host.h"
 #include "qv_core/view_state.h"
 #include "qv_pal/platform.h"
 #include "qv_rhi/rhi_device.h"
@@ -31,6 +32,8 @@ struct AppServices {
     std::unique_ptr<qv::core::JobScheduler>         scheduler;
     std::unique_ptr<qv::codecs::CodecRegistry>      codecs;
     std::unique_ptr<qv::rhi::IRhiDevice>            rhi;
+    std::unique_ptr<qv::core::IPluginLoader>        plugin_loader;
+    std::unique_ptr<qv::core::IPluginHost>          plugin_host;
     qv::core::ConfigStore                           config_store;
     std::string                                     config_path_utf8;
     BenchContext                                    bench;
@@ -69,6 +72,7 @@ class ViewerSession {
     friend class ViewerContextMenu;
     friend class ViewerModalBridge;
     friend class ViewerSettingsBridge;
+    friend class ViewerPluginBridge;
     friend struct ViewerSessionTestAccessor;
 public:
     static constexpr uint32_t kMsgGpuReady = 1u;        // WM_APP + 1 (matches D3D11RhiDevice)

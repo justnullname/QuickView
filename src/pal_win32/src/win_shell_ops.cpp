@@ -225,4 +225,15 @@ bool OpenParentFolderUtf8(std::string_view file_path_utf8) noexcept {
     return reinterpret_cast<INT_PTR>(res) > 32;
 }
 
+bool OpenFolderUtf8(std::string_view dir_path_utf8) noexcept {
+    if (dir_path_utf8.empty()) return false;
+    const auto& api = GetShellOpsApi();
+    if (!api.ShellExecuteFn) return false;
+    const std::u16string wide_dir = Utf8ToUtf16(dir_path_utf8);
+    if (wide_dir.empty()) return false;
+    const HINSTANCE res = api.ShellExecuteFn(
+        nullptr, L"open", reinterpret_cast<const wchar_t*>(wide_dir.c_str()), nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<INT_PTR>(res) > 32;
+}
+
 } // namespace qv::pal

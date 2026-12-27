@@ -1,5 +1,6 @@
 #pragma once
 #include "qv_core/config_store.h"
+#include "qv_core/plugin_host.h"
 #include "qv_rhi/sdf_ui.h"
 #include "qv_ui/settings_schema.h"
 #include "qv_ui/text_field.h"
@@ -48,6 +49,12 @@ public:
 
     void SetInstalledPluginCount(uint32_t count) noexcept { installed_plugins_ = count; }
     uint32_t InstalledPluginCount() const noexcept { return installed_plugins_; }
+    void SetPluginHost(qv::core::IPluginHost* host) noexcept;
+    qv::core::IPluginHost* PluginHost() const noexcept { return plugin_host_; }
+    bool IsPluginExpanded(std::string_view plugin_id) const noexcept;
+    bool ExpandPluginCardForTest(std::string_view plugin_id) noexcept;
+    size_t ReflectedParamCount(std::string_view plugin_id) const noexcept;
+    bool IsPluginDropdownOpen() const noexcept { return open_pl_enum_card_ >= 0; }
 
     // Exposes currently focused TextField (inline numeric editor or search bar) for dynamic Win32 IME.
     TextField* ActiveTextField() noexcept;
@@ -56,7 +63,7 @@ public:
     const TextField& SearchField() const noexcept { return search_field_; }
     bool IsDropdownOpen() const noexcept {
         return open_dropdown_idx_ >= 0 || open_wheel_slot_ >= 0 ||
-               open_gesture_preset_dd_ || open_gesture_col_ >= 0;
+               open_gesture_preset_dd_ || open_gesture_col_ >= 0 || open_pl_enum_card_ >= 0;
     }
     bool IsInlineEditing() const noexcept { return inline_edit_idx_ >= 0; }
     bool IsCapturingHotkey() const noexcept { return capturing_hotkey_schema_ >= 0; }
@@ -164,6 +171,27 @@ private:
     void HandleMouseGestureListClick(float x, float y, float dpi, const Rect& row_rect,
                                      qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept;
     void ClearGesturePopupState() noexcept;
+    float ComputePluginListHeight(float dpi_scale, const qv::core::AppConfig& cfg) const noexcept;
+    void EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
+                        const Rect& row_rect, const qv::core::AppConfig& cfg) noexcept;
+    void EmitPluginDropdownPopup(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
+                                 const qv::core::AppConfig& cfg) noexcept;
+    bool HandlePluginListMove(float x, float y, float dpi, const Rect& row_rect,
+                              const qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept;
+    bool HandlePluginListClick(float x, float y, float dpi, const Rect& row_rect,
+                               qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept;
+    bool HandlePluginPopupMove(float x, float y, float dpi, SettingsActionResult& out) noexcept;
+    bool HandlePluginPopupDown(float x, float y, float dpi, qv::core::AppConfig& cfg,
+                               SettingsActionResult& out) noexcept;
+    bool HandlePluginPopupKeyDown(uint32_t vk, qv::core::AppConfig& cfg,
+                                  SettingsActionResult& out) noexcept;
+    bool HandlePluginSliderDrag(float x, qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept;
+    bool CommitPluginStringEdit(qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept;
+    void CancelPluginStringEdit() noexcept;
+    bool HandlePluginListKeyDown(uint32_t vk, uint8_t mods, qv::core::AppConfig& cfg,
+                                 SettingsActionResult& out) noexcept;
+    bool HandlePluginDropdownWheel(float delta_y, float dpi, SettingsActionResult& out) noexcept;
+    void ClearPluginPopupState() noexcept;
 
     struct CachedHotkeyRow {
         int32_t schema_idx = -1;
@@ -261,6 +289,33 @@ private:
     float           sb_ripple_xy_[2] = {};
     float           ctrl_ripple_t_ = 1.0f;
     float           ctrl_ripple_xy_[2] = {};
+
+    struct PluginCardState {
+        std::string                              plugin_id{};
+        bool                                     expanded = false;
+        uint8_t                                  expanded_desc_lines = 1u;
+        float                                    expanded_desc_wrap_w = 0.0f;
+        std::vector<qv::core::PluginParamReflect> params{};
+        Rect                                     header_rect{};
+        std::vector<Rect>                        ctrl_rects{};
+    };
+    qv::core::IPluginHost*       plugin_host_ = nullptr;
+    std::vector<PluginCardState> plugin_cards_{};
+    Rect                         pl_open_dir_rect_{};
+    Rect                         pl_rescan_rect_{};
+    int32_t                      hover_pl_bar_btn_ = -1; // 0=open_dir, 1=rescan
+    int32_t                      hover_pl_card_ = -1;
+    int32_t                      hover_pl_param_ = -1;
+    int32_t                      drag_pl_card_ = -1;
+    int32_t                      drag_pl_param_ = -1;
+    Rect                         drag_pl_rect_{};
+    int32_t                      open_pl_enum_card_ = -1;
+    int32_t                      open_pl_enum_param_ = -1;
+    Rect                         pl_enum_anchor_{};
+    int32_t                      edit_pl_card_ = -1;
+    int32_t                      edit_pl_param_ = -1;
+    Rect                         edit_pl_rect_{};
+    TextField                    plugin_str_field_{};
 };
 
 } // namespace qv::ui

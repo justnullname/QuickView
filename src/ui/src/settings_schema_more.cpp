@@ -193,6 +193,9 @@ const SettingControlDesc kSchemaPartB[] = {
     QV_SEG(SettingsSection::Image, kDomImage, StringId::Settings_Label_GamutWarning, "image.gamut_warning_mode", "Gamut Warning", kGamutOpts, gamut_warning_mode, nullptr, StringId::Settings_Tooltip_GamutWarning),
 
     // 5: Plugins & AI (Zero Cognitive Bloat)
+    SettingControlDesc{SettingsSection::Plugins, qv::core::kDomPlugins, SettingControlKind::PluginList,
+        StringId::Settings_Sec_Plugins, "plugins.list", "Installed Plugins",
+        nullptr, 0u, 0.f, 1.f, 1.f, 0u, "", SettingsActionId::None, StringId::Count, false, false, nullptr},
     SettingControlDesc{SettingsSection::Plugins, kDomGeneral, SettingControlKind::InfoCard,
         StringId::Settings_Label_PluginsEmptyTitle, "plugins.status", "No plugins installed",
         nullptr, 0u, 0.f, 1.f, 1.f, 0u, "", SettingsActionId::None, StringId::Settings_Label_PluginsEmptyDesc, false, false, VisNoPlugins},

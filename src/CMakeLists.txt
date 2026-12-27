@@ -160,6 +160,9 @@ add_library(qv_core STATIC
     core/src/hotkey_table.cpp
     core/src/mouse_gesture_table.cpp
     core/src/command_bus.cpp
+    core/src/plugin_registry.cpp
+    core/src/plugin_registry_cache.cpp
+    core/src/plugin_host.cpp
     core/src/memory_governor.cpp
     core/src/job_scheduler.cpp
     core/src/input_arbiter.cpp
@@ -173,6 +176,7 @@ add_library(qv_core STATIC
 )
 target_include_directories(qv_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/core/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/core/plugin/abi"
 )
 target_link_libraries(qv_core PRIVATE qv_yyjson)
 qv7_apply_common_flags(qv_core SIZE)
@@ -463,6 +467,8 @@ add_library(qv_ui STATIC
     ui/src/settings_view_gestures.cpp
     ui/src/settings_view_popup.cpp
     ui/src/settings_view_input.cpp
+    ui/src/settings_view_plugins.cpp
+    ui/src/settings_view_plugins_input.cpp
     ui/src/window_controls_view.cpp
     ui/src/ui_root.cpp
 )
@@ -478,6 +484,7 @@ qv7_apply_common_flags(qv_ui SIZE)
 add_library(qv_pal_win32 STATIC
     pal_win32/src/win_utf8.cpp
     pal_win32/src/win_atomic_io.cpp
+    pal_win32/src/win_dll_loader.cpp
     pal_win32/src/win_vmem.cpp
     pal_win32/src/win_platform.cpp
     pal_win32/src/win_dir_watcher.cpp
@@ -541,6 +548,7 @@ add_executable(QuickView7 WIN32
     app/viewer_context_commands.cpp
     app/viewer_modal_bridge.cpp
     app/viewer_settings_bridge.cpp
+    app/viewer_plugin_bridge.cpp
     app/viewer_ui_bridge.cpp
     app/bench_hooks.cpp
     app/res/QuickView7.rc
@@ -624,6 +632,7 @@ if(TARGET GTest::gtest_main)
         tests_v7/MetadataAndI18nTests.cpp
         tests_v7/SettingsViewTests.cpp
         tests_v7/ThumbCacheAndPrimarySwapTests.cpp
+        tests_v7/PluginHostV7Tests.cpp
         app/viewer_session.cpp
         app/viewer_session_jobs.cpp
         app/viewer_session_input.cpp
@@ -646,6 +655,7 @@ if(TARGET GTest::gtest_main)
         app/viewer_context_commands.cpp
         app/viewer_modal_bridge.cpp
         app/viewer_settings_bridge.cpp
+        app/viewer_plugin_bridge.cpp
         app/viewer_ui_bridge.cpp
         app/bench_hooks.cpp
     )
@@ -672,6 +682,7 @@ if(TARGET GTest::gtest_main)
         app/viewer_context_commands.cpp
         app/viewer_modal_bridge.cpp
         app/viewer_settings_bridge.cpp
+        app/viewer_plugin_bridge.cpp
         app/viewer_ui_bridge.cpp
         app/bench_hooks.cpp
         PROPERTIES COMPILE_DEFINITIONS "UNICODE;_UNICODE;WIN32_LEAN_AND_MEAN;NOMINMAX"
@@ -700,13 +711,55 @@ if(TARGET GTest::gtest_main)
         GTEST_HAS_EXCEPTIONS=0
         QV_TEST_IMG_DIR="${CMAKE_SOURCE_DIR}/Local-Files/test_img"
         QV_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures"
+        QV_MOCK_QVX_PATH="$<TARGET_FILE:qv7_mock_contributes_plugin>"
     )
+    add_dependencies(QuickView7Tests qv7_mock_contributes_plugin)
     qv7_apply_common_flags(QuickView7Tests GTEST)
     qv7_link_asan_runtime(QuickView7Tests)
     if(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         target_link_options(QuickView7Tests PRIVATE /STACK:4194304,3670016)
     endif()
     add_test(NAME QuickView7Tests COMMAND QuickView7Tests)
+endif()
+
+# Test-only Mock QVX v3.3 plugin (.qvx) — NEVER linked into QuickView7.exe.
+if(TARGET GTest::gtest_main)
+    add_library(qv7_mock_contributes_plugin SHARED
+        tests_v7/mock_contributes_plugin.cpp
+    )
+    set_target_properties(qv7_mock_contributes_plugin PROPERTIES
+        PREFIX ""
+        SUFFIX ".qvx"
+        C_STANDARD 11
+        CXX_STANDARD 23
+        CXX_STANDARD_REQUIRED ON
+    )
+    target_include_directories(qv7_mock_contributes_plugin PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/core/plugin/abi"
+    )
+    target_compile_definitions(qv7_mock_contributes_plugin PRIVATE QVX_BUILDING_PLUGIN=1)
+    if(ENABLE_ASAN AND (MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
+        target_compile_options(qv7_mock_contributes_plugin PRIVATE /W4 /WX /utf-8 /Oy- /Od -fsanitize=address)
+        qv7_link_asan_runtime(qv7_mock_contributes_plugin)
+    elseif(MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(qv7_mock_contributes_plugin PRIVATE /W4 /WX /utf-8 /clang:-Oz)
+    endif()
+    if(WIN32 AND ADAPTIVE_MSVC_INCLUDE_PATHS)
+        target_include_directories(qv7_mock_contributes_plugin SYSTEM PRIVATE ${ADAPTIVE_MSVC_INCLUDE_PATHS})
+    endif()
+endif()
+
+if(ENABLE_LTO AND (MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
+    set_source_files_properties(
+        core/src/plugin_registry.cpp
+        core/src/plugin_registry_cache.cpp
+        core/src/plugin_host.cpp
+        pal_win32/src/win_dll_loader.cpp
+        ui/src/settings_view_plugins.cpp
+        ui/src/settings_view_plugins_input.cpp
+        app/viewer_plugin_bridge.cpp
+        PROPERTIES COMPILE_OPTIONS "/clang:-Oz"
+    )
 endif()
 
 # ============================================================================

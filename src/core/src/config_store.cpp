@@ -17,6 +17,55 @@ bool ContainsKey(const std::vector<std::string>& vec, std::string_view key) noex
 
 } // namespace
 
+PluginConfigEntry& AppConfig::FindOrAddPluginConfig(std::string_view plugin_id) {
+    for (auto& pc : plugin_configs) {
+        if (pc.plugin_id == plugin_id) return pc;
+    }
+    plugin_configs.push_back(PluginConfigEntry{std::string(plugin_id), true, {}});
+    return plugin_configs.back();
+}
+
+const PluginConfigEntry* AppConfig::FindPluginConfig(std::string_view plugin_id) const noexcept {
+    for (const auto& pc : plugin_configs) {
+        if (pc.plugin_id == plugin_id) return &pc;
+    }
+    return nullptr;
+}
+
+bool AppConfig::GetPluginParamNumber(std::string_view plugin_id, std::string_view key, float& out_val) const noexcept {
+    const auto* pc = FindPluginConfig(plugin_id);
+    if (!pc) return false;
+    for (const auto& pr : pc->params) {
+        if (pr.key == key && !pr.is_string) { out_val = pr.num_val; return true; }
+    }
+    return false;
+}
+
+void AppConfig::SetPluginParamNumber(std::string_view plugin_id, std::string_view key, float val) {
+    auto& pc = FindOrAddPluginConfig(plugin_id);
+    for (auto& pr : pc.params) {
+        if (pr.key == key) { pr.is_string = false; pr.num_val = val; pr.str_val.clear(); return; }
+    }
+    pc.params.push_back(PluginParamEntry{std::string(key), false, val, {}});
+}
+
+bool AppConfig::GetPluginParamString(std::string_view plugin_id, std::string_view key, std::string& out_val) const {
+    const auto* pc = FindPluginConfig(plugin_id);
+    if (!pc) return false;
+    for (const auto& pr : pc->params) {
+        if (pr.key == key && pr.is_string) { out_val = pr.str_val; return true; }
+    }
+    return false;
+}
+
+void AppConfig::SetPluginParamString(std::string_view plugin_id, std::string_view key, std::string_view val) {
+    auto& pc = FindOrAddPluginConfig(plugin_id);
+    for (auto& pr : pc.params) {
+        if (pr.key == key) { pr.is_string = true; pr.num_val = 0.0f; pr.str_val.assign(val); return; }
+    }
+    pc.params.push_back(PluginParamEntry{std::string(key), true, 0.0f, std::string(val)});
+}
+
 bool OrderedCommandList::IsHidden(std::string_view cmd_id) const noexcept {
     if (cmd_id.empty() || IsSeparatorCommandId(cmd_id)) return false;
     return ContainsKey(hidden, cmd_id);

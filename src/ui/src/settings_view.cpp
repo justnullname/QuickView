@@ -69,6 +69,7 @@ int32_t FindMatchingRgbSwatch(std::span<const AccentSwatch> sws, float r, float 
 
 TextField* SettingsView::ActiveTextField() noexcept {
     if (!open_) return nullptr;
+    if (edit_pl_card_ >= 0 && plugin_str_field_.IsFocused()) return &plugin_str_field_;
     if (inline_edit_idx_ >= 0 && inline_num_field_.IsFocused()) return &inline_num_field_;
     if (search_field_.IsFocused()) return &search_field_;
     return nullptr;
@@ -76,6 +77,7 @@ TextField* SettingsView::ActiveTextField() noexcept {
 
 const TextField* SettingsView::ActiveTextField() const noexcept {
     if (!open_) return nullptr;
+    if (edit_pl_card_ >= 0 && plugin_str_field_.IsFocused()) return &plugin_str_field_;
     if (inline_edit_idx_ >= 0 && inline_num_field_.IsFocused()) return &inline_num_field_;
     if (search_field_.IsFocused()) return &search_field_;
     return nullptr;
@@ -205,7 +207,8 @@ bool SettingsView::ComputeLayout(float vp_w, float vp_h, float dpi,
             continue;
         }
 
-        const float rh = (d.kind == SettingControlKind::MouseGestureList) ? ComputeMouseGestureListHeight(s, cfg)
+        const float rh = (d.kind == SettingControlKind::PluginList) ? ComputePluginListHeight(s, cfg)
+                       : (d.kind == SettingControlKind::MouseGestureList) ? ComputeMouseGestureListHeight(s, cfg)
                        : (d.kind == SettingControlKind::GestureWheelEditor) ? DpToPx(kWheelEditorHeightDp, s)
                        : (d.kind == SettingControlKind::InfoCard) ? DpToPx(kInfoCardHeightDp, s)
                        : DpToPx(kRowHeightDp, s);
@@ -217,15 +220,16 @@ bool SettingsView::ComputeLayout(float vp_w, float vp_h, float dpi,
         const bool is_swatch = (d.kind == SettingControlKind::AccentSwatches ||
                                 d.kind == SettingControlKind::GlassTintSwatches ||
                                 d.kind == SettingControlKind::CanvasBgSwatches);
-        const float cw = (d.kind == SettingControlKind::GestureWheelEditor ||
-                          d.kind == SettingControlKind::MouseGestureList) ? content_rect_.w
+        const bool is_full = (d.kind == SettingControlKind::GestureWheelEditor ||
+                              d.kind == SettingControlKind::MouseGestureList ||
+                              d.kind == SettingControlKind::PluginList);
+        const float cw = is_full ? content_rect_.w
                        : (d.kind == SettingControlKind::Toggle) ? DpToPx(42.0f, s)
                        : (d.kind == SettingControlKind::ActionButton) ? DpToPx(124.0f, s)
                        : (d.kind == SettingControlKind::HotkeyBind) ? std::min(DpToPx(290.0f, s), std::max(DpToPx(140.0f, s), content_rect_.w * 0.54f))
                        : is_swatch ? DpToPx(168.0f, s)
                        : ctrl_w;
-        lr.ctrl_rect = (d.kind == SettingControlKind::GestureWheelEditor ||
-                        d.kind == SettingControlKind::MouseGestureList)
+        lr.ctrl_rect = is_full
                            ? lr.row_rect
                            : Rect{lr.row_rect.Right() - cw - DpToPx(8.0f, s), lr.row_rect.CenterY() - ch * 0.5f, cw, ch};
         if (d.is_modified && d.is_modified(cfg)) {
@@ -349,6 +353,10 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
     const auto schema = GetSettingsSchema();
     for (auto& lr : rows_) {
         const auto& d = schema[static_cast<size_t>(lr.schema_idx)];
+        if (d.kind == SettingControlKind::PluginList) {
+            if (lr.row_rect.Bottom() >= content_rect_.y - 1.0f && lr.row_rect.y <= content_rect_.Bottom() + 1.0f) EmitPluginList(b, tok, lr.row_rect, cfg);
+            continue;
+        }
         if (d.kind == SettingControlKind::MouseGestureList) {
             if (lr.row_rect.Bottom() < content_rect_.y - 1.0f || lr.row_rect.y > content_rect_.Bottom() + 1.0f) continue;
             EmitMouseGestureList(b, tok, lr.row_rect, cfg);
@@ -549,6 +557,7 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
     EmitDropdownPopup(b, tok, cfg);
     EmitWheelDropdownPopup(b, tok, cfg);
     EmitGestureDropdownPopup(b, tok, cfg);
+    EmitPluginDropdownPopup(b, tok, cfg);
     EmitHoverTooltips(b, tok);
 }
 

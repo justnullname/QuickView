@@ -158,5 +158,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
         app.services.scheduler->WaitAllIdle();
     }
     app.sessions.clear();
+    if (app.services.plugin_host) {
+        app.services.plugin_host->ShutdownAllSafe();
+    }
     return static_cast<int>(msg.wParam);
 }

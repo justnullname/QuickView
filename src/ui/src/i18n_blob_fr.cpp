@@ -87,7 +87,8 @@ extern const char kI18nBlob_fr[] =
     "Suiv. (Bouton 5)\0" "Molette verticale\0" "Molette horiz.\0" "Clic gauche\0"
     "Glisser préc.\0" "Glisser suiv.\0" "Gauche + Droit\0" "Déplacer fenêtre\0"
     "Déplacer image\0" "Zoom\0" "Naviguer\0" "Zoom (fenêtre fixe)\0"
-    "Vitesse du zoom\0" "Menu contextuel\0" "Zoom intelligent\0";
+    "Vitesse du zoom\0" "Menu contextuel\0" "Zoom intelligent\0" "Ouvrir dossier plugins\0"
+    "Réanalyser\0";
 extern const size_t kI18nBlobLen_fr = sizeof(kI18nBlob_fr) - 1u;
 
 } // namespace qv::ui::detail

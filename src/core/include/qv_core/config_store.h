@@ -87,6 +87,21 @@ struct HotkeyRule {
     bool operator==(const HotkeyRule&) const noexcept = default;
 };
 
+struct PluginParamEntry {
+    std::string key{};
+    bool        is_string = false;
+    float       num_val = 0.0f;
+    std::string str_val{};
+    bool operator==(const PluginParamEntry&) const noexcept = default;
+};
+
+struct PluginConfigEntry {
+    std::string                   plugin_id{};
+    bool                          enabled = true;
+    std::vector<PluginParamEntry> params{};
+    bool operator==(const PluginConfigEntry&) const noexcept = default;
+};
+
 struct AppConfig {
     // Declarative scalar & string fields expanded from single-source schema.
 #define QV_CFG_BOOL(field, group, key, def_val, scope, domain)             bool field = (def_val);
@@ -113,6 +128,14 @@ struct AppConfig {
     std::vector<HotkeyRule>       hotkey_rules{};
     std::array<std::string, 4>    gesture_wheel_actions4{};
     std::array<std::string, 8>    gesture_wheel_actions8{};
+    std::vector<PluginConfigEntry> plugin_configs{};
+
+    PluginConfigEntry&       FindOrAddPluginConfig(std::string_view plugin_id);
+    const PluginConfigEntry* FindPluginConfig(std::string_view plugin_id) const noexcept;
+    bool                     GetPluginParamNumber(std::string_view plugin_id, std::string_view key, float& out_val) const noexcept;
+    void                     SetPluginParamNumber(std::string_view plugin_id, std::string_view key, float val);
+    bool                     GetPluginParamString(std::string_view plugin_id, std::string_view key, std::string& out_val) const;
+    void                     SetPluginParamString(std::string_view plugin_id, std::string_view key, std::string_view val);
 };
 
 class ConfigStore {

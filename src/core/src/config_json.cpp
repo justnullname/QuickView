@@ -227,6 +227,25 @@ void WriteStructuredPortable(yyjson_mut_doc* doc, yyjson_mut_val* root, const Ap
     yyjson_mut_val* gw8 = yyjson_mut_arr(doc);
     for (const auto& v : cfg.gesture_wheel_actions8) yyjson_mut_arr_add_strn(doc, gw8, v.data(), v.size());
     yyjson_mut_obj_add_val(doc, inp, "gesture_wheel_8", gw8);
+
+    if (!cfg.plugin_configs.empty()) {
+        yyjson_mut_val* pl_obj = EnsureGroupObj(doc, root, "plugins");
+        for (const auto& pc : cfg.plugin_configs) {
+            if (pc.plugin_id.empty()) continue;
+            yyjson_mut_val* entry = yyjson_mut_obj(doc);
+            yyjson_mut_obj_add_bool(doc, entry, "enabled", pc.enabled);
+            if (!pc.params.empty()) {
+                yyjson_mut_val* prm = yyjson_mut_obj(doc);
+                for (const auto& pr : pc.params) {
+                    if (pr.key.empty()) continue;
+                    if (pr.is_string) yyjson_mut_obj_add_strn(doc, prm, pr.key.c_str(), pr.str_val.data(), pr.str_val.size());
+                    else yyjson_mut_obj_add_real(doc, prm, pr.key.c_str(), static_cast<double>(pr.num_val));
+                }
+                yyjson_mut_obj_add_val(doc, entry, "params", prm);
+            }
+            yyjson_mut_obj_add_val(doc, pl_obj, pc.plugin_id.c_str(), entry);
+        }
+    }
 }
 
 void ReadStructuredPortable(yyjson_val* root, AppConfig& cfg) noexcept {
@@ -304,7 +323,54 @@ void ReadStructuredPortable(yyjson_val* root, AppConfig& cfg) noexcept {
             }
         }
     }
+
+    if (yyjson_val* pl_obj = yyjson_obj_get(root, "plugins"); yyjson_is_obj(pl_obj)) {
+        cfg.plugin_configs.clear();
+        size_t pidx = 0, pmax = 0;
+        yyjson_val *pk = nullptr, *pv = nullptr;
+        yyjson_obj_foreach(pl_obj, pidx, pmax, pk, pv) {
+            if (!yyjson_is_obj(pv) || cfg.plugin_configs.size() >= 64u) continue;
+            PluginConfigEntry pc{};
+            pc.plugin_id.assign(yyjson_get_str(pk), yyjson_get_len(pk));
+            if (yyjson_val* en = yyjson_obj_get(pv, "enabled"); yyjson_is_bool(en)) pc.enabled = yyjson_get_bool(en);
+            if (yyjson_val* prm = yyjson_obj_get(pv, "params"); yyjson_is_obj(prm)) {
+                size_t kidx = 0, kmax = 0;
+                yyjson_val *kk = nullptr, *kv = nullptr;
+                yyjson_obj_foreach(prm, kidx, kmax, kk, kv) {
+                    if (pc.params.size() >= 128u) break;
+                    PluginParamEntry pe{};
+                    pe.key.assign(yyjson_get_str(kk), yyjson_get_len(kk));
+                    if (yyjson_is_str(kv)) {
+                        pe.is_string = true;
+                        pe.str_val.assign(yyjson_get_str(kv), yyjson_get_len(kv));
+                    } else if (yyjson_is_num(kv)) {
+                        pe.num_val = static_cast<float>(yyjson_get_num(kv));
+                    } else if (yyjson_is_bool(kv)) {
+                        pe.num_val = yyjson_get_bool(kv) ? 1.0f : 0.0f;
+                    } else {
+                        continue;
+                    }
+                    pc.params.push_back(std::move(pe));
+                }
+            }
+            cfg.plugin_configs.push_back(std::move(pc));
+        }
+    }
 }
+
+[[clang::noinline]] void PutBoolField(yyjson_mut_doc* d, yyjson_mut_val* r, const char* g, const char* k, bool v) noexcept { yyjson_mut_obj_add_bool(d, EnsureGroupObj(d, r, g), k, v); }
+[[clang::noinline]] void PutIntField(yyjson_mut_doc* d, yyjson_mut_val* r, const char* g, const char* k, int32_t v) noexcept { yyjson_mut_obj_add_int(d, EnsureGroupObj(d, r, g), k, v); }
+[[clang::noinline]] void PutUintField(yyjson_mut_doc* d, yyjson_mut_val* r, const char* g, const char* k, uint32_t v) noexcept { yyjson_mut_obj_add_uint(d, EnsureGroupObj(d, r, g), k, v); }
+[[clang::noinline]] void PutFloatField(yyjson_mut_doc* d, yyjson_mut_val* r, const char* g, const char* k, float v) noexcept { yyjson_mut_obj_add_real(d, EnsureGroupObj(d, r, g), k, static_cast<double>(v)); }
+[[clang::noinline]] void PutStrField(yyjson_mut_doc* d, yyjson_mut_val* r, const char* g, const char* k, const std::string& v) noexcept { yyjson_mut_obj_add_strn(d, EnsureGroupObj(d, r, g), k, v.data(), v.size()); }
+[[clang::noinline]] yyjson_val* GetFieldVal(yyjson_val* r, const char* g, const char* k) noexcept {
+    yyjson_val* go = yyjson_obj_get(r, g); return yyjson_is_obj(go) ? yyjson_obj_get(go, k) : nullptr;
+}
+[[clang::noinline]] void GetBoolField(yyjson_val* r, const char* g, const char* k, bool& out) noexcept { if (yyjson_val* v = GetFieldVal(r, g, k); yyjson_is_bool(v)) out = yyjson_get_bool(v); }
+[[clang::noinline]] void GetIntField(yyjson_val* r, const char* g, const char* k, int32_t& out) noexcept { if (yyjson_val* v = GetFieldVal(r, g, k); yyjson_is_int(v)) out = static_cast<int32_t>(yyjson_get_sint(v)); }
+[[clang::noinline]] void GetUintField(yyjson_val* r, const char* g, const char* k, uint32_t& out) noexcept { if (yyjson_val* v = GetFieldVal(r, g, k); yyjson_is_uint(v)) out = static_cast<uint32_t>(yyjson_get_uint(v)); }
+[[clang::noinline]] void GetFloatField(yyjson_val* r, const char* g, const char* k, float& out) noexcept { if (yyjson_val* v = GetFieldVal(r, g, k); yyjson_is_num(v)) out = static_cast<float>(yyjson_get_num(v)); }
+[[clang::noinline]] void GetStrField(yyjson_val* r, const char* g, const char* k, std::string& out) noexcept { if (yyjson_val* v = GetFieldVal(r, g, k); yyjson_is_str(v)) out.assign(yyjson_get_str(v), yyjson_get_len(v)); }
 
 std::string SerializeJsonImpl(const AppConfig& cfg, bool include_local) {
     yyjson_mut_doc* doc = yyjson_mut_doc_new(nullptr);
@@ -313,26 +379,11 @@ std::string SerializeJsonImpl(const AppConfig& cfg, bool include_local) {
     yyjson_mut_doc_set_root(doc, root);
     yyjson_mut_obj_add_uint(doc, root, "schema_version", kConfigSchemaVersion);
 
-#define QV_CFG_BOOL(field, group, key, def_val, scope, domain)                                     \
-    if (include_local || FieldScope::scope == FieldScope::Portable) {                              \
-        yyjson_mut_obj_add_bool(doc, EnsureGroupObj(doc, root, group), key, cfg.field);            \
-    }
-#define QV_CFG_INT(field, group, key, def_val, min_v, max_v, scope, domain)                        \
-    if (include_local || FieldScope::scope == FieldScope::Portable) {                              \
-        yyjson_mut_obj_add_int(doc, EnsureGroupObj(doc, root, group), key, cfg.field);             \
-    }
-#define QV_CFG_UINT(field, group, key, def_val, min_v, max_v, scope, domain)                       \
-    if (include_local || FieldScope::scope == FieldScope::Portable) {                              \
-        yyjson_mut_obj_add_uint(doc, EnsureGroupObj(doc, root, group), key, cfg.field);            \
-    }
-#define QV_CFG_FLOAT(field, group, key, def_val, min_v, max_v, scope, domain)                      \
-    if (include_local || FieldScope::scope == FieldScope::Portable) {                              \
-        yyjson_mut_obj_add_real(doc, EnsureGroupObj(doc, root, group), key, static_cast<double>(cfg.field)); \
-    }
-#define QV_CFG_STR(field, group, key, def_val, scope, domain)                                      \
-    if (include_local || FieldScope::scope == FieldScope::Portable) {                              \
-        yyjson_mut_obj_add_strn(doc, EnsureGroupObj(doc, root, group), key, cfg.field.data(), cfg.field.size()); \
-    }
+#define QV_CFG_BOOL(field, group, key, def_val, scope, domain)   if (include_local || FieldScope::scope == FieldScope::Portable) PutBoolField(doc, root, group, key, cfg.field);
+#define QV_CFG_INT(field, group, key, def_val, min_v, max_v, scope, domain)  if (include_local || FieldScope::scope == FieldScope::Portable) PutIntField(doc, root, group, key, cfg.field);
+#define QV_CFG_UINT(field, group, key, def_val, min_v, max_v, scope, domain) if (include_local || FieldScope::scope == FieldScope::Portable) PutUintField(doc, root, group, key, cfg.field);
+#define QV_CFG_FLOAT(field, group, key, def_val, min_v, max_v, scope, domain) if (include_local || FieldScope::scope == FieldScope::Portable) PutFloatField(doc, root, group, key, cfg.field);
+#define QV_CFG_STR(field, group, key, def_val, scope, domain)    if (include_local || FieldScope::scope == FieldScope::Portable) PutStrField(doc, root, group, key, cfg.field);
 #include "qv_core/config_fields.def"
 #undef QV_CFG_BOOL
 #undef QV_CFG_INT
@@ -372,46 +423,11 @@ bool DeserializeJsonImpl(std::span<const uint8_t> raw_bytes, bool allow_local, A
         return false;
     }
 
-#define QV_CFG_BOOL(field, group, key, def_val, scope, domain)                                     \
-    if (allow_local || FieldScope::scope == FieldScope::Portable) {                                \
-        if (yyjson_val* g = yyjson_obj_get(root, group); yyjson_is_obj(g)) {                       \
-            if (yyjson_val* v = yyjson_obj_get(g, key); yyjson_is_bool(v)) {                       \
-                cfg.field = yyjson_get_bool(v);                                                    \
-            }                                                                                      \
-        }                                                                                          \
-    }
-#define QV_CFG_INT(field, group, key, def_val, min_v, max_v, scope, domain)                        \
-    if (allow_local || FieldScope::scope == FieldScope::Portable) {                                \
-        if (yyjson_val* g = yyjson_obj_get(root, group); yyjson_is_obj(g)) {                       \
-            if (yyjson_val* v = yyjson_obj_get(g, key); yyjson_is_int(v)) {                        \
-                cfg.field = static_cast<int32_t>(yyjson_get_sint(v));                              \
-            }                                                                                      \
-        }                                                                                          \
-    }
-#define QV_CFG_UINT(field, group, key, def_val, min_v, max_v, scope, domain)                       \
-    if (allow_local || FieldScope::scope == FieldScope::Portable) {                                \
-        if (yyjson_val* g = yyjson_obj_get(root, group); yyjson_is_obj(g)) {                       \
-            if (yyjson_val* v = yyjson_obj_get(g, key); yyjson_is_uint(v)) {                       \
-                cfg.field = static_cast<uint32_t>(yyjson_get_uint(v));                             \
-            }                                                                                      \
-        }                                                                                          \
-    }
-#define QV_CFG_FLOAT(field, group, key, def_val, min_v, max_v, scope, domain)                      \
-    if (allow_local || FieldScope::scope == FieldScope::Portable) {                                \
-        if (yyjson_val* g = yyjson_obj_get(root, group); yyjson_is_obj(g)) {                       \
-            if (yyjson_val* v = yyjson_obj_get(g, key); yyjson_is_num(v)) {                        \
-                cfg.field = static_cast<float>(yyjson_get_num(v));                                 \
-            }                                                                                      \
-        }                                                                                          \
-    }
-#define QV_CFG_STR(field, group, key, def_val, scope, domain)                                      \
-    if (allow_local || FieldScope::scope == FieldScope::Portable) {                                \
-        if (yyjson_val* g = yyjson_obj_get(root, group); yyjson_is_obj(g)) {                       \
-            if (yyjson_val* v = yyjson_obj_get(g, key); yyjson_is_str(v)) {                        \
-                cfg.field.assign(yyjson_get_str(v), yyjson_get_len(v));                            \
-            }                                                                                      \
-        }                                                                                          \
-    }
+#define QV_CFG_BOOL(field, group, key, def_val, scope, domain)   if (allow_local || FieldScope::scope == FieldScope::Portable) GetBoolField(root, group, key, cfg.field);
+#define QV_CFG_INT(field, group, key, def_val, min_v, max_v, scope, domain)  if (allow_local || FieldScope::scope == FieldScope::Portable) GetIntField(root, group, key, cfg.field);
+#define QV_CFG_UINT(field, group, key, def_val, min_v, max_v, scope, domain) if (allow_local || FieldScope::scope == FieldScope::Portable) GetUintField(root, group, key, cfg.field);
+#define QV_CFG_FLOAT(field, group, key, def_val, min_v, max_v, scope, domain) if (allow_local || FieldScope::scope == FieldScope::Portable) GetFloatField(root, group, key, cfg.field);
+#define QV_CFG_STR(field, group, key, def_val, scope, domain)    if (allow_local || FieldScope::scope == FieldScope::Portable) GetStrField(root, group, key, cfg.field);
 #include "qv_core/config_fields.def"
 #undef QV_CFG_BOOL
 #undef QV_CFG_INT

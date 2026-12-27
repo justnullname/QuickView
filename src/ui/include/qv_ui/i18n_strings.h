@@ -91,7 +91,8 @@ enum class StringId : uint16_t {
     MouseTrig_X2Click, MouseTrig_VerticalWheel, MouseTrig_HorizontalWheel, MouseTrig_LeftClick,
     MouseTrig_X1Drag, MouseTrig_X2Drag, MouseTrig_LeftRightChord, MouseAct_WindowDrag,
     MouseAct_PanImage, MouseAct_Zoom, MouseAct_Navigate, MouseAct_ZoomLockWin,
-    MouseAct_ZoomSpeed, MouseAct_ContextMenu, MouseAct_SmartZoom,
+    MouseAct_ZoomSpeed, MouseAct_ContextMenu, MouseAct_SmartZoom, Settings_Action_OpenPluginsDir,
+    Settings_Action_RescanPlugins,
     Count
 };
 

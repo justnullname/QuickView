@@ -87,7 +87,8 @@ extern const char kI18nBlob_en[] =
     "Mouse 5 (Forward)\0" "Vertical Wheel\0" "Horizontal Wheel\0" "Left Click\0"
     "Back Drag\0" "Forward Drag\0" "Left + Right\0" "Drag Window\0"
     "Pan Image\0" "Zoom\0" "Navigate (Prev/Next)\0" "Zoom (Lock Window)\0"
-    "Adjust Zoom Speed\0" "Context Menu\0" "Smart Zoom (Fit / 100%)\0";
+    "Adjust Zoom Speed\0" "Context Menu\0" "Smart Zoom (Fit / 100%)\0" "Open Plugins Folder\0"
+    "Rescan\0";
 extern const size_t kI18nBlobLen_en = sizeof(kI18nBlob_en) - 1u;
 
 } // namespace qv::ui::detail

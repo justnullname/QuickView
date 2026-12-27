@@ -32,7 +32,8 @@ enum class SettingControlKind : uint8_t {
     CanvasBgSwatches  = 9,
     GestureWheelEditor = 10,
     HotkeyBind         = 11,
-    MouseGestureList   = 12
+    MouseGestureList   = 12,
+    PluginList         = 13
 };
 
 enum class SettingsActionId : uint8_t {
@@ -43,7 +44,9 @@ enum class SettingsActionId : uint8_t {
     ResetAll          = 4,
     OpenDocs          = 5,
     OpenGithub        = 6,
-    ResetHotkeys      = 7
+    ResetHotkeys      = 7,
+    OpenPluginsDir    = 8,
+    RescanPlugins     = 9
 };
 
 struct SettingsSectionDesc {

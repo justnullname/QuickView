@@ -4,6 +4,7 @@
 #include "viewer_gallery_bridge.h"
 #include "viewer_input_router.h"
 #include "viewer_modal_bridge.h"
+#include "viewer_plugin_bridge.h"
 #include "viewer_session.h"
 #include "viewer_settings_bridge.h"
 #include "viewer_toolbar_commands.h"
@@ -58,6 +59,7 @@ void ViewerUiBridge::BindUiGpuResourcesIfNeeded(qv::rhi::ISdfUiBatcher& batcher,
     batcher.SetDpiScale(tokens.dpi_scale);
     batcher.SetGlassBlurEnabled(tokens.glass_enabled, tokens.glass_blur_radius_px);
     (void)qv::ui::RegisterBuiltInIcons(batcher);
+    if (plugin_bridge_ && providers_.services) plugin_bridge_->RegisterContributedIcons(batcher, providers_.services->plugin_host.get());
     ui_gpu_resources_bound_ = true;
 }
 

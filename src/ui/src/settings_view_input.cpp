@@ -133,6 +133,7 @@ SettingsActionResult SettingsView::OnPointerMove(float x, float y, float vp_w, f
     out.consumed = true;
     if (rows_.empty()) (void)ComputeLayout(vp_w, vp_h, tok.dpi_scale, cfg, tok.resolved_language);
 
+    if (HandlePluginSliderDrag(x, cfg, out)) return out;
     if (drag_slider_schema_ >= 0) {
         if (!drag_slider_moved_ && std::fabs(x - drag_slider_start_x_) >= 4.0f) {
             drag_slider_moved_ = true;
@@ -162,6 +163,7 @@ SettingsActionResult SettingsView::OnPointerMove(float x, float y, float vp_w, f
 
     if (HandleWheelDropdownPointerMove(x, y, tok.dpi_scale, cfg, out)) return out;
     if (HandleGestureDropdownPointerMove(x, y, tok.dpi_scale, cfg, out)) return out;
+    if (HandlePluginPopupMove(x, y, tok.dpi_scale, out)) return out;
     if (open_dropdown_idx_ >= 0) {
         const Rect pop = ComputeDropdownPopupRect(tok.dpi_scale);
         int32_t new_opt = -1;
@@ -187,15 +189,18 @@ SettingsActionResult SettingsView::OnPointerMove(float x, float y, float vp_w, f
 
     int32_t h_row = -1, h_ctrl = -1, h_seg = -1, h_rst = -1, h_info = -1, h_sub = 0, h_sw = -1, h_ws = -1, h_hk = -2;
     bool gesture_hov_changed = false;
+    SettingsActionResult pl_hov{};
     const auto schema = GetSettingsSchema();
     if (content_rect_.Contains(x, y)) {
         for (const auto& lr : rows_) {
             const auto& d = schema[static_cast<size_t>(lr.schema_idx)];
             const bool is_tall = (d.kind == SettingControlKind::GestureWheelEditor ||
-                                  d.kind == SettingControlKind::MouseGestureList);
+                                  d.kind == SettingControlKind::MouseGestureList ||
+                                  d.kind == SettingControlKind::PluginList);
             if (!is_tall && (lr.row_rect.y < content_rect_.y - 1.0f || lr.row_rect.Bottom() > content_rect_.Bottom() + 1.0f)) continue;
             if (!lr.row_rect.Contains(x, y)) continue;
             h_row = lr.schema_idx;
+            if (d.kind == SettingControlKind::PluginList) { (void)HandlePluginListMove(x, y, tok.dpi_scale, lr.row_rect, cfg, pl_hov); break; }
             if (d.kind == SettingControlKind::MouseGestureList) {
                 HandleMouseGestureListHover(x, y, tok.dpi_scale, lr.row_rect, cfg, gesture_hov_changed);
                 break;
@@ -218,7 +223,7 @@ SettingsActionResult SettingsView::OnPointerMove(float x, float y, float vp_w, f
         }
     }
 
-    if (gesture_hov_changed || h_hk != hover_hotkey_chip_idx_ || h_close != hover_close_ || h_sec != hover_section_ || h_subtab != hover_controls_subtab_ || h_sb != hover_scrollbar_ ||
+    if (pl_hov.needs_redraw || gesture_hov_changed || h_hk != hover_hotkey_chip_idx_ || h_close != hover_close_ || h_sec != hover_section_ || h_subtab != hover_controls_subtab_ || h_sb != hover_scrollbar_ ||
         h_row != hover_row_schema_ || h_ctrl != hover_ctrl_schema_ || h_seg != hover_seg_idx_ ||
         h_rst != hover_reset_schema_ || h_info != hover_info_schema_ || h_sub != hover_slider_sub_ ||
         h_sw != hover_swatch_idx_ || h_ws != hover_wheel_sector_) {
@@ -242,6 +247,7 @@ SettingsActionResult SettingsView::OnPointerDown(float x, float y, float vp_w, f
     if (capturing_hotkey_schema_ >= 0) { capturing_hotkey_schema_ = -1; out.needs_redraw = true; }
     if (HandleWheelDropdownPointerDown(x, y, tok.dpi_scale, cfg, out)) return out;
     if (HandleGestureDropdownPointerDown(x, y, tok.dpi_scale, cfg, out)) return out;
+    if (HandlePluginPopupDown(x, y, tok.dpi_scale, cfg, out)) return out;
     if (open_dropdown_idx_ >= 0) {
         const Rect pop = ComputeDropdownPopupRect(tok.dpi_scale);
         const auto& d = GetSettingsSchema()[static_cast<size_t>(open_dropdown_idx_)];
@@ -261,6 +267,14 @@ SettingsActionResult SettingsView::OnPointerDown(float x, float y, float vp_w, f
     if (!is_right_button) {
         if (!panel_rect_.Contains(x, y)) {
             Close(); out.closed = true; out.focus_changed = true; out.needs_redraw = true; return out;
+        }
+        if (edit_pl_card_ >= 0) {
+            if (edit_pl_rect_.Contains(x, y)) {
+                plugin_str_field_.SetLastRectPx(edit_pl_rect_);
+                const auto pr = plugin_str_field_.OnPointerDown(x, y, tok, is_double_click);
+                out.needs_redraw = pr.needs_redraw; out.focus_changed = pr.focus_changed; return out;
+            }
+            (void)CommitPluginStringEdit(cfg, out);
         }
         if (inline_edit_idx_ >= 0) {
             if (inline_edit_rect_.Contains(x, y)) {
@@ -302,6 +316,11 @@ SettingsActionResult SettingsView::OnPointerDown(float x, float y, float vp_w, f
     const auto schema = GetSettingsSchema();
     for (const auto& lr : rows_) {
         const auto& d = schema[static_cast<size_t>(lr.schema_idx)];
+        if (d.kind == SettingControlKind::PluginList) {
+            if (is_right_button || !lr.row_rect.Contains(x, y)) continue;
+            (void)HandlePluginListClick(x, y, tok.dpi_scale, lr.row_rect, cfg, out);
+            return out;
+        }
         if (d.kind == SettingControlKind::MouseGestureList) {
             if (is_right_button || !lr.row_rect.Contains(x, y)) continue;
             HandleMouseGestureListClick(x, y, tok.dpi_scale, lr.row_rect, cfg, out);
@@ -314,44 +333,27 @@ SettingsActionResult SettingsView::OnPointerDown(float x, float y, float vp_w, f
             return out;
         }
         if (is_right_button) continue;
-        if (lr.row_rect.y < content_rect_.y - 1.0f || lr.row_rect.Bottom() > content_rect_.Bottom() + 1.0f) continue;
-        if (!lr.row_rect.Contains(x, y)) continue;
+        if (lr.row_rect.y < content_rect_.y - 1.0f || lr.row_rect.Bottom() > content_rect_.Bottom() + 1.0f || !lr.row_rect.Contains(x, y)) continue;
         if (!lr.reset_rect.Empty() && lr.reset_rect.Contains(x, y) && d.reset_default) {
-            d.reset_default(cfg);
-            out.config_changed = true;
-            out.dirty_domain_mask |= d.domain_mask;
-            out.needs_redraw = true;
+            d.reset_default(cfg); out.config_changed = out.needs_redraw = true; out.dirty_domain_mask |= d.domain_mask; return out;
+        }
+        if (d.kind == SettingControlKind::Toggle && lr.ctrl_rect.Contains(x, y) && d.get_bool && d.set_bool) {
+            d.set_bool(cfg, !d.get_bool(cfg)); out.config_changed = out.needs_redraw = true; out.dirty_domain_mask |= d.domain_mask; return out;
+        }
+        if (d.kind == SettingControlKind::CycleDropdown) {
+            if (lr.ctrl_rect.Contains(x, y)) {
+                open_dropdown_idx_ = lr.schema_idx; dropdown_anchor_rect_ = lr.ctrl_rect;
+                hover_dropdown_opt_ = d.get_int ? d.get_int(cfg) : 0;
+                InitDropdownScroll(hover_dropdown_opt_, static_cast<int32_t>(d.option_count), ComputeDropdownPopupRect(tok.dpi_scale).h, tok.dpi_scale);
+                ctrl_ripple_t_ = 0.0f; ctrl_ripple_xy_[0] = x; ctrl_ripple_xy_[1] = y; out.needs_redraw = true;
+            }
             return out;
         }
+        if (d.kind == SettingControlKind::Toggle) return out;
         switch (d.kind) {
-            case SettingControlKind::Toggle:
-                if (lr.ctrl_rect.Contains(x, y)) {
-                    if (d.get_bool && d.set_bool) {
-                        d.set_bool(cfg, !d.get_bool(cfg));
-                        out.config_changed = true;
-                        out.dirty_domain_mask |= d.domain_mask;
-                        out.needs_redraw = true;
-                    }
-                }
-                return out;
             case SettingControlKind::Segmented:
-                if (const int32_t seg = widgets::HitTestSegmentedControl(lr.ctrl_rect, d.option_count, x, y);
-                    seg >= 0 && d.set_int) {
-                    d.set_int(cfg, seg);
-                    out.config_changed = true;
-                    out.dirty_domain_mask |= d.domain_mask;
-                    out.needs_redraw = true;
-                }
-                return out;
-            case SettingControlKind::CycleDropdown:
-                if (lr.ctrl_rect.Contains(x, y)) {
-                    open_dropdown_idx_ = lr.schema_idx;
-                    dropdown_anchor_rect_ = lr.ctrl_rect;
-                    hover_dropdown_opt_ = d.get_int ? d.get_int(cfg) : 0;
-                    InitDropdownScroll(hover_dropdown_opt_, static_cast<int32_t>(d.option_count),
-                                       ComputeDropdownPopupRect(tok.dpi_scale).h, tok.dpi_scale);
-                    ctrl_ripple_t_ = 0.0f; ctrl_ripple_xy_[0] = x; ctrl_ripple_xy_[1] = y;
-                    out.needs_redraw = true;
+                if (const int32_t seg = widgets::HitTestSegmentedControl(lr.ctrl_rect, d.option_count, x, y); seg >= 0 && d.set_int) {
+                    d.set_int(cfg, seg); out.config_changed = out.needs_redraw = true; out.dirty_domain_mask |= d.domain_mask;
                 }
                 return out;
             case SettingControlKind::Slider:
@@ -410,6 +412,7 @@ SettingsActionResult SettingsView::OnPointerDown(float x, float y, float vp_w, f
 SettingsActionResult SettingsView::OnPointerUp(qv::core::AppConfig* cfg) noexcept {
     SettingsActionResult out{};
     if (!open_) return out;
+    if (drag_pl_card_ >= 0) { drag_pl_card_ = -1; drag_pl_param_ = -1; out.consumed = true; out.needs_redraw = true; }
     if (drag_slider_schema_ >= 0) {
         if (!drag_slider_moved_ && cfg) {
             BeginInlineNumericEdit(drag_slider_schema_, *cfg);
@@ -463,6 +466,8 @@ SettingsActionResult SettingsView::OnKeyDown(uint32_t vk, uint8_t mods, const Ui
     if (HandleHotkeyBindKeyDown(vk, mods, cfg, out)) return out;
     if (HandleWheelDropdownKeyDown(vk, cfg, out)) return out;
     if (HandleGestureDropdownKeyDown(vk, cfg, out)) return out;
+    if (HandlePluginPopupKeyDown(vk, cfg, out)) return out;
+    if (HandlePluginListKeyDown(vk, mods, cfg, out)) return out;
     // Priority 2: Inline numeric editor owns keys until Enter/Esc.
     if (inline_edit_idx_ >= 0 && inline_num_field_.IsFocused()) {
         const auto kr = inline_num_field_.OnKeyDown(vk, mods);

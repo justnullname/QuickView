@@ -14,6 +14,8 @@
 #include <string_view>
 #include <vector>
 
+namespace qv::core { class IPluginLoader; }
+
 namespace qv::pal {
 
 struct ImeAnchor {
@@ -293,6 +295,7 @@ std::unique_ptr<IProcessRouter> CreateWin32ProcessRouter(std::string_view pipe_t
 std::unique_ptr<IWindow> CreateWin32Window(const WindowCreateDesc& desc, const WindowCallbacks& cb);
 std::unique_ptr<IPopupWindow> CreateWin32PopupWindow(void* owner_hwnd, const PopupCallbacks& cb);
 std::unique_ptr<IDisplayColorMonitor> CreateWin32DisplayColorMonitor();
+std::unique_ptr<qv::core::IPluginLoader> CreateWin32PluginLoader();
 
 bool GetWindowClientScreenRectPx(void* native_hwnd, int32_t out_rect[4]) noexcept;
 void MinimizeWindowHwnd(void* native_hwnd) noexcept;
@@ -307,5 +310,6 @@ bool MoveFileToRecycleBinUtf8(void* owner_hwnd, std::string_view file_path_utf8)
 bool EditFileInDefaultAppUtf8(std::string_view file_path_utf8) noexcept;
 bool ShowOpenWithDialogUtf8(void* owner_hwnd, std::string_view file_path_utf8) noexcept;
 bool OpenParentFolderUtf8(std::string_view file_path_utf8) noexcept;
+bool OpenFolderUtf8(std::string_view dir_path_utf8) noexcept;
 
 } // namespace qv::pal

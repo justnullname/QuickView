@@ -87,7 +87,8 @@ extern const char kI18nBlob_de[] =
     "Vor (Taste 5)\0" "Mausrad vertikal\0" "Daumenrad\0" "Linksklick\0"
     "Zurück ziehen\0" "Vor ziehen\0" "Links + Rechts\0" "Fenster verschieben\0"
     "Bild verschieben\0" "Zoom\0" "Navigieren\0" "Zoom (Fenster fest)\0"
-    "Zoom-Tempo\0" "Kontextmenü\0" "Intelligenter Zoom\0";
+    "Zoom-Tempo\0" "Kontextmenü\0" "Intelligenter Zoom\0" "Plugin-Ordner öffnen\0"
+    "Neu scannen\0";
 extern const size_t kI18nBlobLen_de = sizeof(kI18nBlob_de) - 1u;
 
 } // namespace qv::ui::detail

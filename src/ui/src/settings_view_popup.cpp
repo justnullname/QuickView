@@ -132,6 +132,7 @@ bool SettingsView::HandleDropdownWheel(float delta_y, float dpi, const qv::core:
                                        SettingsActionResult& out) noexcept {
     int32_t opt_cnt = 0;
     Rect pop{};
+    if (open_pl_enum_card_ >= 0) return HandlePluginDropdownWheel(delta_y, dpi, out);
     if (open_wheel_slot_ >= 0) {
         opt_cnt = static_cast<int32_t>(GetGestureCommandOptions().size());
         pop = ComputeWheelDropdownRect(dpi);
@@ -245,6 +246,8 @@ void SettingsView::Open(SettingsSection initial_section) noexcept {
     hover_wheel_sector_ = -1;
     open_wheel_slot_ = -1;
     ClearGesturePopupState();
+    ClearPluginPopupState();
+    CancelPluginStringEdit();
     capturing_hotkey_schema_ = -1;
     conflict_schema_ = -1;
     hover_hotkey_chip_idx_ = -2;
@@ -263,6 +266,8 @@ void SettingsView::Close() noexcept {
     open_dropdown_idx_ = -1;
     open_wheel_slot_ = -1;
     ClearGesturePopupState();
+    ClearPluginPopupState();
+    CancelPluginStringEdit();
     capturing_hotkey_schema_ = -1;
     conflict_schema_ = -1;
     hover_hotkey_chip_idx_ = -2;
