@@ -137,19 +137,61 @@ qv::rhi::RhiTextureHandle ViewerColorBridge::PrepareCanvasColor(
     const qv::core::AppConfig& cfg,
     qv::rhi::IRhiDevice& rhi,
     qv::rhi::UberCanvasUniforms& u) {
+    // Honor zoom_mode_in / zoom_mode_out strictly away from 100% zoom so MTF sharpness stays exact.
+    if (std::fabs(u.zoom_scale - 1.0f) > 0.001f) {
+        if (u.zoom_scale > 1.001f && cfg.zoom_mode_in != 0) {
+            switch (cfg.zoom_mode_in) {
+                case 1: u.filter_mode = static_cast<uint32_t>(qv::rhi::SampleFilterMode::Bilinear); break;
+                case 2: u.filter_mode = static_cast<uint32_t>(qv::rhi::SampleFilterMode::Point); break;
+                case 3: u.filter_mode = static_cast<uint32_t>(qv::rhi::SampleFilterMode::Bicubic); break;
+                case 4: u.filter_mode = static_cast<uint32_t>(qv::rhi::SampleFilterMode::Fsr1Easu); break;
+                default: break;
+            }
+        } else if (u.zoom_scale < 0.999f && cfg.zoom_mode_out != 0) {
+            switch (cfg.zoom_mode_out) {
+                case 1: u.filter_mode = static_cast<uint32_t>(qv::rhi::SampleFilterMode::Bilinear); break;
+                case 2: u.filter_mode = static_cast<uint32_t>(qv::rhi::SampleFilterMode::Point); break;
+                case 3: u.filter_mode = static_cast<uint32_t>(qv::rhi::SampleFilterMode::Bicubic); break;
+                default: break;
+            }
+        }
+    }
+
     if (!has_frame_color_) return qv::rhi::kInvalidTexture;
     EnsureInitialized();
     if (!display_state_.is_valid && display_monitor_) {
         (void)display_monitor_->QueryForWindow(native_hwnd, display_state_);
     }
 
-    const qv::codecs::DisplayColorProfile disp = ToCodecDisplayProfile(display_state_);
+    qv::codecs::DisplayColorProfile disp = ToCodecDisplayProfile(display_state_);
+    if (!cfg.hdr_enabled || cfg.advanced_color_mode == 0) {
+        disp.is_hdr_active = false;
+    }
+
     qv::codecs::ColorTransformConfig ccfg{};
     ccfg.cms_enabled = cfg.cms_enabled;
-    ccfg.intent = qv::codecs::RenderingIntent::RelativeColorimetric;
-    ccfg.fallback_space = qv::codecs::FallbackColorSpace::SRGB;
-    ccfg.tone_map_algo = qv::codecs::ToneMapAlgo::Spline;
-    if (!cfg.hdr_enabled) {
+    ccfg.intent = (cfg.cms_rendering_intent == 0)
+                      ? qv::codecs::RenderingIntent::Perceptual
+                      : qv::codecs::RenderingIntent::RelativeColorimetric;
+    const bool unmanaged_fallback = (cfg.cms_default_fallback == 3);
+    switch (cfg.cms_default_fallback) {
+        case 1: ccfg.fallback_space = qv::codecs::FallbackColorSpace::DisplayP3; break;
+        case 2: ccfg.fallback_space = qv::codecs::FallbackColorSpace::AdobeRGB; break;
+        default: ccfg.fallback_space = qv::codecs::FallbackColorSpace::SRGB; break;
+    }
+    switch (cfg.hdr_tone_mapping_mode) {
+        case 1: ccfg.tone_map_algo = qv::codecs::ToneMapAlgo::Colorimetric; break;
+        case 2: ccfg.tone_map_algo = qv::codecs::ToneMapAlgo::Bt2390; break;
+        default: ccfg.tone_map_algo = qv::codecs::ToneMapAlgo::Spline; break;
+    }
+    ccfg.exposure = cfg.exposure;
+    ccfg.spline_knee = cfg.hdr_spline_knee;
+    ccfg.peak_nits_override = cfg.hdr_peak_nits_override;
+    ccfg.desat_threshold = cfg.hdr_desat_threshold;
+    ccfg.desat_strength = cfg.hdr_max_desat;
+    ccfg.gamut_warning_enabled = (cfg.gamut_warning_mode == 2) ||
+                                 (cfg.gamut_warning_mode == 1 && ccfg.soft_proof_enabled);
+    if (!cfg.hdr_enabled || cfg.advanced_color_mode == 0) {
         ccfg.hdr_simulation = false;
     }
 
@@ -221,13 +263,18 @@ qv::rhi::RhiTextureHandle ViewerColorBridge::PrepareCanvasColor(
         effective_meta.transfer = qv::core::TransferFn::SRGB;
     }
     std::vector<uint8_t> fallback_icc;
-    if (effective_meta.icc_size == 0 && ccfg.fallback_space != qv::codecs::FallbackColorSpace::SRGB) {
-        const uint16_t res_id = static_cast<uint16_t>(100u + static_cast<uint8_t>(ccfg.fallback_space));
-        if (LoadEmbeddedIccResource(res_id, fallback_icc)) {
-            effective_meta.icc_bytes = fallback_icc.data();
-            effective_meta.icc_size = static_cast<uint32_t>(fallback_icc.size());
-            effective_meta.icc_hash64 = qv::codecs::HashIccBytes64(
-                fallback_icc.data(), fallback_icc.size());
+    if (effective_meta.icc_size == 0) {
+        if (unmanaged_fallback) {
+            return qv::rhi::kInvalidTexture;
+        }
+        if (ccfg.fallback_space != qv::codecs::FallbackColorSpace::SRGB) {
+            const uint16_t res_id = static_cast<uint16_t>(100u + static_cast<uint8_t>(ccfg.fallback_space));
+            if (LoadEmbeddedIccResource(res_id, fallback_icc)) {
+                effective_meta.icc_bytes = fallback_icc.data();
+                effective_meta.icc_size = static_cast<uint32_t>(fallback_icc.size());
+                effective_meta.icc_hash64 = qv::codecs::HashIccBytes64(
+                    fallback_icc.data(), fallback_icc.size());
+            }
         }
     }
 

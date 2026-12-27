@@ -1,4 +1,6 @@
+#include "viewer_color_bridge.h"
 #include "viewer_gallery_bridge.h"
+#include "viewer_input_router.h"
 #include "viewer_session.h"
 #include "viewer_toolbar_commands.h"
 #include "viewer_ui_bridge.h"
@@ -1592,6 +1594,159 @@ TEST(ThumbCacheAndPrimarySwapTests, FullscreenGalleryZeroVisibleEvictionAndOffsc
     EXPECT_EQ(gb->ThumbCacheEntryCount(), 0u);
     EXPECT_EQ(gb->ThumbCacheBytes(), 0u);
     EXPECT_EQ(rhi_ptr->LiveTextureCount(), 0u);
+    ViewerSessionTestAccessor::Teardown(session);
+}
+
+TEST(Round2WiringTests, ColorBridgeAndInputRouterHonorSettings) {
+    // 1. ViewerColorBridge::PrepareCanvasColor honors zoom_mode_in / zoom_mode_out while leaving 100% zoom untouched.
+    qv::app::ViewerColorBridge cb;
+    MockRhiDevice rhi;
+    qv::core::ConfigStore store;
+    auto& cfg = store.Config();
+    cfg.zoom_mode_in = 4;  // Fsr1Easu
+    cfg.zoom_mode_out = 3; // Bicubic
+    {
+        qv::rhi::UberCanvasUniforms u{};
+        u.zoom_scale = 1.0f;
+        u.filter_mode = static_cast<uint32_t>(qv::rhi::SampleFilterMode::Bilinear);
+        (void)cb.PrepareCanvasColor(nullptr, 1280u, 720u, cfg, rhi, u);
+        EXPECT_EQ(u.filter_mode, static_cast<uint32_t>(qv::rhi::SampleFilterMode::Bilinear));
+    }
+    {
+        qv::rhi::UberCanvasUniforms u{};
+        u.zoom_scale = 2.0f;
+        u.filter_mode = static_cast<uint32_t>(qv::rhi::SampleFilterMode::Bilinear);
+        (void)cb.PrepareCanvasColor(nullptr, 1280u, 720u, cfg, rhi, u);
+        EXPECT_EQ(u.filter_mode, static_cast<uint32_t>(qv::rhi::SampleFilterMode::Fsr1Easu));
+    }
+    {
+        qv::rhi::UberCanvasUniforms u{};
+        u.zoom_scale = 0.5f;
+        u.filter_mode = static_cast<uint32_t>(qv::rhi::SampleFilterMode::Bilinear);
+        (void)cb.PrepareCanvasColor(nullptr, 1280u, 720u, cfg, rhi, u);
+        EXPECT_EQ(u.filter_mode, static_cast<uint32_t>(qv::rhi::SampleFilterMode::Bicubic));
+    }
+
+    // 2. Bind an SDR frame -> verify Unmanaged fallback returns kInvalidTexture & SDR mode disables HDR output.
+    uint8_t px[4] = {128u, 128u, 128u, 255u};
+    auto sdr_frame = MakeLightweightFrame(1u, 1u, qv::core::PixelFormat::BGRA8, px);
+    cb.BindFrameColor(sdr_frame, false);
+    cfg.cms_enabled = true;
+    cfg.cms_default_fallback = 3; // Unmanaged
+    cfg.cms_rendering_intent = 0; // Perceptual
+    cfg.hdr_enabled = false;
+    cfg.advanced_color_mode = 0;  // SDR
+    cfg.hdr_tone_mapping_mode = 2; // Bt2390
+    cfg.exposure = 1.5f;
+    {
+        qv::rhi::UberCanvasUniforms u{};
+        u.zoom_scale = 1.0f;
+        const auto lut = cb.PrepareCanvasColor(nullptr, 1280u, 720u, cfg, rhi, u);
+        EXPECT_EQ(lut, qv::rhi::kInvalidTexture);
+        EXPECT_FALSE(cb.IsHdrOutputActive());
+        EXPECT_EQ(u.flags & qv::rhi::UBER_FLAG_USE_LUT3D, 0u);
+    }
+
+    // 3. ViewerInputRouter honors wheel_zoom_mode=false, invert_wheel, esc_exit_in_fullscreen=false, invert_xbutton.
+    struct FsMockWindow final : public qv::pal::IWindow {
+        bool fullscreen = true;
+        bool closed = false;
+        void* NativeHandle() const noexcept override { return reinterpret_cast<void*>(0x2345); }
+        void ShowAndPresentInitial(bool) noexcept override {}
+        bool IsVisible() const noexcept override { return true; }
+        void Invalidate() noexcept override {}
+        void SetTitle(std::string_view) override {}
+        void SetWindowRectPx(int32_t, int32_t, int32_t, int32_t, bool) noexcept override {}
+        void GetWindowRectPx(int32_t r[4]) const noexcept override { r[0]=0; r[1]=0; r[2]=1280; r[3]=720; }
+        void GetNormalRestoreRectPx(int32_t r[4]) const noexcept override { GetWindowRectPx(r); }
+        void GetClientSizePx(uint32_t& w, uint32_t& h) const noexcept override { w=1280; h=720; }
+        void GetMonitorWorkAreaPx(int32_t r[4]) const noexcept override { r[0]=0; r[1]=0; r[2]=1920; r[3]=1080; }
+        float DpiScale() const noexcept override { return 1.0f; }
+        void SetAlwaysOnTop(bool) noexcept override {}
+        bool IsAlwaysOnTop() const noexcept override { return false; }
+        void SetFullscreen(bool f) noexcept override { fullscreen = f; }
+        bool IsFullscreen() const noexcept override { return fullscreen; }
+        bool IsMinimized() const noexcept override { return false; }
+        bool IsMaximized() const noexcept override { return false; }
+        void ApplyPostFrame0Hydration(bool) noexcept override {}
+        bool SetBackdropStyle(qv::pal::BackdropStyle) noexcept override { return true; }
+        qv::pal::BackdropStyle GetBackdropStyle() const noexcept override { return qv::pal::BackdropStyle::Opaque; }
+        void ApplyThemeChrome(bool, uint32_t) noexcept override {}
+        void PostWindowAppMsg(uint32_t, uint64_t, int64_t) noexcept override {}
+        void SetTimerMs(uint32_t, uint32_t) noexcept override {}
+        void KillTimerId(uint32_t) noexcept override {}
+        void SetCursorShape(qv::core::CursorShape) noexcept override {}
+        void Close() noexcept override { closed = true; }
+    };
+
+    qv::app::AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.scheduler = qv::core::CreateJobScheduler(1);
+    services.platform = qv::pal::CreateWin32Platform();
+    services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    auto fs = std::make_unique<MockThumbFileSystem>();
+    fs->entries = {
+        {"a.png", "C:/qv_round2_nav/a.png", 100u, 10u, false, false},
+        {"b.png", "C:/qv_round2_nav/b.png", 200u, 20u, false, false},
+        {"c.png", "C:/qv_round2_nav/c.png", 300u, 30u, false, false},
+    };
+    services.file_system = std::move(fs);
+    services.rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+    services.config_store.Config().wheel_zoom_mode = false;
+    services.config_store.Config().invert_wheel = false;
+    services.config_store.Config().esc_exit_in_fullscreen = false;
+    services.config_store.Config().invert_xbutton = true;
+
+    qv::app::ViewerSession session(services);
+    auto win = std::make_unique<FsMockWindow>();
+    FsMockWindow* win_ptr = win.get();
+    ViewerSessionTestAccessor::SetWindow(session, std::move(win));
+    ViewerSessionTestAccessor::SetImageAndClientSize(session, 100u, 100u, 1280u, 720u);
+    auto* ui = ViewerSessionTestAccessor::UiBridge(session);
+    ASSERT_NE(ui, nullptr);
+    qv::app::ViewerInputRouter router;
+
+    // Seed 3 items in navigator so wheel / XButton nav step moves index deterministically.
+    auto* nav = ViewerSessionTestAccessor::Navigator(session);
+    ASSERT_NE(nav, nullptr);
+    ASSERT_TRUE(nav->OpenDirectory("C:/qv_round2_nav"));
+    ASSERT_TRUE(session.JumpToIndexAndDecode(1u));
+    ASSERT_EQ(nav->CurrentIndex(), 1);
+
+    // Wheel down with wheel_zoom_mode=false moves +1 (1 -> 2).
+    qv::core::InputEvent ev_w{};
+    ev_w.type = qv::core::InputEventType::MouseWheel;
+    ev_w.wheel_delta = -1.0f;
+    router.HandleInput(session, *ui, ev_w, 1000u);
+    EXPECT_EQ(nav->CurrentIndex(), 2);
+
+    // invert_wheel=true flips wheel down to -1 (2 -> 1).
+    services.config_store.Config().invert_wheel = true;
+    router.HandleInput(session, *ui, ev_w, 1020u);
+    EXPECT_EQ(nav->CurrentIndex(), 1);
+
+    // invert_xbutton=true flips X1 from -1 to +1 (1 -> 2).
+    qv::core::InputEvent ev_x1{};
+    ev_x1.type = qv::core::InputEventType::MouseDown;
+    ev_x1.button = qv::core::MouseButton::X1;
+    router.HandleInput(session, *ui, ev_x1, 1040u);
+    EXPECT_EQ(nav->CurrentIndex(), 2);
+
+    // Esc in fullscreen with esc_exit_in_fullscreen=false exits fullscreen without closing app.
+    qv::core::InputEvent ev_esc{};
+    ev_esc.type = qv::core::InputEventType::KeyDown;
+    ev_esc.vk_code = 0x1Bu; // VK_ESCAPE
+    router.HandleInput(session, *ui, ev_esc, 1060u);
+    EXPECT_FALSE(win_ptr->fullscreen);
+    EXPECT_FALSE(win_ptr->closed);
+
+    // Re-enter fullscreen and set esc_exit_in_fullscreen=true -> Esc closes app directly.
+    win_ptr->fullscreen = true;
+    services.config_store.Config().esc_exit_in_fullscreen = true;
+    router.HandleInput(session, *ui, ev_esc, 1080u);
+    EXPECT_TRUE(win_ptr->fullscreen);
+    EXPECT_TRUE(win_ptr->closed);
+
     ViewerSessionTestAccessor::Teardown(session);
 }
 

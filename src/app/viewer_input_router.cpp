@@ -141,7 +141,14 @@ void ViewerInputRouter::HandleMouseWheelZoom(ViewerSession& session,
                                              ViewerUiBridge& ui_bridge,
                                              const qv::core::InputEvent& ev,
                                              uint64_t now_ms) noexcept {
-    if (!session.window_ || session.img_logical_w_ == 0) return;
+    if (!session.window_) return;
+    const auto& cfg = session.services_.config_store.Config();
+    const float delta = cfg.invert_wheel ? -ev.wheel_delta : ev.wheel_delta;
+    if (!cfg.wheel_zoom_mode && (ev.mods & qv::core::MOD_CTRL) == 0) {
+        (void)session.NavigateStep(delta > 0.0f ? -1 : +1);
+        return;
+    }
+    if (session.img_logical_w_ == 0) return;
     const auto vis = qv::core::ComputeVisualDimensions(
         session.img_logical_w_, session.img_logical_h_, session.view_.transform);
     const float fit = qv::core::ComputeFitScale(
@@ -159,10 +166,10 @@ void ViewerInputRouter::HandleMouseWheelZoom(ViewerSession& session,
     qv::core::ComputeZoomLimits(fit, vc, min_s, max_s);
 
     const float prev_scale = session.view_.scale;
-    const float step = session.services_.config_store.Config().zoom_step;
-    const float factor = (ev.wheel_delta >= 0.0f)
-                             ? (1.0f + (step - 1.0f) * ev.wheel_delta)
-                             : (1.0f / (1.0f + (step - 1.0f) * (-ev.wheel_delta)));
+    const float step = cfg.zoom_step;
+    const float factor = (delta >= 0.0f)
+                             ? (1.0f + (step - 1.0f) * delta)
+                             : (1.0f / (1.0f + (step - 1.0f) * (-delta)));
     const float next_s = qv::core::ComputeNextZoomScale(session.view_.scale, factor, min_s, max_s, true);
     const float raw_dpi = session.window_->DpiScale();
     const qv::core::PointF anchor{ev.x_dip * raw_dpi, ev.y_dip * raw_dpi};
@@ -206,6 +213,14 @@ void ViewerInputRouter::HandleViewerKeyDown(ViewerSession& session,
         return;
     }
     if (ev.vk_code == VK_ESCAPE && !ctrl && !alt) {
+        if (session.window_->IsFullscreen()) {
+            if (!session.services_.config_store.Config().esc_exit_in_fullscreen) {
+                session.window_->SetFullscreen(false);
+            } else {
+                session.window_->Close();
+            }
+            return;
+        }
         (void)session.cmd_bus_->Dispatch(kCmdExit, cctx);
         return;
     }
@@ -394,6 +409,13 @@ void ViewerInputRouter::HandleInput(ViewerSession& session,
 
     if (raw_ev.type == qv::core::InputEventType::MouseWheel) {
         HandleMouseWheelZoom(session, ui_bridge, raw_ev, now_ms);
+        return;
+    }
+    if (raw_ev.type == qv::core::InputEventType::MouseDown &&
+        (raw_ev.button == qv::core::MouseButton::X1 || raw_ev.button == qv::core::MouseButton::X2)) {
+        const bool inv = session.services_.config_store.Config().invert_xbutton;
+        const int32_t step = (raw_ev.button == qv::core::MouseButton::X1) ? (inv ? +1 : -1) : (inv ? -1 : +1);
+        (void)session.NavigateStep(step);
         return;
     }
     if (ui_bridge.Root().Gallery().IsFullGrid() &&

@@ -298,6 +298,8 @@ bool GetWindowClientScreenRectPx(void* native_hwnd, int32_t out_rect[4]) noexcep
 bool QueryMonitorWorkAreaAtPointPx(int32_t screen_x, int32_t screen_y,
                                    int32_t out_rect[4], float* out_dpi_scale = nullptr) noexcept;
 bool ShowOpenImageFileDialogUtf8(void* owner_hwnd, std::string& out_path_utf8) noexcept;
+bool ShowSaveJsonFileDialogUtf8(void* owner_hwnd, std::string_view default_name_utf8, std::string& out_path_utf8) noexcept;
+bool ShowOpenJsonFileDialogUtf8(void* owner_hwnd, std::string& out_path_utf8) noexcept;
 bool ShowFileInExplorerUtf8(std::string_view file_path_utf8) noexcept;
 bool MoveFileToRecycleBinUtf8(void* owner_hwnd, std::string_view file_path_utf8) noexcept;
 bool EditFileInDefaultAppUtf8(std::string_view file_path_utf8) noexcept;

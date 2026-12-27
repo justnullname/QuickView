@@ -263,6 +263,18 @@ float4 PSMain(VSOut inp) : SV_Target {
         return float4(SrgbToScRgbIfNeeded(a_fill.rgb) * out_a, saturate(out_a));
     }
 
+    // Fast early-out for axis-aligned unrounded solid rects (dimmers, 1px dividers, hairlines).
+    if (p.params0.x <= 0.5f && p.params0.z <= 0.05f && p.params0.w <= 0.25f &&
+        p.params1.y <= 0.001f && p.params2.z <= 0.01f) {
+        float2 hs_f = p.rect.zw * 0.5f;
+        float2 db_f = abs(inp.px_pos - (p.rect.xy + hs_f)) - hs_f;
+        float cov_f = saturate(0.5f - max(db_f.x, db_f.y));
+        float4 fc_f = UnpackArgb8(p.colors.x);
+        float oa_f = fc_f.a * cov_f;
+        if (oa_f <= 0.0005f) discard;
+        return float4(SrgbToScRgbIfNeeded(fc_f.rgb) * oa_f, saturate(oa_f));
+    }
+
     float d = SdfScene(inp.px_pos, p, inp.corner_profs);
     float fill_cov = saturate(0.5f - d);
     float border_w = max(p.params0.z, 0.0f);
@@ -380,27 +392,35 @@ float4 PSMain(VSOut inp) : SV_Target {
         float cloud_t = saturate(raw_blur_mix - 1.0f);
         float eff_blur_mix = blur_mix * (1.0f - 0.65f * t * t);
         float eff_cloud_t = cloud_t * (1.0f - 0.35f * t * t);
+        float wide_weight = max(eff_blur_mix, eff_cloud_t);
         float rim_soft = (t > 0.01f) ? (0.85f * dpi_scale * profile) : 0.0f;
 
-        float4 sharp_s;
-        if (d_shift > 0.15f) {
-            float4 s_g = SampleSharpRimSoft(inp.px_pos + off_px, lens_dir, rim_soft);
-            float  s_r = SampleSharpRimSoft(inp.px_pos + off_px * (1.0f + disp_frac), lens_dir, rim_soft).r;
-            float  s_b = SampleSharpRimSoft(inp.px_pos + off_px * (1.0f - disp_frac), lens_dir, rim_soft).b;
-            sharp_s = float4(s_r, s_g.g, s_b, s_g.a);
-        } else {
-            sharp_s = SampleSharpRimSoft(inp.px_pos + off_px, lens_dir, rim_soft);
+        float4 sharp_s = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        if (wide_weight < 0.995f) {
+            if (d_shift > 0.15f) {
+                float4 s_g = SampleSharpRimSoft(inp.px_pos + off_px, lens_dir, rim_soft);
+                float  s_r = SampleSharpRimSoft(inp.px_pos + off_px * (1.0f + disp_frac), lens_dir, rim_soft).r;
+                float  s_b = SampleSharpRimSoft(inp.px_pos + off_px * (1.0f - disp_frac), lens_dir, rim_soft).b;
+                sharp_s = float4(s_r, s_g.g, s_b, s_g.a);
+            } else {
+                sharp_s = SampleSharpRimSoft(inp.px_pos + off_px, lens_dir, rim_soft);
+            }
         }
 
         float4 bg_sample = sharp_s;
-        if (eff_blur_mix > 0.005f || eff_cloud_t > 0.005f) {
+        if (wide_weight > 0.005f) {
             float2 bg_uv = saturate((inp.px_pos + off_px) * inv_viewport_size);
-            float4 blur_s = t_bg_wide.SampleLevel(s_linear, bg_uv, 0.0f);
-            float4 cloud_s = (eff_cloud_t > 0.005f)
-                                 ? t_bg_cloud.SampleLevel(s_linear, bg_uv, 0.0f)
-                                 : blur_s;
-            float4 wide_s = lerp(blur_s, cloud_s, eff_cloud_t);
-            bg_sample = lerp(sharp_s, wide_s, max(eff_blur_mix, eff_cloud_t));
+            float4 wide_s;
+            if (eff_cloud_t >= 0.995f) {
+                wide_s = t_bg_cloud.SampleLevel(s_linear, bg_uv, 0.0f);
+            } else if (eff_cloud_t <= 0.005f) {
+                wide_s = t_bg_wide.SampleLevel(s_linear, bg_uv, 0.0f);
+            } else {
+                float4 blur_s = t_bg_wide.SampleLevel(s_linear, bg_uv, 0.0f);
+                float4 cloud_s = t_bg_cloud.SampleLevel(s_linear, bg_uv, 0.0f);
+                wide_s = lerp(blur_s, cloud_s, eff_cloud_t);
+            }
+            bg_sample = (wide_weight >= 0.995f) ? wide_s : lerp(sharp_s, wide_s, wide_weight);
         }
 
         // Transparent/Mica canvas protection: never treat RGBA(0,0,0,0) as opaque solid black!
@@ -436,8 +456,11 @@ float4 PSMain(VSOut inp) : SV_Target {
         // Balances container-wide unity with strong local contrast readability on busy / split-tone photos.
         float spec_boost = 1.0f;
         if (ambient_dimmer) {
-            float2 la_local = t_luma_grid.SampleLevel(s_linear, saturate(inp.px_pos * inv_viewport_size), 0.0f);
-            float2 la = lerp(inp.la_container, la_local, 0.50f);
+            float2 la = inp.la_container;
+            if (eff_cloud_t < 0.995f || depth < max(edge_w * 1.35f, 1.6f * dpi_scale)) {
+                float2 la_local = t_luma_grid.SampleLevel(s_linear, saturate(inp.px_pos * inv_viewport_size), 0.0f);
+                la = lerp(inp.la_container, la_local, 0.50f);
+            }
             if (is_dark_glass) {
                 float bright_t = smoothstep(0.52f, 0.98f, la.x) * smoothstep(0.45f, 0.85f, la.y);
                 float dim_factor = lerp(1.0f, 0.63f, bright_t);
@@ -496,20 +519,23 @@ float4 PSMain(VSOut inp) : SV_Target {
         body_a = lerp(self_a, 1.0f, bg_a) * glass_strength;
     }
 
-    // Optional analytic inner hairline border (disabled for crystal glass when border_w == 0).
+    // Disjoint sub-pixel area compositing of inner body and stroke ring (prevents curved-arc triple attenuation).
+    float3 body_out = SrgbToScRgbIfNeeded(body_rgb);
+    float3 premul_rgb = body_out * (body_a * fill_cov);
+    float  interior_a = body_a * fill_cov;
     if (border_w > 0.05f && border_col.a > 0.001f && fill_cov > 0.001f) {
         float inner_cov = saturate(0.5f - (d + border_w));
-        float ring = saturate(fill_cov - inner_cov);
-        float ba = border_col.a * ring;
-        body_rgb = lerp(body_rgb, border_col.rgb, ba);
-        body_a = max(body_a, ba);
+        float ring_cov = saturate(fill_cov - inner_cov);
+        float3 border_out = SrgbToScRgbIfNeeded(border_col.rgb);
+        float3 ring_premul = border_out * border_col.a + body_out * (body_a * (1.0f - border_col.a));
+        float  ring_a = border_col.a + body_a * (1.0f - border_col.a);
+        premul_rgb = body_out * (body_a * inner_cov) + ring_premul * ring_cov;
+        interior_a = body_a * inner_cov + ring_a * ring_cov;
     }
 
     // Composite premultiplied interior over hollow outer shadow + subtle outer contour.
-    float  interior_a = body_a * fill_cov;
     float  outside_a = saturate(outer_shadow_a + outer_contour_a);
     float  out_a = interior_a + outside_a * (1.0f - interior_a);
     if (out_a <= 0.0005f) discard;
-    float3 out_premul_rgb = SrgbToScRgbIfNeeded(body_rgb) * interior_a;
-    return float4(out_premul_rgb, saturate(out_a));
+    return float4(premul_rgb, saturate(out_a));
 }

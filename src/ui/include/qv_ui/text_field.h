@@ -52,6 +52,8 @@ public:
     bool IsNumericOnly() const noexcept { return numeric_only_; }
 
     void SetAllowClearButton(bool allow) noexcept { allow_clear_button_ = allow; }
+    void SetPillStyle(bool pill) noexcept { pill_style_ = pill; }
+    bool IsPillStyle() const noexcept { return pill_style_; }
     void SetMaxBytes(size_t max_bytes) noexcept { max_bytes_ = (max_bytes > 0u) ? max_bytes : 1u; }
     size_t MaxBytes() const noexcept { return max_bytes_; }
 
@@ -131,6 +133,7 @@ private:
     bool        focused_ = false;
     bool        numeric_only_ = false;
     bool        allow_clear_button_ = true;
+    bool        pill_style_ = false;
     bool        hovered_clear_ = false;
     bool        dragging_sel_ = false;
     Rect        last_rect_px_{};

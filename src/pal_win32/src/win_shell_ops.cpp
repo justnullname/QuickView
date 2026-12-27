@@ -13,7 +13,9 @@ namespace {
 
 struct ComDlgApi {
     using PFN_GetOpenFileNameW = BOOL(WINAPI*)(LPOPENFILENAMEW);
+    using PFN_GetSaveFileNameW = BOOL(WINAPI*)(LPOPENFILENAMEW);
     PFN_GetOpenFileNameW GetOpenFileNameFn = nullptr;
+    PFN_GetSaveFileNameW GetSaveFileNameFn = nullptr;
 };
 
 const ComDlgApi& GetComDlgApi() noexcept {
@@ -24,6 +26,8 @@ const ComDlgApi& GetComDlgApi() noexcept {
         if (!mod) return;
         s_api.GetOpenFileNameFn = reinterpret_cast<ComDlgApi::PFN_GetOpenFileNameW>(
             reinterpret_cast<void*>(::GetProcAddress(mod, "GetOpenFileNameW")));
+        s_api.GetSaveFileNameFn = reinterpret_cast<ComDlgApi::PFN_GetSaveFileNameW>(
+            reinterpret_cast<void*>(::GetProcAddress(mod, "GetSaveFileNameW")));
     });
     return s_api;
 }
@@ -71,6 +75,53 @@ bool ShowOpenImageFileDialogUtf8(void* owner_hwnd, std::string& out_path_utf8) n
     ofn.nMaxFile = static_cast<DWORD>(file_buf.size());
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
 
+    if (!api.GetOpenFileNameFn(&ofn)) return false;
+    out_path_utf8 = Utf16ToUtf8(std::u16string_view(reinterpret_cast<const char16_t*>(file_buf.data())));
+    return !out_path_utf8.empty();
+}
+
+bool ShowSaveJsonFileDialogUtf8(void* owner_hwnd, std::string_view default_name_utf8,
+                                std::string& out_path_utf8) noexcept {
+    out_path_utf8.clear();
+    const auto& api = GetComDlgApi();
+    if (!api.GetSaveFileNameFn) return false;
+
+    static constexpr wchar_t kFilter[] = L"JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0";
+    std::vector<wchar_t> file_buf(4096u, L'\0');
+    if (!default_name_utf8.empty()) {
+        const std::u16string def_w = Utf8ToUtf16(default_name_utf8);
+        const size_t n = std::min(def_w.size(), file_buf.size() - 1u);
+        for (size_t i = 0; i < n; ++i) file_buf[i] = static_cast<wchar_t>(def_w[i]);
+    }
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = static_cast<HWND>(owner_hwnd);
+    ofn.lpstrFilter = kFilter;
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file_buf.data();
+    ofn.nMaxFile = static_cast<DWORD>(file_buf.size());
+    ofn.lpstrDefExt = L"json";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!api.GetSaveFileNameFn(&ofn)) return false;
+    out_path_utf8 = Utf16ToUtf8(std::u16string_view(reinterpret_cast<const char16_t*>(file_buf.data())));
+    return !out_path_utf8.empty();
+}
+
+bool ShowOpenJsonFileDialogUtf8(void* owner_hwnd, std::string& out_path_utf8) noexcept {
+    out_path_utf8.clear();
+    const auto& api = GetComDlgApi();
+    if (!api.GetOpenFileNameFn) return false;
+
+    static constexpr wchar_t kFilter[] = L"JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0";
+    std::vector<wchar_t> file_buf(4096u, L'\0');
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = static_cast<HWND>(owner_hwnd);
+    ofn.lpstrFilter = kFilter;
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file_buf.data();
+    ofn.nMaxFile = static_cast<DWORD>(file_buf.size());
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
     if (!api.GetOpenFileNameFn(&ofn)) return false;
     out_path_utf8 = Utf16ToUtf8(std::u16string_view(reinterpret_cast<const char16_t*>(file_buf.data())));
     return !out_path_utf8.empty();

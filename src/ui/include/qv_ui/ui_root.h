@@ -11,6 +11,7 @@
 #include "qv_ui/info_panel.h"
 #include "qv_ui/minimap_view.h"
 #include "qv_ui/modal_views.h"
+#include "qv_ui/settings_view.h"
 #include "qv_ui/toolbar_view.h"
 #include "qv_ui/ui_tokens.h"
 #include <cstdint>
@@ -22,9 +23,10 @@ namespace qv::ui {
 uint32_t GetUiLayerVersion() noexcept;
 
 struct UiPanelsContext {
-    const InfoPanelData*     info = nullptr;
-    const MinimapInput*      minimap = nullptr;
-    const GalleryDataSource* gallery = nullptr;
+    const InfoPanelData*       info = nullptr;
+    const MinimapInput*        minimap = nullptr;
+    const GalleryDataSource*   gallery = nullptr;
+    const qv::core::AppConfig* settings_cfg = nullptr;
 };
 
 struct UiPointerOutcome {
@@ -82,6 +84,9 @@ public:
 
     ConfirmDialogView& ConfirmDialog() noexcept { return confirm_dialog_; }
     const ConfirmDialogView& ConfirmDialog() const noexcept { return confirm_dialog_; }
+
+    SettingsView& Settings() noexcept { return settings_; }
+    const SettingsView& Settings() const noexcept { return settings_; }
 
     void OpenConfirmDialog(const ConfirmDialogView::OpenDesc& desc, uint64_t now_ms,
                            qv::core::InputArbiter* arbiter);
@@ -183,6 +188,7 @@ private:
     GalleryView       gallery_{};
     GestureWheelView  gesture_wheel_{};
     ConfirmDialogView confirm_dialog_{};
+    SettingsView      settings_{};
     bool              exclusive_overlay_open_ = false;
     bool              prev_grid_hovered_ = false;
 };

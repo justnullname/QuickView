@@ -454,6 +454,11 @@ add_library(qv_ui STATIC
     ui/src/text_field.cpp
     ui/src/gesture_wheel_view.cpp
     ui/src/modal_views.cpp
+    ui/src/settings_schema.cpp
+    ui/src/settings_schema_more.cpp
+    ui/src/settings_view.cpp
+    ui/src/settings_view_popup.cpp
+    ui/src/settings_view_input.cpp
     ui/src/ui_root.cpp
 )
 target_include_directories(qv_ui PUBLIC
@@ -529,6 +534,7 @@ add_executable(QuickView7 WIN32
     app/viewer_context_builder.cpp
     app/viewer_context_commands.cpp
     app/viewer_modal_bridge.cpp
+    app/viewer_settings_bridge.cpp
     app/viewer_ui_bridge.cpp
     app/bench_hooks.cpp
     app/res/QuickView7.rc
@@ -610,6 +616,7 @@ if(TARGET GTest::gtest_main)
         tests_v7/ThemeSystemTests.cpp
         tests_v7/UiLayoutAndPolicyTests.cpp
         tests_v7/MetadataAndI18nTests.cpp
+        tests_v7/SettingsViewTests.cpp
         tests_v7/ThumbCacheAndPrimarySwapTests.cpp
         app/viewer_session.cpp
         app/viewer_session_jobs.cpp
@@ -631,6 +638,7 @@ if(TARGET GTest::gtest_main)
         app/viewer_context_builder.cpp
         app/viewer_context_commands.cpp
         app/viewer_modal_bridge.cpp
+        app/viewer_settings_bridge.cpp
         app/viewer_ui_bridge.cpp
         app/bench_hooks.cpp
     )
@@ -655,6 +663,7 @@ if(TARGET GTest::gtest_main)
         app/viewer_context_builder.cpp
         app/viewer_context_commands.cpp
         app/viewer_modal_bridge.cpp
+        app/viewer_settings_bridge.cpp
         app/viewer_ui_bridge.cpp
         app/bench_hooks.cpp
         PROPERTIES COMPILE_DEFINITIONS "UNICODE;_UNICODE;WIN32_LEAN_AND_MEAN;NOMINMAX"

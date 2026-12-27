@@ -23,6 +23,7 @@ class ViewerGalleryBridge;
 class ViewerInputRouter;
 class ViewerContextMenu;
 class ViewerModalBridge;
+class ViewerSettingsBridge;
 
 struct ToolbarCmdBindCtx {
     ViewerSession*  session = nullptr;
@@ -87,6 +88,7 @@ public:
     ViewerGalleryBridge* GalleryBridge() noexcept { return gallery_bridge_.get(); }
     ViewerContextMenu* ContextMenu() noexcept { return context_menu_.get(); }
     ViewerModalBridge* ModalBridge() noexcept { return modal_bridge_.get(); }
+    ViewerSettingsBridge* SettingsBridge() noexcept { return settings_bridge_.get(); }
     void OpenContextMenuAtClientDip(float x_dip, float y_dip, uint64_t now_ms) noexcept;
     void DismissContextMenu(uint64_t now_ms, bool arm_guard) noexcept;
     bool IsContextMenuOpen() const noexcept;
@@ -116,6 +118,7 @@ private:
     std::unique_ptr<ViewerInputRouter>    input_router_;
     std::unique_ptr<ViewerContextMenu>    context_menu_;
     std::unique_ptr<ViewerModalBridge>    modal_bridge_;
+    std::unique_ptr<ViewerSettingsBridge> settings_bridge_;
     qv::core::ThemePalette                palette_{};
     UiTelemetryProviders     providers_{};
 

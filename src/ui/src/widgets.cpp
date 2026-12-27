@@ -12,7 +12,8 @@ void PushSolidRect(qv::rhi::ISdfUiBatcher& batcher,
                    float radius,
                    uint32_t fill_rgba8,
                    uint32_t border_rgba8 = 0u,
-                   float border_w = 0.0f) noexcept {
+                   float border_w = 0.0f,
+                   const Rect* clip_rect = nullptr) noexcept {
     if (r.Empty()) return;
     qv::rhi::SdfPrimitive p{};
     r.ToArray(p.rect);
@@ -22,7 +23,14 @@ void PushSolidRect(qv::rhi::ISdfUiBatcher& batcher,
     p.border_rgba8 = border_rgba8;
     p.border_width = border_w;
     p.glass_strength = 0.0f;
+    if (clip_rect && !clip_rect->Empty()) {
+        clip_rect->ToBoundsArray(p.clip_rect);
+    }
     batcher.PushPrimitive(p);
+}
+
+uint32_t RecessedFill(const UiTokens& tokens) noexcept {
+    return tokens.is_dark ? 0x2E000000u : 0x12000000u;
 }
 
 bool RectsOverlap(const Rect& a, const Rect& b) noexcept {
@@ -168,6 +176,9 @@ void DrawButton(qv::rhi::ISdfUiBatcher& batcher,
             break;
     }
 
+    if (opts.pill_shape) {
+        radius = std::min(rect_px.w, rect_px.h) * 0.5f;
+    }
     const uint32_t bg_final = ScaleColorAlpha(bg, op);
     const uint32_t bd_final = ScaleColorAlpha(border, op);
     if ((bg_final >> 24u) > 0u || (bd_final >> 24u) > 0u) {
@@ -217,20 +228,17 @@ void DrawToggle(qv::rhi::ISdfUiBatcher& batcher,
     const float op = std::clamp(opts.opacity, 0.0f, 1.0f);
 
     if (opts.variant == ToggleVariant::Switch) {
-        const float sw = DpToPx(36.0f, s);
-        const float sh = DpToPx(20.0f, s);
+        const float sw = DpToPx(42.0f, s), sh = DpToPx(22.0f, s), bw1 = std::max(1.0f, DpToPx(1.0f, s));
         const Rect track{rect_px.x, rect_px.CenterY() - sh * 0.5f, sw, sh};
-        const uint32_t track_col = opts.checked
-                                       ? (opts.hovered ? tokens.accent_hover : tokens.accent)
-                                       : (opts.hovered ? tokens.bg_active : tokens.bg_hover);
-        PushSolidRect(batcher, track, sh * 0.5f, ScaleColorAlpha(track_col, op),
-                      ScaleColorAlpha(tokens.border_subtle, op), 1.0f);
-
+        const uint32_t track_col = opts.checked ? (opts.hovered ? tokens.accent_hover : tokens.accent) : RecessedFill(tokens);
+        const uint32_t track_bd = opts.checked ? 0u : (opts.hovered ? tokens.accent : tokens.border_subtle);
+        PushSolidRect(batcher, track, sh * 0.5f, ScaleColorAlpha(track_col, op), ScaleColorAlpha(track_bd, op), opts.checked ? 0.0f : bw1);
         const float knob_d = sh - DpToPx(4.0f, s);
-        const float knob_x = opts.checked ? (track.Right() - knob_d - DpToPx(2.0f, s))
-                                          : (track.x + DpToPx(2.0f, s));
-        const Rect knob{knob_x, track.y + DpToPx(2.0f, s), knob_d, knob_d};
-        PushSolidRect(batcher, knob, knob_d * 0.5f, ScaleColorAlpha(0xFFFFFFFFu, op));
+        const float knob_x = opts.checked ? (track.Right() - knob_d - DpToPx(2.0f, s)) : (track.x + DpToPx(2.0f, s));
+        const uint32_t knob_col = opts.checked ? 0xFFF8FAFCu : (tokens.is_dark ? 0xFFF2F4F8u : 0xFF4A4F58u);
+        const uint32_t knob_bd = opts.checked ? ScaleColorAlpha(0x28000000u, op) : 0u;
+        PushSolidRect(batcher, Rect{knob_x, track.y + DpToPx(2.0f, s), knob_d, knob_d}, knob_d * 0.5f,
+                      ScaleColorAlpha(knob_col, op), knob_bd, opts.checked ? bw1 : 0.0f);
 
         if (!opts.label.empty()) {
             const float tx = track.Right() + tokens.space_sm;
@@ -296,6 +304,58 @@ void DrawSlider(qv::rhi::ISdfUiBatcher& batcher,
     }
 }
 
+void DrawPillSlider(qv::rhi::ISdfUiBatcher& batcher,
+                    const UiTokens& tokens,
+                    const Rect& rect_px,
+                    const PillSliderOpts& opts) noexcept {
+    if (rect_px.Empty() || opts.opacity <= 0.001f) return;
+    const float s = tokens.dpi_scale;
+    const float op = std::clamp(opts.opacity, 0.0f, 1.0f);
+    const float r = rect_px.h * 0.5f;
+    const float v = std::clamp(opts.value_01, 0.0f, 1.0f);
+
+    PushSolidRect(batcher, rect_px, r, ScaleColorAlpha(RecessedFill(tokens), op));
+    if (!opts.editing && v > 0.001f) {
+        const Rect prog_clip{rect_px.x, rect_px.y, rect_px.w * v, rect_px.h};
+        const float fill_a = tokens.is_dark ? 0.42f : 0.32f;
+        PushSolidRect(batcher, rect_px, r, ScaleColorAlpha(tokens.accent, fill_a * op), 0u, 0.0f, &prog_clip);
+    }
+    if (opts.hovered && !opts.editing) {
+        const float step_w = std::min(DpToPx(22.0f, s), rect_px.w * 0.35f);
+        const Rect left_r{rect_px.x, rect_px.y, step_w, rect_px.h};
+        const Rect right_r{rect_px.Right() - step_w, rect_px.y, step_w, rect_px.h};
+        const bool l_hov = (opts.sub_hover == 1);
+        const bool r_hov = (opts.sub_hover == 3);
+        if (l_hov) PushSolidRect(batcher, rect_px, r, ScaleColorAlpha(tokens.accent, op), 0u, 0.0f, &left_r);
+        if (r_hov) PushSolidRect(batcher, rect_px, r, ScaleColorAlpha(tokens.accent, op), 0u, 0.0f, &right_r);
+
+        const uint32_t div_col = ScaleColorAlpha(tokens.border_subtle, 0.75f * op);
+        PushSolidRect(batcher, Rect{left_r.Right(), rect_px.y, 1.0f, rect_px.h}, 0.0f, div_col);
+        PushSolidRect(batcher, Rect{right_r.x - 1.0f, rect_px.y, 1.0f, rect_px.h}, 0.0f, div_col);
+
+        const float ic_sz = DpToPx(9.0f, s);
+        const Rect li = CenterIn(left_r, ic_sz, ic_sz);
+        const Rect ri = CenterIn(right_r, ic_sz, ic_sz);
+        (void)batcher.PushVectorIcon("nav.prev", li.x, li.y, ic_sz,
+                                     ScaleColorAlpha(l_hov ? tokens.accent_fg : tokens.fg_muted, op));
+        (void)batcher.PushVectorIcon("nav.next", ri.x, ri.y, ic_sz,
+                                     ScaleColorAlpha(r_hov ? tokens.accent_fg : tokens.fg_muted, op));
+    }
+
+    const uint32_t bd_col = (opts.editing || opts.hovered) ? tokens.accent : tokens.border_subtle;
+    const float bd_w = opts.editing ? DpToPx(1.5f, s) : std::max(1.0f, DpToPx(1.0f, s));
+    PushSolidRect(batcher, rect_px, r, 0u, ScaleColorAlpha(bd_col, op), bd_w);
+
+    if (!opts.editing && !opts.value_text.empty()) {
+        const float font_px = tokens.font_body_dip * s;
+        const float tw = batcher.MeasureTextWidthPx(opts.value_text, font_px, "mono", false);
+        const float tx = std::max(rect_px.x + DpToPx(4.0f, s), rect_px.CenterX() - tw * 0.5f);
+        const float ty = rect_px.y + std::floor((rect_px.h - font_px * 1.25f) * 0.5f + 0.5f);
+        batcher.PushTextRun(opts.value_text, tx, ty, std::max(8.0f, rect_px.w - DpToPx(8.0f, s)),
+                            font_px, ScaleColorAlpha(tokens.fg_normal, op), "mono", false);
+    }
+}
+
 float SliderValueFromX(const Rect& rect_px, float px_x) noexcept {
     if (rect_px.w <= 1.0f) return 0.0f;
     return std::clamp((px_x - rect_px.x) / rect_px.w, 0.0f, 1.0f);
@@ -306,22 +366,60 @@ void DrawSegmentedControl(qv::rhi::ISdfUiBatcher& batcher,
                           const Rect& rect_px,
                           const SegmentedOpts& opts) noexcept {
     if (rect_px.Empty() || opts.items.empty() || opts.opacity <= 0.001f) return;
+    const float s = tokens.dpi_scale;
     const float op = std::clamp(opts.opacity, 0.0f, 1.0f);
-    PushSolidRect(batcher, rect_px, rect_px.h * 0.5f, ScaleColorAlpha(tokens.subcard_fill, op),
-                  ScaleColorAlpha(tokens.border_subtle, op), 1.0f);
+    const float r = rect_px.h * 0.5f;
+    const size_t count = std::min<size_t>(opts.items.size(), 16u);
+    const float cell_w = rect_px.w / static_cast<float>(count);
 
-    const Rect inner = Inset(rect_px, DpToPx(2.0f, tokens.dpi_scale));
-    Rect cells[16]{};
-    const size_t n = SplitRow(inner, std::min<size_t>(opts.items.size(), 16u), DpToPx(2.0f, tokens.dpi_scale),
-                              std::span<Rect>(cells));
-    for (size_t i = 0; i < n; ++i) {
-        ButtonOpts b{};
-        b.variant = ButtonVariant::Pill;
-        b.label = opts.items[i];
-        b.active = (static_cast<int32_t>(i) == opts.selected_index);
-        b.hovered = (static_cast<int32_t>(i) == opts.hovered_index);
-        b.opacity = op;
-        DrawButton(batcher, tokens, cells[i], b);
+    // 1. Unified recessed full-pill outer track with subtle 1dp border.
+    const float bw1 = std::max(1.0f, DpToPx(1.0f, s));
+    PushSolidRect(batcher, rect_px, r, ScaleColorAlpha(RecessedFill(tokens), op),
+                  ScaleColorAlpha(tokens.border_subtle, op), bw1);
+
+    // 2. Modern inset capsule hover & selected pills (zero candy gloss stripe, zero glass-on-glass).
+    const float inset = std::max(1.0f, std::floor(DpToPx(2.0f, s) + 0.5f));
+    if (opts.hovered_index >= 0 && static_cast<size_t>(opts.hovered_index) < count &&
+        opts.hovered_index != opts.selected_index) {
+        const Rect hcell{rect_px.x + static_cast<float>(opts.hovered_index) * cell_w, rect_px.y, cell_w, rect_px.h};
+        const Rect hpill{hcell.x + inset, hcell.y + inset,
+                         std::max(2.0f, hcell.w - inset * 2.0f), std::max(2.0f, hcell.h - inset * 2.0f)};
+        PushSolidRect(batcher, hpill, hpill.h * 0.5f, ScaleColorAlpha(tokens.bg_hover, op));
+    }
+    if (opts.selected_index >= 0 && static_cast<size_t>(opts.selected_index) < count) {
+        const Rect scell{rect_px.x + static_cast<float>(opts.selected_index) * cell_w, rect_px.y, cell_w, rect_px.h};
+        const Rect spill{scell.x + inset, scell.y + inset,
+                         std::max(2.0f, scell.w - inset * 2.0f), std::max(2.0f, scell.h - inset * 2.0f)};
+        PushSolidRect(batcher, spill, spill.h * 0.5f, ScaleColorAlpha(tokens.accent, op));
+    }
+
+    // 3. Omit dividers on 2-3 option inset segmented controls; keep subtle dividers on denser tracks.
+    if (count > 3u) {
+        const uint32_t div_col = ScaleColorAlpha(tokens.border_subtle, 0.55f * op);
+        for (size_t i = 0; i + 1u < count; ++i) {
+            if (static_cast<int32_t>(i) == opts.selected_index ||
+                static_cast<int32_t>(i + 1u) == opts.selected_index) {
+                continue;
+            }
+            const float dx = std::floor(rect_px.x + static_cast<float>(i + 1u) * cell_w + 0.5f);
+            PushSolidRect(batcher, Rect{dx, rect_px.y + inset * 2.0f, 1.0f,
+                                        std::max(2.0f, rect_px.h - inset * 4.0f)}, 0.0f, div_col);
+        }
+    }
+
+    // 4. Option labels (bold high-contrast accent_fg on selected).
+    const float font_px = tokens.font_body_dip * s;
+    const float pad = DpToPx(4.0f, s);
+    for (size_t i = 0; i < count; ++i) {
+        const bool sel = (static_cast<int32_t>(i) == opts.selected_index);
+        const Rect cell{rect_px.x + static_cast<float>(i) * cell_w, rect_px.y, cell_w, rect_px.h};
+        const float tw = batcher.MeasureTextWidthPx(opts.items[i], font_px, tokens.locale_bcp47, sel);
+        const float tx = std::max(cell.x + pad, cell.CenterX() - tw * 0.5f);
+        const float ty = cell.y + std::floor((cell.h - font_px * 1.25f) * 0.5f + 0.5f);
+        const float max_w = std::max(8.0f, cell.Right() - tx - pad * 0.5f);
+        batcher.PushTextRun(opts.items[i], tx, ty, max_w, font_px,
+                            ScaleColorAlpha(sel ? tokens.accent_fg : tokens.fg_normal, op),
+                            tokens.locale_bcp47, sel);
     }
 }
 

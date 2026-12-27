@@ -17,7 +17,8 @@ enum class SurfaceVariant : uint8_t {
     SubCard       = 4, // nested subtle container inside FrostedPanel / DockedEdgeBar / SolidUtility
     LiquidDroplet = 5, // Interactive hover liquid lens droplet (shares SceneTex, zero idle cost)
     DockedEdgeBar = 6, // Edge-flush docked glass bar: zero shadow, crisp edge bevel
-    AmbientCloud  = 7  // iOS luminous melted color-cloud glass for large overlays & floating islands
+    AmbientCloud  = 7, // iOS luminous melted color-cloud glass for large overlays & floating islands
+    ModalDroplet  = 8  // Modal-safe liquid droplet sampling BgCloudTex (never punches sharp SceneTex hole)
 };
 
 struct UiTokens {

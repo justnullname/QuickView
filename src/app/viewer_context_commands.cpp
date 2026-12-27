@@ -341,15 +341,6 @@ void ViewerContextMenu::RegisterCommands(ViewerSession& session, ViewerUiBridge&
             return qv::core::CommandBadge{0u, false, b->session && b->session->services_.config_store.Config().nav_loop};
         });
 
-    reg("core.sys.settings", "ui.settings", qv::core::CommandGroup::System,
-        qv::core::WHEN_NONE, 0u,
-        [](void* c, const qv::core::CommandContext&) {
-            auto* b = static_cast<ToolbarCmdBindCtx*>(c);
-            b->ui->ShowTransientOsd(qv::ui::GetString(b->ui->ActiveLanguage(), qv::ui::StringId::Context_SettingsComingSoon),
-                                    qv::pal::SteadyClockMs());
-            return true;
-        });
-
     if (!bus.FindByKey("core.sys.exit")) {
         reg("core.sys.exit", "ui.exit", qv::core::CommandGroup::System,
             qv::core::WHEN_NONE, 0u,

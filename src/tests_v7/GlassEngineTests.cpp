@@ -836,4 +836,81 @@ TEST(GlassEngineTests, WarpAnalyticRadialWedgeAndLineSegmentRenderCrisply) {
     EXPECT_EQ(px(out_s, 128u, 60u, 0u), bg_r);
 }
 
+TEST(GlassEngineTests, WarpCurvedArcBorderMatchesStraightEdgeLuminance) {
+    constexpr uint32_t kW = 256u;
+    constexpr uint32_t kH = 96u;
+    std::vector<uint8_t> bg(static_cast<size_t>(kW) * kH * 4u, 0u);
+    for (size_t i = 0; i < bg.size(); i += 4u) {
+        bg[i + 0u] = 24u; bg[i + 1u] = 26u; bg[i + 2u] = 32u; bg[i + 3u] = 255u;
+    }
+
+    qv::rhi::SdfPrimitive pill{};
+    pill.rect[0] = 28.0f; pill.rect[1] = 24.0f; pill.rect[2] = 200.0f; pill.rect[3] = 48.0f;
+    pill.corner_radius = 24.0f;
+    pill.squircle_n = 2.0f;
+    pill.fill_rgba8 = 0x2E000000u;
+    pill.border_rgba8 = 0xFFFF8000u; // bright orange 1.5px border
+    pill.border_width = 1.5f;
+    pill.glass_strength = 0.0f;
+
+    std::vector<uint8_t> out;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, bg.data(), std::span<const qv::rhi::SdfPrimitive>(&pill, 1u), 1.0f, false, out));
+
+    auto luma_at = [&](uint32_t x, uint32_t y) -> float {
+        const size_t idx = (static_cast<size_t>(y) * kW + x) * 4u;
+        return 0.2126f * out[idx + 0u] + 0.7152f * out[idx + 1u] + 0.0722f * out[idx + 2u];
+    };
+    float top_max = 0.0f, left_max = 0.0f, right_max = 0.0f;
+    for (uint32_t y = 22u; y <= 28u; ++y) top_max = std::max(top_max, luma_at(128u, y));
+    for (uint32_t x = 26u; x <= 32u; ++x) left_max = std::max(left_max, luma_at(x, 48u));
+    for (uint32_t x = 224u; x <= 230u; ++x) right_max = std::max(right_max, luma_at(x, 48u));
+    // Also verify diagonal curved arc at ~45 deg from left cap center (52, 48) radius 24 -> (~35, 31).
+    float arc_max = 0.0f;
+    for (uint32_t y = 29u; y <= 35u; ++y) {
+        for (uint32_t x = 33u; x <= 39u; ++x) arc_max = std::max(arc_max, luma_at(x, y));
+    }
+    EXPECT_GT(top_max, 110.0f);
+    EXPECT_GE(left_max, top_max * 0.80f);
+    EXPECT_GE(right_max, top_max * 0.80f);
+    EXPECT_GE(arc_max, top_max * 0.80f);
+}
+
+TEST(GlassEngineTests, WarpModalDropletStaysDarkAndSamplesBgCloud) {
+    qv::core::AppConfig cfg{};
+    cfg.glass_enabled = true;
+    cfg.glass_preset = 0;
+    qv::core::SystemThemeSnapshot sys{};
+    sys.system_is_dark = true;
+    const auto dark_tok = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-US");
+    const auto md = dark_tok.BuildSurfacePrimitive(qv::ui::SurfaceVariant::ModalDroplet,
+                                                   qv::ui::Rect{48.0f, 32.0f, 160.0f, 40.0f}, 10.0f, 1.0f);
+    EXPECT_GT(md.blur_mix, 1.1f);
+    const float r = ((md.fill_rgba8 >> 16u) & 0xFFu) / 255.0f;
+    const float g = ((md.fill_rgba8 >> 8u) & 0xFFu) / 255.0f;
+    const float b = (md.fill_rgba8 & 0xFFu) / 255.0f;
+    EXPECT_LT(0.2126f * r + 0.7152f * g + 0.0722f * b, 0.50f);
+
+    // High-contrast vertical black/white stripes behind ModalDroplet must be heavily melted (not sharp SceneTex hole).
+    constexpr uint32_t kW = 256u, kH = 128u;
+    std::vector<uint8_t> bg(static_cast<size_t>(kW) * kH * 4u, 255u);
+    for (uint32_t y = 0; y < kH; ++y) {
+        for (uint32_t x = 0; x < kW; ++x) {
+            const uint8_t v = ((x / 4u) % 2u == 0u) ? 0u : 255u;
+            const size_t idx = (static_cast<size_t>(y) * kW + x) * 4u;
+            bg[idx + 0u] = v; bg[idx + 1u] = v; bg[idx + 2u] = v; bg[idx + 3u] = 255u;
+        }
+    }
+    std::vector<uint8_t> out;
+    ASSERT_TRUE(qv::rhi::RenderSdfUiOffscreenWarpForTesting(
+        kW, kH, bg.data(), std::span<const qv::rhi::SdfPrimitive>(&md, 1u), 1.0f, true, out));
+    uint8_t min_l = 255u, max_l = 0u;
+    for (uint32_t x = 100u; x < 156u; ++x) {
+        const size_t idx = (52u * kW + x) * 4u;
+        min_l = std::min(min_l, out[idx + 0u]);
+        max_l = std::max(max_l, out[idx + 0u]);
+    }
+    EXPECT_LT(static_cast<int>(max_l - min_l), 28);
+}
+
 } // namespace

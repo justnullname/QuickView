@@ -31,7 +31,7 @@ void UiRoot::SetExclusiveOverlayOpen(bool open, uint64_t now_ms, qv::core::Input
 }
 
 void UiRoot::SyncModalOverlayState(uint64_t now_ms, qv::core::InputArbiter* arbiter) noexcept {
-    const bool any_modal = confirm_dialog_.IsOpen();
+    const bool any_modal = confirm_dialog_.IsOpen() || settings_.IsOpen();
     if (any_modal != exclusive_overlay_open_) {
         SetExclusiveOverlayOpen(any_modal, now_ms, arbiter);
     }
@@ -63,8 +63,9 @@ bool UiRoot::Update(uint64_t now_ms,
     ToolbarRuntimeState st = tb_state;
     if (exclusive_overlay_open_ || gallery_.IsFullGrid()) st.exclusive_overlay_open = true;
     const bool tb_anim = toolbar_.Update(now_ms, viewport_w_px, viewport_h_px, dpi_scale, st, cmd_bus);
+    const bool settings_anim = settings_.Update(now_ms, dpi_scale, st.ui_animations_enabled);
     const bool osd_active = osd_.Update(now_ms);
-    return gal_tick || tb_anim || (osd_active && osd_.IsShowingTransient());
+    return gal_tick || tb_anim || settings_anim || (osd_active && osd_.IsShowingTransient());
 }
 
 UiPointerOutcome UiRoot::HandlePointerMove(float x_px, float y_px, uint64_t now_ms,
@@ -397,7 +398,7 @@ bool UiRoot::HasVisibleUi(const UiPanelsContext* panels, float dpi_scale) const 
     const bool info_vis = info_panel_.IsVisible() && !exclusive_overlay_open_ && !gallery_.IsFullGrid();
     if (toolbar_.IsVisible() || osd_.IsVisible() || debug_hud_.IsVisible() ||
         info_vis || gallery_.IsVisible() || gallery_.IsTopHotspotVisualVisible() ||
-        gesture_wheel_.IsActive() || confirm_dialog_.IsOpen()) {
+        gesture_wheel_.IsActive() || confirm_dialog_.IsOpen() || settings_.IsOpen()) {
         return true;
     }
     if (panels && panels->minimap && minimap_.IsVisible(*panels->minimap, dpi_scale)) {
@@ -462,6 +463,11 @@ void UiRoot::EmitWithTokens(qv::rhi::ISdfUiBatcher& batcher,
     // Z-order 6.5: GPU SDF radial gesture wheel (0 primitives when inactive)
     if (gesture_wheel_.IsActive()) {
         gesture_wheel_.Emit(batcher, tokens, viewport_w_px, viewport_h_px);
+    }
+
+    // Z-order 6.6: AmbientCloud 7-Section Settings Panel
+    if (settings_.IsOpen() && panels && panels->settings_cfg) {
+        settings_.Emit(batcher, tokens, viewport_w_px, viewport_h_px, *panels->settings_cfg);
     }
 
     // Z-order 6.8: AmbientCloud Confirm Dialog

@@ -225,7 +225,12 @@ UiTokens BuildUiTokens(const qv::core::AppConfig& cfg,
     const qv::core::ThemeMode mode =
         theme_override ? *theme_override
                        : static_cast<qv::core::ThemeMode>(std::min<uint32_t>(cfg.theme_mode, 2u));
-    const qv::core::ThemePalette palette = qv::core::ResolveThemePalette(mode, eff_sys);
+    qv::core::ThemePalette palette = qv::core::ResolveThemePalette(mode, eff_sys);
+    if (cfg.window_border_accent_mode == 1) {
+        palette.window_border = palette.accent;
+    } else if (cfg.window_border_accent_mode == 2) {
+        palette.window_border = palette.is_dark ? 0xFF33363Cu : 0xFFC8CDD5u;
+    }
     if (out_palette) {
         *out_palette = palette;
     }
@@ -411,7 +416,7 @@ qv::rhi::SdfPrimitive UiTokens::BuildSurfacePrimitive(SurfaceVariant variant,
             }
             if (glass_enabled) {
                 p.glass_strength = op;
-                p.blur_mix = std::clamp(0.35f + 1.57f * glass_frost_mul, 0.35f, 2.0f);
+                p.blur_mix = std::clamp(0.45f + 1.55f * glass_frost_mul, 0.45f, 2.0f);
                 p.edge_width_px = 12.0f * dpi_scale;
                 p.refraction_px = 12.0f * dpi_scale * glass_refraction_mul;
                 p.dispersion_px = std::clamp((is_island ? 0.06f : 0.04f) * glass_dispersion_mul, 0.0f, 0.14f);
@@ -443,6 +448,30 @@ qv::rhi::SdfPrimitive UiTokens::BuildSurfacePrimitive(SurfaceVariant variant,
             } else {
                 p.glass_strength = 0.0f;
                 p.blur_mix = 0.0f;
+            }
+            break;
+        }
+        case SurfaceVariant::ModalDroplet: {
+            p.corner_radius = resolve_radius(max_r);
+            // Full capsules use pure semicircular ends (n=2.0) to match solid borders with zero shoulder mismatch.
+            p.squircle_n = (p.corner_radius >= max_r - 0.5f) ? 2.0f : 4.0f;
+            // Inline modal droplets sit inside an already-floating AmbientCloud island: zero drop shadow.
+            p.shadow_sigma = 0.0f;
+            p.shadow_alpha = 0.0f;
+            // Dark tint luma ~0.24 (<0.50) keeps shader in is_dark_glass mode; light stays >=0.50.
+            const uint32_t modal_tint = is_dark ? 0x26363F4Eu : 0x4CF7F9FDu;
+            p.fill_rgba8 = glass_enabled ? modal_tint : ScaleColorAlpha(bg_active, op);
+            if (glass_enabled) {
+                p.glass_strength = op;
+                p.blur_mix = 2.0f; // Pure BgCloudTex match (single-fetch fast path, zero sharp SceneTex leak).
+                p.edge_width_px = 4.0f * dpi_scale;
+                p.refraction_px = 3.5f * dpi_scale * glass_refraction_mul;
+                p.dispersion_px = 0.0f;
+                p.specular_alpha = std::clamp((is_dark ? 0.28f : 0.36f) * glass_specular_mul * op, 0.0f, 1.0f);
+                p.noise_alpha = 0.003f * op;
+            } else {
+                p.border_width = 1.0f;
+                p.border_rgba8 = ScaleColorAlpha(border_subtle, op);
             }
             break;
         }

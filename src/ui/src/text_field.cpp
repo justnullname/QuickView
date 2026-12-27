@@ -249,7 +249,8 @@ float TextField::MeasureWidth(std::string_view s, float font_px, std::string_vie
 }
 
 size_t TextField::HitTestCaretByte(float x_px, const UiTokens& tokens, MeasureTextFn measure, void* ctx) const noexcept {
-    const float rel_x = std::max(0.0f, x_px - (last_rect_px_.x + DpToPx(8.0f, tokens.dpi_scale)) + scroll_x_px_);
+    const float pad_x = DpToPx(pill_style_ ? 12.0f : 8.0f, tokens.dpi_scale);
+    const float rel_x = std::max(0.0f, x_px - (last_rect_px_.x + pad_x) + scroll_x_px_);
     const float font_px = tokens.font_body_dip * tokens.dpi_scale;
     size_t best_pos = 0u, pos = 0u;
     float best_diff = rel_x;
@@ -322,7 +323,7 @@ TextFieldImeAnchor TextField::ComputeImeAnchor(const Rect& rect_px, float dpi_sc
     TextFieldImeAnchor a{};
     if (!focused_ || rect_px.Empty()) return a;
     const float s = (dpi_scale > 0.25f) ? dpi_scale : 1.0f;
-    const float pad_x = DpToPx(8.0f, s), font_px = font_size_dip * s;
+    const float pad_x = DpToPx(pill_style_ ? 12.0f : 8.0f, s), font_px = font_size_dip * s;
     float caret_off = MeasureWidth(std::string_view(text_utf8_).substr(0u, caret_byte_), font_px, locale_bcp47, measure, measure_ctx);
     if (!comp_utf8_.empty()) {
         caret_off += MeasureWidth(std::string_view(comp_utf8_).substr(0u, comp_cursor_bytes_), font_px, locale_bcp47, measure, measure_ctx);
@@ -346,11 +347,13 @@ void TextField::Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens, co
     const float s = tokens.dpi_scale, op = std::clamp(opacity, 0.0f, 1.0f), font_px = tokens.font_body_dip * s;
     last_font_px_ = font_px; last_locale_ = tokens.locale_bcp47;
 
-    PushSolidRect(batcher, rect_px, tokens.radius_sm, ScaleColorAlpha(tokens.subcard_fill, op),
+    const float radius = pill_style_ ? (rect_px.h * 0.5f) : tokens.radius_sm;
+    const uint32_t bg = pill_style_ ? (tokens.is_dark ? 0x2E000000u : 0x12000000u) : tokens.subcard_fill;
+    PushSolidRect(batcher, rect_px, radius, ScaleColorAlpha(bg, op),
                   ScaleColorAlpha(focused_ ? tokens.accent : tokens.border_subtle, op),
                   DpToPx(focused_ ? 1.5f : 1.0f, s));
 
-    const float pad_x = DpToPx(8.0f, s);
+    const float pad_x = DpToPx(pill_style_ ? 12.0f : 8.0f, s);
     const Rect clear_r = ComputeClearButtonRect(rect_px, s);
     const float right_edge = clear_r.Empty() ? (rect_px.Right() - pad_x) : (clear_r.x - DpToPx(4.0f, s));
     const float inner_w = std::max(8.0f, right_edge - (rect_px.x + pad_x));

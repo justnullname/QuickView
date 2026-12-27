@@ -26,6 +26,7 @@ struct ButtonOpts {
     bool             disabled = false;
     bool             bold_label = false;
     bool             mono_label = false;
+    bool             pill_shape = false;
     uint32_t         badge_count = 0;  // 0 = hidden, >99 displays "99+"
     bool             badge_highlight = false;
     float            opacity = 1.0f;
@@ -49,7 +50,8 @@ struct ToggleOpts {
 
 enum class SliderVariant : uint8_t {
     Standard = 0,
-    ScrubBar = 1
+    ScrubBar = 1,
+    Pill     = 2
 };
 
 struct SliderOpts {
@@ -59,6 +61,15 @@ struct SliderOpts {
     bool          dragging = false;
     bool          paused_tint = false; // orange accent for paused animation scrub
     float         opacity = 1.0f;
+};
+
+struct PillSliderOpts {
+    float            value_01 = 0.0f; // normalized [0, 1]
+    std::string_view value_text{};
+    bool             hovered = false;
+    bool             editing = false;
+    int8_t           sub_hover = 0; // 0=none, 1=left<, 2=body, 3=right>
+    float            opacity = 1.0f;
 };
 
 struct SegmentedOpts {
@@ -102,6 +113,11 @@ void DrawSlider(qv::rhi::ISdfUiBatcher& batcher,
                 const UiTokens& tokens,
                 const Rect& rect_px,
                 const SliderOpts& opts) noexcept;
+
+void DrawPillSlider(qv::rhi::ISdfUiBatcher& batcher,
+                    const UiTokens& tokens,
+                    const Rect& rect_px,
+                    const PillSliderOpts& opts) noexcept;
 
 // Computes normalized [0, 1] value from pointer X within a slider rect.
 float SliderValueFromX(const Rect& rect_px, float px_x) noexcept;

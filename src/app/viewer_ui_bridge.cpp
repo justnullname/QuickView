@@ -6,6 +6,7 @@
 #include "viewer_input_router.h"
 #include "viewer_media_bridge.h"
 #include "viewer_modal_bridge.h"
+#include "viewer_settings_bridge.h"
 #include "viewer_panel_sync.h"
 #include "viewer_session.h"
 #include "viewer_titan_bridge.h"
@@ -64,11 +65,9 @@ ViewerUiBridge* FindBridge(void* session_ctx) noexcept {
 
 ViewerUiBridge::ViewerUiBridge()
     : config_bridge_(std::make_unique<ViewerConfigBridge>()),
-      panel_sync_(std::make_unique<ViewerPanelSync>()),
-      gallery_bridge_(std::make_unique<ViewerGalleryBridge>()),
-      input_router_(std::make_unique<ViewerInputRouter>()),
-      context_menu_(std::make_unique<ViewerContextMenu>()),
-      modal_bridge_(std::make_unique<ViewerModalBridge>()) {
+      panel_sync_(std::make_unique<ViewerPanelSync>()), gallery_bridge_(std::make_unique<ViewerGalleryBridge>()),
+      input_router_(std::make_unique<ViewerInputRouter>()), context_menu_(std::make_unique<ViewerContextMenu>()),
+      modal_bridge_(std::make_unique<ViewerModalBridge>()), settings_bridge_(std::make_unique<ViewerSettingsBridge>()) {
     config_bridge_->LoadRuntimeEnvOverrides();
     std::string val;
     if (ReadEnvUtf8(L"QV7_HUD_OPEN", val) && val == "1") ui_root_.Hud().SetVisible(true);
@@ -129,6 +128,7 @@ void ViewerUiBridge::AttachProviders(const UiTelemetryProviders& providers) noex
             ViewerContextMenu::RegisterCommands(*session, *this);
             if (input_router_) input_router_->RegisterCommands(*session, *this);
             if (modal_bridge_) modal_bridge_->RegisterCommands(*session, *this);
+            if (settings_bridge_) settings_bridge_->RegisterCommands(*session, *this);
         }
     }
 }
@@ -335,6 +335,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
         if (ev.type == qv::core::InputEventType::MouseWheel || ev.type == qv::core::InputEventType::MouseHWheel) { context_menu_->Dismiss(session, this, now_ms, false); return; }
     }
 
+    if (settings_bridge_ && settings_bridge_->HandleInput(*session, *this, ev, now_ms)) return;
     if (modal_bridge_ && modal_bridge_->HandleInput(*session, *this, ev, now_ms)) return;
     if (ev.type == qv::core::InputEventType::KeyDown || ev.type == qv::core::InputEventType::KeyUp || ev.type == qv::core::InputEventType::ImeStart || ev.type == qv::core::InputEventType::ImeEnd) {
         if (input_router_) input_router_->HandleInput(*session, *this, ev, now_ms);
@@ -517,10 +518,9 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
         tb_state.pinned = toolbar_pinned_;
     }
 
-    const auto panels = (session && gallery_bridge_)
-                            ? gallery_bridge_->PreparePanelsContext(*session, *this, true)
-                            : qv::ui::UiPanelsContext{};
-    const qv::ui::UiPanelsContext* panels_ptr = (session && gallery_bridge_) ? &panels : nullptr;
+    auto panels = (session && gallery_bridge_) ? gallery_bridge_->PreparePanelsContext(*session, *this, true) : qv::ui::UiPanelsContext{};
+    panels.settings_cfg = &providers_.services->config_store.Config();
+    const qv::ui::UiPanelsContext* panels_ptr = (session && gallery_bridge_) ? &panels : (ui_root_.Settings().IsOpen() ? &panels : nullptr);
 
     const bool keep_anim = ui_root_.Update(now_ms, static_cast<float>(cw), static_cast<float>(ch),
                                            dpi, tb_state, cmd_bus, panels_ptr) ||

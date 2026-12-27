@@ -8469,6 +8469,706 @@
       "de": "Weiter",
       "es": "Siguiente",
       "fr": "Suivant"
+    },
+    "Settings_Title": {
+      "en": "Settings",
+      "zh_cn": "设置",
+      "zh_tw": "設定",
+      "ja": "設定",
+      "ru": "Настройки",
+      "de": "Einstellungen",
+      "es": "Configuración",
+      "fr": "Paramètres"
+    },
+    "Settings_Search_Placeholder": {
+      "en": "Search settings...",
+      "zh_cn": "搜索设置...",
+      "zh_tw": "搜尋設定...",
+      "ja": "設定を検索...",
+      "ru": "Поиск настроек...",
+      "de": "Einstellungen suchen...",
+      "es": "Buscar ajustes...",
+      "fr": "Rechercher..."
+    },
+    "Settings_Search_NoResults": {
+      "en": "No matching settings",
+      "zh_cn": "未找到匹配的设置项",
+      "zh_tw": "找不到符合的設定項目",
+      "ja": "一致する設定はありません",
+      "ru": "Совпадений не найдено",
+      "de": "Keine passenden Einstellungen",
+      "es": "Sin ajustes coincidentes",
+      "fr": "Aucun paramètre correspondant"
+    },
+    "Settings_Sec_General": {
+      "en": "General & Files",
+      "zh_cn": "常规与文件",
+      "zh_tw": "一般與檔案",
+      "ja": "一般・ファイル",
+      "ru": "Общие и файлы",
+      "de": "Allgemein & Dateien",
+      "es": "General y archivos",
+      "fr": "Général et fichiers"
+    },
+    "Settings_Sec_Appearance": {
+      "en": "Appearance & Glass",
+      "zh_cn": "外观与玻璃",
+      "zh_tw": "外觀與玻璃",
+      "ja": "外観・ガラス",
+      "ru": "Оформление и стекло",
+      "de": "Optik & Glas",
+      "es": "Apariencia y cristal",
+      "fr": "Apparence et verre"
+    },
+    "Settings_Sec_Overlays": {
+      "en": "Overlays & Gallery",
+      "zh_cn": "浮层与画廊",
+      "zh_tw": "浮層與圖庫",
+      "ja": "オーバーレイ・ギャラリー",
+      "ru": "Панели и галерея",
+      "de": "Overlays & Galerie",
+      "es": "Paneles y galería",
+      "fr": "Panneaux et galerie"
+    },
+    "Settings_Sec_Controls": {
+      "en": "Controls & Shortcuts",
+      "zh_cn": "操控与快捷键",
+      "zh_tw": "操控與快捷鍵",
+      "ja": "操作・ショートカット",
+      "ru": "Управление и клавиши",
+      "de": "Steuerung & Tasten",
+      "es": "Control y atajos",
+      "fr": "Contrôles et raccourcis"
+    },
+    "Settings_Sec_Image": {
+      "en": "Image & Color",
+      "zh_cn": "图像与色彩",
+      "zh_tw": "影像與色彩",
+      "ja": "画像・カラー",
+      "ru": "Изображение и цвет",
+      "de": "Bild & Farbe",
+      "es": "Imagen y color",
+      "fr": "Image et couleur"
+    },
+    "Settings_Sec_Plugins": {
+      "en": "Plugins & AI",
+      "zh_cn": "插件与 AI",
+      "zh_tw": "外掛與 AI",
+      "ja": "プラグイン・AI",
+      "ru": "Плагины и ИИ",
+      "de": "Plugins & KI",
+      "es": "Complementos e IA",
+      "fr": "Extensions et IA"
+    },
+    "Settings_Sec_System": {
+      "en": "System & About",
+      "zh_cn": "系统与关于",
+      "zh_tw": "系統與關於",
+      "ja": "システム・情報",
+      "ru": "Система и о программе",
+      "de": "System & Info",
+      "es": "Sistema y acerca de",
+      "fr": "Système et à propos"
+    },
+    "Settings_Label_GlassPreset": {
+      "en": "Glass Preset",
+      "zh_cn": "玻璃预设",
+      "zh_tw": "玻璃預設",
+      "ja": "ガラスプリセット",
+      "ru": "Пресет стекла",
+      "de": "Glas-Voreinstellung",
+      "es": "Ajuste de cristal",
+      "fr": "Préréglage verre"
+    },
+    "Settings_Label_GlassRefraction": {
+      "en": "Refraction",
+      "zh_cn": "折射强度",
+      "zh_tw": "折射強度",
+      "ja": "屈折",
+      "ru": "Преломление",
+      "de": "Brechung",
+      "es": "Refracción",
+      "fr": "Réfraction"
+    },
+    "Settings_Label_GlassDispersion": {
+      "en": "Dispersion",
+      "zh_cn": "色散",
+      "zh_tw": "色散",
+      "ja": "分散",
+      "ru": "Дисперсия",
+      "de": "Dispersion",
+      "es": "Dispersión",
+      "fr": "Dispersion"
+    },
+    "Settings_Label_GlassFrost": {
+      "en": "Frost Blur",
+      "zh_cn": "磨砂雾化",
+      "zh_tw": "磨砂霧化",
+      "ja": "フロスト",
+      "ru": "Матовость",
+      "de": "Frost-Unschärfe",
+      "es": "Esmerilado",
+      "fr": "Givre"
+    },
+    "Settings_Label_ShowToolbar": {
+      "en": "Show Bottom Toolbar",
+      "zh_cn": "显示底部工具栏",
+      "zh_tw": "顯示底部工具列",
+      "ja": "下部ツールバーを表示",
+      "ru": "Показывать нижнюю панель",
+      "de": "Untere Symbolleiste anzeigen",
+      "es": "Mostrar barra inferior",
+      "fr": "Afficher la barre inférieure"
+    },
+    "Settings_Label_NavCrossSibling": {
+      "en": "Cross Sibling Folders",
+      "zh_cn": "跨越同级文件夹",
+      "zh_tw": "跨越同層資料夾",
+      "ja": "兄弟フォルダーへ移動",
+      "ru": "Переход в соседние папки",
+      "de": "Nachbarordner wechseln",
+      "es": "Cruzar carpetas hermanas",
+      "fr": "Dossiers voisins"
+    },
+    "Settings_Label_AutoFitWindow": {
+      "en": "Auto-Fit Window",
+      "zh_cn": "窗口自适应图片",
+      "zh_tw": "視窗自動適應圖片",
+      "ja": "ウィンドウ自動フィット",
+      "ru": "Авторазмер окна",
+      "de": "Fenster automatisch anpassen",
+      "es": "Autoajustar ventana",
+      "fr": "Ajustement auto fenêtre"
+    },
+    "Settings_Label_GalleryViewStyle": {
+      "en": "Gallery View Style",
+      "zh_cn": "画廊视图样式",
+      "zh_tw": "圖庫檢視樣式",
+      "ja": "ギャラリー表示形式",
+      "ru": "Вид галереи",
+      "de": "Galerie-Ansicht",
+      "es": "Estilo de galería",
+      "fr": "Style de galerie"
+    },
+    "Settings_Option_GalleryGrid": {
+      "en": "Grid",
+      "zh_cn": "网格",
+      "zh_tw": "網格",
+      "ja": "グリッド",
+      "ru": "Сетка",
+      "de": "Raster",
+      "es": "Cuadrícula",
+      "fr": "Grille"
+    },
+    "Settings_Option_GalleryDetail": {
+      "en": "Detail",
+      "zh_cn": "列表",
+      "zh_tw": "清單",
+      "ja": "詳細",
+      "ru": "Список",
+      "de": "Details",
+      "es": "Detalles",
+      "fr": "Détails"
+    },
+    "Settings_Label_GalleryFilmstripHeight": {
+      "en": "Filmstrip Height",
+      "zh_cn": "胶片栏高度",
+      "zh_tw": "底片列高度",
+      "ja": "フィルムストリップ高さ",
+      "ru": "Высота ленты",
+      "de": "Filmstreifen-Höhe",
+      "es": "Altura de tira",
+      "fr": "Hauteur du bandeau"
+    },
+    "Settings_Label_GalleryBackdropOpacity": {
+      "en": "Backdrop Opacity",
+      "zh_cn": "背景不透明度",
+      "zh_tw": "背景不透明度",
+      "ja": "背景不透明度",
+      "ru": "Непрозрачность фона",
+      "de": "Hintergrund-Deckkraft",
+      "es": "Opacidad del fondo",
+      "fr": "Opacité du fond"
+    },
+    "Settings_Label_WheelZoomMode": {
+      "en": "Wheel Zoom Mode",
+      "zh_cn": "滚轮默认缩放",
+      "zh_tw": "滾輪預設縮放",
+      "ja": "ホイールズーム",
+      "ru": "Зум колёсиком",
+      "de": "Mausrad-Zoom",
+      "es": "Zoom con rueda",
+      "fr": "Zoom molette"
+    },
+    "Settings_Label_ZoomStep": {
+      "en": "Zoom Step",
+      "zh_cn": "缩放步进",
+      "zh_tw": "縮放步進",
+      "ja": "ズームステップ",
+      "ru": "Шаг масштаба",
+      "de": "Zoom-Schritt",
+      "es": "Paso de zoom",
+      "fr": "Pas de zoom"
+    },
+    "Settings_Label_ClickNavZone": {
+      "en": "Click Nav Zone",
+      "zh_cn": "点击翻页区域",
+      "zh_tw": "點擊換頁區域",
+      "ja": "クリック移動領域",
+      "ru": "Зона клика",
+      "de": "Klick-Navigationszone",
+      "es": "Zona de clic",
+      "fr": "Zone de clic"
+    },
+    "Settings_Option_ClickZoneEdge": {
+      "en": "Edge 25%",
+      "zh_cn": "边缘 25%",
+      "zh_tw": "邊緣 25%",
+      "ja": "端 25%",
+      "ru": "Край 25%",
+      "de": "Rand 25%",
+      "es": "Borde 25%",
+      "fr": "Bord 25%"
+    },
+    "Settings_Option_ClickZoneHalf": {
+      "en": "Half 50%",
+      "zh_cn": "半屏 50%",
+      "zh_tw": "半螢幕 50%",
+      "ja": "半分 50%",
+      "ru": "Половина 50%",
+      "de": "Hälfte 50%",
+      "es": "Mitad 50%",
+      "fr": "Moitié 50%"
+    },
+    "Settings_Label_SplitNavDblClick": {
+      "en": "Double-Click Delay",
+      "zh_cn": "双击判定期 (ms)",
+      "zh_tw": "雙擊判定期 (ms)",
+      "ja": "ダブルクリック遅延",
+      "ru": "Задержка двойного клика",
+      "de": "Doppelklick-Verzögerung",
+      "es": "Retardo doble clic",
+      "fr": "Délai double-clic"
+    },
+    "Settings_Label_EscExitFullscreen": {
+      "en": "Esc Exits Fullscreen",
+      "zh_cn": "Esc 退出全屏",
+      "zh_tw": "Esc 退出全螢幕",
+      "ja": "Escで全画面終了",
+      "ru": "Esc: выход из полного экрана",
+      "de": "Esc beendet Vollbild",
+      "es": "Esc sale de pantalla completa",
+      "fr": "Échap quitte le plein écran"
+    },
+    "Settings_Group_GestureWheel": {
+      "en": "Radial Gesture Wheel",
+      "zh_cn": "径向手势轮盘",
+      "zh_tw": "徑向手勢輪盤",
+      "ja": "ラジアルジェスチャーホイール",
+      "ru": "Радиальное колесо жестов",
+      "de": "Radiales Gestenrad",
+      "es": "Rueda radial de gestos",
+      "fr": "Roue radiale de gestes"
+    },
+    "Settings_Label_GestureWheelMode": {
+      "en": "Wheel Sectors",
+      "zh_cn": "轮盘扇区",
+      "zh_tw": "輪盤扇區",
+      "ja": "ホイール方向数",
+      "ru": "Секторы колеса",
+      "de": "Rad-Sektoren",
+      "es": "Sectores de rueda",
+      "fr": "Secteurs de roue"
+    },
+    "Settings_Option_Gesture4Way": {
+      "en": "4-Way",
+      "zh_cn": "四向",
+      "zh_tw": "四向",
+      "ja": "4方向",
+      "ru": "4 напр.",
+      "de": "4-Wege",
+      "es": "4 dir.",
+      "fr": "4 dir."
+    },
+    "Settings_Option_Gesture8Way": {
+      "en": "8-Way",
+      "zh_cn": "八向",
+      "zh_tw": "八向",
+      "ja": "8方向",
+      "ru": "8 напр.",
+      "de": "8-Wege",
+      "es": "8 dir.",
+      "fr": "8 dir."
+    },
+    "Settings_Label_GestureTriggerMode": {
+      "en": "Trigger Mode",
+      "zh_cn": "触发方式",
+      "zh_tw": "觸發方式",
+      "ja": "トリガー方式",
+      "ru": "Режим срабатывания",
+      "de": "Auslösemodus",
+      "es": "Modo de activación",
+      "fr": "Mode de déclenchement"
+    },
+    "Settings_Option_GestureOnRelease": {
+      "en": "On Release",
+      "zh_cn": "松开触发",
+      "zh_tw": "放開觸發",
+      "ja": "離した時",
+      "ru": "При отпускании",
+      "de": "Beim Loslassen",
+      "es": "Al soltar",
+      "fr": "Au relâchement"
+    },
+    "Settings_Option_GestureOnCrossing": {
+      "en": "On Crossing",
+      "zh_cn": "划过触发",
+      "zh_tw": "劃過觸發",
+      "ja": "通過時",
+      "ru": "При пересечении",
+      "de": "Beim Überqueren",
+      "es": "Al cruzar",
+      "fr": "Au passage"
+    },
+    "Settings_Option_Unbound": {
+      "en": "Unbound",
+      "zh_cn": "未绑定",
+      "zh_tw": "未綁定",
+      "ja": "未割り当て",
+      "ru": "Не задано",
+      "de": "Nicht belegt",
+      "es": "Sin asignar",
+      "fr": "Non assigné"
+    },
+    "Settings_Label_GestureDir_U": {
+      "en": "Up (↑)",
+      "zh_cn": "上 (↑)",
+      "zh_tw": "上 (↑)",
+      "ja": "上 (↑)",
+      "ru": "Вверх (↑)",
+      "de": "Oben (↑)",
+      "es": "Arriba (↑)",
+      "fr": "Haut (↑)"
+    },
+    "Settings_Label_GestureDir_UR": {
+      "en": "Up-Right (↗)",
+      "zh_cn": "右上 (↗)",
+      "zh_tw": "右上 (↗)",
+      "ja": "右上 (↗)",
+      "ru": "Вверх-вправо (↗)",
+      "de": "Oben-Rechts (↗)",
+      "es": "Arr.-Der. (↗)",
+      "fr": "Haut-Droite (↗)"
+    },
+    "Settings_Label_GestureDir_R": {
+      "en": "Right (→)",
+      "zh_cn": "右 (→)",
+      "zh_tw": "右 (→)",
+      "ja": "右 (→)",
+      "ru": "Вправо (→)",
+      "de": "Rechts (→)",
+      "es": "Derecha (→)",
+      "fr": "Droite (→)"
+    },
+    "Settings_Label_GestureDir_DR": {
+      "en": "Down-Right (↘)",
+      "zh_cn": "右下 (↘)",
+      "zh_tw": "右下 (↘)",
+      "ja": "右下 (↘)",
+      "ru": "Вниз-вправо (↘)",
+      "de": "Unten-Rechts (↘)",
+      "es": "Abajo-Der. (↘)",
+      "fr": "Bas-Droite (↘)"
+    },
+    "Settings_Label_GestureDir_D": {
+      "en": "Down (↓)",
+      "zh_cn": "下 (↓)",
+      "zh_tw": "下 (↓)",
+      "ja": "下 (↓)",
+      "ru": "Вниз (↓)",
+      "de": "Unten (↓)",
+      "es": "Abajo (↓)",
+      "fr": "Bas (↓)"
+    },
+    "Settings_Label_GestureDir_DL": {
+      "en": "Down-Left (↙)",
+      "zh_cn": "左下 (↙)",
+      "zh_tw": "左下 (↙)",
+      "ja": "左下 (↙)",
+      "ru": "Вниз-влево (↙)",
+      "de": "Unten-Links (↙)",
+      "es": "Abajo-Izq. (↙)",
+      "fr": "Bas-Gauche (↙)"
+    },
+    "Settings_Label_GestureDir_L": {
+      "en": "Left (←)",
+      "zh_cn": "左 (←)",
+      "zh_tw": "左 (←)",
+      "ja": "左 (←)",
+      "ru": "Влево (←)",
+      "de": "Links (←)",
+      "es": "Izquierda (←)",
+      "fr": "Gauche (←)"
+    },
+    "Settings_Label_GestureDir_UL": {
+      "en": "Up-Left (↖)",
+      "zh_cn": "左上 (↖)",
+      "zh_tw": "左上 (↖)",
+      "ja": "左上 (↖)",
+      "ru": "Вверх-влево (↖)",
+      "de": "Oben-Links (↖)",
+      "es": "Arr.-Izq. (↖)",
+      "fr": "Haut-Gauche (↖)"
+    },
+    "Settings_Label_HdrEnabled": {
+      "en": "HDR Pipeline",
+      "zh_cn": "HDR 管线",
+      "zh_tw": "HDR 管線",
+      "ja": "HDR パイプライン",
+      "ru": "Конвейер HDR",
+      "de": "HDR-Pipeline",
+      "es": "Canal HDR",
+      "fr": "Pipeline HDR"
+    },
+    "Settings_Option_Sdr": {
+      "en": "SDR",
+      "zh_cn": "SDR",
+      "zh_tw": "SDR",
+      "ja": "SDR",
+      "ru": "SDR",
+      "de": "SDR",
+      "es": "SDR",
+      "fr": "SDR"
+    },
+    "Settings_Option_Hdr": {
+      "en": "HDR",
+      "zh_cn": "HDR",
+      "zh_tw": "HDR",
+      "ja": "HDR",
+      "ru": "HDR",
+      "de": "HDR",
+      "es": "HDR",
+      "fr": "HDR"
+    },
+    "Settings_Label_PluginsEmptyTitle": {
+      "en": "No plugins installed",
+      "zh_cn": "未安装任何插件",
+      "zh_tw": "未安裝任何外掛",
+      "ja": "プラグイン未インストール",
+      "ru": "Плагины не установлены",
+      "de": "Keine Plugins installiert",
+      "es": "No hay complementos instalados",
+      "fr": "Aucune extension installée"
+    },
+    "Settings_Label_PluginsEmptyDesc": {
+      "en": "0 QVX extensions installed. Extensions stay hidden until installed.",
+      "zh_cn": "当前已安装 0 个 QVX 扩展，未安装的扩展不会占用界面。",
+      "zh_tw": "目前已安裝 0 個 QVX 擴充功能，未安裝的擴充功能不會佔用介面。",
+      "ja": "QVX 拡張機能は 0 件です。未インストールの拡張機能は非表示になります。",
+      "ru": "Установлено 0 расширений QVX. Неустановленные расширения скрыты.",
+      "de": "0 QVX-Erweiterungen installiert. Nicht installierte bleiben unsichtbar.",
+      "es": "0 extensiones QVX instaladas. Permanecen ocultas hasta instalarse.",
+      "fr": "0 extension QVX installée. Elles restent masquées jusqu'à installation."
+    },
+    "Settings_Label_AutoUpdatePlugins": {
+      "en": "Auto-Update Plugins",
+      "zh_cn": "自动更新插件",
+      "zh_tw": "自動更新外掛",
+      "ja": "プラグインを自動更新",
+      "ru": "Автообновление плагинов",
+      "de": "Plugins automatisch aktualisieren",
+      "es": "Actualizar complementos auto.",
+      "fr": "Mise à jour auto extensions"
+    },
+    "Settings_Header_ConfigPortable": {
+      "en": "Configuration (.json)",
+      "zh_cn": "便携配置 (.json)",
+      "zh_tw": "可攜設定 (.json)",
+      "ja": "設定 (.json)",
+      "ru": "Конфигурация (.json)",
+      "de": "Konfiguration (.json)",
+      "es": "Configuración (.json)",
+      "fr": "Configuration (.json)"
+    },
+    "Settings_Action_ExportJson": {
+      "en": "Export JSON",
+      "zh_cn": "导出 JSON",
+      "zh_tw": "匯出 JSON",
+      "ja": "JSON をエクスポート",
+      "ru": "Экспорт JSON",
+      "de": "JSON exportieren",
+      "es": "Exportar JSON",
+      "fr": "Exporter JSON"
+    },
+    "Settings_Action_ImportJson": {
+      "en": "Import JSON",
+      "zh_cn": "导入 JSON",
+      "zh_tw": "匯入 JSON",
+      "ja": "JSON をインポート",
+      "ru": "Импорт JSON",
+      "de": "JSON importieren",
+      "es": "Importar JSON",
+      "fr": "Importer JSON"
+    },
+    "Settings_Confirm_ResetTitle": {
+      "en": "Reset all settings?",
+      "zh_cn": "重置所有设置？",
+      "zh_tw": "重設所有設定？",
+      "ja": "すべての設定をリセットしますか？",
+      "ru": "Сбросить все настройки?",
+      "de": "Alle Einstellungen zurücksetzen?",
+      "es": "¿Restablecer todos los ajustes?",
+      "fr": "Réinitialiser tous les paramètres ?"
+    },
+    "Settings_Confirm_ResetMsg": {
+      "en": "All portable preferences will be restored to default values.",
+      "zh_cn": "所有便携偏好设置将恢复为默认值。",
+      "zh_tw": "所有可攜偏好設定將恢復為預設值。",
+      "ja": "すべてのポータブル設定が既定値に戻ります。",
+      "ru": "Все переносимые настройки будут сброшены по умолчанию.",
+      "de": "Alle portablen Einstellungen werden auf Standard zurückgesetzt.",
+      "es": "Todas las preferencias portátiles volverán a sus valores por defecto.",
+      "fr": "Toutes les préférences portables seront restaurées par défaut."
+    },
+    "Settings_OSD_ConfigExported": {
+      "en": "Settings exported",
+      "zh_cn": "设置已导出",
+      "zh_tw": "設定已匯出",
+      "ja": "設定をエクスポートしました",
+      "ru": "Настройки экспортированы",
+      "de": "Einstellungen exportiert",
+      "es": "Ajustes exportados",
+      "fr": "Paramètres exportés"
+    },
+    "Settings_OSD_ConfigImported": {
+      "en": "Settings imported",
+      "zh_cn": "设置已导入",
+      "zh_tw": "設定已匯入",
+      "ja": "設定をインポートしました",
+      "ru": "Настройки импортированы",
+      "de": "Einstellungen importiert",
+      "es": "Ajustes importados",
+      "fr": "Paramètres importés"
+    },
+    "Settings_OSD_ConfigExportFailed": {
+      "en": "Export failed",
+      "zh_cn": "导出失败",
+      "zh_tw": "匯出失敗",
+      "ja": "エクスポートに失敗しました",
+      "ru": "Ошибка экспорта",
+      "de": "Export fehlgeschlagen",
+      "es": "Error al exportar",
+      "fr": "Échec de l'export"
+    },
+    "Settings_OSD_ConfigImportFailed": {
+      "en": "Import failed",
+      "zh_cn": "导入失败",
+      "zh_tw": "匯入失敗",
+      "ja": "インポートに失敗しました",
+      "ru": "Ошибка импорта",
+      "de": "Import fehlgeschlagen",
+      "es": "Error al importar",
+      "fr": "Échec de l'import"
+    },
+    "Settings_OSD_ConfigReset": {
+      "en": "Settings reset to defaults",
+      "zh_cn": "已恢复默认设置",
+      "zh_tw": "已恢復預設設定",
+      "ja": "既定の設定に戻しました",
+      "ru": "Настройки сброшены",
+      "de": "Einstellungen zurückgesetzt",
+      "es": "Ajustes restablecidos",
+      "fr": "Paramètres réinitialisés"
+    },
+    "Settings_Action_ResetRow": {
+      "en": "Reset",
+      "zh_cn": "重置",
+      "zh_tw": "重設",
+      "ja": "リセット",
+      "ru": "Сброс",
+      "de": "Reset",
+      "es": "Restablecer",
+      "fr": "Réinit."
+    },
+    "Settings_Label_Red": {
+      "en": "R",
+      "zh_cn": "红 (R)",
+      "zh_tw": "紅 (R)",
+      "ja": "R",
+      "ru": "R",
+      "de": "R",
+      "es": "R",
+      "fr": "R"
+    },
+    "Settings_Label_Green": {
+      "en": "G",
+      "zh_cn": "绿 (G)",
+      "zh_tw": "綠 (G)",
+      "ja": "G",
+      "ru": "G",
+      "de": "G",
+      "es": "G",
+      "fr": "G"
+    },
+    "Settings_Label_Blue": {
+      "en": "B",
+      "zh_cn": "蓝 (B)",
+      "zh_tw": "藍 (B)",
+      "ja": "B",
+      "ru": "B",
+      "de": "B",
+      "es": "B",
+      "fr": "B"
+    },
+    "Settings_Label_SortDirection": {
+      "en": "Sort Direction",
+      "zh_cn": "排序方向",
+      "zh_tw": "排序方向",
+      "ja": "並び順の方向",
+      "ru": "Направление сортировки",
+      "de": "Sortierrichtung",
+      "es": "Dirección de orden",
+      "fr": "Sens de tri"
+    },
+    "Settings_Option_Hover": {
+      "en": "Hover",
+      "zh_cn": "悬停",
+      "zh_tw": "懸停",
+      "ja": "ホバー",
+      "ru": "Наведение",
+      "de": "Hover",
+      "es": "Pasar",
+      "fr": "Survol"
+    },
+    "Settings_Option_Click": {
+      "en": "Click",
+      "zh_cn": "点击",
+      "zh_tw": "點擊",
+      "ja": "クリック",
+      "ru": "Клик",
+      "de": "Klick",
+      "es": "Clic",
+      "fr": "Clic"
+    },
+    "Settings_Hint_CtrlTab": {
+      "en": "Ctrl+Tab  Switch",
+      "zh_cn": "Ctrl+Tab  切换",
+      "zh_tw": "Ctrl+Tab  切換",
+      "ja": "Ctrl+Tab  切替",
+      "ru": "Ctrl+Tab  Раздел",
+      "de": "Ctrl+Tab  Wechseln",
+      "es": "Ctrl+Tab  Cambiar",
+      "fr": "Ctrl+Tab  Changer"
+    },
+    "Settings_Hint_CtrlF": {
+      "en": "Ctrl+F  Search",
+      "zh_cn": "Ctrl+F  搜索",
+      "zh_tw": "Ctrl+F  搜尋",
+      "ja": "Ctrl+F  検索",
+      "ru": "Ctrl+F  Поиск",
+      "de": "Ctrl+F  Suche",
+      "es": "Ctrl+F  Buscar",
+      "fr": "Ctrl+F  Rechercher"
     }
   }
 }
