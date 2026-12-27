@@ -247,6 +247,9 @@ qv::ui::ToolbarRuntimeState ViewerToolbarCommands::BuildRuntimeState(
     const auto* cfg = ui_bridge.ActiveConfig();
     st.show_toolbar = cfg ? cfg->show_toolbar : true;
     st.ui_animations_enabled = cfg ? cfg->glass_animations : true;
+    st.window_always_on_top = session.window_ ? session.window_->IsAlwaysOnTop() : (cfg && cfg->always_on_top);
+    st.window_is_maximized_or_fullscreen =
+        session.window_ && (session.window_->IsMaximized() || session.window_->IsFullscreen());
     st.language = ui_bridge.ActiveLanguage();
     st.anim_playing = ui_bridge.IsAnimPlaying();
     st.anim_speed = ui_bridge.AnimSpeed();

@@ -295,6 +295,8 @@ std::unique_ptr<IPopupWindow> CreateWin32PopupWindow(void* owner_hwnd, const Pop
 std::unique_ptr<IDisplayColorMonitor> CreateWin32DisplayColorMonitor();
 
 bool GetWindowClientScreenRectPx(void* native_hwnd, int32_t out_rect[4]) noexcept;
+void MinimizeWindowHwnd(void* native_hwnd) noexcept;
+void ToggleMaximizeRestoreHwnd(void* native_hwnd) noexcept;
 bool QueryMonitorWorkAreaAtPointPx(int32_t screen_x, int32_t screen_y,
                                    int32_t out_rect[4], float* out_dpi_scale = nullptr) noexcept;
 bool ShowOpenImageFileDialogUtf8(void* owner_hwnd, std::string& out_path_utf8) noexcept;

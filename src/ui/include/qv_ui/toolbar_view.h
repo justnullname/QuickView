@@ -91,6 +91,8 @@ struct ToolbarRuntimeState {
     uint32_t    anim_frame_count = 0;
     float       anim_speed = 1.0f;
     float       bottom_safe_margin_dp = 0.0f;
+    bool        window_always_on_top = false;
+    bool        window_is_maximized_or_fullscreen = false;
 };
 
 struct ToolbarResolvedSlot {

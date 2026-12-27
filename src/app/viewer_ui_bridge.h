@@ -83,6 +83,12 @@ public:
     const qv::core::AppConfig* ActiveConfig() const noexcept;
     const qv::ui::UiTokens* ActiveTokens() const noexcept;
     void FlushPanelWritebacks(const qv::ui::UiPointerOutcome* outcome) noexcept;
+    void EnsureHydrated(bool register_commands = true) noexcept;
+    void BindUiGpuResourcesIfNeeded(qv::rhi::ISdfUiBatcher& batcher,
+                                    const qv::ui::UiTokens& tokens) noexcept;
+    void HandleWindowControlAction(qv::ui::WindowControlButton action) noexcept;
+    bool ShouldSkipCleanCanvasOverlay(bool cfg_dirty, bool has_pending_save,
+                                      bool titan_active, bool ctx_open, bool thumb_work) noexcept;
     qv::ui::UiRoot& Root() noexcept { return ui_root_; }
     const qv::ui::UiRoot& Root() const noexcept { return ui_root_; }
     ViewerGalleryBridge* GalleryBridge() noexcept { return gallery_bridge_.get(); }
@@ -137,6 +143,12 @@ private:
     bool                     anim_playing_ = true;
     float                    anim_speed_ = 1.0f;
     bool                     ui_timer_active_ = false;
+    bool                     ui_hydrated_ = false;
+    bool                     commands_registered_ = false;
+    bool                     ui_gpu_resources_bound_ = false;
+    uint32_t                 cached_sys_dblclick_ms_ = 500u;
+    uint64_t                 last_synced_cfg_epoch_ = ~uint64_t{0};
+    float                    last_overlay_raw_dpi_ = -1.0f;
     bool                     was_titan_loading_ = false;
     bool                     announced_titan_ram_guard_ = false;
     float                    last_observed_scale_ = -1.0f;

@@ -229,6 +229,7 @@ const SettingControlDesc kSchemaPartA[] = {
     QV_TOG(SettingsSection::Appearance, kDomView, StringId::Settings_Label_ShowOSD, "view.show_osd", "Show OSD", show_osd, nullptr, StringId::Count),
     QV_TOG(SettingsSection::Appearance, kDomView, StringId::Settings_Label_ShowToolbar, "view.show_toolbar", "Show Toolbar", show_toolbar, nullptr, StringId::Count),
     QV_TOG(SettingsSection::Appearance, kDomView, StringId::Settings_Label_LockToolbar, "view.lock_bottom_toolbar", "Lock Bottom Toolbar", lock_bottom_toolbar, nullptr, StringId::Count),
+    QV_TOG(SettingsSection::Appearance, kDomView, StringId::Settings_Label_AutoHideWindowControls, "view.auto_hide_window_controls", "Auto-Hide Window Controls", auto_hide_window_controls, nullptr, StringId::Count),
 
     // 2: Overlays & Gallery
     QV_HDR(SettingsSection::Overlays, StringId::Settings_Header_Panel, "InfoPanel"),

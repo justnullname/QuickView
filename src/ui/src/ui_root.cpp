@@ -62,10 +62,12 @@ bool UiRoot::Update(uint64_t now_ms,
     }
     ToolbarRuntimeState st = tb_state;
     if (exclusive_overlay_open_ || gallery_.IsFullGrid()) st.exclusive_overlay_open = true;
+    const bool wc_tick = win_controls_.Update(
+        now_ms, viewport_w_px, dpi_scale, st.exclusive_overlay_open, st.ui_animations_enabled);
     const bool tb_anim = toolbar_.Update(now_ms, viewport_w_px, viewport_h_px, dpi_scale, st, cmd_bus);
     const bool settings_anim = settings_.Update(now_ms, dpi_scale, st.ui_animations_enabled);
     const bool osd_active = osd_.Update(now_ms);
-    return gal_tick || tb_anim || settings_anim || (osd_active && osd_.IsShowingTransient());
+    return gal_tick || wc_tick || tb_anim || settings_anim || (osd_active && osd_.IsShowingTransient());
 }
 
 UiPointerOutcome UiRoot::HandlePointerMove(float x_px, float y_px, uint64_t now_ms,
@@ -94,13 +96,23 @@ UiPointerOutcome UiRoot::HandlePointerMove(float x_px, float y_px, uint64_t now_
         }
     }
 
+    const bool wc_hidden = exclusive_overlay_open_ || gallery_.IsFullGrid();
+    const auto wc_act = win_controls_.OnPointerMove(
+        x_px, y_px, now_ms, viewport_w_px, dpi_scale, wc_hidden, tb_state.ui_animations_enabled);
+    out.needs_redraw = out.needs_redraw || wc_act.needs_redraw;
+    if (wc_act.consumed) {
+        out.consumed = true;
+        out.cursor = qv::core::CursorShape::Default;
+        if (win_controls_.PressedButton() != WindowControlButton::None) return out;
+    }
+
     if (panels && panels->gallery) {
         const auto ga = gallery_.OnPointerMove(x_px, y_px, now_ms, viewport_w_px, viewport_h_px, dpi_scale, *panels->gallery);
         if (ga.closed_overlay) NotifyOverlayClosed(now_ms, arbiter);
         out.needs_redraw = out.needs_redraw || ga.needs_redraw;
         if (ga.consumed) {
             out.consumed = true;
-            out.cursor = ga.cursor;
+            if (!wc_act.consumed) out.cursor = ga.cursor;
             if (gallery_.IsFullGrid()) return out;
         }
     }
@@ -199,6 +211,13 @@ UiPointerOutcome UiRoot::HandlePointerDown(float x_px, float y_px, uint64_t now_
 
     ToolbarRuntimeState st = tb_state;
     if (exclusive_overlay_open_) st.exclusive_overlay_open = true;
+    const auto wc_down = win_controls_.OnPointerDown(
+        x_px, y_px, now_ms, viewport_w_px, dpi_scale, exclusive_overlay_open_);
+    if (wc_down.consumed) {
+        out.consumed = true;
+        out.needs_redraw = wc_down.needs_redraw;
+        return out;
+    }
     const ToolbarAction ta = toolbar_.OnPointerDown(
         x_px, y_px, now_ms, viewport_w_px, viewport_h_px, dpi_scale, st, cmd_bus, cmd_ctx);
     if (ta.consumed) {
@@ -268,6 +287,14 @@ UiPointerOutcome UiRoot::HandlePointerUp(float x_px, float y_px, uint64_t now_ms
     UiPointerOutcome out{};
     if (confirm_dialog_.IsOpen()) {
         out.consumed = true;
+        return out;
+    }
+    if (win_controls_.PressedButton() != WindowControlButton::None) {
+        const auto wc_up = win_controls_.OnPointerUp(
+            x_px, y_px, now_ms, viewport_w_px, dpi_scale, exclusive_overlay_open_ || gallery_.IsFullGrid());
+        out.consumed = wc_up.consumed;
+        out.needs_redraw = wc_up.needs_redraw;
+        out.win_ctrl_action = wc_up.action;
         return out;
     }
     const float top_inset = ComputeTopInsetPx(viewport_w_px, viewport_h_px, dpi_scale, panels);
@@ -372,6 +399,7 @@ UiPointerOutcome UiRoot::HandleKeyDown(uint32_t vk_code, uint64_t now_ms,
 
 void UiRoot::HandlePointerLeave(uint64_t now_ms) noexcept {
     toolbar_.OnPointerLeave(now_ms);
+    win_controls_.OnPointerLeave(now_ms);
     info_panel_.OnPointerLeave();
     minimap_.OnPointerLeave();
     gallery_.OnPointerLeave(now_ms);
@@ -396,8 +424,9 @@ void UiRoot::HandleFocusLost(uint64_t now_ms, qv::core::InputArbiter* arbiter) n
 
 bool UiRoot::HasVisibleUi(const UiPanelsContext* panels, float dpi_scale) const noexcept {
     const bool info_vis = info_panel_.IsVisible() && !exclusive_overlay_open_ && !gallery_.IsFullGrid();
+    const bool wc_vis = !exclusive_overlay_open_ && !gallery_.IsFullGrid() && win_controls_.IsVisible();
     if (toolbar_.IsVisible() || osd_.IsVisible() || debug_hud_.IsVisible() ||
-        info_vis || gallery_.IsVisible() || gallery_.IsTopHotspotVisualVisible() ||
+        info_vis || wc_vis || gallery_.IsVisible() || gallery_.IsTopHotspotVisualVisible() ||
         gesture_wheel_.IsActive() || confirm_dialog_.IsOpen() || settings_.IsOpen()) {
         return true;
     }
@@ -446,6 +475,12 @@ void UiRoot::EmitWithTokens(qv::rhi::ISdfUiBatcher& batcher,
     // Z-order 4: Bottom floating liquid-glass toolbar
     if (toolbar_.IsVisible() && !gallery_.IsFullGrid()) {
         toolbar_.Emit(batcher, tokens, viewport_w_px, viewport_h_px, st, cmd_bus);
+    }
+
+    // Z-order 4.5: Right-top floating ClearCapsule window controls
+    if (!exclusive_overlay_open_ && !gallery_.IsFullGrid() && win_controls_.IsVisible()) {
+        win_controls_.Emit(batcher, tokens, viewport_w_px, viewport_h_px,
+                           st.window_always_on_top, st.window_is_maximized_or_fullscreen, false);
     }
 
     // Z-order 5: Liquid-glass OSD capsule

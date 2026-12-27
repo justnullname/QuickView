@@ -255,4 +255,18 @@ qv::core::SystemThemeSnapshot QueryWin32SystemTheme() noexcept {
     return snap;
 }
 
+void MinimizeWindowHwnd(void* native_hwnd) noexcept {
+    HWND hwnd = static_cast<HWND>(native_hwnd);
+    if (hwnd && ::IsWindow(hwnd)) {
+        ::ShowWindow(hwnd, SW_MINIMIZE);
+    }
+}
+
+void ToggleMaximizeRestoreHwnd(void* native_hwnd) noexcept {
+    HWND hwnd = static_cast<HWND>(native_hwnd);
+    if (hwnd && ::IsWindow(hwnd)) {
+        ::ShowWindow(hwnd, ::IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+    }
+}
+
 } // namespace qv::pal

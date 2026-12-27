@@ -820,12 +820,12 @@ TEST(ThumbCacheAndPrimarySwapTests, SyncGalleryItemsRebuildsAcrossIdenticalHydra
     EXPECT_EQ(p2.gallery->items[1].full_path_utf8, "C:/qv_sync_test/beta_long_filename_0002.png");
     EXPECT_EQ(p2.gallery->items[2].full_path_utf8, "C:/qv_sync_test/gamma_long_filename_0003.png");
 
-    // JumpToIndexAndDecode tears down timers and WebView2 visual, and jumps to target index.
+    // JumpToIndexAndDecode tears down timers and jumps to target index without unnecessary WebView2 DComp Commit when WebView2 is inactive.
     win_ptr->killed_timers.clear();
     const uint32_t hides_before = rhi_ptr->webview_hide_calls;
     ASSERT_TRUE(session.JumpToIndexAndDecode(2u));
     EXPECT_EQ(nav->CurrentIndex(), 2);
-    EXPECT_GT(rhi_ptr->webview_hide_calls, hides_before);
+    EXPECT_EQ(rhi_ptr->webview_hide_calls, hides_before);
     EXPECT_NE(std::find(win_ptr->killed_timers.begin(), win_ptr->killed_timers.end(), ViewerSession::kTimerAnimFrame),
               win_ptr->killed_timers.end());
     EXPECT_NE(std::find(win_ptr->killed_timers.begin(), win_ptr->killed_timers.end(), ViewerSession::kTimerSvgRoi),
@@ -1275,6 +1275,7 @@ TEST(ThumbCacheAndPrimarySwapTests, ToolbarCommandsAndBindingsSurviveOver16Windo
         qv::app::UiTelemetryProviders tp{};
         tp.services = &services;
         ui->AttachProviders(tp);
+        ui->OnPostFrame0Hydrated();
         const auto pin_id = ViewerSessionTestAccessor::CmdBus(*session)->ResolveId("core.toolbar.pin");
         ASSERT_NE(pin_id, qv::core::kInvalidCommandId);
         const bool before = ui->IsToolbarPinned();
@@ -1319,6 +1320,7 @@ TEST(ThumbCacheAndPrimarySwapTests, MinimapSessionCursorResetToggleOsdDockWriteb
     tp.services = &services;
     tp.window = win_ptr;
     ui->AttachProviders(tp);
+    ui->OnPostFrame0Hydrated();
 
     // 1) Large overflowing image (2560x1440 at 1.0x in 1280x720 -> 2.0x overflow)
     ViewerSessionTestAccessor::SetImageAndClientSize(session, 2560u, 1440u, 1280u, 720u);

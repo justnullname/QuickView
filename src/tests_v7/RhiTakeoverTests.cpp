@@ -1,5 +1,6 @@
 #include "qv_pal/platform.h"
 #include "qv_rhi/rhi_device.h"
+#include "../rhi/src/rhi_internal.h"
 #include <gtest/gtest.h>
 #include <windows.h>
 #include <chrono>
@@ -695,6 +696,55 @@ TEST(RhiTakeoverTests, Win32WindowCursorShapeAndWmSetCursor) {
     EXPECT_EQ(::SendMessageW(hwnd, WM_SETCURSOR, reinterpret_cast<WPARAM>(hwnd),
                              MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)), TRUE);
     EXPECT_EQ(::GetCursor(), ::LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));
+}
+
+TEST(RhiTakeoverTests, DCompPresenterSetWebViewHiddenIsNoOpWhenUnattached) {
+    struct CountingDCompDevice final : public IDCompositionDevice {
+        uint32_t commit_calls = 0;
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) noexcept override { return E_NOINTERFACE; }
+        ULONG STDMETHODCALLTYPE AddRef() noexcept override { return 1; }
+        ULONG STDMETHODCALLTYPE Release() noexcept override { return 1; }
+        HRESULT STDMETHODCALLTYPE Commit() noexcept override { ++commit_calls; return S_OK; }
+        HRESULT STDMETHODCALLTYPE WaitForCommitCompletion() noexcept override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE GetFrameStatistics(DCOMPOSITION_FRAME_STATISTICS*) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateTargetForHwnd(HWND, BOOL, IDCompositionTarget**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateVisual(IDCompositionVisual**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateSurface(UINT, UINT, DXGI_FORMAT, DXGI_ALPHA_MODE, IDCompositionSurface**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateVirtualSurface(UINT, UINT, DXGI_FORMAT, DXGI_ALPHA_MODE, IDCompositionVirtualSurface**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateSurfaceFromHandle(HANDLE, IUnknown**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateSurfaceFromHwnd(HWND, IUnknown**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateTranslateTransform(IDCompositionTranslateTransform**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateScaleTransform(IDCompositionScaleTransform**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateRotateTransform(IDCompositionRotateTransform**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateSkewTransform(IDCompositionSkewTransform**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateMatrixTransform(IDCompositionMatrixTransform**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateTransformGroup(IDCompositionTransform**, UINT, IDCompositionTransform**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateTranslateTransform3D(IDCompositionTranslateTransform3D**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateScaleTransform3D(IDCompositionScaleTransform3D**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateRotateTransform3D(IDCompositionRotateTransform3D**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateMatrixTransform3D(IDCompositionMatrixTransform3D**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateTransform3DGroup(IDCompositionTransform3D**, UINT, IDCompositionTransform3D**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateEffectGroup(IDCompositionEffectGroup**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateRectangleClip(IDCompositionRectangleClip**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CreateAnimation(IDCompositionAnimation**) noexcept override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE CheckDeviceState(BOOL*) noexcept override { return E_NOTIMPL; }
+    };
+
+    qv::rhi::detail::DCompPresenter presenter;
+    presenter.ClearDCompDirty();
+    CountingDCompDevice mock_dev;
+    HWND fake_hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x12340001u));
+
+    presenter.SetWebViewVisualTransform(&mock_dev, nullptr, fake_hwnd, false,
+                                        0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
+    EXPECT_EQ(mock_dev.commit_calls, 0u);
+    EXPECT_FALSE(presenter.IsDCompDirty());
+
+    // Calling again stays strictly a no-op.
+    presenter.SetWebViewVisualTransform(&mock_dev, nullptr, fake_hwnd, false,
+                                        0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
+    EXPECT_EQ(mock_dev.commit_calls, 0u);
+    EXPECT_FALSE(presenter.IsDCompDirty());
 }
 
 } // namespace

@@ -29,6 +29,7 @@ private:
     bool     initialized_ = false;
     bool     controls_synced_ = false;
     uint32_t last_toolbar_epoch_ = 0u;
+    uint32_t last_view_epoch_ = 0u;
     uint32_t last_info_epoch_ = 0u;
     uint32_t last_minimap_epoch_ = 0u;
     uint32_t last_gallery_epoch_ = 0u;

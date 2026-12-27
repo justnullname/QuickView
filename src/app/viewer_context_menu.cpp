@@ -146,7 +146,11 @@ void ViewerContextMenu::OpenAtClientDip(ViewerSession& session, ViewerUiBridge& 
     BuildMenuModel(session, ui_bridge, top_actions, items);
     controller_.OpenRoot(std::move(top_actions), std::move(items));
 
+    ui_bridge.EnsureHydrated(true);
     const qv::ui::UiTokens tok = ResolveMenuTokens(ui_bridge, open_dpi_scale_);
+    if (auto* batcher = session.services_.rhi->UiBatcher()) {
+        ui_bridge.BindUiGpuResourcesIfNeeded(*batcher, tok);
+    }
 
     int32_t mw = 0, mh = 0;
     controller_.Root().MeasureAndLayout(tok, session.services_.rhi->UiBatcher(),

@@ -550,7 +550,7 @@ void ViewerSession::HandleDecodeFailure(const AsyncDecodeResult& res) {
             primary_tex_ = qv::rhi::kInvalidTexture;
             primary_tex_vram_bytes_ = 0u;
         }
-        services_.rhi->SetWebViewVisualTransform(window_->NativeHandle(), false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
+        if (media_bridge_ && media_bridge_->IsWebViewSvgActive()) services_.rhi->SetWebViewVisualTransform(window_->NativeHandle(), false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
     }
     img_logical_w_ = 0; img_logical_h_ = 0; img_raw_w_ = 0; img_raw_h_ = 0;
     if (window_) {

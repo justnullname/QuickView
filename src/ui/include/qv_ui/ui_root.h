@@ -14,6 +14,7 @@
 #include "qv_ui/settings_view.h"
 #include "qv_ui/toolbar_view.h"
 #include "qv_ui/ui_tokens.h"
+#include "qv_ui/window_controls_view.h"
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -49,6 +50,7 @@ struct UiPointerOutcome {
     float       info_offset_y_dp = 32.0f;
     bool                  minimap_closed = false;
     bool                  minimap_dock_changed = false;
+    WindowControlButton   win_ctrl_action = WindowControlButton::None;
     qv::core::CursorShape cursor = qv::core::CursorShape::Default;
     std::string           copy_text_utf8;
     std::string           copy_osd_utf8;
@@ -87,6 +89,9 @@ public:
 
     SettingsView& Settings() noexcept { return settings_; }
     const SettingsView& Settings() const noexcept { return settings_; }
+
+    WindowControlsView& WindowControls() noexcept { return win_controls_; }
+    const WindowControlsView& WindowControls() const noexcept { return win_controls_; }
 
     void OpenConfirmDialog(const ConfirmDialogView::OpenDesc& desc, uint64_t now_ms,
                            qv::core::InputArbiter* arbiter);
@@ -187,8 +192,9 @@ private:
     MinimapView       minimap_{};
     GalleryView       gallery_{};
     GestureWheelView  gesture_wheel_{};
-    ConfirmDialogView confirm_dialog_{};
-    SettingsView      settings_{};
+    ConfirmDialogView  confirm_dialog_{};
+    SettingsView       settings_{};
+    WindowControlsView win_controls_{};
     bool              exclusive_overlay_open_ = false;
     bool              prev_grid_hovered_ = false;
 };

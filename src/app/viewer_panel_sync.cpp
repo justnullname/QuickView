@@ -1,13 +1,127 @@
 #include "viewer_panel_sync.h"
 #include "viewer_config_bridge.h"
+#include "viewer_context_menu.h"
+#include "viewer_gallery_bridge.h"
+#include "viewer_input_router.h"
+#include "viewer_modal_bridge.h"
 #include "viewer_session.h"
+#include "viewer_settings_bridge.h"
+#include "viewer_toolbar_commands.h"
 #include "viewer_ui_bridge.h"
+#include "qv_ui/icon_library.h"
+#include <windows.h>
+#undef MOD_ALT
+#undef MOD_SHIFT
+#undef MOD_WIN
 #include <algorithm>
 
 namespace qv::app {
 
+void ViewerUiBridge::EnsureHydrated(bool register_commands) noexcept {
+    auto* session = static_cast<ViewerSession*>(orig_cb_ctx_);
+    if (!ui_hydrated_ && config_bridge_ && providers_.services) {
+        cached_sys_dblclick_ms_ = static_cast<uint32_t>(::GetDoubleClickTime());
+        const float dpi = providers_.window ? providers_.window->DpiScale() : 1.0f;
+        config_bridge_->Initialize(
+            providers_.services->config_store, providers_.services->platform.get(),
+            providers_.services->scheduler.get(), providers_.services->config_path_utf8,
+            dpi, false, qv::core::ThemeMode::System, -1.0f);
+        palette_ = config_bridge_->Palette();
+        if (panel_sync_) {
+            panel_sync_->SyncFromConfigStore(
+                providers_.services->config_store, ui_root_, config_bridge_->Tokens().resolved_language,
+                toolbar_pinned_, env_toolbar_pin_, gallery_bridge_->IsAllOpenDemoActive(),
+                session ? session->input_arbiter_.get() : nullptr, cached_sys_dblclick_ms_);
+        }
+        last_synced_cfg_epoch_ = providers_.services->config_store.Epoch();
+        last_overlay_raw_dpi_ = dpi;
+        ui_hydrated_ = true;
+    }
+    if (register_commands && !commands_registered_ && orig_cb_ctx_ && session) {
+        ViewerToolbarCommands::RegisterAll(*session, *this);
+        ViewerContextMenu::RegisterCommands(*session, *this);
+        if (input_router_) input_router_->RegisterCommands(*session, *this);
+        if (modal_bridge_) modal_bridge_->RegisterCommands(*session, *this);
+        if (settings_bridge_) settings_bridge_->RegisterCommands(*session, *this);
+        commands_registered_ = true;
+    }
+}
+
+void ViewerUiBridge::BindUiGpuResourcesIfNeeded(qv::rhi::ISdfUiBatcher& batcher,
+                                                const qv::ui::UiTokens& tokens) noexcept {
+    if (ui_gpu_resources_bound_ || !providers_.services || !providers_.services->rhi ||
+        !providers_.services->platform) {
+        return;
+    }
+    providers_.services->rhi->SetGlyphRasterizer(&providers_.services->platform->GlyphRasterizer());
+    batcher.SetDpiScale(tokens.dpi_scale);
+    batcher.SetGlassBlurEnabled(tokens.glass_enabled, tokens.glass_blur_radius_px);
+    (void)qv::ui::RegisterBuiltInIcons(batcher);
+    ui_gpu_resources_bound_ = true;
+}
+
+void ViewerUiBridge::HandleWindowControlAction(qv::ui::WindowControlButton action) noexcept {
+    if (action == qv::ui::WindowControlButton::None || !providers_.window) return;
+    switch (action) {
+        case qv::ui::WindowControlButton::Pin: {
+            if (!providers_.services) return;
+            bool next_top = false;
+            providers_.services->config_store.Mutate(qv::core::kDomView, [&](qv::core::AppConfig& c) {
+                c.always_on_top = !c.always_on_top;
+                next_top = c.always_on_top;
+            });
+            providers_.window->SetAlwaysOnTop(next_top);
+            if (providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);
+            break;
+        }
+        case qv::ui::WindowControlButton::Minimize:
+            qv::pal::MinimizeWindowHwnd(providers_.window->NativeHandle());
+            break;
+        case qv::ui::WindowControlButton::MaximizeRestore:
+            if (providers_.window->IsFullscreen()) providers_.window->SetFullscreen(false);
+            else qv::pal::ToggleMaximizeRestoreHwnd(providers_.window->NativeHandle());
+            break;
+        case qv::ui::WindowControlButton::Close:
+            providers_.window->Close();
+            break;
+        default:
+            break;
+    }
+}
+
+bool ViewerUiBridge::ShouldSkipCleanCanvasOverlay(bool cfg_dirty, bool has_pending_save,
+                                                  bool titan_active, bool ctx_open,
+                                                  bool thumb_work) noexcept {
+    if (!telemetry_out_path_.empty() || cfg_dirty || has_pending_save || titan_active ||
+        ctx_open || thumb_work ||
+        ui_root_.Toolbar().IsVisible() || ui_root_.Osd().IsVisible() ||
+        ui_root_.Hud().IsVisible() || ui_root_.Info().IsVisible() ||
+        ui_root_.WindowControls().IsVisible() || ui_root_.WindowControls().NeedsAnimTick() ||
+        ui_root_.Gallery().IsVisible() || ui_root_.Gallery().IsTopHotspotVisualVisible() ||
+        ui_root_.Gallery().NeedsAnimTick() || ui_root_.GestureWheel().IsActive() ||
+        ui_root_.ConfirmDialog().IsOpen() || ui_root_.Settings().IsOpen()) {
+        return false;
+    }
+    auto* session = static_cast<ViewerSession*>(orig_cb_ctx_);
+    if (!session || !gallery_bridge_) {
+        SyncUiAnimTimer(false);
+        return true;
+    }
+    const auto vd = qv::core::ComputeVisualDimensions(
+        session->img_logical_w_, session->img_logical_h_, session->view_.transform);
+    const bool maybe_overflow =
+        (session->primary_tex_ != qv::rhi::kInvalidTexture && vd.width > 0u && vd.height > 0u &&
+         (static_cast<float>(vd.width) * session->view_.scale > static_cast<float>(session->client_w_) + 1.0f ||
+          static_cast<float>(vd.height) * session->view_.scale > static_cast<float>(session->client_h_) + 1.0f));
+    if (!maybe_overflow) {
+        SyncUiAnimTimer(false);
+        return true;
+    }
+    return false;
+}
+
 qv::ui::Language ViewerUiBridge::ActiveLanguage() const noexcept {
-    return config_bridge_ ? config_bridge_->Tokens().resolved_language : qv::ui::Language::EnUs;
+    return (ui_hydrated_ && config_bridge_) ? config_bridge_->Tokens().resolved_language : qv::ui::Language::EnUs;
 }
 
 const qv::core::AppConfig* ViewerUiBridge::ActiveConfig() const noexcept {
@@ -15,7 +129,7 @@ const qv::core::AppConfig* ViewerUiBridge::ActiveConfig() const noexcept {
 }
 
 const qv::ui::UiTokens* ViewerUiBridge::ActiveTokens() const noexcept {
-    return config_bridge_ ? &config_bridge_->Tokens() : nullptr;
+    return (ui_hydrated_ && config_bridge_) ? &config_bridge_->Tokens() : nullptr;
 }
 
 void ViewerUiBridge::FlushPanelWritebacks(const qv::ui::UiPointerOutcome* outcome) noexcept {
@@ -34,6 +148,7 @@ void ViewerPanelSync::SyncFromConfigStore(qv::core::ConfigStore& store,
                                           uint32_t sys_dblclick_ms) noexcept {
     const auto& cfg = store.Config();
     const uint32_t tb_ep = store.DomainEpoch(qv::core::kDomToolbar);
+    const uint32_t vw_ep = store.DomainEpoch(qv::core::kDomView);
     const uint32_t in_ep = store.DomainEpoch(qv::core::kDomInfoPanel);
     const uint32_t mm_ep = store.DomainEpoch(qv::core::kDomMinimap);
     const uint32_t ga_ep = store.DomainEpoch(qv::core::kDomGallery);
@@ -48,6 +163,11 @@ void ViewerPanelSync::SyncFromConfigStore(qv::core::ConfigStore& store,
         if (io_toolbar_pinned) {
             root.Toolbar().ForceShowNow();
         }
+    }
+
+    if (!initialized_ || vw_ep != last_view_epoch_) {
+        last_view_epoch_ = vw_ep;
+        root.WindowControls().SetAutoHide(cfg.auto_hide_window_controls);
     }
 
     if (!initialized_ || in_ep != last_info_epoch_) {

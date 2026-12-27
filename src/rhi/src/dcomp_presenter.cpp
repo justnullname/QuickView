@@ -395,15 +395,22 @@ void DCompPresenter::SetWebViewVisualTransform(
     if (!slot) return;
 
     if (!visible) {
+        bool changed = false;
         if (slot->backdrop_attached && slot->root_visual && slot->backdrop_visual) {
             (void)slot->root_visual->RemoveVisual(slot->backdrop_visual.Get());
             slot->backdrop_attached = false;
+            changed = true;
         }
         if (slot->webview_attached && slot->root_visual && slot->webview_visual) {
             (void)slot->root_visual->RemoveVisual(slot->webview_visual.Get());
             slot->webview_attached = false;
+            changed = true;
         }
-        slot->webview_visible = false;
+        if (slot->webview_visible) {
+            slot->webview_visible = false;
+            changed = true;
+        }
+        if (!changed) return;
         dcomp_dirty_ = true;
         if (SUCCEEDED(dcomp_dev->Commit())) dcomp_dirty_ = false;
         return;

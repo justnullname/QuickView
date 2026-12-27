@@ -105,9 +105,15 @@ void ViewerSession::TeardownActiveMediaAndJobs() noexcept {
     uint64_t next_gen = 0;
     if (services_.scheduler) {
         next_gen = services_.scheduler->BumpGeneration(qv::core::JobLane::InteractiveDecode);
-        services_.scheduler->CancelLane(qv::core::JobLane::ComputeAndPlugin);
-        services_.scheduler->CancelLane(qv::core::JobLane::PrefetchAndMip);
-        services_.scheduler->CancelLane(qv::core::JobLane::ThumbnailAndIo);
+        if (!services_.scheduler->IsLaneIdle(qv::core::JobLane::ComputeAndPlugin)) {
+            services_.scheduler->CancelLane(qv::core::JobLane::ComputeAndPlugin);
+        }
+        if (!services_.scheduler->IsLaneIdle(qv::core::JobLane::PrefetchAndMip)) {
+            services_.scheduler->CancelLane(qv::core::JobLane::PrefetchAndMip);
+        }
+        if (!services_.scheduler->IsLaneIdle(qv::core::JobLane::ThumbnailAndIo)) {
+            services_.scheduler->CancelLane(qv::core::JobLane::ThumbnailAndIo);
+        }
     } else {
         next_gen = active_decode_gen_.load(std::memory_order_relaxed) + 1u;
     }
@@ -121,7 +127,7 @@ void ViewerSession::TeardownActiveMediaAndJobs() noexcept {
         media_bridge_->StopAnimation();
         media_bridge_->ClearSuppressNextActivation();
     }
-    if (services_.rhi && window_) {
+    if (services_.rhi && window_ && media_bridge_ && media_bridge_->IsWebViewSvgActive()) {
         services_.rhi->SetWebViewVisualTransform(window_->NativeHandle(), false, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0u);
     }
     InvalidateSvgRoi();

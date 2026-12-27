@@ -459,6 +459,7 @@ add_library(qv_ui STATIC
     ui/src/settings_view.cpp
     ui/src/settings_view_popup.cpp
     ui/src/settings_view_input.cpp
+    ui/src/window_controls_view.cpp
     ui/src/ui_root.cpp
 )
 target_include_directories(qv_ui PUBLIC

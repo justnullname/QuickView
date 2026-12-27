@@ -2950,6 +2950,16 @@
       "es": "Ocultar barra de título",
       "fr": "Auto-Hide Title Bar"
     },
+    "Settings_Label_AutoHideWindowControls": {
+      "en": "Auto-Hide Window Controls",
+      "zh_cn": "自动隐藏窗口控制按钮",
+      "zh_tw": "自動隱藏視窗控制按鈕",
+      "ja": "ウィンドウ操作ボタンを自動非表示",
+      "ru": "Автоскрытие кнопок окна",
+      "de": "Fenstersteuerelemente automatisch ausblenden",
+      "es": "Ocultar automáticamente los controles de ventana",
+      "fr": "Masquer automatiquement les boutons de fenêtre"
+    },
     "Settings_Label_RoundedCorners": {
       "en": "Rounded Corners",
       "zh_cn": "圆角窗口",

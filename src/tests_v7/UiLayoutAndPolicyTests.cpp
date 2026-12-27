@@ -2075,4 +2075,151 @@ TEST(UiLayoutAndPolicyTests, ConfirmDialogLifecycleExclusiveOverlayAndOnlineHelp
     EXPECT_NE(session.Commands()->FindByKey("core.sys.help"), nullptr);
 }
 
+TEST(UiLayoutAndPolicyTests, WindowControlsViewClearCapsuleAutoHideHitTestAndAvoidance) {
+    struct LocalBatcher final : public qv::rhi::ISdfUiBatcher {
+        std::vector<qv::rhi::SdfPrimitive> prims;
+        std::vector<std::string>           icons;
+        bool                               last_luma_enabled = false;
+        void SetGlassBlurEnabled(bool, float) noexcept override {}
+        void SetDpiScale(float) noexcept override {}
+        void SetAdaptiveGlyphLuma(bool en, const float*) noexcept override { last_luma_enabled = en; }
+        void PushPrimitive(const qv::rhi::SdfPrimitive& p) override { prims.push_back(p); }
+        void PushGlyphQuad(const qv::rhi::GlyphQuad&) override {}
+        void PushTextRun(std::string_view, float, float, float, float, uint32_t, std::string_view, bool) override {}
+        bool RegisterVectorIcon(const qv::rhi::IconPathDesc&) override { return true; }
+        bool PushVectorIcon(std::string_view id, float, float, float, uint32_t) override {
+            icons.emplace_back(id);
+            return true;
+        }
+        uint32_t ActiveGlassCount() const noexcept override { return 0u; }
+        uint32_t ActivePrimitiveCount() const noexcept override { return static_cast<uint32_t>(prims.size()); }
+        uint32_t ActiveGlyphCount() const noexcept override { return 0u; }
+        void FlushUiPasses(void*) override {}
+    };
+
+    const auto built_in = qv::ui::GetBuiltInIcons();
+    auto has_icon = [&](std::string_view id) {
+        for (const auto& ic : built_in) if (ic.icon_id == id) return true;
+        return false;
+    };
+    EXPECT_TRUE(has_icon("ui.minimize"));
+    EXPECT_TRUE(has_icon("ui.maximize"));
+    EXPECT_TRUE(has_icon("ui.restore"));
+
+    const auto cap = qv::ui::WindowControlsView::ComputeCapsuleRect(1280.0f, 1.0f);
+    EXPECT_FLOAT_EQ(cap.w, 116.0f);
+    EXPECT_FLOAT_EQ(cap.h, 32.0f);
+    EXPECT_FLOAT_EQ(cap.x, 1280.0f - 4.0f - 116.0f);
+    EXPECT_FLOAT_EQ(cap.y, 4.0f);
+    EXPECT_LE(1280.0f - cap.x, qv::ui::InfoPanel::kWindowControlsAvoidDp);
+
+    qv::ui::WindowControlsView wc;
+    qv::core::ThemePalette pal = qv::core::ResolveThemePalette(qv::core::ThemeMode::Dark, {});
+    const auto tok = qv::ui::ResolveUiTokens(pal, 1.0f, "en-us", true, 1.0f);
+    LocalBatcher b;
+
+    // Default auto_hide == true starts hidden and dormant (0 primitives, Update == false).
+    EXPECT_TRUE(wc.IsAutoHide());
+    EXPECT_FALSE(wc.IsVisible());
+    EXPECT_FALSE(wc.Update(1000u, 1280.0f, 1.0f, false, true));
+    wc.Emit(b, tok, 1280.0f, 720.0f, false, false, false);
+    EXPECT_TRUE(b.prims.empty());
+    EXPECT_TRUE(b.icons.empty());
+
+    // Enter top-right hotzone -> reveals; leave -> dwells 600ms + fades 180ms -> returns dormant.
+    const auto hz = qv::ui::WindowControlsView::ComputeHotzoneRect(1280.0f, 1.0f);
+    const auto mv = wc.OnPointerMove(hz.CenterX(), 10.0f, 1000u, 1280.0f, 1.0f, false, true);
+    EXPECT_TRUE(mv.needs_redraw);
+    EXPECT_TRUE(wc.IsVisible());
+    for (uint64_t t = 1016u; t <= 1250u; t += 16u) {
+        (void)wc.Update(t, 1280.0f, 1.0f, false, true);
+    }
+    EXPECT_FLOAT_EQ(wc.Opacity(), 1.0f);
+
+    wc.OnPointerLeave(2000u);
+    EXPECT_TRUE(wc.Update(2500u, 1280.0f, 1.0f, false, true)); // still dwelling (<600ms)
+    EXPECT_FLOAT_EQ(wc.Opacity(), 1.0f);
+    bool keep = true;
+    for (uint64_t t = 2620u; t <= 3000u && keep; t += 20u) {
+        keep = wc.Update(t, 1280.0f, 1.0f, false, true);
+    }
+    EXPECT_FALSE(keep);
+    EXPECT_FALSE(wc.IsVisible());
+
+    // auto_hide == false stays visible, emits canonical ClearCapsule + subtle translucent Pin plinth (with hairline) + 4 icons.
+    wc.SetAutoHide(false);
+    EXPECT_TRUE(wc.IsVisible());
+    wc.Emit(b, tok, 1280.0f, 720.0f, true, true, false);
+    ASSERT_EQ(b.prims.size(), 2u); // ClearCapsule + subtle Pin plinth (0 hover droplet when idle!)
+    EXPECT_GT(b.prims[1].border_width, 0.5f);
+    EXPECT_LT(((b.prims[1].fill_rgba8 >> 24u) & 0xFFu), 0x40u); // Airy translucent fill, NOT loud opaque disc!
+    const auto expected_cap = tok.BuildSurfacePrimitive(
+        qv::ui::SurfaceVariant::ClearCapsule, cap, cap.h * 0.5f, 1.0f);
+    EXPECT_FLOAT_EQ(b.prims[0].glass_strength, expected_cap.glass_strength);
+    EXPECT_FLOAT_EQ(b.prims[0].border_width, expected_cap.border_width);
+    EXPECT_EQ(b.prims[0].fill_rgba8, expected_cap.fill_rgba8);
+    ASSERT_EQ(b.icons.size(), 4u);
+    EXPECT_EQ(b.icons[0], "view.unpin");
+    EXPECT_EQ(b.icons[1], "ui.minimize");
+    EXPECT_EQ(b.icons[2], "ui.restore");
+    EXPECT_EQ(b.icons[3], "ui.close");
+
+    // Hovering Minimize activates spring LiquidDroplet with C3 smin fusion to active Pin plinth, then goes dormant.
+    const auto min_br = qv::ui::WindowControlsView::ComputeButtonRect(qv::ui::WindowControlButton::Minimize, 1280.0f, 1.0f);
+    (void)wc.OnPointerMove(min_br.CenterX(), min_br.CenterY(), 3020u, 1280.0f, 1.0f, false, true);
+    bool droplet_dormant = false;
+    for (uint64_t t = 3036u; t <= 4200u; t += 16u) {
+        if (!wc.Update(t, 1280.0f, 1.0f, false, true)) { droplet_dormant = true; break; }
+    }
+    EXPECT_TRUE(droplet_dormant);
+    b.prims.clear();
+    wc.Emit(b, tok, 1280.0f, 720.0f, true, false, false);
+    ASSERT_EQ(b.prims.size(), 3u); // ClearCapsule + Pin plinth + Hover LiquidDroplet
+    EXPECT_GT(b.prims[2].glass_strength, 0.5f);
+    EXPECT_GT(b.prims[2].smin_k, 1.0f); // C3 smooth-min fusion with adjacent active Pin plinth
+
+    // Hidden under exclusive overlay / FullGrid (0 primitives).
+    b.prims.clear();
+    b.icons.clear();
+    EXPECT_FALSE(wc.Update(4300u, 1280.0f, 1.0f, true, true));
+    EXPECT_FALSE(wc.IsVisible());
+    wc.Emit(b, tok, 1280.0f, 720.0f, false, false, true);
+    EXPECT_TRUE(b.prims.empty());
+    EXPECT_TRUE(b.icons.empty());
+
+    // Restore visibility and hit-test all 4 buttons.
+    (void)wc.Update(4400u, 1280.0f, 1.0f, false, true);
+    const qv::ui::WindowControlButton btns[4] = {
+        qv::ui::WindowControlButton::Pin,
+        qv::ui::WindowControlButton::Minimize,
+        qv::ui::WindowControlButton::MaximizeRestore,
+        qv::ui::WindowControlButton::Close,
+    };
+    for (auto btn : btns) {
+        const auto br = qv::ui::WindowControlsView::ComputeButtonRect(btn, 1280.0f, 1.0f);
+        EXPECT_EQ(wc.HitTestButton(br.CenterX(), br.CenterY(), 1280.0f, 1.0f), btn);
+        const auto dn = wc.OnPointerDown(br.CenterX(), br.CenterY(), 3210u, 1280.0f, 1.0f, false);
+        EXPECT_TRUE(dn.consumed);
+        const auto up = wc.OnPointerUp(br.CenterX(), br.CenterY(), 3220u, 1280.0f, 1.0f, false);
+        EXPECT_TRUE(up.consumed);
+        EXPECT_EQ(up.action, btn);
+    }
+
+    // UiRoot hides WindowControls under Settings / FullGrid.
+    qv::ui::UiRoot root;
+    root.WindowControls().SetAutoHide(false);
+    EXPECT_TRUE(root.HasVisibleUi(nullptr, 1.0f));
+    root.SetExclusiveOverlayOpen(true, 3300u, nullptr);
+    EXPECT_FALSE(root.HasVisibleUi(nullptr, 1.0f));
+    root.SetExclusiveOverlayOpen(false, 3310u, nullptr);
+    EXPECT_TRUE(root.HasVisibleUi(nullptr, 1.0f));
+    root.Gallery().Open(qv::ui::GalleryMode::FullGrid, 0, 3320u);
+    b.prims.clear();
+    b.icons.clear();
+    qv::ui::ToolbarRuntimeState tb_st{};
+    root.EmitWithTokens(b, tok, 1280.0f, 720.0f, tb_st, nullptr, nullptr, nullptr);
+    EXPECT_TRUE(b.prims.empty());
+    EXPECT_TRUE(b.icons.empty());
+}
+
 } // namespace

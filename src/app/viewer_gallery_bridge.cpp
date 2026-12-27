@@ -276,6 +276,10 @@ void ViewerGalleryBridge::ApplyUiOutcome(ViewerSession& session, ViewerUiBridge&
     if (!out.open_url_utf8.empty()) {
         (void)qv::pal::OpenExternalUrlUtf8(out.open_url_utf8);
     }
+    if (out.win_ctrl_action != qv::ui::WindowControlButton::None) {
+        ui_bridge.HandleWindowControlAction(out.win_ctrl_action);
+        return;
+    }
     SyncGalleryVisibilityCache(session, ui_bridge);
     if (out.gallery_open_index >= 0) {
         (void)session.JumpToIndexAndDecode(static_cast<size_t>(out.gallery_open_index));
@@ -312,9 +316,12 @@ qv::ui::UiPanelsContext ViewerGalleryBridge::PreparePanelsContext(
         session.view_.scale = std::max({2.0f, min_ov_w, min_ov_h});
     }
     SyncGalleryVisibilityCache(session, ui_bridge);
-    // Refresh gallery_items_ views from current navigator generation BEFORE pumping uploads
-    // so CacheThumbnailFrame never compares string_views into a reloaded/freed navigator list.
-    SyncGalleryItems(session, ui_bridge);
+    // Refresh gallery_items_ when Gallery is visible or during pointer interaction (!allow_gpu_work)
+    // so directory hydration never rebuilds the vector on clean-canvas render frames.
+    if (!allow_gpu_work || ui_bridge.Root().Gallery().IsVisible() ||
+        ui_bridge.Root().Gallery().IsTopHotspotVisualVisible()) {
+        SyncGalleryItems(session, ui_bridge);
+    }
     if (allow_gpu_work && session.services_.rhi && ui_bridge.Root().Gallery().IsVisible()) {
         (void)PumpPendingThumbUploads(session.services_.rhi.get(), ui_bridge);
     }
