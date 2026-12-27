@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include "qv_core/config_store.h"
 #include "qv_core/hotkey_table.h"
+#include "qv_core/mouse_gesture_table.h"
 #include "qv_pal/platform.h"
 #include "viewer_config_bridge.h"
 #include <windows.h>
@@ -729,4 +730,117 @@ TEST(ConfigStoreTests, HotkeyTableDefaultsResolveConflictFormatAndUnboundJson) {
     qv::core::ConfigStore recovered;
     ASSERT_TRUE(recovered.LoadFromJsonBytes(AsBytes(empty_hk)));
     EXPECT_EQ(recovered.Config().hotkey_rules.size(), defs.size());
+}
+
+TEST(ConfigStoreTests, MultiHotkeyBindingsConflictStripTombstoneAndReset) {
+    qv::core::ConfigStore store;
+    auto& rules = store.Config().hotkey_rules;
+    EXPECT_FALSE(qv::core::IsActionHotkeysModified(rules, "core.transform.rotate_right"));
+
+    // Add 2nd, 3rd, 4th combo; duplicates are ignored.
+    EXPECT_TRUE(qv::core::AddHotkeyBinding(rules, "core.transform.rotate_right", 'E', 0u).changed);
+    EXPECT_FALSE(qv::core::AddHotkeyBinding(rules, "core.transform.rotate_right", 'E', 0u).changed);
+    EXPECT_TRUE(qv::core::AddHotkeyBinding(rules, "core.transform.rotate_right", 'K', 0u).changed);
+    EXPECT_TRUE(qv::core::AddHotkeyBinding(rules, "core.transform.rotate_right", 'L', 0u).changed);
+    EXPECT_TRUE(qv::core::IsActionHotkeysModified(rules, "core.transform.rotate_right"));
+
+    qv::core::HotkeyRule list[qv::core::kMaxHotkeysPerAction]{};
+    EXPECT_EQ(qv::core::CollectHotkeysForAction(rules, "core.transform.rotate_right", list), 4u);
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(rules, 'R', 0u), "core.transform.rotate_right");
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(rules, 'E', 0u), "core.transform.rotate_right");
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(rules, 'L', 0u), "core.transform.rotate_right");
+
+    // 5th combo replaces the 4th ('L' -> 'P').
+    EXPECT_TRUE(qv::core::AddHotkeyBinding(rules, "core.transform.rotate_right", 'P', 0u).changed);
+    EXPECT_EQ(qv::core::CollectHotkeysForAction(rules, "core.transform.rotate_right", list), 4u);
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(rules, 'L', 0u), "");
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(rules, 'P', 0u), "core.transform.rotate_right");
+
+    // Conflict strip removes only the conflicting combo from a multi-bound action.
+    auto conf = qv::core::AddHotkeyBinding(rules, "core.view.fit", 'E', 0u);
+    EXPECT_TRUE(conf.cleared_conflict);
+    EXPECT_EQ(conf.conflicted_action, "core.transform.rotate_right");
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(rules, 'E', 0u), "core.view.fit");
+    EXPECT_EQ(qv::core::CollectHotkeysForAction(rules, "core.transform.rotate_right", list), 3u);
+
+    // Removing one keeps others; removing last leaves vk=0 tombstone preserved across JSON round-trip.
+    EXPECT_TRUE(qv::core::RemoveHotkeyBinding(rules, "core.view.fit", 'E', 0u));
+    EXPECT_TRUE(qv::core::RemoveHotkeyBinding(rules, "core.view.fit", 'F', 0u));
+    const auto* fit_tomb = qv::core::FindHotkeyRuleByAction(rules, "core.view.fit");
+    ASSERT_NE(fit_tomb, nullptr);
+    EXPECT_EQ(fit_tomb->vk, 0u);
+    const std::string json = store.SerializeToJsonUtf8();
+    qv::core::ConfigStore reloaded;
+    ASSERT_TRUE(reloaded.LoadFromJsonBytes(AsBytes(json)));
+    EXPECT_EQ(qv::core::FindHotkeyRuleByAction(reloaded.Config().hotkey_rules, "core.view.fit")->vk, 0u);
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(reloaded.Config().hotkey_rules, 'P', 0u), "core.transform.rotate_right");
+
+    // ResetActionHotkeysToDefault restores canonical single default binding.
+    EXPECT_TRUE(qv::core::ResetActionHotkeysToDefault(rules, "core.transform.rotate_right"));
+    EXPECT_FALSE(qv::core::IsActionHotkeysModified(rules, "core.transform.rotate_right"));
+    EXPECT_EQ(qv::core::CollectHotkeysForAction(rules, "core.transform.rotate_right", list), 1u);
+    EXPECT_EQ(list[0].vk, static_cast<uint16_t>('R'));
+}
+
+TEST(ConfigStoreTests, MouseGestureTablePresetsCompatibilityResolveAndJsonRoundTrip) {
+    qv::core::ConfigStore store;
+    EXPECT_EQ(qv::core::DetectMouseGesturePreset(store.Config().mouse_gestures), 0);
+
+    std::vector<qv::core::MouseGestureRule> rules;
+    qv::core::PopulateMouseGesturePreset(qv::core::MouseGesturePreset::StandardViewer, rules);
+    EXPECT_EQ(qv::core::DetectMouseGesturePreset(rules), 1);
+    qv::core::PopulateMouseGesturePreset(qv::core::MouseGesturePreset::MinimalBrowser, rules);
+    EXPECT_EQ(qv::core::DetectMouseGesturePreset(rules), 2);
+
+    // Compatibility guards reject physical self-conflicts and mismatched action kinds.
+    EXPECT_FALSE(qv::core::IsMouseModCompatibleWithTrigger(
+        static_cast<uint8_t>(qv::core::MouseMod::HoldLeft), static_cast<uint8_t>(qv::core::MouseTrig::LeftDrag)));
+    EXPECT_FALSE(qv::core::IsMouseModCompatibleWithTrigger(
+        static_cast<uint8_t>(qv::core::MouseMod::HoldRight), static_cast<uint8_t>(qv::core::MouseTrig::RightClick)));
+    EXPECT_FALSE(qv::core::IsMouseModCompatibleWithTrigger(
+        static_cast<uint8_t>(qv::core::MouseMod::HoldMiddle), static_cast<uint8_t>(qv::core::MouseTrig::MiddleClick)));
+    EXPECT_FALSE(qv::core::IsMouseModCompatibleWithTrigger(
+        static_cast<uint8_t>(qv::core::MouseMod::HoldX1), static_cast<uint8_t>(qv::core::MouseTrig::X1Drag)));
+    EXPECT_FALSE(qv::core::IsMouseModCompatibleWithTrigger(
+        static_cast<uint8_t>(qv::core::MouseMod::HoldX2), static_cast<uint8_t>(qv::core::MouseTrig::X2Click)));
+    EXPECT_TRUE(qv::core::IsMouseModCompatibleWithTrigger(
+        static_cast<uint8_t>(qv::core::MouseMod::HoldRight), static_cast<uint8_t>(qv::core::MouseTrig::VerticalWheel)));
+
+    EXPECT_TRUE(qv::core::IsMouseActionCompatibleWithTrigger("core.mouse.window_drag", static_cast<uint8_t>(qv::core::MouseTrig::LeftDrag)));
+    EXPECT_FALSE(qv::core::IsMouseActionCompatibleWithTrigger("core.mouse.window_drag", static_cast<uint8_t>(qv::core::MouseTrig::VerticalWheel)));
+    EXPECT_TRUE(qv::core::IsMouseActionCompatibleWithTrigger("core.mouse.navigate", static_cast<uint8_t>(qv::core::MouseTrig::VerticalWheel)));
+    EXPECT_FALSE(qv::core::IsMouseActionCompatibleWithTrigger("core.sys.exit", static_cast<uint8_t>(qv::core::MouseTrig::LeftDrag)));
+    EXPECT_TRUE(qv::core::IsMouseActionCompatibleWithTrigger("core.sys.exit", static_cast<uint8_t>(qv::core::MouseTrig::MiddleClick)));
+    EXPECT_TRUE(qv::core::IsMouseActionCompatibleWithTrigger("", static_cast<uint8_t>(qv::core::MouseTrig::LeftDrag)));
+
+    // Exact match resolution including Ctrl+Wheel, legacy RightHoldWheel, MiddleClick, X1/X2.
+    qv::core::PopulateMouseGesturePreset(qv::core::MouseGesturePreset::Default, rules);
+    EXPECT_EQ(qv::core::ResolveMouseGesture(rules, qv::core::MouseModMask::kCtrl,
+        static_cast<uint8_t>(qv::core::MouseTrig::VerticalWheel)), "core.mouse.zoom_lock_window");
+    EXPECT_EQ(qv::core::ResolveMouseGesture(rules, 0u,
+        static_cast<uint8_t>(qv::core::MouseTrig::MiddleClick)), "core.sys.exit");
+    EXPECT_EQ(qv::core::ResolveMouseGesture(rules, 0u,
+        static_cast<uint8_t>(qv::core::MouseTrig::X1Click)), "core.nav.prev");
+    EXPECT_EQ(qv::core::ResolveMouseGesture(rules, 0u,
+        static_cast<uint8_t>(qv::core::MouseTrig::X2Click)), "core.nav.next");
+
+    rules.push_back({0u, 0u, static_cast<uint8_t>(qv::core::MouseTrig::RightHoldWheel), "core.mouse.navigate"});
+    qv::core::NormalizeMouseGestureRules(rules);
+    EXPECT_EQ(qv::core::ResolveMouseGesture(rules, qv::core::MouseModMask::kHoldRight,
+        static_cast<uint8_t>(qv::core::MouseTrig::VerticalWheel)), "core.mouse.navigate");
+    EXPECT_EQ(qv::core::DetectMouseGesturePreset(rules), 3); // Custom
+
+    // AddUnusedMouseGestureRule appends compatible empty rule; SyncWheelZoomModeRule updates unmodified V-Wheel.
+    const size_t before_add = rules.size();
+    EXPECT_TRUE(qv::core::AddUnusedMouseGestureRule(rules));
+    EXPECT_EQ(rules.size(), before_add + 1u);
+    qv::core::SyncWheelZoomModeRule(rules, false);
+    EXPECT_EQ(qv::core::ResolveMouseGesture(rules, 0u,
+        static_cast<uint8_t>(qv::core::MouseTrig::VerticalWheel)), "core.mouse.navigate");
+
+    store.Config().mouse_gestures = rules;
+    const std::string json = store.SerializeToJsonUtf8();
+    qv::core::ConfigStore reloaded;
+    ASSERT_TRUE(reloaded.LoadFromJsonBytes(AsBytes(json)));
+    EXPECT_EQ(reloaded.Config().mouse_gestures, rules);
 }

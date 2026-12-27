@@ -1836,4 +1836,83 @@ TEST(ThumbCacheAndPrimarySwapTests, ViewerInputRouterReboundHotkeysUnboundAndDef
     ViewerSessionTestAccessor::Teardown(session);
 }
 
+TEST(ThumbCacheAndPrimarySwapTests, ViewerInputRouterMouseGesturesExecuteRealActions) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.scheduler = qv::core::CreateJobScheduler(1);
+    services.platform = qv::pal::CreateWin32Platform();
+    services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    auto fs = std::make_unique<MockThumbFileSystem>();
+    fs->entries = {
+        {"a.png", "C:/qv_mg_test/a.png", 100u, 10u, false, false},
+        {"b.png", "C:/qv_mg_test/b.png", 200u, 20u, false, false},
+        {"c.png", "C:/qv_mg_test/c.png", 300u, 30u, false, false},
+    };
+    services.file_system = std::move(fs);
+    services.rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+    services.config_store.SetBenchMode(true);
+
+    ViewerSession session(services);
+    ViewerSessionTestAccessor::SetWindow(session, std::make_unique<MockWindow>());
+    ViewerSessionTestAccessor::SetPrimaryTex(session, qv::rhi::RhiTextureHandle{1u});
+    ViewerSessionTestAccessor::SetImageAndClientSize(session, 1000u, 800u, 1000u, 800u);
+    auto* nav = ViewerSessionTestAccessor::Navigator(session);
+    auto* ui = ViewerSessionTestAccessor::UiBridge(session);
+    ASSERT_NE(nav, nullptr);
+    ASSERT_NE(ui, nullptr);
+    ASSERT_TRUE(nav->OpenDirectory("C:/qv_mg_test"));
+    ASSERT_TRUE(nav->JumpToIndex(1u));
+    qv::app::ViewerToolbarCommands::RegisterAll(session, *ui);
+
+    auto& cfg = services.config_store.Config();
+    qv::app::ViewerInputRouter router;
+    router.RegisterCommands(session, *ui);
+
+    // 1. Default X1Click -> prev (1 -> 0), X2Click -> next (0 -> 1).
+    auto send_btn = [&](qv::core::MouseButton btn, uint64_t ts) {
+        qv::core::InputEvent ev{};
+        ev.type = qv::core::InputEventType::MouseDown;
+        ev.button = btn;
+        ev.x_dip = 500.0f; ev.y_dip = 400.0f;
+        router.HandleInput(session, *ui, ev, ts);
+        ev.type = qv::core::InputEventType::MouseUp;
+        router.HandleInput(session, *ui, ev, ts + 20u);
+    };
+    send_btn(qv::core::MouseButton::X1, 1000u);
+    EXPECT_EQ(nav->CurrentIndex(), 0);
+    send_btn(qv::core::MouseButton::X2, 1100u);
+    EXPECT_EQ(nav->CurrentIndex(), 1);
+
+    // 2. Custom MiddleClick -> core.transform.rotate_right rotates image CW.
+    for (auto& r : cfg.mouse_gestures) {
+        if (r.mod1 == 0u && r.mod2 == 0u && r.trigger == 4u /*MiddleClick*/) {
+            r.action_id = "core.transform.rotate_right";
+        }
+    }
+    send_btn(qv::core::MouseButton::Middle, 1200u);
+    EXPECT_EQ(ViewerSessionTestAccessor::View(session).transform.user_rot_steps, 1u);
+
+    // 3. Default VerticalWheel zooms in; Shift+VerticalWheel navigates next; Alt+VerticalWheel adjusts zoom_step.
+    const float scale0 = ViewerSessionTestAccessor::View(session).scale;
+    qv::core::InputEvent wh{};
+    wh.type = qv::core::InputEventType::MouseWheel;
+    wh.wheel_delta = 1.0f;
+    wh.x_dip = 500.0f; wh.y_dip = 400.0f;
+    router.HandleInput(session, *ui, wh, 1300u);
+    EXPECT_GT(ViewerSessionTestAccessor::View(session).scale, scale0);
+
+    wh.mods = qv::core::MOD_SHIFT;
+    wh.wheel_delta = -1.0f;
+    router.HandleInput(session, *ui, wh, 1400u);
+    EXPECT_EQ(nav->CurrentIndex(), 2);
+
+    const float step0 = cfg.zoom_step;
+    wh.mods = qv::core::MOD_ALT;
+    wh.wheel_delta = 1.0f;
+    router.HandleInput(session, *ui, wh, 1500u);
+    EXPECT_NEAR(cfg.zoom_step, step0 + 0.05f, 1e-4f);
+
+    ViewerSessionTestAccessor::Teardown(session);
+}
+
 } // namespace

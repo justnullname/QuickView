@@ -137,6 +137,9 @@ void PopulateTokensFromPalette(UiTokens& t,
         t.ambient_cloud_tint = glass_enabled ? 0x451D222Eu : 0xF5181B22u;
         t.solid_utility_fill = 0xCC101216u;
         t.subcard_fill = 0x1EFFFFFFu;
+        t.secondary_fill = 0x16FFFFFFu;
+        t.secondary_hover = 0x26FFFFFFu;
+        t.secondary_fg = palette.text_primary;
     } else {
         t.bg_normal = 0x00000000u;
         t.bg_hover = 0x0D000000u;  // 5% black hover highlight (no glass-on-glass)
@@ -151,15 +154,15 @@ void PopulateTokensFromPalette(UiTokens& t,
         t.ambient_cloud_tint = glass_enabled ? 0x64F3F6FBu : 0xF7F4F6FAu;
         t.solid_utility_fill = 0xCC101216u;
         t.subcard_fill = 0x14000000u;
+        t.secondary_fill = 0x0F000000u;
+        t.secondary_hover = 0x1A000000u;
+        t.secondary_fg = palette.text_primary;
     }
 
-    t.secondary_fill = 0xB022262Eu;
-    t.secondary_hover = 0xCC303540u;
     t.secondary_active = 0xCC256428u;
     t.secondary_active_hover = 0xE62E7D32u;
     t.secondary_active_border = 0x9966BB6Au;
     t.secondary_active_fg = 0xFFE8F5E9u;
-    t.secondary_fg = 0xFFD8DEE9u;
 
     t.specular_alpha = palette.glass_specular_alpha;
     t.noise_alpha = 0.010f;

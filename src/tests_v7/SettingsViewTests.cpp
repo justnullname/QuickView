@@ -1,5 +1,6 @@
 #include "qv_core/config_store.h"
 #include "qv_core/hotkey_table.h"
+#include "qv_core/mouse_gesture_table.h"
 #include "qv_core/input_arbiter.h"
 #include "qv_core/theme_system.h"
 #include "qv_ui/settings_schema.h"
@@ -574,10 +575,10 @@ TEST(SettingsViewTests, HotkeyRecorderCaptureEscConflictUnbindAndReset) {
 
     const Rect panel = sv.ComputePanelRect(1280.0f, 800.0f, 1.0f);
     const float row_cy = panel.y + SettingsView::kTopBarDp + 10.0f + 4.0f + SettingsView::kRowHeightDp * 0.5f;
-    const float pill_cx = panel.Right() - 22.0f - 10.0f - 8.0f - 70.0f;
+    const float add_cx = panel.Right() - 22.0f - 10.0f - 8.0f - 12.0f; // trailing 24dp '+' pill
 
-    // 1. Click pill enters capture mode; modifier-only keys keep waiting.
-    (void)sv.OnPointerDown(pill_cx, row_cy, 1280.0f, 800.0f, tokens, cfg);
+    // 1. Click '+' enters capture mode; modifier-only keys keep waiting.
+    (void)sv.OnPointerDown(add_cx, row_cy, 1280.0f, 800.0f, tokens, cfg);
     EXPECT_TRUE(sv.IsCapturingHotkey());
     auto r = sv.OnKeyDown(qv::core::kVkShift, qv::core::MOD_SHIFT, tokens, cfg);
     EXPECT_TRUE(r.consumed);
@@ -590,11 +591,12 @@ TEST(SettingsViewTests, HotkeyRecorderCaptureEscConflictUnbindAndReset) {
     EXPECT_TRUE(sv.IsOpen());
     EXPECT_FALSE(sv.IsCapturingHotkey());
 
-    // 3. Capture 'R' -> conflicts with core.transform.rotate_right -> clears conflict & shows hint!
-    (void)sv.OnPointerDown(pill_cx, row_cy, 1280.0f, 800.0f, tokens, cfg);
+    // 3. Capture 'R' -> ADDS 2nd combo while keeping F11; strips 'R' from rotate_right & shows conflict hint!
+    (void)sv.OnPointerDown(add_cx, row_cy, 1280.0f, 800.0f, tokens, cfg);
     r = sv.OnKeyDown('R', 0u, tokens, cfg);
     EXPECT_TRUE(r.config_changed);
     EXPECT_FALSE(sv.IsCapturingHotkey());
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(cfg.hotkey_rules, qv::core::kVkF11, 0u), "core.view.fullscreen");
     EXPECT_EQ(qv::core::ResolveHotkeyAction(cfg.hotkey_rules, 'R', 0u), "core.view.fullscreen");
     EXPECT_EQ(qv::core::FindHotkeyRuleByAction(cfg.hotkey_rules, "core.transform.rotate_right")->vk, 0u);
     spy.texts.clear();
@@ -602,20 +604,46 @@ TEST(SettingsViewTests, HotkeyRecorderCaptureEscConflictUnbindAndReset) {
     EXPECT_NE(std::find(spy.texts.begin(), spy.texts.end(),
                         GetString(Language::EnUs, StringId::Settings_Hotkey_Conflict)), spy.texts.end());
 
-    // 4. Backspace unbinds to vk == 0.
-    (void)sv.OnPointerDown(pill_cx, row_cy, 1280.0f, 800.0f, tokens, cfg);
+    // 4. Clicking the rightmost binding chip ('R') removes ONLY 'R' and preserves F11!
+    const float r_chip_cx = panel.Right() - 22.0f - 10.0f - 8.0f - 24.0f - 4.0f - 12.0f;
+    r = sv.OnPointerDown(r_chip_cx, row_cy, 1280.0f, 800.0f, tokens, cfg);
+    EXPECT_TRUE(r.config_changed);
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(cfg.hotkey_rules, 'R', 0u), "");
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(cfg.hotkey_rules, qv::core::kVkF11, 0u), "core.view.fullscreen");
+
+    // 5. Backspace during capture unbinds all bindings to vk == 0.
+    sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
+    (void)sv.OnPointerDown(add_cx, row_cy, 1280.0f, 800.0f, tokens, cfg);
     r = sv.OnKeyDown(qv::core::kVkBack, 0u, tokens, cfg);
     EXPECT_TRUE(r.config_changed);
     EXPECT_EQ(qv::core::FindHotkeyRuleByAction(cfg.hotkey_rules, "core.view.fullscreen")->vk, 0u);
 
-    // 5. Per-row reset button restores F11.
+    // 6. Per-row reset button restores F11.
     sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
-    const float reset_cx = panel.Right() - 22.0f - 10.0f - 8.0f - 140.0f - 6.0f - 11.0f;
+    const float content_x = panel.x + 12.0f + 212.0f + 22.0f;
+    const float content_w = panel.Right() - 22.0f - 10.0f - content_x;
+    const float ctrl_w = std::min(290.0f, std::max(140.0f, content_w * 0.54f));
+    const float reset_cx = panel.Right() - 22.0f - 10.0f - 8.0f - ctrl_w - 6.0f - 11.0f;
     r = sv.OnPointerDown(reset_cx, row_cy, 1280.0f, 800.0f, tokens, cfg);
     EXPECT_TRUE(r.config_changed);
     EXPECT_EQ(qv::core::FindHotkeyRuleByAction(cfg.hotkey_rules, "core.view.fullscreen")->vk, qv::core::kVkF11);
 
-    // 6. Restore Default Hotkeys action button emits SettingsActionId::ResetHotkeys.
+    // 7. Multi-row Shortcuts tab: clicking the FIRST hotkey row's binding chip removes THAT row's key
+    //    (regression guard against shared single-row chip rect overwrite!).
+    sv.SearchField().Clear();
+    sv.SetControlsSubTab(2);
+    spy.prims.clear(); spy.texts.clear();
+    sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
+    // Row 0 is "Restore Default Hotkeys" ActionButton; Row 1 is first HotkeyBind ("core.sys.help", default F1).
+    const float sub_content_y = panel.y + SettingsView::kTopBarDp + 10.0f + 28.0f + 10.0f + 4.0f;
+    const float first_hk_cy = sub_content_y + SettingsView::kRowHeightDp * 1.5f;
+    const float f1_chip_cx = panel.Right() - 22.0f - 10.0f - 8.0f - 24.0f - 4.0f - 14.0f;
+    ASSERT_EQ(qv::core::ResolveHotkeyAction(cfg.hotkey_rules, qv::core::kVkF1, 0u), "core.sys.help");
+    r = sv.OnPointerDown(f1_chip_cx, first_hk_cy, 1280.0f, 800.0f, tokens, cfg);
+    EXPECT_TRUE(r.config_changed);
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(cfg.hotkey_rules, qv::core::kVkF1, 0u), "");
+
+    // 8. Restore Default Hotkeys action button emits SettingsActionId::ResetHotkeys.
     sv.SearchField().SetText("hotkeys.reset");
     sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
     const float btn_cx = panel.Right() - 22.0f - 10.0f - 8.0f - 62.0f;
@@ -692,14 +720,44 @@ TEST(SettingsViewTests, VisualGestureWheelEditorWedgesHoverDropdownAndRightClear
     EXPECT_FALSE(r_out.closed);
     EXPECT_TRUE(sv.IsOpen());
 
-    // Controls 3-way subtabs partition Mouse / Gesture Wheel / Shortcuts cleanly (zero cross-bleed).
+    // Controls 4-way subtabs partition Mouse Gestures / Radial Wheel / Shortcuts / Behavior cleanly.
+    // Also verify zero "None" clutter pills and localized Chinese labels on Mouse Gestures tab!
     sv.SearchField().Clear();
     sv.SetControlsSubTab(0);
-    spy.prims.clear();
+    spy.prims.clear(); spy.texts.clear();
     sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
-    int wheel_divs_sub0 = 0;
-    for (const auto& p : spy.prims) if (p.smin_k == -2.0f) ++wheel_divs_sub0;
-    EXPECT_EQ(wheel_divs_sub0, 0);
+    EXPECT_EQ(spy.ActiveGlassCount(), 1u);
+    EXPECT_NE(std::find(spy.texts.begin(), spy.texts.end(),
+                        GetString(Language::EnUs, StringId::Settings_Gesture_Add)), spy.texts.end());
+    EXPECT_EQ(std::find(spy.texts.begin(), spy.texts.end(), "None"), spy.texts.end());
+    const auto zh_tok = MakeTokens(cfg, "zh-cn", 1.0f);
+    SpyBatcher zh_spy;
+    sv.Emit(zh_spy, zh_tok, 1280.0f, 800.0f, cfg);
+    EXPECT_NE(std::find(zh_spy.texts.begin(), zh_spy.texts.end(),
+                        GetString(Language::ZhCn, StringId::MouseTrig_LeftDrag)), zh_spy.texts.end());
+    EXPECT_NE(std::find(zh_spy.texts.begin(), zh_spy.texts.end(),
+                        GetString(Language::ZhCn, StringId::MouseAct_WindowDrag)), zh_spy.texts.end());
+    EXPECT_EQ(std::find(zh_spy.texts.begin(), zh_spy.texts.end(),
+                        GetString(Language::ZhCn, StringId::MouseMod_None)), zh_spy.texts.end());
+
+    // Preset dropdown switches Default -> StandardViewer; Add Gesture appends rule; Reset restores Default.
+    const float sub_y = panel.y + SettingsView::kTopBarDp + 10.0f + 28.0f + 10.0f + 4.0f;
+    const float bar_cy = sub_y + 19.0f;
+    (void)sv.OnPointerDown(content_x + 60.0f, bar_cy, 1280.0f, 800.0f, tokens, cfg);
+    EXPECT_TRUE(sv.IsGestureDropdownOpen());
+    EXPECT_TRUE(sv.OnKeyDown(0x28u /*VK_DOWN*/, 0u, tokens, cfg).needs_redraw);
+    auto pr = sv.OnKeyDown(kVkReturn, 0u, tokens, cfg);
+    EXPECT_TRUE(pr.config_changed);
+    EXPECT_EQ(qv::core::DetectMouseGesturePreset(cfg.mouse_gestures), 1);
+
+    const size_t before_add = cfg.mouse_gestures.size();
+    const float add_btn_cx = panel.Right() - 22.0f - 10.0f - 8.0f - 52.0f;
+    EXPECT_TRUE(sv.OnPointerDown(add_btn_cx, bar_cy, 1280.0f, 800.0f, tokens, cfg).config_changed);
+    EXPECT_EQ(cfg.mouse_gestures.size(), before_add + 1u);
+
+    const float reset_btn_cx = panel.Right() - 22.0f - 10.0f - 8.0f - 104.0f - 6.0f - 49.0f;
+    EXPECT_TRUE(sv.OnPointerDown(reset_btn_cx, bar_cy, 1280.0f, 800.0f, tokens, cfg).config_changed);
+    EXPECT_EQ(qv::core::DetectMouseGesturePreset(cfg.mouse_gestures), 0);
 
     sv.SetControlsSubTab(1);
     spy.prims.clear();
@@ -713,6 +771,12 @@ TEST(SettingsViewTests, VisualGestureWheelEditorWedgesHoverDropdownAndRightClear
     sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
     EXPECT_NE(std::find(spy.texts.begin(), spy.texts.end(),
                         GetString(Language::EnUs, StringId::Settings_Hotkey_Restore)), spy.texts.end());
+
+    sv.SetControlsSubTab(3);
+    spy.texts.clear();
+    sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
+    EXPECT_NE(std::find(spy.texts.begin(), spy.texts.end(),
+                        GetString(Language::EnUs, StringId::Settings_Label_WheelZoomMode)), spy.texts.end());
 }
 
 } // namespace

@@ -158,7 +158,7 @@ void DrawButton(qv::rhi::ISdfUiBatcher& batcher,
                 fg = tokens.secondary_active_fg;
             } else {
                 bg = opts.hovered ? tokens.secondary_hover : tokens.secondary_fill;
-                border = tokens.border_subtle;
+                border = opts.hovered ? tokens.border_strong : tokens.border_subtle;
                 fg = tokens.secondary_fg;
             }
             break;
@@ -168,10 +168,14 @@ void DrawButton(qv::rhi::ISdfUiBatcher& batcher,
             if (opts.disabled) {
                 bg = tokens.bg_disabled;
                 border = tokens.border_subtle;
-            } else {
-                bg = opts.hovered ? tokens.danger_hover : tokens.danger;
+            } else if (opts.pressed || opts.hovered) {
+                bg = opts.pressed ? tokens.danger_hover : tokens.danger;
                 fg = tokens.danger_fg;
-                border = ScaleColorAlpha(tokens.danger_hover, 0.75f);
+                border = tokens.danger_hover;
+            } else {
+                bg = ScaleColorAlpha(tokens.danger, tokens.is_dark ? 0.16f : 0.12f);
+                fg = tokens.danger;
+                border = ScaleColorAlpha(tokens.danger, 0.55f);
             }
             break;
     }

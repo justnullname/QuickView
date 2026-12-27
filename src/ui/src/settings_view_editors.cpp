@@ -289,48 +289,116 @@ void SettingsView::EmitHotkeyBindPill(qv::rhi::ISdfUiBatcher& b, const UiTokens&
                                       int32_t schema_idx, const SettingControlDesc& d,
                                       const Rect& ctrl_rect, const Rect& reset_rect,
                                       const qv::core::AppConfig& cfg, bool ctrl_hov) noexcept {
-    const float s = tok.dpi_scale;
-    const float bw1 = std::max(1.0f, DpToPx(1.0f, s));
-    const bool capturing = (capturing_hotkey_schema_ == schema_idx);
-    const uint32_t fill = capturing ? ScaleColorAlpha(tok.accent, 0.22f)
-                                    : (tok.is_dark ? 0x2E000000u : 0x12000000u);
-    const uint32_t border = capturing ? tok.accent : (ctrl_hov ? tok.accent : tok.border_subtle);
-    const float bw = capturing ? std::max(1.5f, DpToPx(1.5f, s)) : bw1;
-    PushClippedRect(b, ctrl_rect, ctrl_rect.h * 0.5f, fill, border, bw);
-
+    const float s = tok.dpi_scale, bw1 = std::max(1.0f, DpToPx(1.0f, s));
+    const float chip_h = DpToPx(24.0f, s), gap = DpToPx(4.0f, s), cap_px = tok.font_caption_dip * s;
+    const float cy = ctrl_rect.CenterY() - chip_h * 0.5f;
     const auto lang = tok.resolved_language;
-    char kbuf[48]{};
-    std::string_view label;
-    uint32_t fg = tok.fg_normal;
-    if (capturing) {
-        label = GetString(lang, StringId::Settings_Hotkey_PressKey);
-        fg = tok.accent;
-    } else {
-        const auto* rule = qv::core::FindHotkeyRuleByAction(cfg.hotkey_rules, d.unit_suffix);
-        if (rule && rule->vk != 0u) {
-            label = qv::core::FormatHotkeyLabel(rule->vk, rule->modifiers, kbuf);
-        } else {
-            label = GetString(lang, StringId::Settings_Option_Unbound);
-            fg = tok.fg_muted;
-        }
+    const bool capturing = (capturing_hotkey_schema_ == schema_idx);
+
+    qv::core::HotkeyRule list[qv::core::kMaxHotkeysPerAction]{};
+    const size_t cnt = qv::core::CollectHotkeysForAction(cfg.hotkey_rules, d.unit_suffix, list);
+    CachedHotkeyRow cached{};
+    cached.schema_idx = schema_idx;
+    cached.count = static_cast<uint8_t>(cnt);
+
+    float rx = ctrl_rect.Right();
+    const std::string_view add_lbl = capturing ? GetString(lang, StringId::Settings_Hotkey_PressKey) : std::string_view("+");
+    const float add_w = capturing
+                            ? std::clamp(b.MeasureTextWidthPx(add_lbl, cap_px, tok.locale_bcp47, true) + DpToPx(18.0f, s),
+                                         DpToPx(84.0f, s), std::max(DpToPx(84.0f, s), ctrl_rect.w * 0.6f))
+                            : chip_h;
+    cached.add_rect = Rect{rx - add_w, cy, add_w, chip_h};
+    rx = cached.add_rect.x - gap;
+    const bool add_hov = ctrl_hov && (hover_hotkey_chip_idx_ == -1);
+    PushClippedRect(b, cached.add_rect, chip_h * 0.5f,
+                    capturing ? ScaleColorAlpha(tok.accent, 0.24f) : (add_hov ? tok.secondary_hover : tok.secondary_fill),
+                    (capturing || add_hov) ? tok.accent : tok.border_subtle, capturing ? std::max(1.5f, DpToPx(1.5f, s)) : bw1);
+    const float atw = b.MeasureTextWidthPx(add_lbl, cap_px, tok.locale_bcp47, capturing);
+    b.PushTextRun(add_lbl, cached.add_rect.CenterX() - std::min(atw, add_w - 6.0f) * 0.5f,
+                  cached.add_rect.CenterY() - cap_px * 0.65f, std::max(8.0f, add_w - 6.0f), cap_px,
+                  capturing ? tok.accent : (add_hov ? tok.fg_normal : tok.fg_muted), tok.locale_bcp47, capturing);
+
+    if (cnt == 0u && !capturing) {
+        const std::string_view ulbl = GetString(lang, StringId::Settings_Option_Unbound);
+        const float uw = b.MeasureTextWidthPx(ulbl, cap_px, tok.locale_bcp47, false);
+        b.PushTextRun(ulbl, std::max(ctrl_rect.x, rx - uw - DpToPx(4.0f, s)),
+                      ctrl_rect.CenterY() - cap_px * 0.65f, uw + 4.0f, cap_px,
+                      tok.fg_muted, tok.locale_bcp47, false);
     }
-    const float body_px = tok.font_body_dip * s;
-    const float tw = b.MeasureTextWidthPx(label, body_px, tok.locale_bcp47, capturing);
-    const float max_w = std::max(16.0f, ctrl_rect.w - DpToPx(16.0f, s));
-    b.PushTextRun(label, ctrl_rect.CenterX() - std::min(tw, max_w) * 0.5f,
-                  ctrl_rect.CenterY() - body_px * 0.65f, max_w, body_px, fg, tok.locale_bcp47, capturing);
+
+    for (size_t i = cnt; i-- > 0u;) {
+        char kbuf[48]{};
+        const std::string_view klbl = qv::core::FormatHotkeyLabel(list[i].vk, list[i].modifiers, kbuf);
+        const bool chov = (hover_row_schema_ == schema_idx && hover_hotkey_chip_idx_ == static_cast<int32_t>(i));
+        const float kw = std::max(DpToPx(28.0f, s), b.MeasureTextWidthPx(klbl, cap_px, tok.locale_bcp47, false) + DpToPx(16.0f, s));
+        if (rx - kw < ctrl_rect.x - 1.0f) break;
+        const Rect cr{rx - kw, cy, kw, chip_h};
+        cached.chip_rects[i] = cr;
+        rx = cr.x - gap;
+        PushClippedRect(b, cr, chip_h * 0.5f,
+                        chov ? ScaleColorAlpha(tok.danger, 0.22f) : (tok.is_dark ? 0x2E000000u : 0x12000000u),
+                        chov ? tok.danger : tok.border_subtle, bw1);
+        const float ktw = b.MeasureTextWidthPx(klbl, cap_px, tok.locale_bcp47, false);
+        b.PushTextRun(klbl, cr.CenterX() - std::min(ktw, kw - 6.0f) * 0.5f,
+                      cr.CenterY() - cap_px * 0.65f, std::max(8.0f, kw - 6.0f), cap_px,
+                      chov ? tok.danger : tok.fg_normal, tok.locale_bcp47, false);
+    }
+    hk_row_cache_.push_back(cached);
 
     if (conflict_schema_ == schema_idx) {
         const std::string_view ctxt = GetString(lang, StringId::Settings_Hotkey_Conflict);
-        const float cap_px = tok.font_caption_dip * s;
         const float cw = b.MeasureTextWidthPx(ctxt, cap_px, tok.locale_bcp47, false);
-        const float anchor_x = reset_rect.Empty() ? ctrl_rect.x : reset_rect.x;
-        if (cw + DpToPx(16.0f, s) < anchor_x - content_rect_.x - DpToPx(110.0f, s)) {
-            b.PushTextRun(ctxt, anchor_x - DpToPx(8.0f, s) - cw,
-                          ctrl_rect.CenterY() - cap_px * 0.65f, cw + 4.0f, cap_px,
-                          tok.accent, tok.locale_bcp47, false);
+        const float anchor_x = reset_rect.Empty() ? rx : std::min(rx, reset_rect.x);
+        if (cw + DpToPx(16.0f, s) < anchor_x - content_rect_.x - DpToPx(90.0f, s)) {
+            b.PushTextRun(ctxt, anchor_x - DpToPx(6.0f, s) - cw, ctrl_rect.CenterY() - cap_px * 0.65f,
+                          cw + 4.0f, cap_px, tok.accent, tok.locale_bcp47, false);
         }
     }
+}
+
+void SettingsView::HandleHotkeyBindClick(float x, float y, int32_t schema_idx, const SettingControlDesc& d,
+                                         const Rect& ctrl_rect, qv::core::AppConfig& cfg,
+                                         SettingsActionResult& out) noexcept {
+    qv::core::HotkeyRule list[qv::core::kMaxHotkeysPerAction]{};
+    const size_t cnt = qv::core::CollectHotkeysForAction(cfg.hotkey_rules, d.unit_suffix, list);
+    const CachedHotkeyRow* row_cache = nullptr;
+    for (const auto& c : hk_row_cache_) {
+        if (c.schema_idx == schema_idx) { row_cache = &c; break; }
+    }
+    if (row_cache && row_cache->count == cnt) {
+        for (size_t i = 0; i < cnt; ++i) {
+            if (!row_cache->chip_rects[i].Empty() && row_cache->chip_rects[i].Contains(x, y)) {
+                if (qv::core::RemoveHotkeyBinding(cfg.hotkey_rules, d.unit_suffix, list[i].vk, list[i].modifiers)) {
+                    out.config_changed = true;
+                    out.dirty_domain_mask |= d.domain_mask;
+                    out.needs_redraw = true;
+                }
+                capturing_hotkey_schema_ = -1;
+                return;
+            }
+        }
+    }
+    const float s = last_dpi_;
+    const float add_left = (row_cache && !row_cache->add_rect.Empty())
+                               ? row_cache->add_rect.x : (ctrl_rect.Right() - DpToPx(24.0f, s));
+    if (x >= add_left - 2.0f && x <= ctrl_rect.Right() + 2.0f) {
+        capturing_hotkey_schema_ = schema_idx;
+        conflict_schema_ = -1;
+        out.needs_redraw = true;
+    }
+}
+
+int32_t SettingsView::HitTestHotkeyChip(int32_t schema_idx, const Rect& ctrl_rect, float x, float y) const noexcept {
+    if (!ctrl_rect.Contains(x, y)) return -2;
+    for (const auto& c : hk_row_cache_) {
+        if (c.schema_idx != schema_idx) continue;
+        if (!c.add_rect.Empty() && c.add_rect.Contains(x, y)) return -1;
+        for (size_t i = 0; i < c.count && i < 4u; ++i) {
+            if (!c.chip_rects[i].Empty() && c.chip_rects[i].Contains(x, y)) return static_cast<int32_t>(i);
+        }
+        return -2;
+    }
+    return -1;
 }
 
 void SettingsView::EmitWheelDropdownPopup(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
@@ -465,10 +533,10 @@ bool SettingsView::HandleHotkeyBindKeyDown(uint32_t vk, uint8_t mods,
     const auto& d = schema[static_cast<size_t>(capturing_hotkey_schema_)];
     const uint8_t hk_mods = static_cast<uint8_t>(mods & qv::core::kHkModMask);
     const bool clear_key = (vk == kVkBack || vk == kVkDelete) && hk_mods == 0u;
-    const auto res = qv::core::SetHotkeyBinding(
-        cfg.hotkey_rules, d.unit_suffix,
-        clear_key ? 0u : static_cast<uint16_t>(vk),
-        clear_key ? 0u : hk_mods);
+    const auto res = clear_key
+                         ? qv::core::SetHotkeyBinding(cfg.hotkey_rules, d.unit_suffix, 0u, 0u)
+                         : qv::core::AddHotkeyBinding(cfg.hotkey_rules, d.unit_suffix,
+                                                      static_cast<uint16_t>(vk), hk_mods);
     conflict_schema_ = res.cleared_conflict ? capturing_hotkey_schema_ : -1;
     capturing_hotkey_schema_ = -1;
     if (res.changed) {

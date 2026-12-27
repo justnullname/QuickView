@@ -1,5 +1,6 @@
 #include "qv_core/config_store.h"
 #include "qv_core/hotkey_table.h"
+#include "qv_core/mouse_gesture_table.h"
 #include <algorithm>
 #include <cmath>
 
@@ -113,7 +114,7 @@ void ConfigStore::ApplyDefaultsForStructuredFields(AppConfig& cfg) noexcept {
     cfg.geometry_dirty = false;
     cfg.toolbar_layouts = ToolbarLayoutConfig{};
     cfg.context_menu_layout = ContextMenuLayoutConfig{};
-    cfg.mouse_gestures.clear();
+    PopulateMouseGesturePreset(MouseGesturePreset::Default, cfg.mouse_gestures);
     PopulateDefaultHotkeyRules(cfg.hotkey_rules);
     const auto& d4 = DefaultGestureWheelActions4();
     const auto& d8 = DefaultGestureWheelActions8();
@@ -171,6 +172,7 @@ void ConfigStore::EnforceInvariants() noexcept {
     if (config_.window_geometry.height > 16384) config_.window_geometry.height = 16384;
 
     // Structured layout invariants.
+    EnsureMouseGesturesPopulated(config_.mouse_gestures);
     EnsureHotkeyRulesPopulated(config_.hotkey_rules);
     for (auto& m : config_.toolbar_layouts.modes) {
         m.NormalizePartition();

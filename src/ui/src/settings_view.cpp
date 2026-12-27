@@ -155,7 +155,7 @@ bool SettingsView::ComputeLayout(float vp_w, float vp_h, float dpi,
     if (!searching && active_section_ == SettingsSection::Controls) {
         const float sub_h = DpToPx(28.0f, s);
         const float avail_w = std::max(100.0f, right_pane.w - pad_x * 2.0f - sb_track_w);
-        const float sub_w = std::min(DpToPx(380.0f, s), avail_w);
+        const float sub_w = std::min(DpToPx(480.0f, s), avail_w);
         controls_subtab_rect_ = Rect{right_pane.x + pad_x, right_pane.y + pad_y, sub_w, sub_h};
         sub_top_off = sub_h + DpToPx(10.0f, s);
     } else {
@@ -180,6 +180,7 @@ bool SettingsView::ComputeLayout(float vp_w, float vp_h, float dpi,
         if (d.section == SettingsSection::Controls && d.kind == SettingControlKind::Header) {
             if (d.label_id == StringId::Settings_Group_GestureWheel) ctrl_sub = 1;
             else if (d.label_id == StringId::Settings_Tab_Shortcuts) ctrl_sub = 2;
+            else if (d.label_id == StringId::Settings_ControlSub_Behavior) ctrl_sub = 3;
         }
         if (!IsSettingVisible(d, cfg, installed_plugins_)) continue;
         if (searching) {
@@ -188,7 +189,7 @@ bool SettingsView::ComputeLayout(float vp_w, float vp_h, float dpi,
             if (d.section != active_section_) continue;
             if (active_section_ == SettingsSection::Controls) {
                 if (ctrl_sub != controls_subtab_) continue;
-                if (d.kind == SettingControlKind::Header && ctrl_sub != 0) continue;
+                if (d.kind == SettingControlKind::Header && ctrl_sub != 3) continue;
             }
         }
 
@@ -204,7 +205,8 @@ bool SettingsView::ComputeLayout(float vp_w, float vp_h, float dpi,
             continue;
         }
 
-        const float rh = (d.kind == SettingControlKind::GestureWheelEditor) ? DpToPx(kWheelEditorHeightDp, s)
+        const float rh = (d.kind == SettingControlKind::MouseGestureList) ? ComputeMouseGestureListHeight(s, cfg)
+                       : (d.kind == SettingControlKind::GestureWheelEditor) ? DpToPx(kWheelEditorHeightDp, s)
                        : (d.kind == SettingControlKind::InfoCard) ? DpToPx(kInfoCardHeightDp, s)
                        : DpToPx(kRowHeightDp, s);
         LayoutRow lr{};
@@ -215,13 +217,15 @@ bool SettingsView::ComputeLayout(float vp_w, float vp_h, float dpi,
         const bool is_swatch = (d.kind == SettingControlKind::AccentSwatches ||
                                 d.kind == SettingControlKind::GlassTintSwatches ||
                                 d.kind == SettingControlKind::CanvasBgSwatches);
-        const float cw = (d.kind == SettingControlKind::GestureWheelEditor) ? content_rect_.w
+        const float cw = (d.kind == SettingControlKind::GestureWheelEditor ||
+                          d.kind == SettingControlKind::MouseGestureList) ? content_rect_.w
                        : (d.kind == SettingControlKind::Toggle) ? DpToPx(42.0f, s)
                        : (d.kind == SettingControlKind::ActionButton) ? DpToPx(124.0f, s)
-                       : (d.kind == SettingControlKind::HotkeyBind) ? DpToPx(140.0f, s)
+                       : (d.kind == SettingControlKind::HotkeyBind) ? std::min(DpToPx(290.0f, s), std::max(DpToPx(140.0f, s), content_rect_.w * 0.54f))
                        : is_swatch ? DpToPx(168.0f, s)
                        : ctrl_w;
-        lr.ctrl_rect = (d.kind == SettingControlKind::GestureWheelEditor)
+        lr.ctrl_rect = (d.kind == SettingControlKind::GestureWheelEditor ||
+                        d.kind == SettingControlKind::MouseGestureList)
                            ? lr.row_rect
                            : Rect{lr.row_rect.Right() - cw - DpToPx(8.0f, s), lr.row_rect.CenterY() - ch * 0.5f, cw, ch};
         if (d.is_modified && d.is_modified(cfg)) {
@@ -242,6 +246,8 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
     if (!open_ || vw <= 1.0f || vh <= 1.0f) return;
     EnsureSearchPlaceholder(tok.resolved_language);
     if (!ComputeLayout(vw, vh, tok.dpi_scale, cfg, tok.resolved_language)) return;
+    hk_row_cache_.clear();
+    gesture_row_cache_.clear();
 
     const float s = tok.dpi_scale, bw1 = std::max(1.0f, DpToPx(1.0f, s));
     const auto lang = tok.resolved_language;
@@ -343,6 +349,11 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
     const auto schema = GetSettingsSchema();
     for (auto& lr : rows_) {
         const auto& d = schema[static_cast<size_t>(lr.schema_idx)];
+        if (d.kind == SettingControlKind::MouseGestureList) {
+            if (lr.row_rect.Bottom() < content_rect_.y - 1.0f || lr.row_rect.y > content_rect_.Bottom() + 1.0f) continue;
+            EmitMouseGestureList(b, tok, lr.row_rect, cfg);
+            continue;
+        }
         if (d.kind == SettingControlKind::GestureWheelEditor) {
             if (lr.row_rect.Bottom() < content_rect_.y - 1.0f || lr.row_rect.y > content_rect_.Bottom() + 1.0f) continue;
             EmitGestureWheelEditor(b, tok, lr.row_rect, cfg);
@@ -537,6 +548,7 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
     b.SetAdaptiveGlyphLuma(false);
     EmitDropdownPopup(b, tok, cfg);
     EmitWheelDropdownPopup(b, tok, cfg);
+    EmitGestureDropdownPopup(b, tok, cfg);
     EmitHoverTooltips(b, tok);
 }
 

@@ -8,6 +8,7 @@
 #include "viewer_settings_bridge.h"
 #include "viewer_toolbar_commands.h"
 #include "viewer_ui_bridge.h"
+#include "qv_core/mouse_gesture_table.h"
 #include "qv_ui/icon_library.h"
 #include <windows.h>
 #undef MOD_ALT
@@ -202,13 +203,12 @@ void ViewerPanelSync::SyncFromConfigStore(qv::core::ConfigStore& store,
         acfg.gesture_sector_count = (cfg.gesture_wheel_mode == 1) ? 8u : 4u;
         acfg.gesture_cancel_radius_dip = 28.0f;
         acfg.gesture_wheel_radius_dip = (cfg.gesture_wheel_mode == 1) ? 138.0f : 114.0f;
-        acfg.enable_gesture_wheel = true;
-        for (const auto& rule : cfg.mouse_gestures) {
-            if (rule.mod1 == 0 && rule.mod2 == 0 &&
-                (rule.action_id == "core.view.zoom" || rule.action_id == "view.zoom")) {
-                acfg.enable_gesture_wheel = false;
-            }
-        }
+        acfg.enable_gesture_wheel =
+            (qv::core::ResolveMouseGesture(cfg.mouse_gestures, 0u,
+                static_cast<uint8_t>(qv::core::MouseTrig::RightDrag)) == "core.mouse.gesture_wheel");
+        acfg.enable_double_click_toggle =
+            !qv::core::ResolveMouseGesture(cfg.mouse_gestures, 0u,
+                static_cast<uint8_t>(qv::core::MouseTrig::LeftDblClick)).empty();
         arbiter->SetConfig(acfg);
         root.Gallery().SetDoubleClickWindowMs(acfg.sys_dblclick_ms);
     }

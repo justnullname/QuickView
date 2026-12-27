@@ -9189,6 +9189,286 @@
       "de": "Sektor anklicken zum Zuweisen · Rechtsklick zum Leeren",
       "es": "Clic en un sector para asignar · Clic derecho para borrar",
       "fr": "Cliquez sur un secteur pour assigner · Clic droit pour effacer"
+    },
+    "MouseMod_None": {
+      "en": "None",
+      "zh_cn": "无",
+      "zh_tw": "無",
+      "ja": "なし",
+      "ru": "Нет",
+      "de": "Keine",
+      "es": "Ninguno",
+      "fr": "Aucun"
+    },
+    "MouseMod_HoldLeft": {
+      "en": "Hold Left",
+      "zh_cn": "按住左键",
+      "zh_tw": "按住左鍵",
+      "ja": "左押し",
+      "ru": "Удерж. ЛКМ",
+      "de": "Links halten",
+      "es": "Mantener izq.",
+      "fr": "Maint. gauche"
+    },
+    "MouseMod_HoldRight": {
+      "en": "Hold Right",
+      "zh_cn": "按住右键",
+      "zh_tw": "按住右鍵",
+      "ja": "右押し",
+      "ru": "Удерж. ПКМ",
+      "de": "Rechts halten",
+      "es": "Mantener der.",
+      "fr": "Maint. droit"
+    },
+    "MouseMod_HoldMiddle": {
+      "en": "Hold Middle",
+      "zh_cn": "按住中键",
+      "zh_tw": "按住中鍵",
+      "ja": "中押し",
+      "ru": "Удерж. СКМ",
+      "de": "Mitte halten",
+      "es": "Mantener cen.",
+      "fr": "Maint. milieu"
+    },
+    "MouseMod_HoldX1": {
+      "en": "Hold Back",
+      "zh_cn": "按住后退键",
+      "zh_tw": "按住後退鍵",
+      "ja": "戻る押し",
+      "ru": "Удерж. Назад",
+      "de": "Zurück halten",
+      "es": "Mant. atrás",
+      "fr": "Maint. préc."
+    },
+    "MouseMod_HoldX2": {
+      "en": "Hold Forward",
+      "zh_cn": "按住前进键",
+      "zh_tw": "按住前進鍵",
+      "ja": "進む押し",
+      "ru": "Удерж. Вперед",
+      "de": "Vor halten",
+      "es": "Mant. adel.",
+      "fr": "Maint. suiv."
+    },
+    "MouseTrig_LeftDrag": {
+      "en": "Left Drag",
+      "zh_cn": "左键拖拽",
+      "zh_tw": "左鍵拖曳",
+      "ja": "左ドラッグ",
+      "ru": "Перетаск. ЛКМ",
+      "de": "Links ziehen",
+      "es": "Arrastrar izq.",
+      "fr": "Glisser gauche"
+    },
+    "MouseTrig_MiddleDrag": {
+      "en": "Middle Drag",
+      "zh_cn": "中键拖拽",
+      "zh_tw": "中鍵拖曳",
+      "ja": "中ドラッグ",
+      "ru": "Перетаск. СКМ",
+      "de": "Mitte ziehen",
+      "es": "Arrastrar cen.",
+      "fr": "Glisser milieu"
+    },
+    "MouseTrig_RightDrag": {
+      "en": "Right Drag",
+      "zh_cn": "右键拖拽",
+      "zh_tw": "右鍵拖曳",
+      "ja": "右ドラッグ",
+      "ru": "Перетаск. ПКМ",
+      "de": "Rechts ziehen",
+      "es": "Arrastrar der.",
+      "fr": "Glisser droit"
+    },
+    "MouseTrig_LeftDblClick": {
+      "en": "Left Double Click",
+      "zh_cn": "左键双击",
+      "zh_tw": "左鍵按兩下",
+      "ja": "左ダブルクリック",
+      "ru": "Двойной клик ЛКМ",
+      "de": "Doppelklick links",
+      "es": "Doble clic izq.",
+      "fr": "Double-clic gauche"
+    },
+    "MouseTrig_MiddleClick": {
+      "en": "Middle Click",
+      "zh_cn": "中键单击",
+      "zh_tw": "中鍵按一下",
+      "ja": "中クリック",
+      "ru": "Клик СКМ",
+      "de": "Mittelklick",
+      "es": "Clic central",
+      "fr": "Clic milieu"
+    },
+    "MouseTrig_RightClick": {
+      "en": "Right Click",
+      "zh_cn": "右键单击",
+      "zh_tw": "右鍵按一下",
+      "ja": "右クリック",
+      "ru": "Клик ПКМ",
+      "de": "Rechtsklick",
+      "es": "Clic derecho",
+      "fr": "Clic droit"
+    },
+    "MouseTrig_X1Click": {
+      "en": "Mouse 4 (Back)",
+      "zh_cn": "后退键 (侧键1)",
+      "zh_tw": "後退鍵 (側鍵1)",
+      "ja": "戻る (サイド1)",
+      "ru": "Назад (Бок. 1)",
+      "de": "Zurück (Taste 4)",
+      "es": "Atrás (Botón 4)",
+      "fr": "Préc. (Bouton 4)"
+    },
+    "MouseTrig_X2Click": {
+      "en": "Mouse 5 (Forward)",
+      "zh_cn": "前进键 (侧键2)",
+      "zh_tw": "前進鍵 (側鍵2)",
+      "ja": "進む (サイド2)",
+      "ru": "Вперед (Бок. 2)",
+      "de": "Vor (Taste 5)",
+      "es": "Adelante (Botón 5)",
+      "fr": "Suiv. (Bouton 5)"
+    },
+    "MouseTrig_VerticalWheel": {
+      "en": "Vertical Wheel",
+      "zh_cn": "垂直滚轮",
+      "zh_tw": "垂直滾輪",
+      "ja": "ホイール回転",
+      "ru": "Колесико мыши",
+      "de": "Mausrad vertikal",
+      "es": "Rueda vertical",
+      "fr": "Molette verticale"
+    },
+    "MouseTrig_HorizontalWheel": {
+      "en": "Horizontal Wheel",
+      "zh_cn": "水平滚轮",
+      "zh_tw": "水平滾輪",
+      "ja": "水平ホイール",
+      "ru": "Горизонт. колесико",
+      "de": "Daumenrad",
+      "es": "Rueda horizontal",
+      "fr": "Molette horiz."
+    },
+    "MouseTrig_LeftClick": {
+      "en": "Left Click",
+      "zh_cn": "左键单击",
+      "zh_tw": "左鍵按一下",
+      "ja": "左クリック",
+      "ru": "Клик ЛКМ",
+      "de": "Linksklick",
+      "es": "Clic izquierdo",
+      "fr": "Clic gauche"
+    },
+    "MouseTrig_X1Drag": {
+      "en": "Back Drag",
+      "zh_cn": "后退键拖拽",
+      "zh_tw": "後退鍵拖曳",
+      "ja": "戻るドラッグ",
+      "ru": "Перетаск. (Назад)",
+      "de": "Zurück ziehen",
+      "es": "Arrastrar atrás",
+      "fr": "Glisser préc."
+    },
+    "MouseTrig_X2Drag": {
+      "en": "Forward Drag",
+      "zh_cn": "前进键拖拽",
+      "zh_tw": "前進鍵拖曳",
+      "ja": "進むドラッグ",
+      "ru": "Перетаск. (Вперед)",
+      "de": "Vor ziehen",
+      "es": "Arrastrar adel.",
+      "fr": "Glisser suiv."
+    },
+    "MouseTrig_LeftRightChord": {
+      "en": "Left + Right",
+      "zh_cn": "左键 + 右键",
+      "zh_tw": "左鍵 + 右鍵",
+      "ja": "左 + 右同時",
+      "ru": "ЛКМ + ПКМ",
+      "de": "Links + Rechts",
+      "es": "Izq. + Der.",
+      "fr": "Gauche + Droit"
+    },
+    "MouseAct_WindowDrag": {
+      "en": "Drag Window",
+      "zh_cn": "拖拽移动窗口",
+      "zh_tw": "拖曳移動視窗",
+      "ja": "ウィンドウを移動",
+      "ru": "Перемещение окна",
+      "de": "Fenster verschieben",
+      "es": "Mover ventana",
+      "fr": "Déplacer fenêtre"
+    },
+    "MouseAct_PanImage": {
+      "en": "Pan Image",
+      "zh_cn": "平移图片",
+      "zh_tw": "平移圖片",
+      "ja": "画像をパン",
+      "ru": "Панорамирование",
+      "de": "Bild verschieben",
+      "es": "Desplazar imagen",
+      "fr": "Déplacer image"
+    },
+    "MouseAct_Zoom": {
+      "en": "Zoom",
+      "zh_cn": "缩放",
+      "zh_tw": "縮放",
+      "ja": "ズーム",
+      "ru": "Масштаб",
+      "de": "Zoom",
+      "es": "Zoom",
+      "fr": "Zoom"
+    },
+    "MouseAct_Navigate": {
+      "en": "Navigate (Prev/Next)",
+      "zh_cn": "翻页 (上/下一张)",
+      "zh_tw": "翻頁 (上/下一張)",
+      "ja": "移動 (前/次)",
+      "ru": "Переход (Пред./След.)",
+      "de": "Navigieren",
+      "es": "Navegar",
+      "fr": "Naviguer"
+    },
+    "MouseAct_ZoomLockWin": {
+      "en": "Zoom (Lock Window)",
+      "zh_cn": "锁定窗口大小缩放",
+      "zh_tw": "鎖定視窗大小縮放",
+      "ja": "ウィンドウ固定ズーム",
+      "ru": "Масштаб (фикс. окна)",
+      "de": "Zoom (Fenster fest)",
+      "es": "Zoom (ventana fija)",
+      "fr": "Zoom (fenêtre fixe)"
+    },
+    "MouseAct_ZoomSpeed": {
+      "en": "Adjust Zoom Speed",
+      "zh_cn": "调节缩放速度",
+      "zh_tw": "調節縮放速度",
+      "ja": "ズーム速度を調整",
+      "ru": "Скорость зума",
+      "de": "Zoom-Tempo",
+      "es": "Velocidad de zoom",
+      "fr": "Vitesse du zoom"
+    },
+    "MouseAct_ContextMenu": {
+      "en": "Context Menu",
+      "zh_cn": "弹出右键菜单",
+      "zh_tw": "快顯功能表",
+      "ja": "コンテキストメニュー",
+      "ru": "Контекстное меню",
+      "de": "Kontextmenü",
+      "es": "Menú contextual",
+      "fr": "Menu contextuel"
+    },
+    "MouseAct_SmartZoom": {
+      "en": "Smart Zoom (Fit / 100%)",
+      "zh_cn": "智能缩放 (自适应/100%)",
+      "zh_tw": "智能縮放 (自適應/100%)",
+      "ja": "スマートズーム",
+      "ru": "Умный зум",
+      "de": "Intelligenter Zoom",
+      "es": "Zoom inteligente",
+      "fr": "Zoom intelligent"
     }
   }
 }

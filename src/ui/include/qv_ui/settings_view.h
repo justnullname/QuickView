@@ -54,11 +54,15 @@ public:
     const TextField* ActiveTextField() const noexcept;
     TextField& SearchField() noexcept { return search_field_; }
     const TextField& SearchField() const noexcept { return search_field_; }
-    bool IsDropdownOpen() const noexcept { return open_dropdown_idx_ >= 0 || open_wheel_slot_ >= 0; }
+    bool IsDropdownOpen() const noexcept {
+        return open_dropdown_idx_ >= 0 || open_wheel_slot_ >= 0 ||
+               open_gesture_preset_dd_ || open_gesture_col_ >= 0;
+    }
     bool IsInlineEditing() const noexcept { return inline_edit_idx_ >= 0; }
     bool IsCapturingHotkey() const noexcept { return capturing_hotkey_schema_ >= 0; }
     int32_t HoveredWheelSector() const noexcept { return hover_wheel_sector_; }
     int32_t OpenWheelSlot() const noexcept { return open_wheel_slot_; }
+    bool IsGestureDropdownOpen() const noexcept { return open_gesture_preset_dd_ || open_gesture_col_ >= 0; }
     float ScrollY() const noexcept { return scroll_y_px_; }
 
     Rect ComputePanelRect(float viewport_w_px, float viewport_h_px, float dpi_scale) const noexcept;
@@ -115,7 +119,8 @@ private:
     void EmitControlsSubTabBar(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens) const noexcept;
     void InitDropdownScroll(int32_t cur_val, int32_t opt_cnt, float pop_h, float dpi) noexcept;
     void EnsureDropdownItemVisible(int32_t idx, int32_t opt_cnt, float pop_h, float dpi) noexcept;
-    bool HandleDropdownWheel(float delta_y, float dpi, SettingsActionResult& out) noexcept;
+    bool HandleDropdownWheel(float delta_y, float dpi, const qv::core::AppConfig& cfg,
+                             SettingsActionResult& out) noexcept;
     void EmitHoverTooltips(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens) const noexcept;
     int32_t HitTestWheelSector(float x_px, float y_px) const noexcept;
     Rect ComputeWheelDropdownRect(float dpi_scale) const noexcept;
@@ -137,6 +142,40 @@ private:
                                  qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept;
     bool HandleWheelDropdownKeyDown(uint32_t vk, qv::core::AppConfig& cfg,
                                     SettingsActionResult& out) noexcept;
+    void HandleHotkeyBindClick(float x, float y, int32_t schema_idx, const SettingControlDesc& d,
+                               const Rect& ctrl_rect, qv::core::AppConfig& cfg,
+                               SettingsActionResult& out) noexcept;
+    int32_t HitTestHotkeyChip(int32_t schema_idx, const Rect& ctrl_rect, float x, float y) const noexcept;
+    float ComputeMouseGestureListHeight(float dpi_scale, const qv::core::AppConfig& cfg) const noexcept;
+    void EmitMouseGestureList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
+                              const Rect& row_rect, const qv::core::AppConfig& cfg) noexcept;
+    void EmitGestureDropdownPopup(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
+                                  const qv::core::AppConfig& cfg) noexcept;
+    Rect ComputeGestureDropdownRect(float dpi_scale, const qv::core::AppConfig& cfg) const noexcept;
+    int32_t CountGestureDropdownOptions(const qv::core::AppConfig& cfg) const noexcept;
+    bool HandleGestureDropdownPointerMove(float x, float y, float dpi,
+                                          const qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept;
+    bool HandleGestureDropdownPointerDown(float x, float y, float dpi,
+                                          qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept;
+    bool HandleGestureDropdownKeyDown(uint32_t vk, qv::core::AppConfig& cfg,
+                                      SettingsActionResult& out) noexcept;
+    void HandleMouseGestureListHover(float x, float y, float dpi, const Rect& row_rect,
+                                     const qv::core::AppConfig& cfg, bool& changed) noexcept;
+    void HandleMouseGestureListClick(float x, float y, float dpi, const Rect& row_rect,
+                                     qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept;
+    void ClearGesturePopupState() noexcept;
+
+    struct CachedHotkeyRow {
+        int32_t schema_idx = -1;
+        uint8_t count = 0u;
+        Rect    chip_rects[4]{};
+        Rect    add_rect{};
+    };
+    struct CachedGestureRow {
+        int32_t rule_idx = -1;
+        Rect    row_rect{};
+        Rect    cells[6]{}; // 0=mod1, 1=mod2, 2=trig, 3=act, 4=del, 5=add_mod(+)
+    };
 
     bool            open_ = false;
     SettingsSection active_section_ = SettingsSection::General;
@@ -162,7 +201,7 @@ private:
     Rect            scrollbar_rect_{};
     Rect            section_rects_[static_cast<size_t>(SettingsSection::Count)]{};
     bool            sidebar_collapsed_ = false;
-    int32_t         controls_subtab_ = 0; // 0=Mouse & Click, 1=Gesture Wheel, 2=Shortcuts
+    int32_t         controls_subtab_ = 0; // 0=Mouse Gestures, 1=Radial Wheel, 2=Shortcuts, 3=Behavior
     int32_t         hover_controls_subtab_ = -1;
 
     std::vector<LayoutRow>  rows_{};
@@ -201,6 +240,17 @@ private:
     uint32_t        wheel_sector_count_ = 4u;
     int32_t         capturing_hotkey_schema_ = -1;
     int32_t         conflict_schema_ = -1;
+    int32_t         hover_hotkey_chip_idx_ = -2; // -2=none, -1=add(+), 0..3=binding chip
+    std::vector<CachedHotkeyRow>  hk_row_cache_{};
+    std::vector<CachedGestureRow> gesture_row_cache_{};
+    int32_t         hover_gesture_bar_btn_ = -1; // 0=preset, 1=reset, 2=add
+    int32_t         hover_gesture_rule_ = -1;
+    int32_t         hover_gesture_col_ = -1;     // 0=mod1, 1=mod2, 2=trig, 3=act, 4=del, 5=add_mod
+    bool            open_gesture_preset_dd_ = false;
+    int32_t         open_gesture_rule_ = -1;
+    int32_t         open_gesture_col_ = -1;      // 0..3 or 5=add_mod
+    Rect            gesture_anchor_rect_{};
+    Rect            gesture_list_rect_{};
 
     uint64_t        last_anim_ms_ = 0u;
     float           sb_lens_cy_ = 0.0f;

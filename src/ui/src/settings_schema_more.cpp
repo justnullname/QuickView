@@ -1,5 +1,6 @@
 #include "settings_schema_internal.h"
 #include "qv_core/hotkey_table.h"
+#include "qv_core/mouse_gesture_table.h"
 
 namespace qv::ui {
 
@@ -101,34 +102,18 @@ bool VisNotMsixUpdateOn(const AppConfig& c, uint32_t) noexcept { return !c.msix_
         nullptr, 0u, 0.f, 1.f, 1.f, 0u, action_id_str, SettingsActionId::None, StringId::Count, false, false, \
         nullptr, \
         [](const AppConfig& c) noexcept { \
-            const auto* def = qv::core::FindDefaultHotkey(action_id_str); \
-            const auto* cur = qv::core::FindHotkeyRuleByAction(c.hotkey_rules, action_id_str); \
-            if (!def) return cur != nullptr && cur->vk != 0u; \
-            if (!cur) return def->vk != 0u; \
-            return cur->vk != def->vk || \
-                   (cur->modifiers & qv::core::kHkModMask) != (def->modifiers & qv::core::kHkModMask); \
+            return qv::core::IsActionHotkeysModified(c.hotkey_rules, action_id_str); \
         }, \
         [](AppConfig& c) noexcept { \
-            if (const auto* def = qv::core::FindDefaultHotkey(action_id_str)) { \
-                (void)qv::core::SetHotkeyBinding(c.hotkey_rules, action_id_str, def->vk, def->modifiers); \
-            } \
+            (void)qv::core::ResetActionHotkeysToDefault(c.hotkey_rules, action_id_str); \
         }}
 
 // ---- Schema Part B (Sections 3-6; zero hollow switches) ----
 const SettingControlDesc kSchemaPartB[] = {
-    // 3: Controls & Shortcuts
-    QV_HDR(SettingsSection::Controls, StringId::Settings_Header_Mouse, "Zoom & Pan"),
-    QV_TOG(SettingsSection::Controls, kDomControls, StringId::Settings_Label_WheelZoomMode, "controls.wheel_zoom_mode", "Wheel Zoom Mode", wheel_zoom_mode, nullptr, StringId::Count),
-    QV_SLD(SettingsSection::Controls, kDomControls, StringId::Settings_Label_ZoomStep, "controls.zoom_step", "Zoom Step", 1.01f, 4.0f, 0.05f, 2u, "x", zoom_step, nullptr, StringId::Count),
-    QV_SLD(SettingsSection::Controls, kDomControls, StringId::Settings_Label_RightDragZoomSpeed, "controls.right_drag_zoom_speed", "Right Drag Zoom Speed", 0.1f, 3.0f, 0.1f, 1u, "x", right_drag_zoom_speed, nullptr, StringId::Count),
-    QV_SLD(SettingsSection::Controls, kDomControls, StringId::Settings_Label_PanStepNormal, "controls.pan_step_normal", "Pan Step Normal", 1.f, 600.f, 5.f, 0u, "px", pan_step_normal, nullptr, StringId::Settings_Tooltip_PanStepNormal),
-    QV_TOG(SettingsSection::Controls, kDomControls, StringId::Settings_Label_InvertWheel, "controls.invert_wheel", "Invert Wheel", invert_wheel, nullptr, StringId::Count),
-    QV_TOG(SettingsSection::Controls, kDomControls, StringId::Settings_Label_InvertButtons, "controls.invert_xbutton", "Invert Side Buttons", invert_xbutton, nullptr, StringId::Count),
-    QV_HDR(SettingsSection::Controls, StringId::Settings_Header_Edge, "Click & Navigation"),
-    QV_TOG(SettingsSection::Controls, kDomControls, StringId::Settings_Label_EdgeNavClick, "controls.edge_nav_click", "Edge Nav Click", edge_nav_click, nullptr, StringId::Count),
-    QV_SEG(SettingsSection::Controls, kDomControls, StringId::Settings_Label_ClickNavZone, "controls.click_nav_zone", "Click Nav Zone", kClickZoneOpts, click_nav_zone, nullptr, StringId::Count),
-    QV_ISLD(SettingsSection::Controls, kDomControls, StringId::Settings_Label_SplitNavDblClick, "controls.split_nav_dblclick_delay_ms", "Double-Click Delay", 100.f, 500.f, 10.f, "ms", split_nav_dblclick_delay_ms, nullptr, StringId::Settings_Tooltip_DoubleClick),
-    QV_TOG(SettingsSection::Controls, kDomControls, StringId::Settings_Label_EscExitFullscreen, "controls.esc_exit_in_fullscreen", "Esc Exits Fullscreen", esc_exit_in_fullscreen, nullptr, StringId::Count),
+    // 3: Controls & Shortcuts (4 sub-tabs: Mouse Gestures | Radial Wheel | Shortcuts | Behavior)
+    QV_HDR(SettingsSection::Controls, StringId::Settings_ControlSub_Mouse, "Mouse Gestures"),
+    SettingControlDesc{SettingsSection::Controls, kDomControls, SettingControlKind::MouseGestureList,
+        StringId::Settings_ControlSub_Mouse, "controls.mouse_gestures", "Mouse Gesture Rules"},
     QV_HDR(SettingsSection::Controls, StringId::Settings_Group_GestureWheel, "Radial Gesture Wheel"),
     QV_SEG(SettingsSection::Controls, kDomControls, StringId::Settings_Label_GestureWheelMode, "controls.gesture_wheel_mode", "Gesture Wheel Sectors", kGestureModeOpts, gesture_wheel_mode, nullptr, StringId::Count),
     QV_SEG(SettingsSection::Controls, kDomControls, StringId::Settings_Label_GestureTriggerMode, "controls.gesture_wheel_trigger_mode", "Gesture Trigger Mode", kGestureTrigOpts, gesture_wheel_trigger_mode, nullptr, StringId::Count),
@@ -163,6 +148,31 @@ const SettingControlDesc kSchemaPartB[] = {
     QV_HK(StringId::Context_CopyPath,           "Copy Path",            "core.file.copy_path"),
     QV_HK(StringId::Context_ShowInExplorer,     "Show in Explorer",     "core.file.show_in_explorer"),
     QV_HK(StringId::Context_Delete,             "Delete File",          "core.file.delete"),
+    QV_HDR(SettingsSection::Controls, StringId::Settings_ControlSub_Behavior, "Behavior"),
+    SettingControlDesc{SettingsSection::Controls, kDomControls, SettingControlKind::Toggle,
+        StringId::Settings_Label_WheelZoomMode, "controls.wheel_zoom_mode", "Wheel Zoom Mode",
+        nullptr, 0u, 0.f, 1.f, 1.f, 0u, "", SettingsActionId::None, StringId::Count, false, false, nullptr,
+        [](const AppConfig& c) noexcept { return c.wheel_zoom_mode != DefaultSettingsConfig().wheel_zoom_mode; },
+        [](AppConfig& c) noexcept {
+            c.wheel_zoom_mode = DefaultSettingsConfig().wheel_zoom_mode;
+            qv::core::SyncWheelZoomModeRule(c.mouse_gestures, c.wheel_zoom_mode);
+        },
+        [](const AppConfig& c) noexcept { return c.wheel_zoom_mode; },
+        [](AppConfig& c, bool v) noexcept {
+            c.wheel_zoom_mode = v;
+            qv::core::SyncWheelZoomModeRule(c.mouse_gestures, v);
+        },
+        nullptr, nullptr, nullptr, nullptr, StringId::Count},
+    QV_SLD(SettingsSection::Controls, kDomControls, StringId::Settings_Label_ZoomStep, "controls.zoom_step", "Zoom Step", 1.01f, 4.0f, 0.05f, 2u, "x", zoom_step, nullptr, StringId::Count),
+    QV_SLD(SettingsSection::Controls, kDomControls, StringId::Settings_Label_RightDragZoomSpeed, "controls.right_drag_zoom_speed", "Right Drag Zoom Speed", 0.1f, 3.0f, 0.1f, 1u, "x", right_drag_zoom_speed, nullptr, StringId::Count),
+    QV_SLD(SettingsSection::Controls, kDomControls, StringId::Settings_Label_PanStepNormal, "controls.pan_step_normal", "Pan Step Normal", 1.f, 600.f, 5.f, 0u, "px", pan_step_normal, nullptr, StringId::Settings_Tooltip_PanStepNormal),
+    QV_TOG(SettingsSection::Controls, kDomControls, StringId::Settings_Label_InvertWheel, "controls.invert_wheel", "Invert Wheel", invert_wheel, nullptr, StringId::Count),
+    QV_TOG(SettingsSection::Controls, kDomControls, StringId::Settings_Label_InvertButtons, "controls.invert_xbutton", "Invert Side Buttons", invert_xbutton, nullptr, StringId::Count),
+    QV_HDR(SettingsSection::Controls, StringId::Settings_Header_Edge, "Click & Navigation"),
+    QV_TOG(SettingsSection::Controls, kDomControls, StringId::Settings_Label_EdgeNavClick, "controls.edge_nav_click", "Edge Nav Click", edge_nav_click, nullptr, StringId::Count),
+    QV_SEG(SettingsSection::Controls, kDomControls, StringId::Settings_Label_ClickNavZone, "controls.click_nav_zone", "Click Nav Zone", kClickZoneOpts, click_nav_zone, nullptr, StringId::Count),
+    QV_ISLD(SettingsSection::Controls, kDomControls, StringId::Settings_Label_SplitNavDblClick, "controls.split_nav_dblclick_delay_ms", "Double-Click Delay", 100.f, 500.f, 10.f, "ms", split_nav_dblclick_delay_ms, nullptr, StringId::Settings_Tooltip_DoubleClick),
+    QV_TOG(SettingsSection::Controls, kDomControls, StringId::Settings_Label_EscExitFullscreen, "controls.esc_exit_in_fullscreen", "Esc Exits Fullscreen", esc_exit_in_fullscreen, nullptr, StringId::Count),
 
     // 4: Image & Color
     QV_HDR(SettingsSection::Image, StringId::Settings_Header_Render, "Zoom Filter"),

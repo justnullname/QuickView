@@ -91,13 +91,42 @@ std::string_view ResolveHotkeyAction(std::span<const HotkeyRule> rules,
 const HotkeyRule* FindHotkeyRuleByAction(std::span<const HotkeyRule> rules,
                                          std::string_view action_id) noexcept;
 
-// Updates or appends binding for action_id. If vk != 0 and another action owns (vk, mods),
-// clears the previous owner to (vk=0, mods=0) and reports cleared_conflict=true.
-// Returned conflicted_action views the matching entry inside rules.
+inline constexpr size_t kMaxHotkeysPerAction = 4u;
+
+// Updates or appends primary binding for action_id. If vk == 0, clears all bindings
+// for action_id to a single tombstone (vk=0, mods=0). If vk != 0 and another action
+// owns (vk, mods), strips it from that owner and reports cleared_conflict=true.
 HotkeyBindOutcome SetHotkeyBinding(std::vector<HotkeyRule>& rules,
                                    std::string_view action_id,
                                    uint16_t vk,
                                    uint8_t mods);
+
+// Zero-allocation collector returning all non-zero bindings for action_id (up to 4).
+size_t CollectHotkeysForAction(std::span<const HotkeyRule> rules,
+                               std::string_view action_id,
+                               HotkeyRule out[kMaxHotkeysPerAction]) noexcept;
+
+// Adds an additional binding for action_id (up to kMaxHotkeysPerAction; replaces 4th if full).
+// Ignores vk == 0 and duplicates; strips conflicts from other actions safely.
+HotkeyBindOutcome AddHotkeyBinding(std::vector<HotkeyRule>& rules,
+                                   std::string_view action_id,
+                                   uint16_t vk,
+                                   uint8_t mods);
+
+// Removes a specific (vk, mods) binding for action_id. Preserves a single vk=0 tombstone
+// if it was the last rule for action_id so EnsureHotkeyRulesPopulated never resurrects defaults.
+bool RemoveHotkeyBinding(std::vector<HotkeyRule>& rules,
+                         std::string_view action_id,
+                         uint16_t vk,
+                         uint8_t mods);
+
+// Removes all rules for action_id and restores its canonical default binding (if any).
+bool ResetActionHotkeysToDefault(std::vector<HotkeyRule>& rules,
+                                 std::string_view action_id);
+
+// Returns true when the non-zero (vk, mods) binding set for action_id differs from default.
+bool IsActionHotkeysModified(std::span<const HotkeyRule> rules,
+                             std::string_view action_id) noexcept;
 
 // Returns true for modifier-only virtual keys that cannot complete a hotkey capture.
 bool IsModifierOnlyVk(uint16_t vk) noexcept;

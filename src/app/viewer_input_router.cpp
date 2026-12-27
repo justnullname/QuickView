@@ -1,5 +1,6 @@
 #include "viewer_input_router.h"
 #include "qv_core/hotkey_table.h"
+#include "qv_core/mouse_gesture_table.h"
 #include "viewer_gallery_bridge.h"
 #include "viewer_media_bridge.h"
 #include "viewer_modal_bridge.h"
@@ -24,6 +25,7 @@ namespace qv::app {
 namespace {
 
 constexpr uint32_t kCmdSingleClickLeft = 1001u;
+constexpr uint32_t kCmdDoubleClickLeft = 1002u;
 constexpr uint32_t kCmdNavNext = 1003u;
 constexpr uint32_t kCmdNavPrev = 1004u;
 constexpr uint32_t kCmdExit = 2016u;
@@ -141,11 +143,12 @@ uint32_t ViewerInputRouter::ComputeWhenMask(const ViewerSession& session,
 void ViewerInputRouter::HandleMouseWheelZoom(ViewerSession& session,
                                              ViewerUiBridge& ui_bridge,
                                              const qv::core::InputEvent& ev,
-                                             uint64_t now_ms) noexcept {
+                                             uint64_t now_ms,
+                                             bool force_zoom) noexcept {
     if (!session.window_) return;
     const auto& cfg = session.services_.config_store.Config();
     const float delta = cfg.invert_wheel ? -ev.wheel_delta : ev.wheel_delta;
-    if (!cfg.wheel_zoom_mode && (ev.mods & qv::core::MOD_CTRL) == 0) {
+    if (!force_zoom && !cfg.wheel_zoom_mode && (ev.mods & qv::core::MOD_CTRL) == 0) {
         (void)session.NavigateStep(delta > 0.0f ? -1 : +1);
         return;
     }
@@ -361,20 +364,15 @@ void ViewerInputRouter::HandleInput(ViewerSession& session,
         (void)session.input_arbiter_->Process(raw_ev, when_mask);
         session.dragging_window_ = false;
         right_zoom_active_ = false;
+        ResetMouseGestureState();
         if (auto* mb = ui_bridge.ModalBridge()) mb->HideGestureWheel(session, ui_bridge);
         FlushWarpFinalDecode(session);
         return;
     }
 
-    if (raw_ev.type == qv::core::InputEventType::MouseWheel) {
-        HandleMouseWheelZoom(session, ui_bridge, raw_ev, now_ms);
-        return;
-    }
-    if (raw_ev.type == qv::core::InputEventType::MouseDown &&
-        (raw_ev.button == qv::core::MouseButton::X1 || raw_ev.button == qv::core::MouseButton::X2)) {
-        const bool inv = session.services_.config_store.Config().invert_xbutton;
-        const int32_t step = (raw_ev.button == qv::core::MouseButton::X1) ? (inv ? +1 : -1) : (inv ? -1 : +1);
-        (void)session.NavigateStep(step);
+    if (raw_ev.type == qv::core::InputEventType::MouseWheel ||
+        raw_ev.type == qv::core::InputEventType::MouseHWheel) {
+        HandleMouseWheelGesture(session, ui_bridge, raw_ev, now_ms);
         return;
     }
     if (ui_bridge.Root().Gallery().IsFullGrid() &&
@@ -382,6 +380,16 @@ void ViewerInputRouter::HandleInput(ViewerSession& session,
         (raw_ev.type == qv::core::InputEventType::MouseDown ||
          raw_ev.type == qv::core::InputEventType::MouseMove ||
          raw_ev.type == qv::core::InputEventType::MouseUp)) {
+        return;
+    }
+    if (chord_fired_ && raw_ev.type == qv::core::InputEventType::MouseUp &&
+        (raw_ev.button == qv::core::MouseButton::Left || raw_ev.button == qv::core::MouseButton::Right)) {
+        TrackMouseButtonState(raw_ev);
+        if (!held_left_ && !held_right_) chord_fired_ = false;
+        return;
+    }
+    if (HandleAuxOrChordMouse(session, ui_bridge, raw_ev, now_ms, cctx)) {
+        TrackMouseButtonState(raw_ev);
         return;
     }
 
@@ -424,79 +432,63 @@ void ViewerInputRouter::HandleInput(ViewerSession& session,
             if (ev.type == qv::core::InputEventType::MouseUp &&
                 ev.button == qv::core::MouseButton::Right) {
                 right_zoom_active_ = false;
+                right_drag_mode_ = DragMode::None;
+                suppress_right_up_ = false;
             }
             break;
         case qv::core::InputOutcome::ExecuteCommand:
             if (res.command_id == kCmdNavNext || res.command_id == kCmdNavPrev) {
                 NavigateWithWarp(session, (res.command_id == kCmdNavNext) ? +1 : -1, res.warp_active);
+            } else if (res.command_id == kCmdDoubleClickLeft) {
+                const auto& cfg = session.services_.config_store.Config();
+                const std::string_view dact = qv::core::ResolveMouseGesture(
+                    cfg.mouse_gestures, BuildHeldModMask(ev.mods, qv::core::MouseModMask::kHoldLeft),
+                    static_cast<uint8_t>(qv::core::MouseTrig::LeftDblClick));
+                ExecuteMouseAction(session, ui_bridge, dact, ev, now_ms, cctx, false);
             } else {
                 if (res.command_id == kCmdSingleClickLeft) {
                     last_click_x_dip_ = res.click_x_dip;
                     last_click_vp_w_dip_ = res.click_viewport_w_dip;
                 }
-                if (session.cmd_bus_) {
-                    (void)session.cmd_bus_->Dispatch(res.command_id, cctx);
-                }
+                if (session.cmd_bus_) (void)session.cmd_bus_->Dispatch(res.command_id, cctx);
             }
             break;
         case qv::core::InputOutcome::BeginWindowDrag:
-            if (!session.window_->IsFullscreen() && !session.window_->IsMaximized()) {
-                POINT pt{};
-                ::GetCursorPos(&pt);
-                session.win_drag_start_cursor_[0] = pt.x;
-                session.win_drag_start_cursor_[1] = pt.y;
-                int32_t wrect[4]{};
-                session.window_->GetWindowRectPx(wrect);
-                session.win_drag_start_pos_[0] = wrect[0];
-                session.win_drag_start_pos_[1] = wrect[1];
-                session.dragging_window_ = true;
-            }
+            HandleBeginPrimaryDrag(session, ev, false, raw_dpi);
             break;
         case qv::core::InputOutcome::BeginCanvasPan:
-            session.drag_last_x_dip_ = ev.x_dip;
-            session.drag_last_y_dip_ = ev.y_dip;
+            HandleBeginPrimaryDrag(session, ev, false, raw_dpi);
             break;
-        case qv::core::InputOutcome::UpdateCanvasPan: {
-            const float dx = (ev.x_dip - session.drag_last_x_dip_) * raw_dpi;
-            const float dy = (ev.y_dip - session.drag_last_y_dip_) * raw_dpi;
-            session.drag_last_x_dip_ = ev.x_dip;
-            session.drag_last_y_dip_ = ev.y_dip;
-            const auto vis = qv::core::ComputeVisualDimensions(
-                session.img_logical_w_, session.img_logical_h_, session.view_.transform);
-            const auto clamped = qv::core::ClampPan(
-                static_cast<float>(vis.width), static_cast<float>(vis.height),
-                session.view_.scale, static_cast<float>(session.client_w_), static_cast<float>(session.client_h_),
-                session.view_.pan_x + dx, session.view_.pan_y + dy, false);
-            session.view_.pan_x = clamped.x;
-            session.view_.pan_y = clamped.y;
-            session.svg_roi_valid_ = false;
-            session.RenderCanvasGpu(false);
-            if (session.titan_bridge_ && session.titan_bridge_->IsActive()) {
-                session.window_->SetTimerMs(ViewerSession::kTimerTitanDebounce, ViewerTitanBridge::kTitanDebounceMs);
-            }
-            if (session.media_bridge_) {
-                session.window_->SetTimerMs(ViewerSession::kTimerSvgRoi, ViewerMediaBridge::kSvgRoiDebounceMs);
-            }
+        case qv::core::InputOutcome::UpdateCanvasPan:
+            HandleUpdatePrimaryDrag(session, ui_bridge, ev, res, false, raw_dpi, now_ms);
             break;
-        }
+        case qv::core::InputOutcome::EndCanvasPan:
+            left_drag_mode_ = DragMode::None;
+            right_zoom_active_ = false;
+            break;
         case qv::core::InputOutcome::BeginRightDragZoom:
-            right_zoom_active_ = true;
-            right_zoom_anchor_px_ = {ev.x_dip * raw_dpi, ev.y_dip * raw_dpi};
+            HandleBeginPrimaryDrag(session, ev, true, raw_dpi);
             break;
         case qv::core::InputOutcome::UpdateRightDragZoom:
-            if (right_zoom_active_) {
-                ApplyRightDragZoom(session, ui_bridge, res.zoom_factor, now_ms);
-            }
+            HandleUpdatePrimaryDrag(session, ui_bridge, ev, res, true, raw_dpi, now_ms);
             break;
         case qv::core::InputOutcome::UpdateGestureWheel:
             if (auto* mb = ui_bridge.ModalBridge()) mb->UpdateGestureWheel(session, ui_bridge, res, raw_dpi);
             break;
         case qv::core::InputOutcome::CommitGestureWheel:
             if (auto* mb = ui_bridge.ModalBridge()) mb->HideGestureWheel(session, ui_bridge);
-            CommitGestureSector(session, res.gesture_sector, cctx);
+            if (!suppress_right_up_) CommitGestureSector(session, res.gesture_sector, cctx);
+            suppress_right_up_ = false;
             break;
         case qv::core::InputOutcome::ShowContextMenu:
-            ui_bridge.OpenContextMenuAtClientDip(ev.x_dip, ev.y_dip, now_ms);
+            if (!suppress_right_up_ && !chord_fired_) {
+                const auto& cfg = session.services_.config_store.Config();
+                const std::string_view ract = qv::core::ResolveMouseGesture(
+                    cfg.mouse_gestures, BuildHeldModMask(ev.mods, qv::core::MouseModMask::kHoldRight),
+                    static_cast<uint8_t>(qv::core::MouseTrig::RightClick));
+                ExecuteMouseAction(session, ui_bridge, ract, ev, now_ms, cctx, false);
+            }
+            suppress_right_up_ = false;
             break;
         case qv::core::InputOutcome::Ignored:
             if (ev.type == qv::core::InputEventType::KeyDown) {
@@ -526,6 +518,8 @@ void ViewerInputRouter::HandleInput(ViewerSession& session,
             session.dragging_window_ = false;
         }
     }
+    TrackMouseButtonState(raw_ev);
+    if (!held_left_ && !held_right_) chord_fired_ = false;
 }
 
 void ViewerInputRouter::HandleArbiterTimer(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept {

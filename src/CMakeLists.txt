@@ -158,6 +158,7 @@ add_library(qv_core STATIC
     core/src/config_store.cpp
     core/src/config_json.cpp
     core/src/hotkey_table.cpp
+    core/src/mouse_gesture_table.cpp
     core/src/command_bus.cpp
     core/src/memory_governor.cpp
     core/src/job_scheduler.cpp
@@ -459,6 +460,7 @@ add_library(qv_ui STATIC
     ui/src/settings_schema_more.cpp
     ui/src/settings_view.cpp
     ui/src/settings_view_editors.cpp
+    ui/src/settings_view_gestures.cpp
     ui/src/settings_view_popup.cpp
     ui/src/settings_view_input.cpp
     ui/src/window_controls_view.cpp
@@ -533,6 +535,7 @@ add_executable(QuickView7 WIN32
     app/viewer_config_bridge.cpp
     app/viewer_panel_sync.cpp
     app/viewer_input_router.cpp
+    app/viewer_mouse_gestures.cpp
     app/viewer_context_menu.cpp
     app/viewer_context_builder.cpp
     app/viewer_context_commands.cpp
@@ -637,6 +640,7 @@ if(TARGET GTest::gtest_main)
         app/viewer_config_bridge.cpp
         app/viewer_panel_sync.cpp
         app/viewer_input_router.cpp
+        app/viewer_mouse_gestures.cpp
         app/viewer_context_menu.cpp
         app/viewer_context_builder.cpp
         app/viewer_context_commands.cpp
@@ -662,6 +666,7 @@ if(TARGET GTest::gtest_main)
         app/viewer_config_bridge.cpp
         app/viewer_panel_sync.cpp
         app/viewer_input_router.cpp
+        app/viewer_mouse_gestures.cpp
         app/viewer_context_menu.cpp
         app/viewer_context_builder.cpp
         app/viewer_context_commands.cpp

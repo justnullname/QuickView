@@ -31,7 +31,8 @@ enum class SettingControlKind : uint8_t {
     GlassTintSwatches = 8,
     CanvasBgSwatches  = 9,
     GestureWheelEditor = 10,
-    HotkeyBind         = 11
+    HotkeyBind         = 11,
+    MouseGestureList   = 12
 };
 
 enum class SettingsActionId : uint8_t {

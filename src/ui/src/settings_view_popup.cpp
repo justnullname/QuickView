@@ -97,13 +97,14 @@ void SettingsView::EmitDropdownPopup(qv::rhi::ISdfUiBatcher& b, const UiTokens& 
 void SettingsView::EmitControlsSubTabBar(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok) const noexcept {
     if (controls_subtab_rect_.Empty()) return;
     const auto lang = tok.resolved_language;
-    const std::string_view items[3] = {
-        GetString(lang, StringId::Settings_Header_Mouse),
+    const std::string_view items[4] = {
+        GetString(lang, StringId::Settings_ControlSub_Mouse),
         GetString(lang, StringId::Settings_Group_GestureWheel),
-        GetString(lang, StringId::Settings_Tab_Shortcuts)
+        GetString(lang, StringId::Settings_Tab_Shortcuts),
+        GetString(lang, StringId::Settings_ControlSub_Behavior)
     };
     widgets::SegmentedOpts so{};
-    so.items = std::span<const std::string_view>(items, 3u);
+    so.items = std::span<const std::string_view>(items, 4u);
     so.selected_index = controls_subtab_;
     so.hovered_index = hover_controls_subtab_;
     widgets::DrawSegmentedControl(b, tok, controls_subtab_rect_, so);
@@ -127,12 +128,16 @@ void SettingsView::EnsureDropdownItemVisible(int32_t idx, int32_t opt_cnt, float
     dropdown_scroll_off_ = std::clamp(dropdown_scroll_off_, 0, max_off);
 }
 
-bool SettingsView::HandleDropdownWheel(float delta_y, float dpi, SettingsActionResult& out) noexcept {
+bool SettingsView::HandleDropdownWheel(float delta_y, float dpi, const qv::core::AppConfig& cfg,
+                                       SettingsActionResult& out) noexcept {
     int32_t opt_cnt = 0;
     Rect pop{};
     if (open_wheel_slot_ >= 0) {
         opt_cnt = static_cast<int32_t>(GetGestureCommandOptions().size());
         pop = ComputeWheelDropdownRect(dpi);
+    } else if (open_gesture_preset_dd_ || open_gesture_col_ >= 0) {
+        opt_cnt = CountGestureDropdownOptions(cfg);
+        pop = ComputeGestureDropdownRect(dpi, cfg);
     } else if (open_dropdown_idx_ >= 0) {
         const auto schema = GetSettingsSchema();
         if (static_cast<size_t>(open_dropdown_idx_) < schema.size()) {
@@ -158,7 +163,7 @@ bool SettingsView::HandleDropdownWheel(float delta_y, float dpi, SettingsActionR
 }
 
 void SettingsView::EmitHoverTooltips(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok) const noexcept {
-    if (open_dropdown_idx_ >= 0 || open_wheel_slot_ >= 0) return;
+    if (open_dropdown_idx_ >= 0 || open_wheel_slot_ >= 0 || IsGestureDropdownOpen()) return;
     const auto schema = GetSettingsSchema();
     const auto lang = tok.resolved_language;
     if (hover_info_schema_ >= 0 && static_cast<size_t>(hover_info_schema_) < schema.size()) {
@@ -239,8 +244,10 @@ void SettingsView::Open(SettingsSection initial_section) noexcept {
     hover_info_schema_ = -1;
     hover_wheel_sector_ = -1;
     open_wheel_slot_ = -1;
+    ClearGesturePopupState();
     capturing_hotkey_schema_ = -1;
     conflict_schema_ = -1;
+    hover_hotkey_chip_idx_ = -2;
     CancelInlineEdit();
     search_field_.SetAllowClearButton(true);
     search_field_.SetPillStyle(true);
@@ -255,8 +262,10 @@ void SettingsView::Close() noexcept {
     open_ = false;
     open_dropdown_idx_ = -1;
     open_wheel_slot_ = -1;
+    ClearGesturePopupState();
     capturing_hotkey_schema_ = -1;
     conflict_schema_ = -1;
+    hover_hotkey_chip_idx_ = -2;
     drag_slider_schema_ = -1;
     drag_slider_moved_ = false;
     drag_scrollbar_ = false;
@@ -272,21 +281,25 @@ void SettingsView::SetActiveSection(SettingsSection sec) noexcept {
     scroll_y_px_ = 0.0f;
     open_dropdown_idx_ = -1;
     open_wheel_slot_ = -1;
+    ClearGesturePopupState();
     dropdown_scroll_off_ = 0;
     capturing_hotkey_schema_ = -1;
     conflict_schema_ = -1;
+    hover_hotkey_chip_idx_ = -2;
     hover_info_schema_ = -1;
     CancelInlineEdit();
 }
 
 void SettingsView::SetControlsSubTab(int32_t idx) noexcept {
-    controls_subtab_ = std::clamp(idx, 0, 2);
+    controls_subtab_ = std::clamp(idx, 0, 3);
     scroll_y_px_ = 0.0f;
     open_dropdown_idx_ = -1;
     open_wheel_slot_ = -1;
+    ClearGesturePopupState();
     dropdown_scroll_off_ = 0;
     capturing_hotkey_schema_ = -1;
     conflict_schema_ = -1;
+    hover_hotkey_chip_idx_ = -2;
     CancelInlineEdit();
 }
 
