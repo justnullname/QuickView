@@ -34,6 +34,7 @@ public:
     static constexpr float kRowHeightDp = 42.0f;
     static constexpr float kHeaderHeightDp = 28.0f;
     static constexpr float kInfoCardHeightDp = 58.0f;
+    static constexpr float kWheelEditorHeightDp = 286.0f;
 
     void Open(SettingsSection initial_section = SettingsSection::General) noexcept;
     void Close() noexcept;
@@ -41,6 +42,9 @@ public:
 
     SettingsSection ActiveSection() const noexcept { return active_section_; }
     void SetActiveSection(SettingsSection sec) noexcept;
+    int32_t ControlsSubTab() const noexcept { return controls_subtab_; }
+    void SetControlsSubTab(int32_t idx) noexcept;
+    int32_t DropdownScrollOffset() const noexcept { return dropdown_scroll_off_; }
 
     void SetInstalledPluginCount(uint32_t count) noexcept { installed_plugins_ = count; }
     uint32_t InstalledPluginCount() const noexcept { return installed_plugins_; }
@@ -50,8 +54,11 @@ public:
     const TextField* ActiveTextField() const noexcept;
     TextField& SearchField() noexcept { return search_field_; }
     const TextField& SearchField() const noexcept { return search_field_; }
-    bool IsDropdownOpen() const noexcept { return open_dropdown_idx_ >= 0; }
+    bool IsDropdownOpen() const noexcept { return open_dropdown_idx_ >= 0 || open_wheel_slot_ >= 0; }
     bool IsInlineEditing() const noexcept { return inline_edit_idx_ >= 0; }
+    bool IsCapturingHotkey() const noexcept { return capturing_hotkey_schema_ >= 0; }
+    int32_t HoveredWheelSector() const noexcept { return hover_wheel_sector_; }
+    int32_t OpenWheelSlot() const noexcept { return open_wheel_slot_; }
     float ScrollY() const noexcept { return scroll_y_px_; }
 
     Rect ComputePanelRect(float viewport_w_px, float viewport_h_px, float dpi_scale) const noexcept;
@@ -62,7 +69,8 @@ public:
                                        const UiTokens& tokens, qv::core::AppConfig& cfg) noexcept;
     SettingsActionResult OnPointerDown(float x_px, float y_px, float vp_w, float vp_h,
                                        const UiTokens& tokens, qv::core::AppConfig& cfg,
-                                       bool is_double_click = false) noexcept;
+                                       bool is_double_click = false,
+                                       bool is_right_button = false) noexcept;
     SettingsActionResult OnPointerUp(qv::core::AppConfig* cfg = nullptr) noexcept;
     SettingsActionResult OnWheel(float x_px, float y_px, float delta_y, float vp_w, float vp_h,
                                  const UiTokens& tokens, const qv::core::AppConfig& cfg) noexcept;
@@ -104,7 +112,31 @@ private:
                            char buf[32]) const noexcept;
     void EmitDropdownPopup(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
                            const qv::core::AppConfig& cfg) noexcept;
+    void EmitControlsSubTabBar(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens) const noexcept;
+    void InitDropdownScroll(int32_t cur_val, int32_t opt_cnt, float pop_h, float dpi) noexcept;
+    void EnsureDropdownItemVisible(int32_t idx, int32_t opt_cnt, float pop_h, float dpi) noexcept;
+    bool HandleDropdownWheel(float delta_y, float dpi, SettingsActionResult& out) noexcept;
     void EmitHoverTooltips(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens) const noexcept;
+    int32_t HitTestWheelSector(float x_px, float y_px) const noexcept;
+    Rect ComputeWheelDropdownRect(float dpi_scale) const noexcept;
+    void EmitGestureWheelEditor(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
+                                const Rect& row_rect, const qv::core::AppConfig& cfg) noexcept;
+    void EmitHotkeyBindPill(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
+                            int32_t schema_idx, const SettingControlDesc& desc,
+                            const Rect& ctrl_rect, const Rect& reset_rect,
+                            const qv::core::AppConfig& cfg, bool ctrl_hov) noexcept;
+    void EmitWheelDropdownPopup(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
+                                const qv::core::AppConfig& cfg) noexcept;
+    bool HandleWheelDropdownPointerMove(float x, float y, float dpi,
+                                        const qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept;
+    bool HandleWheelDropdownPointerDown(float x, float y, float dpi,
+                                        qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept;
+    void HandleWheelEditorClick(float x, float y, bool is_right,
+                                qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept;
+    bool HandleHotkeyBindKeyDown(uint32_t vk, uint8_t mods,
+                                 qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept;
+    bool HandleWheelDropdownKeyDown(uint32_t vk, qv::core::AppConfig& cfg,
+                                    SettingsActionResult& out) noexcept;
 
     bool            open_ = false;
     SettingsSection active_section_ = SettingsSection::General;
@@ -125,10 +157,13 @@ private:
     Rect            search_rect_{};
     Rect            close_rect_{};
     Rect            sidebar_rect_{};
+    Rect            controls_subtab_rect_{};
     Rect            content_rect_{};
     Rect            scrollbar_rect_{};
     Rect            section_rects_[static_cast<size_t>(SettingsSection::Count)]{};
     bool            sidebar_collapsed_ = false;
+    int32_t         controls_subtab_ = 0; // 0=Mouse & Click, 1=Gesture Wheel, 2=Shortcuts
+    int32_t         hover_controls_subtab_ = -1;
 
     std::vector<LayoutRow>  rows_{};
 
@@ -154,8 +189,18 @@ private:
     int32_t         open_dropdown_idx_ = -1;
     Rect            dropdown_anchor_rect_{};
     int32_t         hover_dropdown_opt_ = -1;
+    int32_t         dropdown_scroll_off_ = 0;
     int32_t         inline_edit_idx_ = -1;
     Rect            inline_edit_rect_{};
+    int32_t         hover_wheel_sector_ = -1;
+    int32_t         open_wheel_slot_ = -1;
+    float           wheel_center_x_ = 0.0f;
+    float           wheel_center_y_ = 0.0f;
+    float           wheel_inner_r_ = 0.0f;
+    float           wheel_outer_r_ = 0.0f;
+    uint32_t        wheel_sector_count_ = 4u;
+    int32_t         capturing_hotkey_schema_ = -1;
+    int32_t         conflict_schema_ = -1;
 
     uint64_t        last_anim_ms_ = 0u;
     float           sb_lens_cy_ = 0.0f;

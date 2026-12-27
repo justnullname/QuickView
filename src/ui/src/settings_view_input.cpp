@@ -160,50 +160,48 @@ SettingsActionResult SettingsView::OnPointerMove(float x, float y, float vp_w, f
         out.needs_redraw = out.needs_redraw || pr.needs_redraw;
     }
 
+    if (HandleWheelDropdownPointerMove(x, y, tok.dpi_scale, cfg, out)) return out;
     if (open_dropdown_idx_ >= 0) {
         const Rect pop = ComputeDropdownPopupRect(tok.dpi_scale);
         int32_t new_opt = -1;
         if (pop.Contains(x, y)) {
             const auto& d = GetSettingsSchema()[static_cast<size_t>(open_dropdown_idx_)];
-            const float pad = DpToPx(4.0f, tok.dpi_scale);
-            const float item_h = DpToPx(26.0f, tok.dpi_scale);
-            const uint8_t max_vis = static_cast<uint8_t>(std::max(1.0f, std::floor((pop.h - pad * 2.0f) / item_h)));
-            const int32_t cur_val = d.get_int ? d.get_int(cfg) : 0;
-            const int32_t scroll_off = (d.option_count > max_vis && cur_val >= max_vis)
-                                           ? std::min<int32_t>(cur_val - max_vis + 1, d.option_count - max_vis)
-                                           : 0;
+            const float pad = DpToPx(4.0f, tok.dpi_scale), item_h = DpToPx(26.0f, tok.dpi_scale);
+            const int32_t opt_cnt = static_cast<int32_t>(d.option_count);
+            const int32_t max_vis = static_cast<int32_t>(std::max(1.0f, std::floor((pop.h - pad * 2.0f) / item_h)));
+            const int32_t scroll_off = std::clamp(dropdown_scroll_off_, 0, std::max(0, opt_cnt - max_vis));
             const int32_t rel = static_cast<int32_t>((y - pop.y - pad) / item_h);
-            if (rel >= 0 && (scroll_off + rel) < d.option_count) new_opt = scroll_off + rel;
+            if (rel >= 0 && rel < max_vis && (scroll_off + rel) < opt_cnt) new_opt = scroll_off + rel;
         }
         if (new_opt != hover_dropdown_opt_) { hover_dropdown_opt_ = new_opt; out.needs_redraw = true; }
         return out;
     }
 
-    const bool h_close = close_rect_.Contains(x, y);
+    const bool h_close = close_rect_.Contains(x, y), h_sb = scrollbar_rect_.Contains(x, y);
+    const int32_t h_subtab = controls_subtab_rect_.Empty() ? -1 : widgets::HitTestSegmentedControl(controls_subtab_rect_, 3u, x, y);
     int32_t h_sec = -1;
     for (size_t i = 0; i < static_cast<size_t>(SettingsSection::Count); ++i) {
         if (section_rects_[i].Contains(x, y)) { h_sec = static_cast<int32_t>(i); break; }
     }
-    const bool h_sb = scrollbar_rect_.Contains(x, y);
 
-    int32_t h_row = -1, h_ctrl = -1, h_seg = -1, h_rst = -1, h_info = -1, h_sub = 0, h_sw = -1;
+    int32_t h_row = -1, h_ctrl = -1, h_seg = -1, h_rst = -1, h_info = -1, h_sub = 0, h_sw = -1, h_ws = -1;
     const auto schema = GetSettingsSchema();
     if (content_rect_.Contains(x, y)) {
         for (const auto& lr : rows_) {
-            if (lr.row_rect.y < content_rect_.y - 1.0f || lr.row_rect.Bottom() > content_rect_.Bottom() + 1.0f) continue;
-            if (!lr.row_rect.Contains(x, y)) continue;
             const auto& d = schema[static_cast<size_t>(lr.schema_idx)];
+            if (d.kind != SettingControlKind::GestureWheelEditor &&
+                (lr.row_rect.y < content_rect_.y - 1.0f || lr.row_rect.Bottom() > content_rect_.Bottom() + 1.0f)) continue;
+            if (!lr.row_rect.Contains(x, y)) continue;
             h_row = lr.schema_idx;
+            if (d.kind == SettingControlKind::GestureWheelEditor) { h_ws = HitTestWheelSector(x, y); break; }
             if (!lr.ctrl_rect.Empty() && lr.ctrl_rect.Contains(x, y)) h_ctrl = lr.schema_idx;
             if (!lr.reset_rect.Empty() && lr.reset_rect.Contains(x, y)) h_rst = lr.schema_idx;
             if (!lr.info_rect.Empty() && lr.info_rect.Contains(x, y)) h_info = lr.schema_idx;
             if (d.kind == SettingControlKind::Segmented) {
                 h_seg = widgets::HitTestSegmentedControl(lr.ctrl_rect, d.option_count, x, y);
             } else if (d.kind == SettingControlKind::Slider && lr.ctrl_rect.Contains(x, y)) {
-                const float step_w = std::min(DpToPx(22.0f, tok.dpi_scale), lr.ctrl_rect.w * 0.35f);
-                if (x < lr.ctrl_rect.x + step_w) h_sub = 1;
-                else if (x > lr.ctrl_rect.Right() - step_w) h_sub = 3;
-                else h_sub = 2;
+                const float sw = std::min(DpToPx(22.0f, tok.dpi_scale), lr.ctrl_rect.w * 0.35f);
+                h_sub = (x < lr.ctrl_rect.x + sw) ? 1 : (x > lr.ctrl_rect.Right() - sw ? 3 : 2);
             } else if (IsSwatchKind(d.kind)) {
                 h_sw = HitTestSwatchRow(x, y, tok.dpi_scale, lr.ctrl_rect, SwatchesForKind(d.kind));
             }
@@ -211,14 +209,14 @@ SettingsActionResult SettingsView::OnPointerMove(float x, float y, float vp_w, f
         }
     }
 
-    if (h_close != hover_close_ || h_sec != hover_section_ || h_sb != hover_scrollbar_ ||
+    if (h_close != hover_close_ || h_sec != hover_section_ || h_subtab != hover_controls_subtab_ || h_sb != hover_scrollbar_ ||
         h_row != hover_row_schema_ || h_ctrl != hover_ctrl_schema_ || h_seg != hover_seg_idx_ ||
         h_rst != hover_reset_schema_ || h_info != hover_info_schema_ || h_sub != hover_slider_sub_ ||
-        h_sw != hover_swatch_idx_) {
-        hover_close_ = h_close; hover_section_ = h_sec; hover_scrollbar_ = h_sb;
+        h_sw != hover_swatch_idx_ || h_ws != hover_wheel_sector_) {
+        hover_close_ = h_close; hover_section_ = h_sec; hover_controls_subtab_ = h_subtab; hover_scrollbar_ = h_sb;
         hover_row_schema_ = h_row; hover_ctrl_schema_ = h_ctrl; hover_seg_idx_ = h_seg;
         hover_reset_schema_ = h_rst; hover_info_schema_ = h_info; hover_slider_sub_ = h_sub;
-        hover_swatch_idx_ = h_sw;
+        hover_swatch_idx_ = h_sw; hover_wheel_sector_ = h_ws;
         out.needs_redraw = true;
     }
     return out;
@@ -226,101 +224,83 @@ SettingsActionResult SettingsView::OnPointerMove(float x, float y, float vp_w, f
 
 SettingsActionResult SettingsView::OnPointerDown(float x, float y, float vp_w, float vp_h,
                                                  const UiTokens& tok, qv::core::AppConfig& cfg,
-                                                 bool is_double_click) noexcept {
+                                                 bool is_double_click, bool is_right_button) noexcept {
     SettingsActionResult out{};
     if (!open_) return out;
     out.consumed = true;
     (void)ComputeLayout(vp_w, vp_h, tok.dpi_scale, cfg, tok.resolved_language);
 
-    // 1. Open dropdown consumes clicks first.
+    if (capturing_hotkey_schema_ >= 0) { capturing_hotkey_schema_ = -1; out.needs_redraw = true; }
+    if (HandleWheelDropdownPointerDown(x, y, tok.dpi_scale, cfg, out)) return out;
     if (open_dropdown_idx_ >= 0) {
         const Rect pop = ComputeDropdownPopupRect(tok.dpi_scale);
         const auto& d = GetSettingsSchema()[static_cast<size_t>(open_dropdown_idx_)];
-        if (pop.Contains(x, y)) {
+        if (!is_right_button && pop.Contains(x, y)) {
             const float pad = DpToPx(4.0f, tok.dpi_scale), item_h = DpToPx(26.0f, tok.dpi_scale);
-            const uint8_t max_vis = static_cast<uint8_t>(std::max(1.0f, std::floor((pop.h - pad * 2.0f) / item_h)));
-            const int32_t cur_val = d.get_int ? d.get_int(cfg) : 0;
-            const int32_t scroll_off = (d.option_count > max_vis && cur_val >= max_vis)
-                                           ? std::min<int32_t>(cur_val - max_vis + 1, d.option_count - max_vis)
-                                           : 0;
-            const int32_t rel = static_cast<int32_t>((y - pop.y - pad) / item_h);
-            const int32_t pick = scroll_off + rel;
-            if (rel >= 0 && pick >= 0 && pick < d.option_count && d.set_int) {
-                d.set_int(cfg, pick);
-                out.config_changed = true;
-                out.dirty_domain_mask |= d.domain_mask;
+            const int32_t opt_cnt = static_cast<int32_t>(d.option_count);
+            const int32_t max_vis = static_cast<int32_t>(std::max(1.0f, std::floor((pop.h - pad * 2.0f) / item_h)));
+            const int32_t scroll_off = std::clamp(dropdown_scroll_off_, 0, std::max(0, opt_cnt - max_vis));
+            const int32_t rel = static_cast<int32_t>((y - pop.y - pad) / item_h), pick = scroll_off + rel;
+            if (rel >= 0 && rel < max_vis && pick >= 0 && pick < opt_cnt && d.set_int) {
+                d.set_int(cfg, pick); out.config_changed = true; out.dirty_domain_mask |= d.domain_mask;
             }
         }
-        open_dropdown_idx_ = -1;
-        hover_dropdown_opt_ = -1;
-        out.needs_redraw = true;
+        open_dropdown_idx_ = -1; hover_dropdown_opt_ = -1; dropdown_scroll_off_ = 0; out.needs_redraw = true;
         return out;
     }
-
-    // 2. Click outside panel closes Settings cleanly.
-    if (!panel_rect_.Contains(x, y)) {
-        Close();
-        out.closed = true;
-        out.focus_changed = true;
-        out.needs_redraw = true;
-        return out;
-    }
-
-    // 3. Inline numeric TextField commit/focus handling.
-    if (inline_edit_idx_ >= 0) {
-        if (inline_edit_rect_.Contains(x, y)) {
-            inline_num_field_.SetLastRectPx(inline_edit_rect_);
-            const auto pr = inline_num_field_.OnPointerDown(x, y, tok, is_double_click);
-            out.needs_redraw = pr.needs_redraw;
-            out.focus_changed = pr.focus_changed;
-            return out;
+    if (!is_right_button) {
+        if (!panel_rect_.Contains(x, y)) {
+            Close(); out.closed = true; out.focus_changed = true; out.needs_redraw = true; return out;
         }
-        CommitInlineEdit(cfg, out);
-    }
-
-    // 4. Close button & Search TextField.
-    if (close_rect_.Contains(x, y)) {
-        Close();
-        out.closed = true;
-        out.focus_changed = true;
-        out.needs_redraw = true;
-        return out;
-    }
-    search_field_.SetLastRectPx(search_rect_);
-    const auto spr = search_field_.OnPointerDown(x, y, tok, is_double_click);
-    if (spr.focus_changed) out.focus_changed = true;
-    if (spr.changed) { scroll_y_px_ = 0.0f; out.needs_redraw = true; }
-    if (spr.consumed) { out.needs_redraw = true; return out; }
-
-    // 5. Left 7-section sidebar buttons.
-    for (size_t i = 0; i < static_cast<size_t>(SettingsSection::Count); ++i) {
-        if (section_rects_[i].Contains(x, y)) {
-            if (!search_field_.Text().empty()) search_field_.Clear();
-            search_field_.SetFocused(false);
-            SetActiveSection(static_cast<SettingsSection>(i));
-            sb_ripple_t_ = 0.0f; sb_ripple_xy_[0] = x; sb_ripple_xy_[1] = y;
-            out.focus_changed = true;
-            out.needs_redraw = true;
-            return out;
+        if (inline_edit_idx_ >= 0) {
+            if (inline_edit_rect_.Contains(x, y)) {
+                inline_num_field_.SetLastRectPx(inline_edit_rect_);
+                const auto pr = inline_num_field_.OnPointerDown(x, y, tok, is_double_click);
+                out.needs_redraw = pr.needs_redraw; out.focus_changed = pr.focus_changed; return out;
+            }
+            CommitInlineEdit(cfg, out);
         }
-    }
+        if (close_rect_.Contains(x, y)) {
+            Close(); out.closed = true; out.focus_changed = true; out.needs_redraw = true; return out;
+        }
+        search_field_.SetLastRectPx(search_rect_);
+        const auto spr = search_field_.OnPointerDown(x, y, tok, is_double_click);
+        if (spr.focus_changed) out.focus_changed = true;
+        if (spr.changed) { scroll_y_px_ = 0.0f; out.needs_redraw = true; }
+        if (spr.consumed) { out.needs_redraw = true; return out; }
 
-    // 6. Scrollbar drag.
-    if (scrollbar_rect_.Contains(x, y) && content_total_h_px_ > content_rect_.h + 1.0f) {
-        drag_scrollbar_ = true;
-        drag_scroll_anchor_y_ = y;
-        drag_scroll_start_y_ = scroll_y_px_;
-        out.needs_redraw = true;
-        return out;
+        for (size_t i = 0; i < static_cast<size_t>(SettingsSection::Count); ++i) {
+            if (section_rects_[i].Contains(x, y)) {
+                if (!search_field_.Text().empty()) search_field_.Clear();
+                search_field_.SetFocused(false);
+                SetActiveSection(static_cast<SettingsSection>(i));
+                sb_ripple_t_ = 0.0f; sb_ripple_xy_[0] = x; sb_ripple_xy_[1] = y;
+                out.focus_changed = true; out.needs_redraw = true; return out;
+            }
+        }
+        if (const int32_t sub = controls_subtab_rect_.Empty() ? -1 : widgets::HitTestSegmentedControl(controls_subtab_rect_, 3u, x, y); sub >= 0) {
+            SetControlsSubTab(sub); out.focus_changed = true; out.needs_redraw = true; return out;
+        }
+        if (scrollbar_rect_.Contains(x, y) && content_total_h_px_ > content_rect_.h + 1.0f) {
+            drag_scrollbar_ = true; drag_scroll_anchor_y_ = y; drag_scroll_start_y_ = scroll_y_px_;
+            out.needs_redraw = true; return out;
+        }
     }
 
     // 7. Interactive rows inside content_rect_.
     if (!content_rect_.Contains(x, y)) return out;
     const auto schema = GetSettingsSchema();
     for (const auto& lr : rows_) {
+        const auto& d = schema[static_cast<size_t>(lr.schema_idx)];
+        if (d.kind == SettingControlKind::GestureWheelEditor) {
+            if (lr.row_rect.Bottom() < content_rect_.y - 1.0f || lr.row_rect.y > content_rect_.Bottom() + 1.0f) continue;
+            if (!lr.row_rect.Contains(x, y)) continue;
+            HandleWheelEditorClick(x, y, is_right_button, cfg, out);
+            return out;
+        }
+        if (is_right_button) continue;
         if (lr.row_rect.y < content_rect_.y - 1.0f || lr.row_rect.Bottom() > content_rect_.Bottom() + 1.0f) continue;
         if (!lr.row_rect.Contains(x, y)) continue;
-        const auto& d = schema[static_cast<size_t>(lr.schema_idx)];
         if (!lr.reset_rect.Empty() && lr.reset_rect.Contains(x, y) && d.reset_default) {
             d.reset_default(cfg);
             out.config_changed = true;
@@ -353,6 +333,8 @@ SettingsActionResult SettingsView::OnPointerDown(float x, float y, float vp_w, f
                     open_dropdown_idx_ = lr.schema_idx;
                     dropdown_anchor_rect_ = lr.ctrl_rect;
                     hover_dropdown_opt_ = d.get_int ? d.get_int(cfg) : 0;
+                    InitDropdownScroll(hover_dropdown_opt_, static_cast<int32_t>(d.option_count),
+                                       ComputeDropdownPopupRect(tok.dpi_scale).h, tok.dpi_scale);
                     ctrl_ripple_t_ = 0.0f; ctrl_ripple_xy_[0] = x; ctrl_ripple_xy_[1] = y;
                     out.needs_redraw = true;
                 }
@@ -399,6 +381,13 @@ SettingsActionResult SettingsView::OnPointerDown(float x, float y, float vp_w, f
                 }
                 return out;
             }
+            case SettingControlKind::HotkeyBind:
+                if (lr.ctrl_rect.Contains(x, y)) {
+                    capturing_hotkey_schema_ = lr.schema_idx;
+                    conflict_schema_ = -1;
+                    out.needs_redraw = true;
+                }
+                return out;
             default: break;
         }
     }
@@ -432,7 +421,8 @@ SettingsActionResult SettingsView::OnWheel(float x, float y, float delta_y, floa
     out.consumed = true;
     (void)x; (void)y;
     (void)ComputeLayout(vp_w, vp_h, tok.dpi_scale, cfg, tok.resolved_language);
-    if (open_dropdown_idx_ >= 0) { open_dropdown_idx_ = -1; out.needs_redraw = true; }
+    if (HandleDropdownWheel(delta_y, tok.dpi_scale, out)) return out;
+    capturing_hotkey_schema_ = -1;
     hover_info_schema_ = -1;
     hover_reset_schema_ = -1;
     const float prev = scroll_y_px_;
@@ -456,6 +446,9 @@ SettingsActionResult SettingsView::OnKeyDown(uint32_t vk, uint8_t mods, const Ui
         return out;
     }
 
+    // Priority 1.5: Hotkey recorder strictly captures Esc (cancels capture, never closes Settings!).
+    if (HandleHotkeyBindKeyDown(vk, mods, cfg, out)) return out;
+    if (HandleWheelDropdownKeyDown(vk, cfg, out)) return out;
     // Priority 2: Inline numeric editor owns keys until Enter/Esc.
     if (inline_edit_idx_ >= 0 && inline_num_field_.IsFocused()) {
         const auto kr = inline_num_field_.OnKeyDown(vk, mods);
@@ -468,15 +461,20 @@ SettingsActionResult SettingsView::OnKeyDown(uint32_t vk, uint8_t mods, const Ui
     // Priority 3: Open dropdown popup.
     if (open_dropdown_idx_ >= 0) {
         const auto& d = GetSettingsSchema()[static_cast<size_t>(open_dropdown_idx_)];
-        if (vk == kVkEscape) { open_dropdown_idx_ = -1; out.needs_redraw = true; }
-        else if (vk == kVkUp && d.option_count > 0) { hover_dropdown_opt_ = std::max(0, hover_dropdown_opt_ - 1); out.needs_redraw = true; }
-        else if (vk == kVkDown && d.option_count > 0) { hover_dropdown_opt_ = std::min<int32_t>(d.option_count - 1, hover_dropdown_opt_ + 1); out.needs_redraw = true; }
-        else if (vk == kVkReturn && hover_dropdown_opt_ >= 0 && d.set_int) {
-            d.set_int(cfg, hover_dropdown_opt_);
-            open_dropdown_idx_ = -1;
-            out.config_changed = true;
-            out.dirty_domain_mask |= d.domain_mask;
+        const int32_t cnt = static_cast<int32_t>(d.option_count);
+        if (vk == kVkEscape) { open_dropdown_idx_ = -1; dropdown_scroll_off_ = 0; out.needs_redraw = true; }
+        else if (vk == kVkUp && cnt > 0) {
+            hover_dropdown_opt_ = std::max(0, hover_dropdown_opt_ - 1);
+            EnsureDropdownItemVisible(hover_dropdown_opt_, cnt, ComputeDropdownPopupRect(last_dpi_).h, last_dpi_);
             out.needs_redraw = true;
+        } else if (vk == kVkDown && cnt > 0) {
+            hover_dropdown_opt_ = std::min(cnt - 1, hover_dropdown_opt_ + 1);
+            EnsureDropdownItemVisible(hover_dropdown_opt_, cnt, ComputeDropdownPopupRect(last_dpi_).h, last_dpi_);
+            out.needs_redraw = true;
+        } else if (vk == kVkReturn && hover_dropdown_opt_ >= 0 && d.set_int) {
+            d.set_int(cfg, hover_dropdown_opt_);
+            open_dropdown_idx_ = -1; dropdown_scroll_off_ = 0;
+            out.config_changed = true; out.dirty_domain_mask |= d.domain_mask; out.needs_redraw = true;
         }
         return out;
     }
@@ -558,9 +556,9 @@ SettingsActionResult SettingsView::OnCharInput(uint32_t cp, qv::core::AppConfig&
 }
 
 void SettingsView::OnPointerLeave() noexcept {
-    hover_close_ = false; hover_section_ = -1; hover_row_schema_ = -1; hover_ctrl_schema_ = -1;
+    hover_close_ = false; hover_section_ = -1; hover_controls_subtab_ = -1; hover_row_schema_ = -1; hover_ctrl_schema_ = -1;
     hover_seg_idx_ = -1; hover_reset_schema_ = -1; hover_info_schema_ = -1; hover_slider_sub_ = 0;
-    hover_swatch_idx_ = -1; hover_scrollbar_ = false; hover_dropdown_opt_ = -1;
+    hover_swatch_idx_ = -1; hover_scrollbar_ = false; hover_dropdown_opt_ = -1; hover_wheel_sector_ = -1;
     search_field_.OnPointerLeave();
     inline_num_field_.OnPointerLeave();
 }

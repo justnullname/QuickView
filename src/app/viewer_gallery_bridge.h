@@ -84,6 +84,7 @@ public:
 
     static bool CopyUtf8ToClipboard(std::string_view text_utf8) noexcept;
     void SyncFullGridWindowBounds(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept;
+    void SyncPinnedFilmstripCanvasShift(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept;
     bool WantDetailEntropy() const noexcept { return want_detail_entropy_.load(std::memory_order_acquire); }
 
 private:
@@ -131,7 +132,6 @@ private:
     void UpdateInfoPanelData(ViewerSession& session, ViewerUiBridge& ui_bridge,
                              bool allow_gpu_analysis) noexcept;
     void UpdateMinimapInput(ViewerSession& session) noexcept;
-    void SyncPinnedFilmstripCanvasShift(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept;
     void ParseExifHeaderCached(ViewerSession& session, std::string_view path_utf8,
                                bool is_full_mode, bool is_cloud_placeholder) noexcept;
 

@@ -29,7 +29,9 @@ enum class SettingControlKind : uint8_t {
     AccentSwatches    = 6,
     InfoCard          = 7,
     GlassTintSwatches = 8,
-    CanvasBgSwatches  = 9
+    CanvasBgSwatches  = 9,
+    GestureWheelEditor = 10,
+    HotkeyBind         = 11
 };
 
 enum class SettingsActionId : uint8_t {
@@ -39,7 +41,8 @@ enum class SettingsActionId : uint8_t {
     ImportConfig      = 3,
     ResetAll          = 4,
     OpenDocs          = 5,
-    OpenGithub        = 6
+    OpenGithub        = 6,
+    ResetHotkeys      = 7
 };
 
 struct SettingsSectionDesc {
@@ -105,6 +108,9 @@ std::span<const AccentSwatch>        GetAccentSwatches() noexcept;
 std::span<const AccentSwatch>        GetGlassTintSwatches() noexcept;
 std::span<const AccentSwatch>        GetCanvasBgSwatches() noexcept;
 std::span<const SettingOptionDesc>   GetGestureCommandOptions() noexcept;
+std::string_view ResolveGestureActionLabel(Language lang, std::string_view action_key) noexcept;
+std::string_view ResolveGestureActionIcon(std::string_view action_key) noexcept;
+std::string_view ResolveGestureDirectionShortLabel(int32_t sector, uint32_t sector_count) noexcept;
 
 const SettingsSectionDesc& GetSettingsSectionDesc(SettingsSection sec) noexcept;
 std::string_view ResolveOptionLabel(Language lang, const SettingOptionDesc& opt) noexcept;

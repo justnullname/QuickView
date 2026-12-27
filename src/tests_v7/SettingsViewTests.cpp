@@ -1,4 +1,5 @@
 #include "qv_core/config_store.h"
+#include "qv_core/hotkey_table.h"
 #include "qv_core/input_arbiter.h"
 #include "qv_core/theme_system.h"
 #include "qv_ui/settings_schema.h"
@@ -105,19 +106,17 @@ TEST(SettingsViewTests, SevenSectionsAndConditionalVisibility) {
     EXPECT_FALSE(IsSettingVisible(*plugins_empty, cfg, 2u));
     EXPECT_TRUE(IsSettingVisible(*plugins_auto, cfg, 2u));
 
-    // Gesture wheel slot counts match 4-way vs 8-way mode.
-    auto count_gesture_rows = [&](int32_t mode) {
-        cfg.gesture_wheel_mode = mode;
-        int n = 0;
-        for (const auto& d : GetSettingsSchema()) {
-            if ((d.json_key == "controls.gesture_wheel_actions4" ||
-                 d.json_key == "controls.gesture_wheel_actions8") &&
-                IsSettingVisible(d, cfg, 0u)) ++n;
-        }
-        return n;
-    };
-    EXPECT_EQ(count_gesture_rows(0), 4);
-    EXPECT_EQ(count_gesture_rows(1), 8);
+    // Single visual GestureWheelEditor replaces legacy 4+8 stacked dropdowns; 26 HotkeyBind rows present.
+    int wheel_editors = 0, hotkey_rows = 0, legacy_gw_dropdowns = 0;
+    for (const auto& d : GetSettingsSchema()) {
+        if (d.kind == SettingControlKind::GestureWheelEditor) ++wheel_editors;
+        if (d.kind == SettingControlKind::HotkeyBind) ++hotkey_rows;
+        if (d.json_key == "controls.gesture_wheel_actions4" ||
+            d.json_key == "controls.gesture_wheel_actions8") ++legacy_gw_dropdowns;
+    }
+    EXPECT_EQ(wheel_editors, 1);
+    EXPECT_EQ(hotkey_rows, 26);
+    EXPECT_EQ(legacy_gw_dropdowns, 0);
 }
 
 TEST(SettingsViewTests, FourChannelEightLanguageLiveSearchAndCaseFolding) {
@@ -561,6 +560,159 @@ TEST(SettingsViewTests, ExclusiveOverlayAndConfirmDialogStaySynchronized) {
     root.Settings().Close();
     root.SyncModalOverlayState(1300u, arbiter.get());
     EXPECT_FALSE(root.IsExclusiveOverlayOpen());
+}
+
+TEST(SettingsViewTests, HotkeyRecorderCaptureEscConflictUnbindAndReset) {
+    qv::core::ConfigStore store;
+    auto& cfg = store.Config();
+    const auto tokens = MakeTokens(cfg, "en-us", 1.0f);
+    SettingsView sv;
+    sv.Open(SettingsSection::Controls);
+    sv.SearchField().SetText("hotkeys.core.view.fullscreen");
+    SpyBatcher spy;
+    sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
+
+    const Rect panel = sv.ComputePanelRect(1280.0f, 800.0f, 1.0f);
+    const float row_cy = panel.y + SettingsView::kTopBarDp + 10.0f + 4.0f + SettingsView::kRowHeightDp * 0.5f;
+    const float pill_cx = panel.Right() - 22.0f - 10.0f - 8.0f - 70.0f;
+
+    // 1. Click pill enters capture mode; modifier-only keys keep waiting.
+    (void)sv.OnPointerDown(pill_cx, row_cy, 1280.0f, 800.0f, tokens, cfg);
+    EXPECT_TRUE(sv.IsCapturingHotkey());
+    auto r = sv.OnKeyDown(qv::core::kVkShift, qv::core::MOD_SHIFT, tokens, cfg);
+    EXPECT_TRUE(r.consumed);
+    EXPECT_TRUE(sv.IsCapturingHotkey());
+
+    // 2. Esc cancels capture ONLY without closing Settings!
+    r = sv.OnKeyDown(kVkEscape, 0u, tokens, cfg);
+    EXPECT_TRUE(r.consumed);
+    EXPECT_FALSE(r.closed);
+    EXPECT_TRUE(sv.IsOpen());
+    EXPECT_FALSE(sv.IsCapturingHotkey());
+
+    // 3. Capture 'R' -> conflicts with core.transform.rotate_right -> clears conflict & shows hint!
+    (void)sv.OnPointerDown(pill_cx, row_cy, 1280.0f, 800.0f, tokens, cfg);
+    r = sv.OnKeyDown('R', 0u, tokens, cfg);
+    EXPECT_TRUE(r.config_changed);
+    EXPECT_FALSE(sv.IsCapturingHotkey());
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(cfg.hotkey_rules, 'R', 0u), "core.view.fullscreen");
+    EXPECT_EQ(qv::core::FindHotkeyRuleByAction(cfg.hotkey_rules, "core.transform.rotate_right")->vk, 0u);
+    spy.texts.clear();
+    sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
+    EXPECT_NE(std::find(spy.texts.begin(), spy.texts.end(),
+                        GetString(Language::EnUs, StringId::Settings_Hotkey_Conflict)), spy.texts.end());
+
+    // 4. Backspace unbinds to vk == 0.
+    (void)sv.OnPointerDown(pill_cx, row_cy, 1280.0f, 800.0f, tokens, cfg);
+    r = sv.OnKeyDown(qv::core::kVkBack, 0u, tokens, cfg);
+    EXPECT_TRUE(r.config_changed);
+    EXPECT_EQ(qv::core::FindHotkeyRuleByAction(cfg.hotkey_rules, "core.view.fullscreen")->vk, 0u);
+
+    // 5. Per-row reset button restores F11.
+    sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
+    const float reset_cx = panel.Right() - 22.0f - 10.0f - 8.0f - 140.0f - 6.0f - 11.0f;
+    r = sv.OnPointerDown(reset_cx, row_cy, 1280.0f, 800.0f, tokens, cfg);
+    EXPECT_TRUE(r.config_changed);
+    EXPECT_EQ(qv::core::FindHotkeyRuleByAction(cfg.hotkey_rules, "core.view.fullscreen")->vk, qv::core::kVkF11);
+
+    // 6. Restore Default Hotkeys action button emits SettingsActionId::ResetHotkeys.
+    sv.SearchField().SetText("hotkeys.reset");
+    sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
+    const float btn_cx = panel.Right() - 22.0f - 10.0f - 8.0f - 62.0f;
+    r = sv.OnPointerDown(btn_cx, row_cy, 1280.0f, 800.0f, tokens, cfg);
+    EXPECT_EQ(r.action_id, SettingsActionId::ResetHotkeys);
+}
+
+TEST(SettingsViewTests, VisualGestureWheelEditorWedgesHoverDropdownAndRightClear) {
+    qv::core::ConfigStore store;
+    auto& cfg = store.Config();
+    cfg.gesture_wheel_mode = 0; // 4-way
+    const auto tokens = MakeTokens(cfg, "en-us", 1.0f);
+    SettingsView sv;
+    sv.Open(SettingsSection::Controls);
+    sv.SearchField().SetText("controls.gesture_wheel_editor");
+
+    SpyBatcher spy;
+    sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
+    // Strictly 1 glass surface (outer AmbientCloud); ZERO extra glass surfaces inside wheel editor!
+    EXPECT_EQ(spy.ActiveGlassCount(), 1u);
+    int segments = 0;
+    for (const auto& p : spy.prims) if (p.smin_k == -2.0f) ++segments;
+    EXPECT_EQ(segments, 4);
+
+    // Hover Up sector (center + (0, -64dp)) -> analytic wedge (smin_k == -1.0f) appears!
+    const Rect panel = sv.ComputePanelRect(1280.0f, 800.0f, 1.0f);
+    const float content_x = panel.x + 12.0f + 212.0f + 22.0f;
+    const float content_w = panel.Right() - 22.0f - 10.0f - content_x;
+    const float wheel_cx = content_x + content_w * 0.5f;
+    const float wheel_cy = panel.y + SettingsView::kTopBarDp + 10.0f + 4.0f + 122.0f;
+    (void)sv.OnPointerMove(wheel_cx, wheel_cy - 64.0f, 1280.0f, 800.0f, tokens, cfg);
+    EXPECT_EQ(sv.HoveredWheelSector(), 0);
+    spy.prims.clear();
+    sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
+    int wedges = 0;
+    for (const auto& p : spy.prims) if (p.smin_k == -1.0f) ++wedges;
+    EXPECT_EQ(wedges, 1);
+
+    // Left-click Up sector opens opaque dropdown; Return commits selection.
+    (void)sv.OnPointerDown(wheel_cx, wheel_cy - 64.0f, 1280.0f, 800.0f, tokens, cfg);
+    EXPECT_EQ(sv.OpenWheelSlot(), 0);
+    EXPECT_TRUE(sv.IsDropdownOpen());
+    auto r = sv.OnKeyDown(0x28u /*VK_DOWN*/, 0u, tokens, cfg);
+    EXPECT_TRUE(r.needs_redraw);
+    r = sv.OnKeyDown(kVkReturn, 0u, tokens, cfg);
+    EXPECT_TRUE(r.config_changed);
+    EXPECT_EQ(sv.OpenWheelSlot(), -1);
+    EXPECT_NE(cfg.gesture_wheel_actions4[0], "core.view.fullscreen");
+
+    // Right-click Up sector clears it to empty (Unbound).
+    r = sv.OnPointerDown(wheel_cx, wheel_cy - 64.0f, 1280.0f, 800.0f, tokens, cfg, false, true);
+    EXPECT_TRUE(r.config_changed);
+    EXPECT_TRUE(cfg.gesture_wheel_actions4[0].empty());
+
+    // 8-way mode emits 8 radial divider segments.
+    cfg.gesture_wheel_mode = 1;
+    spy.prims.clear();
+    sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
+    segments = 0;
+    for (const auto& p : spy.prims) if (p.smin_k == -2.0f) ++segments;
+    EXPECT_EQ(segments, 8);
+
+    // Dropdown wheel scrolling: open 23-option wheel dropdown -> OnWheel scrolls without closing!
+    (void)sv.OnPointerDown(wheel_cx, wheel_cy - 64.0f, 1280.0f, 800.0f, tokens, cfg);
+    ASSERT_TRUE(sv.IsDropdownOpen());
+    const int32_t off0 = sv.DropdownScrollOffset();
+    (void)sv.OnWheel(wheel_cx, wheel_cy, -1.0f, 1280.0f, 800.0f, tokens, cfg);
+    EXPECT_TRUE(sv.IsDropdownOpen());
+    EXPECT_GT(sv.DropdownScrollOffset(), off0);
+    // Close dropdown cleanly via Esc; right-clicking outside panel must NEVER close Settings!
+    (void)sv.OnKeyDown(kVkEscape, 0u, tokens, cfg);
+    EXPECT_FALSE(sv.IsDropdownOpen());
+    auto r_out = sv.OnPointerDown(5.0f, 5.0f, 1280.0f, 800.0f, tokens, cfg, false, true);
+    EXPECT_FALSE(r_out.closed);
+    EXPECT_TRUE(sv.IsOpen());
+
+    // Controls 3-way subtabs partition Mouse / Gesture Wheel / Shortcuts cleanly (zero cross-bleed).
+    sv.SearchField().Clear();
+    sv.SetControlsSubTab(0);
+    spy.prims.clear();
+    sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
+    int wheel_divs_sub0 = 0;
+    for (const auto& p : spy.prims) if (p.smin_k == -2.0f) ++wheel_divs_sub0;
+    EXPECT_EQ(wheel_divs_sub0, 0);
+
+    sv.SetControlsSubTab(1);
+    spy.prims.clear();
+    sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
+    int wheel_divs_sub1 = 0;
+    for (const auto& p : spy.prims) if (p.smin_k == -2.0f) ++wheel_divs_sub1;
+    EXPECT_EQ(wheel_divs_sub1, 8);
+
+    sv.SetControlsSubTab(2);
+    spy.texts.clear();
+    sv.Emit(spy, tokens, 1280.0f, 800.0f, cfg);
+    EXPECT_NE(std::find(spy.texts.begin(), spy.texts.end(),
+                        GetString(Language::EnUs, StringId::Settings_Hotkey_Restore)), spy.texts.end());
 }
 
 } // namespace

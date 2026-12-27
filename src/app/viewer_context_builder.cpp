@@ -1,4 +1,5 @@
 #include "viewer_context_menu.h"
+#include "qv_core/hotkey_table.h"
 #include "viewer_session.h"
 #include "viewer_toolbar_commands.h"
 #include "viewer_ui_bridge.h"
@@ -111,11 +112,17 @@ void ViewerContextMenu::BuildMenuModel(const ViewerSession& session,
 
     const Language lang = ui_bridge.ActiveLanguage();
     const auto* bus = session.cmd_bus_.get();
-    const auto* cfg = ui_bridge.ActiveConfig();
+    const auto* cfg = ui_bridge.ActiveConfig() ? ui_bridge.ActiveConfig() : &session.services_.config_store.Config();
     const uint32_t mask = ViewerToolbarCommands::ComputeWhenMask(session);
     const auto* layout = cfg ? &cfg->context_menu_layout.items : nullptr;
     const uint8_t top_count = cfg ? std::min<uint8_t>(cfg->context_menu_layout.top_count, 4u) : 4u;
 
+    auto hint_of = [&](std::string_view action_key, char buf[48]) noexcept -> std::string_view {
+        if (!cfg) return {};
+        const auto* rule = qv::core::FindHotkeyRuleByAction(cfg->hotkey_rules, action_key);
+        if (!rule || rule->vk == 0u) return {};
+        return qv::core::FormatHotkeyLabel(rule->vk, rule->modifiers, buf);
+    };
     auto make_action = [&](std::string_view key, std::string_view icon, StringId sid,
                            std::string_view shortcut = {}, bool danger = false) {
         ContextMenuItem it{};
@@ -151,38 +158,39 @@ void ViewerContextMenu::BuildMenuModel(const ViewerSession& session,
         return it;
     };
 
+    char hb[48]{};
     // Canonical top-level action candidates
-    ContextMenuItem act_open      = make_action("core.file.open",      "file.open",   StringId::Context_Open);
-    ContextMenuItem act_copy_path = make_action("core.file.copy_path", "file.copy",   StringId::Context_CopyPath);
+    ContextMenuItem act_open      = make_action("core.file.open",      "file.open",   StringId::Context_Open,     hint_of("core.file.open", hb));
+    ContextMenuItem act_copy_path = make_action("core.file.copy_path", "file.copy",   StringId::Context_CopyPath, hint_of("core.file.copy_path", hb));
     ContextMenuItem act_edit      = make_action("core.file.edit",      "file.edit",   StringId::Context_Edit);
-    ContextMenuItem act_delete    = make_action("core.file.delete",    "file.delete", StringId::Context_Delete, {}, true);
+    ContextMenuItem act_delete    = make_action("core.file.delete",    "file.delete", StringId::Context_Delete,   hint_of("core.file.delete", hb), true);
 
     ContextMenuItem act_open_with   = make_action("core.file.open_with",        "file.open_with", StringId::Context_OpenWith);
-    ContextMenuItem act_explorer    = make_action("core.file.show_in_explorer", "file.explorer",  StringId::Context_ShowInExplorer);
+    ContextMenuItem act_explorer    = make_action("core.file.show_in_explorer", "file.explorer",  StringId::Context_ShowInExplorer, hint_of("core.file.show_in_explorer", hb));
     ContextMenuItem act_open_folder = make_action("core.file.open_folder",      "file.folder",    StringId::Context_OpenFolder);
 
     ContextMenuItem sub_transform = make_sub("core.submenu.transform", "transform.rotate_right", StringId::Context_Transform, {
-        make_action("transform.rotate_right", "transform.rotate_right", StringId::Context_RotateCW,  "R"),
-        make_action("transform.rotate_left",  "transform.rotate_left",  StringId::Context_RotateCCW, "Shift+R"),
+        make_action("transform.rotate_right", "transform.rotate_right", StringId::Context_RotateCW,  hint_of("core.transform.rotate_right", hb)),
+        make_action("transform.rotate_left",  "transform.rotate_left",  StringId::Context_RotateCCW, hint_of("core.transform.rotate_left", hb)),
         make_sep(),
-        make_check("transform.flip_h", "transform.flip_h", StringId::Context_FlipH, "H"),
-        make_check("transform.flip_v", "transform.flip_v", StringId::Context_FlipV, "V"),
+        make_check("transform.flip_h", "transform.flip_h", StringId::Context_FlipH, hint_of("core.transform.flip_h", hb)),
+        make_check("transform.flip_v", "transform.flip_v", StringId::Context_FlipV, hint_of("core.transform.flip_v", hb)),
     });
 
     ContextMenuItem sub_view = make_sub("core.submenu.view", "view.eye", StringId::Context_View, {
-        make_check("view.zoom_100", "view.zoom_100", StringId::Context_ActualSize, "Z"),
-        make_action("view.fit",     "view.fit",      StringId::Context_FitWindow,  "F"),
+        make_check("view.zoom_100", "view.zoom_100", StringId::Context_ActualSize, hint_of("core.view.zoom_100", hb)),
+        make_action("view.fit",     "view.fit",      StringId::Context_FitWindow,  hint_of("core.view.fit", hb)),
         make_sep(),
-        make_check("view.gallery",        "view.gallery", StringId::Context_HUDGallery,    "T"),
-        make_check("core.view.filmstrip", "view.gallery", StringId::Context_Filmstrip,     "Shift+T"),
-        make_check("core.view.info_lite", "view.info",    StringId::Context_LiteInfoPanel, "Tab"),
-        make_check("core.view.info_full", "view.info",    StringId::Context_FullInfoPanel, "I"),
-        make_check("view.minimap",        "view.minimap", StringId::Context_Minimap,       "M"),
+        make_check("view.gallery",        "view.gallery", StringId::Context_HUDGallery,    hint_of("core.view.gallery", hb)),
+        make_check("core.view.filmstrip", "view.gallery", StringId::Context_Filmstrip,     hint_of("core.view.filmstrip", hb)),
+        make_check("core.view.info_lite", "view.info",    StringId::Context_LiteInfoPanel, hint_of("core.view.info_lite", hb)),
+        make_check("core.view.info_full", "view.info",    StringId::Context_FullInfoPanel, hint_of("core.view.info_full", hb)),
+        make_check("view.minimap",        "view.minimap", StringId::Context_Minimap,       hint_of("core.view.minimap", hb)),
         make_sep(),
-        make_check("view.fullscreen",               "view.fullscreen", StringId::Context_Fullscreen,         "F11"),
-        make_check("core.view.always_on_top",       "view.pin",        StringId::Context_AlwaysOnTop,        "Ctrl+T"),
-        make_check("core.view.overlay_transparent", "view.eye",        StringId::Context_TransparentOverlay, "Ctrl+Shift+O"),
-        make_check("core.view.debug_hud",           "anim.speed",      StringId::Context_DebugHud,           "F12"),
+        make_check("view.fullscreen",               "view.fullscreen", StringId::Context_Fullscreen,         hint_of("core.view.fullscreen", hb)),
+        make_check("core.view.always_on_top",       "view.pin",        StringId::Context_AlwaysOnTop,        hint_of("core.view.always_on_top", hb)),
+        make_check("core.view.overlay_transparent", "view.eye",        StringId::Context_TransparentOverlay, hint_of("core.view.overlay_transparent", hb)),
+        make_check("core.view.debug_hud",           "anim.speed",      StringId::Context_DebugHud,           hint_of("core.view.debug_hud", hb)),
     });
 
     ContextMenuItem sub_theme = make_sub("core.submenu.theme_glass", "ui.theme", StringId::Context_ThemeAndGlass, {
@@ -214,8 +222,8 @@ void ViewerContextMenu::BuildMenuModel(const ViewerSession& session,
         make_check("core.nav.loop", "", StringId::Context_NavLoop),
     });
 
-    ContextMenuItem act_settings = make_action("core.sys.settings", "ui.settings", StringId::Context_Settings);
-    ContextMenuItem act_exit     = make_action("core.sys.exit",     "ui.exit",     StringId::Context_Exit, "Esc");
+    ContextMenuItem act_settings = make_action("core.sys.settings", "ui.settings", StringId::Context_Settings, hint_of("core.sys.settings", hb));
+    ContextMenuItem act_exit     = make_action("core.sys.exit",     "ui.exit",     StringId::Context_Exit,     hint_of("core.sys.exit", hb));
 
     // Zero-bloat plugin socket: collect eligible ext.* commands ONLY when registered.
     std::vector<ContextMenuItem> ext_items;

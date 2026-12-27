@@ -9179,6 +9179,16 @@
       "de": "Ctrl+F  Suche",
       "es": "Ctrl+F  Buscar",
       "fr": "Ctrl+F  Rechercher"
+    },
+    "Settings_Gesture_EditorHint": {
+      "en": "Click a sector to assign action · Right-click to clear",
+      "zh_cn": "点击扇区分配动作 · 右键清除",
+      "zh_tw": "點擊扇區指派動作 · 右鍵清除",
+      "ja": "セクターをクリックして割り当て · 右クリックで解除",
+      "ru": "Нажмите на сектор для назначения · ПКМ для очистки",
+      "de": "Sektor anklicken zum Zuweisen · Rechtsklick zum Leeren",
+      "es": "Clic en un sector para asignar · Clic derecho para borrar",
+      "fr": "Cliquez sur un secteur pour assigner · Clic droit pour effacer"
     }
   }
 }

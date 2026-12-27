@@ -1845,8 +1845,9 @@ TEST(UiLayoutAndPolicyTests, GestureWheelViewFourAndEightWayAndIdleZeroPrimitive
     EXPECT_FLOAT_EQ(qv::ui::GestureWheelView::kOuterRadius8Dp, 138.0f);
 
     // 4-way with cancel deadzone (-1): 1 ClearCapsule disc + 4 analytic dividers + 1 center hub.
-    const std::string_view labels4[4] = {"Fullscreen", "Next", "Gallery", "Prev"};
-    const std::string_view icons4[4] = {"view.fullscreen", "anim.step_next", "view.gallery", "anim.step_prev"};
+    // Choice A: sectors with icons render centered icons ONLY (0 sector text runs); iconless sector falls back to text.
+    const std::string_view labels4[4] = {"Fullscreen", "Next", "Custom Plugin", "Prev"};
+    const std::string_view icons4[4] = {"view.fullscreen", "nav.next", "", "nav.prev"};
     gw.ShowOrUpdate(300.0f, 260.0f, 4u, -1, labels4, icons4, 0.0f, 0.0f);
     EXPECT_TRUE(gw.IsActive());
     EXPECT_EQ(gw.ActiveSector(), -1);
@@ -1856,13 +1857,14 @@ TEST(UiLayoutAndPolicyTests, GestureWheelViewFourAndEightWayAndIdleZeroPrimitive
     EXPECT_FLOAT_EQ(b4.prims[0].squircle_n, 2.0f);
     EXPECT_FLOAT_EQ(b4.prims[0].blur_mix, canonical_clear.blur_mix);
     EXPECT_EQ(b4.prims[0].fill_rgba8, canonical_clear.fill_rgba8);
-    EXPECT_EQ(b4.icons, 5u);        // 4 sector icons + 1 cancel ui.close icon
-    EXPECT_EQ(b4.texts.size(), 4u);
+    EXPECT_EQ(b4.icons, 4u);        // 3 iconed sectors + 1 cancel ui.close icon
+    ASSERT_EQ(b4.texts.size(), 1u); // Only iconless sector falls back to short text!
+    EXPECT_EQ(b4.texts[0], "Custom Plugin");
 
     // 8-way active with straight tether:
     // 1 ClearCapsule disc + 1 wedge + 8 dividers + 1 hub + 1 tether + 1 endpoint dot + 1 hub dot + 1 ClearCapsule tip pill.
     const std::string_view labels8[8] = {"Fullscreen", "Rotate CW", "Next Image", "Actual Size", "Gallery", "Fit", "Prev", ""};
-    const std::string_view icons8[8] = {"view.fullscreen", "transform.rotate_right", "anim.step_next", "view.zoom_100", "view.gallery", "view.fit", "anim.step_prev", ""};
+    const std::string_view icons8[8] = {"view.fullscreen", "transform.rotate_right", "nav.next", "view.zoom_100", "view.gallery", "view.fit", "nav.prev", ""};
     gw.ShowOrUpdate(20.0f, 20.0f, 8u, 2, labels8, icons8, 64.0f, 0.0f);
     EXPECT_EQ(gw.SectorCount(), 8u);
     EXPECT_EQ(gw.ActiveSector(), 2);
@@ -1881,7 +1883,7 @@ TEST(UiLayoutAndPolicyTests, GestureWheelViewFourAndEightWayAndIdleZeroPrimitive
     }
     EXPECT_EQ(b8.prims[10].fill_rgba8, 0x52101218u); // Translucent recessed hub (not solid black)
     EXPECT_FLOAT_EQ(b8.prims[11].smin_k, -2.0f);     // Continuous straight pointer tether
-    // Z-order: tether & dividers strictly BEFORE sector icons & text runs.
+    // Z-order: tether & dividers strictly BEFORE sector icons & text runs (unbound "—" + top Tip OSD).
     EXPECT_LT(b8.last_tether_op_idx, b8.first_sector_icon_op_idx);
     EXPECT_LT(b8.last_tether_op_idx, b8.first_sector_text_op_idx);
     // ClearCapsule top tip pill: zero painted border, identical optical params to ToolbarView/HudOsd.
@@ -1892,7 +1894,7 @@ TEST(UiLayoutAndPolicyTests, GestureWheelViewFourAndEightWayAndIdleZeroPrimitive
     EXPECT_GE(b8.adaptive_on_calls, 2u);
     EXPECT_TRUE(b8.all_sector_texts_adaptive);
     EXPECT_TRUE(b8.tip_text_adaptive);
-    EXPECT_FALSE(b8.texts.empty());
+    ASSERT_EQ(b8.texts.size(), 2u); // 1 unbound em-dash + 1 top Tip OSD
     EXPECT_EQ(b8.texts.back(), "Next Image");
 
     gw.Hide();
@@ -2052,8 +2054,10 @@ TEST(UiLayoutAndPolicyTests, ConfirmDialogLifecycleExclusiveOverlayAndOnlineHelp
     EXPECT_EQ(g_next_zh.find('('), std::string_view::npos);
     EXPECT_EQ(qv::app::ViewerModalBridge::ResolveGestureLabel(qv::ui::Language::EnUs, "core.nav.prev"), "Previous");
     EXPECT_EQ(qv::app::ViewerModalBridge::ResolveGestureLabel(qv::ui::Language::EnUs, "core.nav.next"), "Next");
-    EXPECT_EQ(qv::app::ViewerModalBridge::ResolveGestureIcon("core.nav.prev"), "anim.step_prev");
-    EXPECT_EQ(qv::app::ViewerModalBridge::ResolveGestureIcon("core.nav.next"), "anim.step_next");
+    EXPECT_EQ(qv::app::ViewerModalBridge::ResolveGestureIcon("core.nav.prev"), "nav.prev");
+    EXPECT_EQ(qv::app::ViewerModalBridge::ResolveGestureIcon("core.nav.next"), "nav.next");
+    EXPECT_EQ(qv::app::ViewerModalBridge::ResolveGestureIcon("core.nav.first"), "anim.step_prev");
+    EXPECT_EQ(qv::app::ViewerModalBridge::ResolveGestureIcon("core.nav.last"), "anim.step_next");
     EXPECT_TRUE(qv::app::ViewerModalBridge::ResolveGestureLabel(qv::ui::Language::EnUs, "view.zoom_in").empty());
     EXPECT_TRUE(qv::app::ViewerModalBridge::ResolveGestureLabel(qv::ui::Language::EnUs, "").empty());
     // Ensure hardcoded shortcut suffixes are stripped from toolbar tooltips.

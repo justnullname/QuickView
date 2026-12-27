@@ -1,4 +1,5 @@
 #include "viewer_settings_bridge.h"
+#include "qv_core/hotkey_table.h"
 #include "viewer_modal_bridge.h"
 #include "viewer_session.h"
 #include "viewer_ui_bridge.h"
@@ -174,6 +175,15 @@ void ViewerSettingsBridge::ApplyAction(ViewerSession& session, ViewerUiBridge& u
             RefreshAffectedSubsystems(session, ui_bridge, qv::core::kDomControls);
             break;
         }
+        case qv::ui::SettingsActionId::ResetHotkeys:
+            session.services_.config_store.Mutate(qv::core::kDomControls, [](qv::core::AppConfig& cfg) {
+                qv::core::PopulateDefaultHotkeyRules(cfg.hotkey_rules);
+            });
+            ui_bridge.ShowTransientOsd(
+                qv::ui::GetString(ui_bridge.ActiveLanguage(), qv::ui::StringId::Settings_Hotkey_Restored),
+                now_ms);
+            RefreshAffectedSubsystems(session, ui_bridge, qv::core::kDomControls);
+            break;
         case qv::ui::SettingsActionId::ExportConfig:
             HandleExportConfig(session, ui_bridge, now_ms);
             break;
@@ -199,14 +209,22 @@ bool ViewerSettingsBridge::HandleInput(ViewerSession& session, ViewerUiBridge& u
     const bool shift = (ev.mods & qv::core::MOD_SHIFT) != 0;
     const bool alt = (ev.mods & qv::core::MOD_ALT) != 0;
 
-    // Global Ctrl+, shortcut toggles Settings (even when closed, unless composing/text focused).
-    if (ev.type == qv::core::InputEventType::KeyDown &&
-        ev.vk_code == VK_OEM_COMMA && ctrl && !shift && !alt && !ev.is_auto_repeat) {
-        ToggleSettings(session, ui_bridge, now_ms);
-        return true;
+    auto& settings = ui_bridge.Root().Settings();
+    const bool block_toggle_hk = settings.IsOpen() &&
+                                 (settings.IsCapturingHotkey() || settings.ActiveTextField() != nullptr);
+    // Data-driven Settings toggle shortcut (bypassed while capturing or typing in search/numeric TextField).
+    if (!block_toggle_hk && ev.type == qv::core::InputEventType::KeyDown && !ev.is_auto_repeat) {
+        const auto& cfg_ro = session.services_.config_store.Config();
+        const uint8_t mods = static_cast<uint8_t>((ctrl ? qv::core::kHkModCtrl : 0u) |
+                                                  (shift ? qv::core::kHkModShift : 0u) |
+                                                  (alt ? qv::core::kHkModAlt : 0u));
+        if (qv::core::ResolveHotkeyAction(cfg_ro.hotkey_rules, static_cast<uint16_t>(ev.vk_code), mods) ==
+            "core.sys.settings") {
+            ToggleSettings(session, ui_bridge, now_ms);
+            return true;
+        }
     }
 
-    auto& settings = ui_bridge.Root().Settings();
     if (!settings.IsOpen()) return false;
     // ConfirmDialog sits above SettingsView in Z-order.
     if (ui_bridge.Root().ConfirmDialog().IsOpen()) return false;
@@ -227,9 +245,10 @@ bool ViewerSettingsBridge::HandleInput(ViewerSession& session, ViewerUiBridge& u
             break;
         case qv::core::InputEventType::MouseDown:
         case qv::core::InputEventType::MouseDblClick:
-            if (ev.button == qv::core::MouseButton::Left) {
+            if (ev.button == qv::core::MouseButton::Left || ev.button == qv::core::MouseButton::Right) {
                 sr = settings.OnPointerDown(px, py, vw, vh, *tok, cfg,
-                                            ev.type == qv::core::InputEventType::MouseDblClick);
+                                            ev.type == qv::core::InputEventType::MouseDblClick,
+                                            ev.button == qv::core::MouseButton::Right);
             } else {
                 return true;
             }

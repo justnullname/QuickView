@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "qv_core/config_store.h"
+#include "qv_core/hotkey_table.h"
 #include "qv_pal/platform.h"
 #include "viewer_config_bridge.h"
 #include <windows.h>
@@ -672,4 +673,60 @@ TEST(ConfigStoreTests, ViewerConfigBridgeRejectedAsyncSubmitNoDoubleFreeAndGateR
     EXPECT_FALSE(final_cfg.Config().glass_enabled);
 
     RemoveTempDirRecursive(tmp_dir);
+}
+
+TEST(ConfigStoreTests, HotkeyTableDefaultsResolveConflictFormatAndUnboundJson) {
+    qv::core::ConfigStore store;
+    const auto defs = qv::core::DefaultHotkeyTable();
+    EXPECT_EQ(defs.size(), 26u);
+    EXPECT_EQ(store.Config().hotkey_rules.size(), defs.size());
+
+    // ResolveHotkeyAction handles both core.* and future ext.* commands, ignores vk==0.
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(store.Config().hotkey_rules, 'R', 0u), "core.transform.rotate_right");
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(store.Config().hotkey_rules, 'R', qv::core::kHkModShift), "core.transform.rotate_left");
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(store.Config().hotkey_rules, qv::core::kVkOemComma, qv::core::kHkModCtrl), "core.sys.settings");
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(store.Config().hotkey_rules, 0u, 0u), "");
+
+    auto ext_res = qv::core::SetHotkeyBinding(store.Config().hotkey_rules, "ext.demo.run", 'J', qv::core::kHkModCtrl | qv::core::kHkModAlt);
+    EXPECT_TRUE(ext_res.changed);
+    EXPECT_FALSE(ext_res.cleared_conflict);
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(store.Config().hotkey_rules, 'J', qv::core::kHkModCtrl | qv::core::kHkModAlt), "ext.demo.run");
+
+    // Rebinding core.view.fullscreen to 'R' clears conflict on core.transform.rotate_right.
+    auto conf = qv::core::SetHotkeyBinding(store.Config().hotkey_rules, "core.view.fullscreen", 'R', 0u);
+    EXPECT_TRUE(conf.changed);
+    EXPECT_TRUE(conf.cleared_conflict);
+    EXPECT_EQ(conf.conflicted_action, "core.transform.rotate_right");
+    EXPECT_EQ(qv::core::ResolveHotkeyAction(store.Config().hotkey_rules, 'R', 0u), "core.view.fullscreen");
+    const auto* old_rot = qv::core::FindHotkeyRuleByAction(store.Config().hotkey_rules, "core.transform.rotate_right");
+    ASSERT_NE(old_rot, nullptr);
+    EXPECT_EQ(old_rot->vk, 0u);
+
+    // Modifier-only detection and zero-alloc formatting.
+    EXPECT_TRUE(qv::core::IsModifierOnlyVk(qv::core::kVkShift));
+    EXPECT_TRUE(qv::core::IsModifierOnlyVk(qv::core::kVkLControl));
+    EXPECT_TRUE(qv::core::IsModifierOnlyVk(qv::core::kVkLWin));
+    EXPECT_FALSE(qv::core::IsModifierOnlyVk('R'));
+    char buf[48]{};
+    EXPECT_EQ(qv::core::FormatHotkeyLabel('O', qv::core::kHkModCtrl | qv::core::kHkModShift, buf), "Ctrl+Shift+O");
+    EXPECT_EQ(qv::core::FormatHotkeyLabel(qv::core::kVkOemComma, qv::core::kHkModCtrl, buf), "Ctrl+,");
+    EXPECT_EQ(qv::core::FormatHotkeyLabel(qv::core::kVkF11, 0u, buf), "F11");
+    EXPECT_EQ(qv::core::FormatHotkeyLabel(qv::core::kVkDelete, 0u, buf), "Del");
+    EXPECT_EQ(qv::core::FormatHotkeyLabel(qv::core::kVkEscape, 0u, buf), "Esc");
+    EXPECT_EQ(qv::core::FormatHotkeyLabel(qv::core::kVkLeft, 0u, buf), "Left");
+    EXPECT_EQ(qv::core::FormatHotkeyLabel(qv::core::kVkRight, 0u, buf), "Right");
+    EXPECT_EQ(qv::core::FormatHotkeyLabel(0u, 0u, buf), "");
+
+    // JSON round-trip preserves intentional vk==0 unbind; empty array recovers defaults.
+    const std::string json = store.SerializeToJsonUtf8();
+    qv::core::ConfigStore reloaded;
+    ASSERT_TRUE(reloaded.LoadFromJsonBytes(AsBytes(json)));
+    const auto* r_rot = qv::core::FindHotkeyRuleByAction(reloaded.Config().hotkey_rules, "core.transform.rotate_right");
+    ASSERT_NE(r_rot, nullptr);
+    EXPECT_EQ(r_rot->vk, 0u);
+
+    const std::string empty_hk = R"({"schema_version":1,"input":{"hotkey_rules":[]}})";
+    qv::core::ConfigStore recovered;
+    ASSERT_TRUE(recovered.LoadFromJsonBytes(AsBytes(empty_hk)));
+    EXPECT_EQ(recovered.Config().hotkey_rules.size(), defs.size());
 }

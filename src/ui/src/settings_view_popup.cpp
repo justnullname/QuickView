@@ -68,13 +68,14 @@ void SettingsView::EmitDropdownPopup(qv::rhi::ISdfUiBatcher& b, const UiTokens& 
     const float item_h = DpToPx(26.0f, s);
     const float font_px = tok.font_body_dip * s;
     const int32_t cur_val = d.get_int ? d.get_int(cfg) : 0;
-    const uint8_t max_vis = static_cast<uint8_t>(std::max(1.0f, std::floor((pop.h - pad * 2.0f) / item_h)));
-    const int32_t scroll_off = (d.option_count > max_vis && cur_val >= max_vis)
-                                   ? std::min<int32_t>(cur_val - max_vis + 1, d.option_count - max_vis)
-                                   : 0;
-    for (uint8_t k = 0; k < max_vis && (scroll_off + k) < d.option_count; ++k) {
-        const int32_t oi = scroll_off + k;
-        const Rect ir{pop.x + pad, pop.y + pad + static_cast<float>(k) * item_h, pop.w - pad * 2.0f, item_h};
+    const int32_t opt_cnt = static_cast<int32_t>(d.option_count);
+    const int32_t max_vis = static_cast<int32_t>(std::max(1.0f, std::floor((pop.h - pad * 2.0f) / item_h)));
+    const int32_t max_off = std::max(0, opt_cnt - max_vis);
+    dropdown_scroll_off_ = std::clamp(dropdown_scroll_off_, 0, max_off);
+    const float sb_pad = (max_off > 0) ? DpToPx(8.0f, s) : 0.0f;
+    for (int32_t k = 0; k < max_vis && (dropdown_scroll_off_ + k) < opt_cnt; ++k) {
+        const int32_t oi = dropdown_scroll_off_ + k;
+        const Rect ir{pop.x + pad, pop.y + pad + static_cast<float>(k) * item_h, pop.w - pad * 2.0f - sb_pad, item_h};
         const bool sel = (oi == cur_val);
         const bool hov = (oi == hover_dropdown_opt_);
         if (sel) PushPopupRect(b, ir, DpToPx(6.0f, s), tok.accent);
@@ -84,10 +85,80 @@ void SettingsView::EmitDropdownPopup(qv::rhi::ISdfUiBatcher& b, const UiTokens& 
         b.PushTextRun(lbl, ir.x + DpToPx(10.0f, s), ty, ir.w - DpToPx(20.0f, s),
                       font_px, sel ? tok.accent_fg : tok.fg_normal, tok.locale_bcp47, sel);
     }
+    if (max_off > 0) {
+        widgets::ScrollBarOpts sbo{};
+        sbo.content_ratio = static_cast<float>(max_vis) / static_cast<float>(opt_cnt);
+        sbo.scroll_pos_01 = static_cast<float>(dropdown_scroll_off_) / static_cast<float>(max_off);
+        const Rect sb_r{pop.Right() - DpToPx(7.0f, s), pop.y + pad, DpToPx(5.0f, s), std::max(8.0f, pop.h - pad * 2.0f)};
+        widgets::DrawScrollBar(b, tok, sb_r, sbo);
+    }
+}
+
+void SettingsView::EmitControlsSubTabBar(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok) const noexcept {
+    if (controls_subtab_rect_.Empty()) return;
+    const auto lang = tok.resolved_language;
+    const std::string_view items[3] = {
+        GetString(lang, StringId::Settings_Header_Mouse),
+        GetString(lang, StringId::Settings_Group_GestureWheel),
+        GetString(lang, StringId::Settings_Tab_Shortcuts)
+    };
+    widgets::SegmentedOpts so{};
+    so.items = std::span<const std::string_view>(items, 3u);
+    so.selected_index = controls_subtab_;
+    so.hovered_index = hover_controls_subtab_;
+    widgets::DrawSegmentedControl(b, tok, controls_subtab_rect_, so);
+}
+
+void SettingsView::InitDropdownScroll(int32_t cur_val, int32_t opt_cnt, float pop_h, float dpi) noexcept {
+    const float s = (dpi > 0.25f) ? dpi : 1.0f;
+    const float pad = DpToPx(4.0f, s), item_h = DpToPx(26.0f, s);
+    const int32_t max_vis = static_cast<int32_t>(std::max(1.0f, std::floor((pop_h - pad * 2.0f) / item_h)));
+    const int32_t max_off = std::max(0, opt_cnt - max_vis);
+    dropdown_scroll_off_ = (cur_val >= max_vis) ? std::clamp(cur_val - max_vis + 1, 0, max_off) : 0;
+}
+
+void SettingsView::EnsureDropdownItemVisible(int32_t idx, int32_t opt_cnt, float pop_h, float dpi) noexcept {
+    const float s = (dpi > 0.25f) ? dpi : 1.0f;
+    const float pad = DpToPx(4.0f, s), item_h = DpToPx(26.0f, s);
+    const int32_t max_vis = static_cast<int32_t>(std::max(1.0f, std::floor((pop_h - pad * 2.0f) / item_h)));
+    const int32_t max_off = std::max(0, opt_cnt - max_vis);
+    if (idx < dropdown_scroll_off_) dropdown_scroll_off_ = std::max(0, idx);
+    else if (idx >= dropdown_scroll_off_ + max_vis) dropdown_scroll_off_ = std::min(max_off, idx - max_vis + 1);
+    dropdown_scroll_off_ = std::clamp(dropdown_scroll_off_, 0, max_off);
+}
+
+bool SettingsView::HandleDropdownWheel(float delta_y, float dpi, SettingsActionResult& out) noexcept {
+    int32_t opt_cnt = 0;
+    Rect pop{};
+    if (open_wheel_slot_ >= 0) {
+        opt_cnt = static_cast<int32_t>(GetGestureCommandOptions().size());
+        pop = ComputeWheelDropdownRect(dpi);
+    } else if (open_dropdown_idx_ >= 0) {
+        const auto schema = GetSettingsSchema();
+        if (static_cast<size_t>(open_dropdown_idx_) < schema.size()) {
+            opt_cnt = static_cast<int32_t>(schema[static_cast<size_t>(open_dropdown_idx_)].option_count);
+            pop = ComputeDropdownPopupRect(dpi);
+        }
+    } else {
+        return false;
+    }
+    const float s = (dpi > 0.25f) ? dpi : 1.0f;
+    const float pad = DpToPx(4.0f, s), item_h = DpToPx(26.0f, s);
+    const int32_t max_vis = static_cast<int32_t>(std::max(1.0f, std::floor((pop.h - pad * 2.0f) / item_h)));
+    const int32_t max_off = std::max(0, opt_cnt - max_vis);
+    if (max_off > 0) {
+        const int32_t step = (delta_y > 0.0f) ? -2 : ((delta_y < 0.0f) ? 2 : 0);
+        const int32_t next = std::clamp(dropdown_scroll_off_ + step, 0, max_off);
+        if (next != dropdown_scroll_off_) {
+            dropdown_scroll_off_ = next;
+            out.needs_redraw = true;
+        }
+    }
+    return true;
 }
 
 void SettingsView::EmitHoverTooltips(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok) const noexcept {
-    if (open_dropdown_idx_ >= 0) return;
+    if (open_dropdown_idx_ >= 0 || open_wheel_slot_ >= 0) return;
     const auto schema = GetSettingsSchema();
     const auto lang = tok.resolved_language;
     if (hover_info_schema_ >= 0 && static_cast<size_t>(hover_info_schema_) < schema.size()) {
@@ -155,6 +226,68 @@ bool SettingsView::Update(uint64_t now_ms, float dpi_scale, bool anim_enabled) n
         else busy = true;
     }
     return busy;
+}
+
+void SettingsView::Open(SettingsSection initial_section) noexcept {
+    open_ = true;
+    active_section_ = initial_section;
+    scroll_y_px_ = 0.0f;
+    open_dropdown_idx_ = -1;
+    hover_dropdown_opt_ = -1;
+    dropdown_scroll_off_ = 0;
+    hover_controls_subtab_ = -1;
+    hover_info_schema_ = -1;
+    hover_wheel_sector_ = -1;
+    open_wheel_slot_ = -1;
+    capturing_hotkey_schema_ = -1;
+    conflict_schema_ = -1;
+    CancelInlineEdit();
+    search_field_.SetAllowClearButton(true);
+    search_field_.SetPillStyle(true);
+    search_field_.SetFocused(false);
+    inline_num_field_.SetNumericOnly(true);
+    inline_num_field_.SetAllowClearButton(false);
+    inline_num_field_.SetPillStyle(true);
+    inline_num_field_.SetMaxBytes(16u);
+}
+
+void SettingsView::Close() noexcept {
+    open_ = false;
+    open_dropdown_idx_ = -1;
+    open_wheel_slot_ = -1;
+    capturing_hotkey_schema_ = -1;
+    conflict_schema_ = -1;
+    drag_slider_schema_ = -1;
+    drag_slider_moved_ = false;
+    drag_scrollbar_ = false;
+    sb_lens_alpha_ = 0.0f; sb_lens_vy_ = 0.0f; sb_lens_init_ = false;
+    sb_ripple_t_ = 1.0f; ctrl_ripple_t_ = 1.0f; last_anim_ms_ = 0u;
+    CancelInlineEdit();
+    search_field_.SetFocused(false);
+    OnPointerLeave();
+}
+
+void SettingsView::SetActiveSection(SettingsSection sec) noexcept {
+    active_section_ = sec;
+    scroll_y_px_ = 0.0f;
+    open_dropdown_idx_ = -1;
+    open_wheel_slot_ = -1;
+    dropdown_scroll_off_ = 0;
+    capturing_hotkey_schema_ = -1;
+    conflict_schema_ = -1;
+    hover_info_schema_ = -1;
+    CancelInlineEdit();
+}
+
+void SettingsView::SetControlsSubTab(int32_t idx) noexcept {
+    controls_subtab_ = std::clamp(idx, 0, 2);
+    scroll_y_px_ = 0.0f;
+    open_dropdown_idx_ = -1;
+    open_wheel_slot_ = -1;
+    dropdown_scroll_off_ = 0;
+    capturing_hotkey_schema_ = -1;
+    conflict_schema_ = -1;
+    CancelInlineEdit();
 }
 
 } // namespace qv::ui

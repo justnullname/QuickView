@@ -1,4 +1,6 @@
 #include "viewer_color_bridge.h"
+#include "qv_core/hotkey_table.h"
+#include "viewer_context_menu.h"
 #include "viewer_gallery_bridge.h"
 #include "viewer_input_router.h"
 #include "viewer_session.h"
@@ -1748,6 +1750,88 @@ TEST(Round2WiringTests, ColorBridgeAndInputRouterHonorSettings) {
     router.HandleInput(session, *ui, ev_esc, 1080u);
     EXPECT_TRUE(win_ptr->fullscreen);
     EXPECT_TRUE(win_ptr->closed);
+
+    ViewerSessionTestAccessor::Teardown(session);
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, ViewerInputRouterReboundHotkeysUnboundAndDefaultWarp) {
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.scheduler = qv::core::CreateJobScheduler(1);
+    services.platform = qv::pal::CreateWin32Platform();
+    services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    auto fs = std::make_unique<MockThumbFileSystem>();
+    fs->entries = {
+        {"01.png", "C:/qv_hk/01.png", 10u, 1u, false, false},
+        {"02.png", "C:/qv_hk/02.png", 10u, 2u, false, false},
+        {"03.png", "C:/qv_hk/03.png", 10u, 3u, false, false},
+    };
+    services.file_system = std::move(fs);
+    services.rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+
+    ViewerSession session(services);
+    auto mock_win = std::make_unique<MockWindow>();
+    ViewerSessionTestAccessor::SetWindow(session, std::move(mock_win));
+    ViewerSessionTestAccessor::SetImageAndClientSize(session, 100u, 100u, 800u, 600u);
+    auto* nav = ViewerSessionTestAccessor::Navigator(session);
+    auto* ui = ViewerSessionTestAccessor::UiBridge(session);
+    ASSERT_TRUE(nav->OpenDirectory("C:/qv_hk"));
+    qv::app::ViewerToolbarCommands::RegisterAll(session, *ui);
+    qv::app::ViewerContextMenu::RegisterCommands(session, *ui);
+    qv::app::ViewerInputRouter router;
+    router.RegisterCommands(session, *ui);
+
+    // 1. Default Left/Right preserve InputArbiter Warp navigation.
+    qv::core::InputEvent ev_r{};
+    ev_r.type = qv::core::InputEventType::KeyDown;
+    ev_r.vk_code = 0x27u; // VK_RIGHT
+    router.HandleInput(session, *ui, ev_r, 1000u);
+    router.HandleInput(session, *ui, ev_r, 1020u); // <45ms enters Warp!
+    EXPECT_EQ(nav->CurrentIndex(), 2);
+    qv::core::InputEvent ev_up = ev_r;
+    ev_up.type = qv::core::InputEventType::KeyUp;
+    router.HandleInput(session, *ui, ev_up, 1030u);
+
+    // 2. Rebind core.transform.rotate_right to 'K'; old 'R' does nothing, 'K' rotates 90 deg.
+    auto& cfg = services.config_store.Config();
+    ASSERT_TRUE(qv::core::SetHotkeyBinding(cfg.hotkey_rules, "core.transform.rotate_right", 'K', 0u).changed);
+    qv::core::InputEvent ev_k{};
+    ev_k.type = qv::core::InputEventType::KeyDown;
+    ev_k.vk_code = 'K';
+    router.HandleInput(session, *ui, ev_k, 1100u);
+    EXPECT_EQ(ViewerSessionTestAccessor::View(session).transform.user_rot_steps, 1u);
+
+    qv::core::InputEvent ev_old_r{};
+    ev_old_r.type = qv::core::InputEventType::KeyDown;
+    ev_old_r.vk_code = 'R';
+    router.HandleInput(session, *ui, ev_old_r, 1150u);
+    EXPECT_EQ(ViewerSessionTestAccessor::View(session).transform.user_rot_steps, 1u);
+
+    // 3. Rebinding VK_LEFT to core.transform.flip_h bypasses default nav prev Warp.
+    ASSERT_TRUE(qv::core::SetHotkeyBinding(cfg.hotkey_rules, "core.transform.flip_h", 0x25u, 0u).changed);
+    qv::core::InputEvent ev_l{};
+    ev_l.type = qv::core::InputEventType::KeyDown;
+    ev_l.vk_code = 0x25u; // VK_LEFT
+    router.HandleInput(session, *ui, ev_l, 1200u);
+    EXPECT_EQ(nav->CurrentIndex(), 2);
+    EXPECT_TRUE(ViewerSessionTestAccessor::View(session).transform.user_flip_h);
+
+    // 4. ContextMenu dynamically reflects rebound shortcuts.
+    std::vector<qv::ui::ContextMenuActionTile> top;
+    std::vector<qv::ui::ContextMenuItem> items;
+    qv::app::ViewerContextMenu::BuildMenuModel(session, *ui, top, items);
+    bool found_k = false;
+    for (const auto& it : items) {
+        if (it.command_key == "core.submenu.transform") {
+            for (const auto& ch : it.children) {
+                if (ch.command_key == "transform.rotate_right") {
+                    EXPECT_EQ(ch.shortcut, "K");
+                    found_k = true;
+                }
+            }
+        }
+    }
+    EXPECT_TRUE(found_k);
 
     ViewerSessionTestAccessor::Teardown(session);
 }

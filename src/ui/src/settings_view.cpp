@@ -67,44 +67,6 @@ int32_t FindMatchingRgbSwatch(std::span<const AccentSwatch> sws, float r, float 
 
 } // namespace
 
-void SettingsView::Open(SettingsSection initial_section) noexcept {
-    open_ = true;
-    active_section_ = initial_section;
-    scroll_y_px_ = 0.0f;
-    open_dropdown_idx_ = -1;
-    hover_dropdown_opt_ = -1;
-    hover_info_schema_ = -1;
-    CancelInlineEdit();
-    search_field_.SetAllowClearButton(true);
-    search_field_.SetPillStyle(true);
-    search_field_.SetFocused(false);
-    inline_num_field_.SetNumericOnly(true);
-    inline_num_field_.SetAllowClearButton(false);
-    inline_num_field_.SetPillStyle(true);
-    inline_num_field_.SetMaxBytes(16u);
-}
-
-void SettingsView::Close() noexcept {
-    open_ = false;
-    open_dropdown_idx_ = -1;
-    drag_slider_schema_ = -1;
-    drag_slider_moved_ = false;
-    drag_scrollbar_ = false;
-    sb_lens_alpha_ = 0.0f; sb_lens_vy_ = 0.0f; sb_lens_init_ = false;
-    sb_ripple_t_ = 1.0f; ctrl_ripple_t_ = 1.0f; last_anim_ms_ = 0u;
-    CancelInlineEdit();
-    search_field_.SetFocused(false);
-    OnPointerLeave();
-}
-
-void SettingsView::SetActiveSection(SettingsSection sec) noexcept {
-    active_section_ = sec;
-    scroll_y_px_ = 0.0f;
-    open_dropdown_idx_ = -1;
-    hover_info_schema_ = -1;
-    CancelInlineEdit();
-}
-
 TextField* SettingsView::ActiveTextField() noexcept {
     if (!open_) return nullptr;
     if (inline_edit_idx_ >= 0 && inline_num_field_.IsFocused()) return &inline_num_field_;
@@ -186,29 +148,48 @@ bool SettingsView::ComputeLayout(float vp_w, float vp_h, float dpi,
     search_rect_ = Rect{close_rect_.x - DpToPx(10.0f, s) - max_sw,
                         top_bar_rect_.CenterY() - search_h * 0.5f, max_sw, search_h};
 
-    const float pad_x = DpToPx(22.0f, s), pad_y = DpToPx(10.0f, s), sb_track_w = DpToPx(10.0f, s);
-    scrollbar_rect_ = Rect{right_pane.Right() - DpToPx(6.0f, s) - sb_track_w, right_pane.y + pad_y,
-                           sb_track_w, std::max(0.0f, right_pane.h - pad_y * 2.0f)};
-    content_rect_ = Rect{right_pane.x + pad_x, right_pane.y + pad_y,
-                         std::max(100.0f, right_pane.w - pad_x * 2.0f - sb_track_w),
-                         std::max(40.0f, right_pane.h - pad_y * 2.0f)};
-
-    rows_.clear();
     const std::string_view query = qv::core::TrimAscii(search_field_.Text());
     const bool searching = !query.empty();
+    const float pad_x = DpToPx(22.0f, s), pad_y = DpToPx(10.0f, s), sb_track_w = DpToPx(10.0f, s);
+    float sub_top_off = 0.0f;
+    if (!searching && active_section_ == SettingsSection::Controls) {
+        const float sub_h = DpToPx(28.0f, s);
+        const float avail_w = std::max(100.0f, right_pane.w - pad_x * 2.0f - sb_track_w);
+        const float sub_w = std::min(DpToPx(380.0f, s), avail_w);
+        controls_subtab_rect_ = Rect{right_pane.x + pad_x, right_pane.y + pad_y, sub_w, sub_h};
+        sub_top_off = sub_h + DpToPx(10.0f, s);
+    } else {
+        controls_subtab_rect_ = Rect{};
+    }
+    scrollbar_rect_ = Rect{right_pane.Right() - DpToPx(6.0f, s) - sb_track_w, right_pane.y + pad_y + sub_top_off,
+                           sb_track_w, std::max(0.0f, right_pane.h - pad_y * 2.0f - sub_top_off)};
+    content_rect_ = Rect{right_pane.x + pad_x, right_pane.y + pad_y + sub_top_off,
+                         std::max(100.0f, right_pane.w - pad_x * 2.0f - sb_track_w),
+                         std::max(40.0f, right_pane.h - pad_y * 2.0f - sub_top_off)};
+
+    rows_.clear();
     const auto schema = GetSettingsSchema();
 
     const float ctrl_w = std::min(DpToPx(244.0f, s), std::max(DpToPx(140.0f, s), content_rect_.w * 0.48f));
     float y_cur = content_rect_.y - scroll_y_px_ + DpToPx(4.0f, s);
     bool seen_header = false;
+    int32_t ctrl_sub = 0;
 
     for (size_t i = 0; i < schema.size(); ++i) {
         const auto& d = schema[i];
+        if (d.section == SettingsSection::Controls && d.kind == SettingControlKind::Header) {
+            if (d.label_id == StringId::Settings_Group_GestureWheel) ctrl_sub = 1;
+            else if (d.label_id == StringId::Settings_Tab_Shortcuts) ctrl_sub = 2;
+        }
         if (!IsSettingVisible(d, cfg, installed_plugins_)) continue;
         if (searching) {
             if (!MatchesSettingsSearch(d, lang, query)) continue;
-        } else if (d.section != active_section_) {
-            continue;
+        } else {
+            if (d.section != active_section_) continue;
+            if (active_section_ == SettingsSection::Controls) {
+                if (ctrl_sub != controls_subtab_) continue;
+                if (d.kind == SettingControlKind::Header && ctrl_sub != 0) continue;
+            }
         }
 
         if (d.kind == SettingControlKind::Header) {
@@ -223,8 +204,9 @@ bool SettingsView::ComputeLayout(float vp_w, float vp_h, float dpi,
             continue;
         }
 
-        const float rh = (d.kind == SettingControlKind::InfoCard) ? DpToPx(kInfoCardHeightDp, s)
-                                                                  : DpToPx(kRowHeightDp, s);
+        const float rh = (d.kind == SettingControlKind::GestureWheelEditor) ? DpToPx(kWheelEditorHeightDp, s)
+                       : (d.kind == SettingControlKind::InfoCard) ? DpToPx(kInfoCardHeightDp, s)
+                       : DpToPx(kRowHeightDp, s);
         LayoutRow lr{};
         lr.schema_idx = static_cast<int32_t>(i);
         lr.is_search_result = searching;
@@ -233,11 +215,15 @@ bool SettingsView::ComputeLayout(float vp_w, float vp_h, float dpi,
         const bool is_swatch = (d.kind == SettingControlKind::AccentSwatches ||
                                 d.kind == SettingControlKind::GlassTintSwatches ||
                                 d.kind == SettingControlKind::CanvasBgSwatches);
-        const float cw = (d.kind == SettingControlKind::Toggle) ? DpToPx(42.0f, s)
+        const float cw = (d.kind == SettingControlKind::GestureWheelEditor) ? content_rect_.w
+                       : (d.kind == SettingControlKind::Toggle) ? DpToPx(42.0f, s)
                        : (d.kind == SettingControlKind::ActionButton) ? DpToPx(124.0f, s)
+                       : (d.kind == SettingControlKind::HotkeyBind) ? DpToPx(140.0f, s)
                        : is_swatch ? DpToPx(168.0f, s)
                        : ctrl_w;
-        lr.ctrl_rect = Rect{lr.row_rect.Right() - cw - DpToPx(8.0f, s), lr.row_rect.CenterY() - ch * 0.5f, cw, ch};
+        lr.ctrl_rect = (d.kind == SettingControlKind::GestureWheelEditor)
+                           ? lr.row_rect
+                           : Rect{lr.row_rect.Right() - cw - DpToPx(8.0f, s), lr.row_rect.CenterY() - ch * 0.5f, cw, ch};
         if (d.is_modified && d.is_modified(cfg)) {
             const float rd = DpToPx(22.0f, s);
             lr.reset_rect = Rect{lr.ctrl_rect.x - DpToPx(6.0f, s) - rd, lr.row_rect.CenterY() - rd * 0.5f, rd, rd};
@@ -342,6 +328,7 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
     search_field_.Emit(b, tok, search_rect_, 1.0f);
     PushFlatRect(b, Rect{content_rect_.x, top_bar_rect_.Bottom(), content_rect_.w, 1.0f}, 0.0f,
                  ScaleColorAlpha(tok.divider, 0.55f));
+    EmitControlsSubTabBar(b, tok);
 
     // 4. Right open-pane scrollable rows (ZERO SubCard fog, CPU-clipped to content_rect_)
     if (rows_.empty()) {
@@ -355,8 +342,13 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
     const uint32_t recessed = RecessedFill(tok);
     const auto schema = GetSettingsSchema();
     for (auto& lr : rows_) {
-        if (lr.row_rect.y < content_rect_.y - 1.0f || lr.row_rect.Bottom() > content_rect_.Bottom() + 1.0f) continue;
         const auto& d = schema[static_cast<size_t>(lr.schema_idx)];
+        if (d.kind == SettingControlKind::GestureWheelEditor) {
+            if (lr.row_rect.Bottom() < content_rect_.y - 1.0f || lr.row_rect.y > content_rect_.Bottom() + 1.0f) continue;
+            EmitGestureWheelEditor(b, tok, lr.row_rect, cfg);
+            continue;
+        }
+        if (lr.row_rect.y < content_rect_.y - 1.0f || lr.row_rect.Bottom() > content_rect_.Bottom() + 1.0f) continue;
         if (d.kind == SettingControlKind::Header) {
             if (!lr.is_first_header) {
                 PushFlatRect(b, Rect{lr.row_rect.x, lr.row_rect.y - DpToPx(7.0f, s), lr.row_rect.w, 1.0f}, 0.0f,
@@ -524,6 +516,9 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
                 EmitSwatchRow(b, s, lr.ctrl_rect, sws, match, row_hov ? hover_swatch_idx_ : -1);
                 break;
             }
+            case SettingControlKind::HotkeyBind:
+                EmitHotkeyBindPill(b, tok, lr.schema_idx, d, lr.ctrl_rect, lr.reset_rect, cfg, ctrl_hov);
+                break;
             default: break;
         }
     }
@@ -541,6 +536,7 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
 
     b.SetAdaptiveGlyphLuma(false);
     EmitDropdownPopup(b, tok, cfg);
+    EmitWheelDropdownPopup(b, tok, cfg);
     EmitHoverTooltips(b, tok);
 }
 

@@ -1,6 +1,8 @@
 #include "viewer_modal_bridge.h"
+#include "qv_core/hotkey_table.h"
 #include "viewer_session.h"
 #include "viewer_ui_bridge.h"
+#include "qv_ui/settings_schema.h"
 #include "qv_ui/text_field.h"
 #include <windows.h>
 #undef MOD_ALT
@@ -13,11 +15,6 @@
 namespace qv::app {
 
 namespace {
-
-std::string_view NormalizeActionKey(std::string_view key) noexcept {
-    if (key.starts_with("core.")) return key.substr(5u);
-    return key;
-}
 
 bool SameImeAnchor(const qv::pal::ImeAnchor& a, const qv::pal::ImeAnchor& b) noexcept {
     if (a.active != b.active) return false;
@@ -129,11 +126,17 @@ bool ViewerModalBridge::HandleInput(ViewerSession& session, ViewerUiBridge& ui_b
         }
     }
 
-    // 4. F1 launches online documentation in default browser (no modifiers, non-repeat).
-    if (ev.type == qv::core::InputEventType::KeyDown &&
-        ev.vk_code == VK_F1 && !ctrl && !shift && !alt && !ev.is_auto_repeat) {
-        OpenOnlineHelp(session, ui_bridge, now_ms);
-        return true;
+    // 4. Data-driven online documentation hotkey (default F1, non-repeat).
+    if (ev.type == qv::core::InputEventType::KeyDown && !ev.is_auto_repeat) {
+        const uint8_t mods = static_cast<uint8_t>((ctrl ? qv::core::kHkModCtrl : 0u) |
+                                                  (shift ? qv::core::kHkModShift : 0u) |
+                                                  (alt ? qv::core::kHkModAlt : 0u));
+        const auto& cfg = session.services_.config_store.Config();
+        if (qv::core::ResolveHotkeyAction(cfg.hotkey_rules, static_cast<uint16_t>(ev.vk_code), mods) ==
+            "core.sys.help") {
+            OpenOnlineHelp(session, ui_bridge, now_ms);
+            return true;
+        }
     }
 
     return false;
@@ -152,54 +155,11 @@ std::string_view ViewerModalBridge::LookupGestureAction(const qv::core::AppConfi
 
 std::string_view ViewerModalBridge::ResolveGestureLabel(qv::ui::Language lang,
                                                         std::string_view action_key) noexcept {
-    using qv::ui::StringId;
-    const std::string_view k = NormalizeActionKey(action_key);
-    if (k.empty()) return {};
-    if (k == "nav.prev") return qv::ui::GetString(lang, StringId::Gesture_Action_NavPrev);
-    if (k == "nav.next") return qv::ui::GetString(lang, StringId::Gesture_Action_NavNext);
-    if (k == "nav.first") return qv::ui::GetString(lang, StringId::Gesture_Action_NavFirst);
-    if (k == "nav.last") return qv::ui::GetString(lang, StringId::Gesture_Action_NavLast);
-    if (k == "view.zoom_100") return qv::ui::GetString(lang, StringId::Context_ActualSize);
-    if (k == "view.fit" || k == "view.smart_zoom") return qv::ui::GetString(lang, StringId::Context_FitWindow);
-    if (k == "transform.rotate_right") return qv::ui::GetString(lang, StringId::Context_RotateCW);
-    if (k == "transform.rotate_left") return qv::ui::GetString(lang, StringId::Context_RotateCCW);
-    if (k == "transform.flip_h") return qv::ui::GetString(lang, StringId::Context_FlipH);
-    if (k == "transform.flip_v") return qv::ui::GetString(lang, StringId::Context_FlipV);
-    if (k == "view.gallery") return qv::ui::GetString(lang, StringId::Context_HUDGallery);
-    if (k == "view.filmstrip") return qv::ui::GetString(lang, StringId::Context_Filmstrip);
-    if (k == "view.info" || k == "view.info_full") return qv::ui::GetString(lang, StringId::Context_FullInfoPanel);
-    if (k == "view.info_lite") return qv::ui::GetString(lang, StringId::Context_LiteInfoPanel);
-    if (k == "view.minimap") return qv::ui::GetString(lang, StringId::Context_Minimap);
-    if (k == "view.fullscreen") return qv::ui::GetString(lang, StringId::Context_Fullscreen);
-    if (k == "view.always_on_top") return qv::ui::GetString(lang, StringId::Context_AlwaysOnTop);
-    if (k == "file.open") return qv::ui::GetString(lang, StringId::Context_Open);
-    if (k == "file.copy_path") return qv::ui::GetString(lang, StringId::Context_CopyPath);
-    if (k == "file.delete") return qv::ui::GetString(lang, StringId::Context_Delete);
-    if (k == "sys.settings") return qv::ui::GetString(lang, StringId::Context_Settings);
-    if (k == "sys.help") return qv::ui::GetString(lang, StringId::Gesture_Action_Help);
-    return {};
+    return qv::ui::ResolveGestureActionLabel(lang, action_key);
 }
 
 std::string_view ViewerModalBridge::ResolveGestureIcon(std::string_view action_key) noexcept {
-    const std::string_view k = NormalizeActionKey(action_key);
-    if (k == "nav.prev" || k == "nav.first") return "anim.step_prev";
-    if (k == "nav.next" || k == "nav.last") return "anim.step_next";
-    if (k == "view.zoom_100") return "view.zoom_100";
-    if (k == "view.fit" || k == "view.smart_zoom") return "view.fit";
-    if (k == "transform.rotate_right") return "transform.rotate_right";
-    if (k == "transform.rotate_left") return "transform.rotate_left";
-    if (k == "transform.flip_h") return "transform.flip_h";
-    if (k == "transform.flip_v") return "transform.flip_v";
-    if (k == "view.gallery" || k == "view.filmstrip") return "view.gallery";
-    if (k == "view.info" || k == "view.info_full" || k == "view.info_lite" || k == "sys.help") return "view.info";
-    if (k == "view.minimap") return "view.minimap";
-    if (k == "view.fullscreen") return "view.fullscreen";
-    if (k == "view.always_on_top") return "view.pin";
-    if (k == "file.open") return "file.open";
-    if (k == "file.copy_path") return "file.copy";
-    if (k == "file.delete") return "file.delete";
-    if (k == "sys.settings") return "ui.settings";
-    return {};
+    return qv::ui::ResolveGestureActionIcon(action_key);
 }
 
 void ViewerModalBridge::UpdateGestureWheel(ViewerSession& session, ViewerUiBridge& ui_bridge,

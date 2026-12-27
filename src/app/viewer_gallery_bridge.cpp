@@ -134,10 +134,10 @@ bool ViewerGalleryBridge::HandleKeyDown(ViewerSession& session, ViewerUiBridge& 
     if (ev.type != qv::core::InputEventType::KeyDown) return false;
     const bool ctrl = (ev.mods & qv::core::MOD_CTRL) != 0;
     const bool alt = (ev.mods & qv::core::MOD_ALT) != 0;
-    const bool shift = (ev.mods & qv::core::MOD_SHIFT) != 0;
     auto& root = ui_bridge.Root();
 
-    // First route navigation keys to Gallery / Filmstrip when open
+    // Route navigation keys to Gallery / Filmstrip when open; Tab/I/M/T/Shift+T
+    // now dispatch via ViewerInputRouter -> CommandBus from cfg.hotkey_rules.
     if (root.Gallery().IsVisible() && !ctrl && !alt &&
         (ev.vk_code == VK_ESCAPE || ev.vk_code == VK_RETURN ||
          ev.vk_code == VK_LEFT || ev.vk_code == VK_RIGHT ||
@@ -151,55 +151,6 @@ bool ViewerGalleryBridge::HandleKeyDown(ViewerSession& session, ViewerUiBridge& 
             &panels, session.input_arbiter_.get());
         ApplyUiOutcome(session, ui_bridge, out, now_ms);
         if (out.consumed) return true;
-    }
-
-    if (ev.is_auto_repeat || ctrl || alt) return false;
-
-    if (ev.vk_code == VK_TAB && !shift) {
-        const bool was_open = root.Info().IsOpen();
-        root.Info().ToggleCompact();
-        if (was_open && !root.Info().IsOpen()) {
-            root.NotifyOverlayClosed(now_ms, session.input_arbiter_.get());
-        }
-        ViewerToolbarCommands::RedrawAfterViewMutate(session);
-        return true;
-    }
-    if (ev.vk_code == 'I' && !shift) {
-        const bool was_open = root.Info().IsOpen();
-        root.Info().ToggleFull();
-        if (was_open && !root.Info().IsOpen()) {
-            root.NotifyOverlayClosed(now_ms, session.input_arbiter_.get());
-        }
-        ViewerToolbarCommands::RedrawAfterViewMutate(session);
-        return true;
-    }
-    if (ev.vk_code == 'M' && !shift) {
-        ToggleMinimapCommand(session, ui_bridge);
-        return true;
-    }
-    if (ev.vk_code == 'T') {
-        if (shift) {
-            if (session.navigator_ && session.navigator_->IsSeedOnly()) {
-                (void)session.navigator_->HydrateDirectory();
-            }
-            const bool was_open = root.Gallery().IsVisible();
-            const int32_t idx = session.navigator_ ? static_cast<int32_t>(session.navigator_->CurrentIndex()) : 0;
-            root.Gallery().ToggleFilmstrip(idx, now_ms);
-            if (was_open && !root.Gallery().IsVisible()) {
-                root.NotifyOverlayClosed(now_ms, session.input_arbiter_.get());
-                if (auto* cfg = ui_bridge.ActiveConfig(); cfg && cfg->show_filmstrip) {
-                    session.services_.config_store.Mutate(qv::core::kDomGallery, [](qv::core::AppConfig& c) {
-                        c.show_filmstrip = false;
-                    });
-                }
-            }
-            SyncGalleryVisibilityCache(session, ui_bridge);
-            SyncPinnedFilmstripCanvasShift(session, ui_bridge);
-            ViewerToolbarCommands::RedrawAfterViewMutate(session);
-        } else {
-            ToggleGalleryCommand(session, ui_bridge);
-        }
-        return true;
     }
     return false;
 }

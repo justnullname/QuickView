@@ -1,6 +1,7 @@
 #include "viewer_context_menu.h"
 #include "viewer_gallery_bridge.h"
 #include "viewer_session.h"
+#include "viewer_toolbar_commands.h"
 #include "viewer_ui_bridge.h"
 #include "qv_pal/platform.h"
 #include <string>
@@ -173,12 +174,28 @@ void ViewerContextMenu::RegisterCommands(ViewerSession& session, ViewerUiBridge&
         [](void* c, const qv::core::CommandContext&) {
             auto* b = static_cast<ToolbarCmdBindCtx*>(c);
             if (!b->session || !b->ui) return false;
-            const size_t idx = (b->session->navigator_ && b->session->navigator_->CurrentIndex() >= 0)
-                                   ? static_cast<size_t>(b->session->navigator_->CurrentIndex())
-                                   : 0u;
-            b->ui->Root().Gallery().ToggleFilmstrip(idx, qv::pal::SteadyClockMs());
+            const uint64_t now_ms = qv::pal::SteadyClockMs();
+            if (b->session->navigator_ && b->session->navigator_->IsSeedOnly()) {
+                (void)b->session->navigator_->HydrateDirectory();
+            }
+            auto& gal = b->ui->Root().Gallery();
+            const bool was_open = gal.IsVisible();
+            const int32_t idx = b->session->navigator_ ? static_cast<int32_t>(b->session->navigator_->CurrentIndex()) : 0;
+            gal.ToggleFilmstrip(idx, now_ms);
+            if (was_open && !gal.IsVisible()) {
+                b->ui->Root().NotifyOverlayClosed(now_ms, b->session->input_arbiter_.get());
+                if (auto* cfg = b->ui->ActiveConfig(); cfg && cfg->show_filmstrip) {
+                    b->session->services_.config_store.Mutate(qv::core::kDomGallery, [](qv::core::AppConfig& cc) {
+                        cc.show_filmstrip = false;
+                    });
+                }
+            }
+            if (auto* gb = b->ui->GalleryBridge()) {
+                gb->SyncGalleryVisibilityCache(*b->session, *b->ui);
+                gb->SyncPinnedFilmstripCanvasShift(*b->session, *b->ui);
+            }
             b->ui->RequestUiAnimTick();
-            b->session->RenderCanvasGpu(false);
+            ViewerToolbarCommands::RedrawAfterViewMutate(*b->session);
             return true;
         },
         [](void* c, uint32_t) {
@@ -193,13 +210,11 @@ void ViewerContextMenu::RegisterCommands(ViewerSession& session, ViewerUiBridge&
             if (!b->session || !b->ui) return false;
             auto& info = b->ui->Root().Info();
             const bool was_open = info.IsOpen();
-            info.SetMode(info.Mode() == qv::ui::InfoPanelMode::Compact
-                             ? qv::ui::InfoPanelMode::Hidden
-                             : qv::ui::InfoPanelMode::Compact);
+            info.ToggleCompact();
             if (was_open && !info.IsOpen()) {
                 b->ui->Root().NotifyOverlayClosed(qv::pal::SteadyClockMs(), b->session->input_arbiter_.get());
             }
-            b->session->RenderCanvasGpu(false);
+            ViewerToolbarCommands::RedrawAfterViewMutate(*b->session);
             return true;
         },
         [](void* c, uint32_t) {
@@ -214,13 +229,11 @@ void ViewerContextMenu::RegisterCommands(ViewerSession& session, ViewerUiBridge&
             if (!b->session || !b->ui) return false;
             auto& info = b->ui->Root().Info();
             const bool was_open = info.IsOpen();
-            info.SetMode(info.Mode() == qv::ui::InfoPanelMode::Full
-                             ? qv::ui::InfoPanelMode::Hidden
-                             : qv::ui::InfoPanelMode::Full);
+            info.ToggleFull();
             if (was_open && !info.IsOpen()) {
                 b->ui->Root().NotifyOverlayClosed(qv::pal::SteadyClockMs(), b->session->input_arbiter_.get());
             }
-            b->session->RenderCanvasGpu(false);
+            ViewerToolbarCommands::RedrawAfterViewMutate(*b->session);
             return true;
         },
         [](void* c, uint32_t) {

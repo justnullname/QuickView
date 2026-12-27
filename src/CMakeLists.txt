@@ -157,6 +157,7 @@ add_library(qv_core STATIC
     core/src/pixel_frame.cpp
     core/src/config_store.cpp
     core/src/config_json.cpp
+    core/src/hotkey_table.cpp
     core/src/command_bus.cpp
     core/src/memory_governor.cpp
     core/src/job_scheduler.cpp
@@ -457,6 +458,7 @@ add_library(qv_ui STATIC
     ui/src/settings_schema.cpp
     ui/src/settings_schema_more.cpp
     ui/src/settings_view.cpp
+    ui/src/settings_view_editors.cpp
     ui/src/settings_view_popup.cpp
     ui/src/settings_view_input.cpp
     ui/src/window_controls_view.cpp

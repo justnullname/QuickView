@@ -1,4 +1,5 @@
 #include "viewer_input_router.h"
+#include "qv_core/hotkey_table.h"
 #include "viewer_gallery_bridge.h"
 #include "viewer_media_bridge.h"
 #include "viewer_modal_bridge.h"
@@ -207,14 +208,22 @@ void ViewerInputRouter::HandleViewerKeyDown(ViewerSession& session,
         ui_bridge.OpenContextMenuAtClientDip(session.client_w_ * 0.5f / d, session.client_h_ * 0.5f / d, qv::pal::SteadyClockMs());
         return;
     }
-    if (ev.vk_code == VK_F12 && !ev.is_auto_repeat) {
-        ui_bridge.Root().Hud().ToggleVisible();
-        session.RenderCanvasGpu(false);
+    const auto& cfg = session.services_.config_store.Config();
+    const uint8_t mods = static_cast<uint8_t>((ctrl ? qv::core::kHkModCtrl : 0u) |
+                                              (shift ? qv::core::kHkModShift : 0u) |
+                                              (alt ? qv::core::kHkModAlt : 0u));
+    const std::string_view action = qv::core::ResolveHotkeyAction(cfg.hotkey_rules, static_cast<uint16_t>(ev.vk_code), mods);
+    if (action.empty()) return;
+
+    if (ev.is_auto_repeat &&
+        action != "core.nav.prev" && action != "core.nav.next" &&
+        action != "core.nav.first" && action != "core.nav.last" &&
+        action != "core.sys.exit") {
         return;
     }
-    if (ev.vk_code == VK_ESCAPE && !ctrl && !alt) {
+    if (action == "core.sys.exit") {
         if (session.window_->IsFullscreen()) {
-            if (!session.services_.config_store.Config().esc_exit_in_fullscreen) {
+            if (!cfg.esc_exit_in_fullscreen) {
                 session.window_->SetFullscreen(false);
             } else {
                 session.window_->Close();
@@ -224,62 +233,12 @@ void ViewerInputRouter::HandleViewerKeyDown(ViewerSession& session,
         (void)session.cmd_bus_->Dispatch(kCmdExit, cctx);
         return;
     }
-    const bool in_full_grid = ui_bridge.Root().Gallery().IsFullGrid();
-    if (!in_full_grid && ev.vk_code == VK_HOME && !ctrl && !alt) {
-        (void)session.cmd_bus_->DispatchByKey("nav.first", cctx);
+    if (ui_bridge.Root().Gallery().IsFullGrid() &&
+        (action.starts_with("core.transform.") || action == "core.view.zoom_100" ||
+         action == "core.view.fit" || action == "core.nav.first" || action == "core.nav.last")) {
         return;
     }
-    if (!in_full_grid && ev.vk_code == VK_END && !ctrl && !alt) {
-        (void)session.cmd_bus_->DispatchByKey("nav.last", cctx);
-        return;
-    }
-    if (ev.is_auto_repeat) return;
-
-    if (!ctrl && !alt) {
-        switch (ev.vk_code) {
-            case 'R':
-                if (in_full_grid) return;
-                (void)session.cmd_bus_->DispatchByKey(
-                    shift ? "transform.rotate_left" : "transform.rotate_right", cctx);
-                return;
-            case 'H':
-                if (in_full_grid) return;
-                (void)session.cmd_bus_->DispatchByKey("transform.flip_h", cctx);
-                return;
-            case 'V':
-                if (in_full_grid) return;
-                (void)session.cmd_bus_->DispatchByKey("transform.flip_v", cctx);
-                return;
-            case 'Z':
-                if (in_full_grid) return;
-                (void)session.cmd_bus_->DispatchByKey("view.zoom_100", cctx);
-                return;
-            case 'F':
-                if (in_full_grid) return;
-                (void)session.cmd_bus_->DispatchByKey("view.fit", cctx);
-                return;
-            case VK_F11:
-                (void)session.cmd_bus_->DispatchByKey("view.fullscreen", cctx);
-                return;
-            default:
-                break;
-        }
-    }
-    if (ctrl && !alt && !shift && ev.vk_code == 'T') {
-        session.window_->SetAlwaysOnTop(!session.window_->IsAlwaysOnTop());
-        return;
-    }
-    if (ctrl && shift && !alt && ev.vk_code == 'O') {
-        session.overlay_transparent_ = !session.overlay_transparent_;
-        (void)session.window_->SetBackdropStyle(session.overlay_transparent_
-                                                    ? qv::pal::BackdropStyle::TransparentOverlay
-                                                    : qv::pal::BackdropStyle::Opaque);
-        if (session.services_.rhi) {
-            session.services_.rhi->SetTransparentBackdrop(
-                session.window_->NativeHandle(), session.overlay_transparent_);
-        }
-        session.RenderCanvasGpu(false);
-    }
+    (void)session.cmd_bus_->DispatchByKey(action, cctx);
 }
 
 void ViewerInputRouter::NavigateWithWarp(ViewerSession& session,
@@ -431,6 +390,25 @@ void ViewerInputRouter::HandleInput(ViewerSession& session,
     ev.viewport_w_dip = static_cast<float>(session.client_w_) / raw_dpi;
     ev.viewport_h_dip = static_cast<float>(session.client_h_) / raw_dpi;
     if (auto* mb = ui_bridge.ModalBridge()) ev.text_input_focused = mb->IsTextInputFocused();
+
+    // Let rebound/unbound Left/Right bypass InputArbiter's default nav Warp handler.
+    if (ev.type == qv::core::InputEventType::KeyDown && !ev.text_input_focused &&
+        (ev.vk_code == VK_LEFT || ev.vk_code == VK_RIGHT) &&
+        (ev.mods & (qv::core::MOD_CTRL | qv::core::MOD_ALT)) == 0) {
+        const auto act = qv::core::ResolveHotkeyAction(
+            session.services_.config_store.Config().hotkey_rules,
+            static_cast<uint16_t>(ev.vk_code), static_cast<uint8_t>(ev.mods & qv::core::kHkModMask));
+        const std::string_view expected = (ev.vk_code == VK_LEFT) ? "core.nav.prev" : "core.nav.next";
+        if (act != expected) {
+            if (auto* gb = ui_bridge.GalleryBridge();
+                gb && gb->HandleKeyDown(session, ui_bridge, ev, now_ms)) {
+                ui_bridge.RequestUiAnimTick();
+                return;
+            }
+            HandleViewerKeyDown(session, ui_bridge, ev, cctx);
+            return;
+        }
+    }
 
     const auto res = session.input_arbiter_->Process(ev, when_mask);
     if (res.arm_timer_ms > 0u) {

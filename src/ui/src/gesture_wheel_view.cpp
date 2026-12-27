@@ -236,15 +236,13 @@ void GestureWheelView::Emit(qv::rhi::ISdfUiBatcher& batcher,
                                      ic_s, tokens.fg_muted);
     }
 
-    // Layer 5: Sector icons & centered short labels (adaptive luma over ClearCapsule glass).
+    // Layer 5: Minimal icon-first sectors (centered icon when available; clean short-text fallback when iconless).
+    // Full action name is always presented in the top ClearCapsule Tip OSD (Layer 6).
     const float mid_r = (inner_r + outer_r) * 0.5f;
-    const float icon_px = DpToPx((n == 8u) ? 17.0f : 22.0f, s);
+    const float icon_px = DpToPx((n == 8u) ? 21.0f : 26.0f, s);
     const float label_dip = (n == 8u ? 10.5f : 11.5f) + (tokens.is_cjk_locale ? 1.0f : 0.0f);
     const float font_px = label_dip * s;
     const float max_label_w = DpToPx((n == 8u) ? 62.0f : 82.0f, s);
-    const float icon_gap = DpToPx((n == 8u) ? 4.0f : 6.0f, s);
-    const float text_h = font_px * 1.15f;
-    const float total_h = icon_px + icon_gap + text_h;
 
     float wheel_arr[4]{};
     wheel_rect.ToArray(wheel_arr);
@@ -257,7 +255,7 @@ void GestureWheelView::Emit(qv::rhi::ISdfUiBatcher& batcher,
         const std::string_view raw_lbl = sector_labels_[i];
         const std::string_view icon_id = sector_icons_[i];
 
-        if (raw_lbl.empty()) {
+        if (raw_lbl.empty() && icon_id.empty()) {
             constexpr std::string_view kEmDash = "\xE2\x80\x94";
             const float dw = batcher.MeasureTextWidthPx(kEmDash, font_px, tokens.locale_bcp47, false);
             batcher.PushTextRun(kEmDash, sx - dw * 0.5f, sy - font_px * 0.625f, max_label_w,
@@ -266,20 +264,22 @@ void GestureWheelView::Emit(qv::rhi::ISdfUiBatcher& batcher,
             continue;
         }
 
-        const uint32_t icon_fg = is_sel ? (tokens.is_dark ? tokens.fg_normal : tokens.accent)
-                                        : tokens.fg_normal;
-        const uint32_t text_fg = is_sel ? tokens.fg_normal : ScaleColorAlpha(tokens.fg_normal, 0.82f);
-        const float iy = std::floor(sy - total_h * 0.5f + 0.5f);
-        const float ty = std::floor(iy + icon_px + icon_gap + 0.5f);
         if (!icon_id.empty()) {
-            (void)batcher.PushVectorIcon(icon_id, sx - icon_px * 0.5f, iy, icon_px, icon_fg);
+            const uint32_t icon_fg = is_sel ? (tokens.is_dark ? tokens.fg_normal : tokens.accent)
+                                            : tokens.fg_normal;
+            const float ix = std::floor(sx - icon_px * 0.5f + 0.5f);
+            const float iy = std::floor(sy - icon_px * 0.5f + 0.5f);
+            (void)batcher.PushVectorIcon(icon_id, ix, iy, icon_px, icon_fg);
+            continue;
         }
 
+        const uint32_t text_fg = is_sel ? tokens.fg_normal : ScaleColorAlpha(tokens.fg_normal, 0.86f);
         char ell_buf[128]{};
         const std::string_view fitted = FitSingleLineLabel(
             batcher, raw_lbl, max_label_w, font_px, tokens.locale_bcp47, is_sel, ell_buf);
         const float tw = batcher.MeasureTextWidthPx(fitted, font_px, tokens.locale_bcp47, is_sel);
-        batcher.PushTextRun(fitted, sx - std::min(tw, max_label_w) * 0.5f, ty,
+        batcher.PushTextRun(fitted, sx - std::min(tw, max_label_w) * 0.5f,
+                            std::floor(sy - font_px * 0.625f + 0.5f),
                             max_label_w, font_px, text_fg, tokens.locale_bcp47, is_sel);
     }
     batcher.SetAdaptiveGlyphLuma(false);
