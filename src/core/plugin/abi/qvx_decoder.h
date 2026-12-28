@@ -114,11 +114,15 @@ typedef struct QVX_DecoderPageInfo {
 
 // Decode request parameters for decode_page()
 typedef struct QVX_DecoderDecodeParams {
-    uint32_t struct_size;     // sizeof(QVX_DecoderDecodeParams)
-    uint32_t target_max_edge; // Desired max(width, height) in pixels (0 = plugin default / native)
-    bool     is_thumbnail;    // True for fast thumbnail pass
-    bool     prefer_hdr_fp16; // True if host display pipeline accepts HDR RGBA16F output
+    uint32_t struct_size;       // sizeof(QVX_DecoderDecodeParams)
+    uint32_t target_max_edge;   // Desired max(width, height) in pixels (0 = plugin default / native)
+    bool     is_thumbnail;      // True for fast thumbnail pass
+    bool     prefer_hdr_fp16;   // True if host display pipeline accepts HDR RGBA16F output
+    // --- Incremental v3.3 tail field (check struct_size >= sizeof(QVX_DecoderDecodeParams)) ---
+    bool     prefer_yuv_output; // True if host GPU pipeline accepts native multi-plane NV12/P010 directly
 } QVX_DecoderDecodeParams;
+
+#define QVX_DECODER_PARAMS_V3_0_SIZE offsetof(QVX_DecoderDecodeParams, prefer_yuv_output)
 
 // Decoded raster frame transferred to Host (pixels & icc_data allocated via host->alloc_buffer)
 typedef struct QVX_DecoderFrame {
@@ -156,12 +160,24 @@ typedef struct QVX_DecoderFrame {
     uint32_t           gainmap_stride;
     float              gainmap_headroom;  // Alternate HDR headroom in stops (<= 0 lets host probe or default 1.5f)
     uint32_t           gainmap_reserved;
+
+    // --- Incremental v3.3 multi-plane YUV tail fields (write ONLY when struct_size >= QVX_DECODER_FRAME_V3_3_SIZE) ---
+    // Independent host->alloc_buffer allocation for interleaved UV plane (NV12: R8G8, P010: R16G16 MSB << 6).
+    // NULL for packed RGB/BGRA formats. Host frees pixels & uv_pixels independently via host->free_buffer.
+    uint8_t*           uv_pixels;
+    uint32_t           uv_stride;
+    uint8_t            yuv_matrix;     // 0=Identity/Auto, 1=BT601, 2=BT709, 3=BT2020
+    uint8_t            yuv_full_range; // 1=Full, 0=Limited
+    uint8_t            yuv_reserved[2];
 } QVX_DecoderFrame;
 
-// Minimum struct_size required for v3.0 baseline compatibility.
-// Plugins MUST accept out_frame->struct_size >= QVX_DECODER_FRAME_V3_0_SIZE and
-// only write tail fields starting at source_width when struct_size >= sizeof(QVX_DecoderFrame).
+// Minimum struct_size gates for incremental tail fields:
+// v3.0: baseline before source_width
+// v3.1: through gainmap_reserved
+// v3.3: through yuv_reserved (full multi-plane NV12/P010 support)
 #define QVX_DECODER_FRAME_V3_0_SIZE offsetof(QVX_DecoderFrame, source_width)
+#define QVX_DECODER_FRAME_V3_1_SIZE offsetof(QVX_DecoderFrame, uv_pixels)
+#define QVX_DECODER_FRAME_V3_3_SIZE sizeof(QVX_DecoderFrame)
 
 // Decoder Interface VTable (returned by get_interface(QVX_IFACE_DECODER, QVX_DECODER_INTERFACE_VERSION))
 typedef struct QVX_Decoder_VTable {

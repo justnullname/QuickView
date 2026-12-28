@@ -315,6 +315,12 @@ void InfoPanel::BuildRows(const InfoPanelData& data,
         };
         for (const auto& t : kFallback) emit_token(t);
     }
+    for (const auto& pr : data.plugin_info_rows) {
+        if (!pr.key_utf8.empty() && !pr.value_utf8.empty()) {
+            push_row("view.info", pr.key_utf8, pr.value_utf8, {},
+                     pr.copy_utf8.empty() ? pr.value_utf8 : pr.copy_utf8);
+        }
+    }
     if (data.metadata_state == MetadataLoadState::Pending) {
         push_row("view.info", "EXIF", "Loading...");
     }

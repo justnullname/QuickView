@@ -1314,7 +1314,7 @@ public:
 
 class DummyMetadataFallbackRasterizer final : public qv::pal::IFallbackRasterizer {
 public:
-    bool RasterizePdfPageFallback(qv::core::IByteSource&, uint32_t, uint32_t, qv::core::PixelFrame&) override { return false; }
+    bool RasterizePdfPageFallback(qv::core::IByteSource&, uint32_t, uint32_t, qv::core::PixelFrame&, uint32_t* = nullptr) override { return false; }
     bool RasterizePdfPageRoiFallback(qv::core::IByteSource&, uint32_t, const float[4], uint32_t, uint32_t, qv::core::PixelFrame&) override { return false; }
     bool RasterizeMetafileFallback(qv::core::IByteSource&, uint32_t, qv::core::PixelFrame&) override { return false; }
     bool RasterizeWicFallback(qv::core::IByteSource&, uint32_t, qv::core::PixelFrame&, const bool*) override { return false; }

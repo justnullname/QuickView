@@ -1,4 +1,5 @@
 #include "viewer_titan_bridge.h"
+#include "viewer_plugin_decoder.h"
 #include "qv_core/str_util.h"
 #include <algorithm>
 #include <cmath>
@@ -145,72 +146,42 @@ float ViewerTitanBridge::TriggerScaleMultiplier(TitanTier tier) noexcept {
 }
 
 void ViewerTitanBridge::Clear(qv::rhi::IRhiDevice* rhi) noexcept {
-    if (in_flight_cancel_) {
-        in_flight_cancel_->store(true, std::memory_order_release);
-        in_flight_cancel_.reset();
-    }
+    if (in_flight_cancel_) { in_flight_cancel_->store(true, std::memory_order_release); in_flight_cancel_.reset(); }
     ReleaseMasterBuffer();
-    {
-        std::lock_guard<std::mutex> lk(pending_mtx_);
-        pending_tiles_.clear();
-        cancelled_keys_.clear();
-    }
+    { std::lock_guard<std::mutex> lk(pending_mtx_); pending_tiles_.clear(); cancelled_keys_.clear(); }
     if (rhi) {
         if (tile_scheduler_) {
             EvictRetiredGpuTiles(*rhi);
             std::vector<qv::core::ResidentTileSnapshot> resident;
             tile_scheduler_->Pyramid().SnapshotGpuResidentTiles(resident);
-            for (const auto& r : resident) {
-                if (r.slot.valid) rhi->EvictTileSlot(r.slot);
-            }
-            if (active_ || !resident.empty()) {
-                tile_scheduler_->Reset(0u, 0u, ++generation_, 1.0f);
-            }
+            for (const auto& r : resident) if (r.slot.valid) rhi->EvictTileSlot(r.slot);
+            if (active_ || !resident.empty()) tile_scheduler_->Reset(0u, 0u, ++generation_, 1.0f);
         }
         rhi->ReleaseTileIndirection(owner_id_);
     }
-    active_ = false;
-    has_resident_tiles_ = false;
-    has_last_vp_ = false;
-    last_vp_ = {};
-    tier_.store(TitanTier::None, std::memory_order_release);
-    logical_w_ = 0;
-    logical_h_ = 0;
-    base_w_ = 0;
-    base_h_ = 0;
-    tile_view_ = {};
-    active_lod_.store(0u, std::memory_order_relaxed);
-    decoding_count_.store(0u, std::memory_order_release);
-    resident_count_.store(0u, std::memory_order_relaxed);
-    visible_total_.store(0u, std::memory_order_relaxed);
-    visible_ready_.store(0u, std::memory_order_relaxed);
-    decode_start_ms_.store(0u, std::memory_order_relaxed);
+    active_ = false; has_resident_tiles_ = false; has_last_vp_ = false; last_vp_ = {};
+    tile_plugin_id_.clear(); tier_.store(TitanTier::None, std::memory_order_release);
+    logical_w_ = 0; logical_h_ = 0; base_w_ = 0; base_h_ = 0; tile_view_ = {};
+    active_lod_.store(0u, std::memory_order_relaxed); decoding_count_.store(0u, std::memory_order_release);
+    resident_count_.store(0u, std::memory_order_relaxed); visible_total_.store(0u, std::memory_order_relaxed);
+    visible_ready_.store(0u, std::memory_order_relaxed); decode_start_ms_.store(0u, std::memory_order_relaxed);
     decode_elapsed_ms_.store(0u, std::memory_order_relaxed);
 }
 
-void ViewerTitanBridge::BindImage(std::string_view path_utf8,
-                                  qv::codecs::FormatKind format,
-                                  uint32_t logical_w,
-                                  uint32_t logical_h,
-                                  uint32_t base_tex_w,
-                                  uint32_t base_tex_h,
-                                  qv::rhi::IRhiDevice* rhi) {
+void ViewerTitanBridge::BindImage(std::string_view path_utf8, qv::codecs::FormatKind format,
+                                  uint32_t logical_w, uint32_t logical_h,
+                                  uint32_t base_tex_w, uint32_t base_tex_h, qv::rhi::IRhiDevice* rhi) {
     Clear(rhi);
     path_utf8_.assign(path_utf8);
     format_ = (format != qv::codecs::FormatKind::Unknown) ? format : InferFormatFromExt(ExtOf(path_utf8));
-    logical_w_ = logical_w;
-    logical_h_ = logical_h;
-    base_w_ = base_tex_w ? base_tex_w : logical_w;
-    base_h_ = base_tex_h ? base_tex_h : logical_h;
-
+    logical_w_ = logical_w; logical_h_ = logical_h;
+    base_w_ = base_tex_w ? base_tex_w : logical_w; base_h_ = base_tex_h ? base_tex_h : logical_h;
     const uint64_t logical_px = static_cast<uint64_t>(logical_w_) * logical_h_;
-    const bool downsampled_giant =
-        (logical_w_ > base_w_ || logical_h_ > base_h_) && logical_px > 16'000'000ull;
-    const TitanTier tier = ClassifyTier(format_);
+    const bool downsampled_giant = (logical_w_ > base_w_ || logical_h_ > base_h_) && logical_px > 16'000'000ull;
+    const bool has_tile_plugin = downsampled_giant && FindTileRegionPluginForPath(plugin_host_, plugin_cfg_, path_utf8, tile_plugin_id_);
+    const TitanTier tier = has_tile_plugin ? TitanTier::Tier1_Random : ClassifyTier(format_);
     tier_.store(tier, std::memory_order_release);
-    if (!downsampled_giant || tier == TitanTier::None || !tile_scheduler_) {
-        return;
-    }
+    if (!downsampled_giant || tier == TitanTier::None || !tile_scheduler_) return;
 
     if (rhi) {
         const uint32_t cap = rhi->TileAtlasCapacity();
@@ -357,6 +328,8 @@ void ViewerTitanBridge::OnViewportSettled(const qv::core::ViewState& view,
         qv::pal::IWindow*                  notify_win = nullptr;
         uint32_t                           notify_msg = 0;
         std::string                        path;
+        std::string                        plugin_id;
+        qv::core::IPluginHost*             plugin_host = nullptr;
         uint64_t                           gen = 0;
         std::shared_ptr<std::atomic<bool>> cancel;
         qv::core::TileKey                  key{};
@@ -384,6 +357,8 @@ void ViewerTitanBridge::OnViewportSettled(const qv::core::ViewState& view,
         ctx->notify_win = notify_window;
         ctx->notify_msg = notify_msg_offset;
         ctx->path = path_utf8_;
+        ctx->plugin_id = tile_plugin_id_;
+        ctx->plugin_host = plugin_host_;
         ctx->gen = generation_;
         ctx->cancel = cancel_tok;
         ctx->key = k;
@@ -426,7 +401,18 @@ void ViewerTitanBridge::OnViewportSettled(const qv::core::ViewState& view,
                 c->self->cancelled_keys_.push_back(CancelledKeyRec{c->key, c->gen});
             };
             if (is_cancelled()) { finish_abort(); return; }
-
+            qv::core::PixelFrame plugin_tile;
+            if (!c->plugin_id.empty() && c->plugin_host) {
+                if (!TryDecodePluginRegion(c->plugin_host, c->plugin_id, c->path, 0u,
+                                           c->norm_rect, c->dst_w, c->dst_h, lane_cancel, plugin_tile) ||
+                    !plugin_tile.IsValid() || is_cancelled()) { finish_abort(); return; }
+                auto tf = PadTileFrame(plugin_tile);
+                if (!tf.IsValid() || is_cancelled()) { finish_abort(); return; }
+                c->finalized = true; c->self->DecrementDecodingCount();
+                { std::lock_guard<std::mutex> lk(c->self->pending_mtx_); c->self->pending_tiles_.push_back(PendingSlicedTile{c->key, c->gen, std::move(tf)}); }
+                if (c->notify_win) c->notify_win->PostWindowAppMsg(c->notify_msg, 0, 0);
+                return;
+            }
             auto src = c->platform->OpenByteSource(c->path, true);
             if (!src || is_cancelled()) { finish_abort(); return; }
 

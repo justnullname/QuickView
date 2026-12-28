@@ -101,6 +101,9 @@ void ViewerSettingsBridge::RefreshAffectedSubsystems(ViewerSession& session, Vie
             }
         }
     }
+    if ((domain_mask & qv::core::kDomPlugins) != 0u && ui_bridge.PluginBridge()) {
+        ui_bridge.PluginBridge()->BookMode().InvalidateForPluginParamChange(session, {});
+    }
     session.RenderCanvasGpu(false);
 }
 

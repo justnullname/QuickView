@@ -30,6 +30,20 @@ public:
 
     const NavigatorConfig& GetConfig() const noexcept override { return cfg_; }
 
+    void SetExtraImageExtensions(std::span<const std::string> exts_lower) override {
+        extra_image_exts_.assign(exts_lower.begin(), exts_lower.end());
+    }
+
+    bool IsAllowedImageExtension(std::string_view ext_utf8) const noexcept {
+        if (IsRegularImageExtension(ext_utf8)) return true;
+        if (extra_image_exts_.empty() || IsArchiveExtension(ext_utf8)) return false;
+        const std::string low = ToLowerAscii(ext_utf8);
+        for (const auto& ex : extra_image_exts_) {
+            if (ex == low) return true;
+        }
+        return false;
+    }
+
     bool SeedSingleFile(std::string_view file_path_utf8) override {
         if (file_path_utf8.empty()) return false;
         items_.clear();
@@ -52,6 +66,27 @@ public:
 
     bool HydrateDirectory() override {
         if (!fs_ || current_dir_.empty()) return false;
+        if (const NavItem* cur = CurrentItem(); cur && !IsAllowedImageExtension(cur->ext_lower)) {
+            // Document / container isolation contract (Document-as-Playlist):
+            // Never wipe an explicitly opened document (.pdf/.epub/.xps/.mobi/.fb2/.ai) or mix
+            // unrelated folder images into it during directory hydration; only refresh its file stat.
+            std::vector<DirEntry> raw_entries;
+            if (fs_->EnumerateDirectory(current_dir_, raw_entries)) {
+                const std::string target_norm = NormalizeSlashes(cur->full_path_utf8);
+                for (const auto& e : raw_entries) {
+                    if (e.is_directory) continue;
+                    if (EqualsIgnoreCaseAscii(NormalizeSlashes(e.full_path_utf8), target_norm)) {
+                        items_[static_cast<size_t>(current_index_)].size_bytes = e.size_bytes;
+                        items_[static_cast<size_t>(current_index_)].mtime_100ns = e.mtime_100ns;
+                        items_[static_cast<size_t>(current_index_)].is_cloud_placeholder = e.is_cloud_placeholder;
+                        break;
+                    }
+                }
+            }
+            is_seed_only_ = false;
+            ++generation_;
+            return true;
+        }
         const std::string focus_path = CurrentItem() ? CurrentItem()->full_path_utf8 : std::string{};
         return ScanDirectoryInternal(current_dir_, focus_path);
     }
@@ -194,7 +229,7 @@ private:
         for (auto& e : raw_entries) {
             if (e.is_directory) continue;
             const std::string_view ext = ExtractExtensionUtf8(e.name_utf8);
-            if (!IsRegularImageExtension(ext)) continue;
+            if (!IsAllowedImageExtension(ext)) continue;
 
             std::string full_norm = NormalizeSlashes(e.full_path_utf8);
             const bool is_active_focus = !focus_norm.empty() && EqualsIgnoreCaseAscii(full_norm, focus_norm);
@@ -301,7 +336,8 @@ private:
     const IFileSystem*   fs_ = nullptr;
     NavigatorConfig      cfg_{};
     std::string          current_dir_;
-    std::vector<NavItem> items_;
+    std::vector<NavItem>     items_;
+    std::vector<std::string> extra_image_exts_;
     int64_t              current_index_ = -1;
     bool                 is_seed_only_ = false;
     bool                 exif_fuse_tripped_ = false;

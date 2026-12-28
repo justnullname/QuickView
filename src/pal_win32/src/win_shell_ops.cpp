@@ -62,7 +62,8 @@ bool ShowOpenImageFileDialogUtf8(void* owner_hwnd, std::string& out_path_utf8) n
     if (!api.GetOpenFileNameFn) return false;
 
     static constexpr wchar_t kFilter[] =
-        L"Images\0*.png;*.jpg;*.jpeg;*.webp;*.jxl;*.avif;*.heic;*.heif;*.gif;*.bmp;*.tif;*.tiff;*.psd;*.exr;*.hdr;*.svg;*.ico;*.ani;*.tga;*.cr2;*.cr3;*.nef;*.arw;*.dng;*.raf;*.rw2;*.orf\0"
+        L"Images & Documents\0*.png;*.jpg;*.jpeg;*.webp;*.jxl;*.avif;*.heic;*.heif;*.hif;*.gif;*.bmp;*.tif;*.tiff;*.psd;*.psb;*.exr;*.hdr;*.svg;*.svgz;*.ico;*.ani;*.tga;*.cr2;*.cr3;*.nef;*.arw;*.dng;*.raf;*.rw2;*.orf;*.pdf;*.epub;*.xps;*.oxps;*.mobi;*.fb2;*.ai;*.cbz;*.cbr\0"
+        L"Documents (PDF/EPUB/XPS/MOBI/FB2)\0*.pdf;*.epub;*.xps;*.oxps;*.mobi;*.fb2;*.ai\0"
         L"All Files\0*.*\0";
 
     std::vector<wchar_t> file_buf(4096u, L'\0');

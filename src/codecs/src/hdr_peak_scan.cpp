@@ -251,7 +251,8 @@ float EstimateFramePeakScRgb(const qv::core::PixelFrame& frame,
         cm.ootf = HlgOotfLut();
     }
 
-    const uint32_t step = (static_cast<uint64_t>(frame.width) * frame.height > 4000000ull) ? 2u : 1u;
+    const uint64_t npix = static_cast<uint64_t>(frame.width) * frame.height;
+    const uint32_t step = (npix > 12000000ull) ? 4u : ((npix > 4000000ull) ? 2u : 1u);
     auto hist = std::make_unique<PeakHistogram>();
     if (packed) {
         ScanPacked(frame, step, cm, *hist);

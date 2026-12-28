@@ -239,13 +239,15 @@ void ViewerUiBridge::OnInputThunk(void* ctx, const qv::core::InputEvent& ev) { i
 void ViewerUiBridge::OnImeCompositionThunk(void* ctx, std::string_view c, uint32_t cur) { if (auto* s = FindBridge(ctx); s && s->modal_bridge_) s->modal_bridge_->HandleImeComposition(*static_cast<ViewerSession*>(ctx), *s, c, cur); }
 void ViewerUiBridge::OnTimerThunk(void* ctx, uint32_t id) { if (auto* s = FindBridge(ctx)) s->HandleTimer(id); }
 void ViewerUiBridge::OnAppMessageThunk(void* ctx, uint32_t msg, uint64_t wp, int64_t lp) {
-    if (auto* s = FindBridge(ctx)) { if (msg == ViewerPluginBridge::kMsgPluginOsd && s->plugin_bridge_) s->plugin_bridge_->HandlePendingOsdMessage(*s); else if (msg == ViewerGalleryBridge::kMsgMetadataReady) { if (s->gallery_bridge_ && s->gallery_bridge_->OnMetadataReadyMessage(wp) && s->providers_.request_redraw) s->providers_.request_redraw(s->providers_.redraw_ctx); } else if (s->orig_on_app_message_) s->orig_on_app_message_(s->orig_cb_ctx_, msg, wp, lp); }
+    auto* s = FindBridge(ctx); if (!s) return; auto* sess = static_cast<ViewerSession*>(ctx);
+    if (msg == ViewerPluginBridge::kMsgPluginOsd && s->plugin_bridge_) { s->plugin_bridge_->HandlePendingOsdMessage(*s); return; }
+    if (msg == ViewerGalleryBridge::kMsgMetadataReady) { if (s->gallery_bridge_ && s->gallery_bridge_->OnMetadataReadyMessage(wp) && s->providers_.request_redraw) s->providers_.request_redraw(s->providers_.redraw_ctx); return; }
+    if (msg == ViewerBookMode::kMsgBookRoiReady && s->plugin_bridge_ && sess) { (void)s->plugin_bridge_->BookMode().OnBookRoiReadyMessage(*sess, wp); return; }
+    if (msg == ViewerSession::kMsgDecodeReady && s->plugin_bridge_ && sess) { s->plugin_bridge_->SyncBookModeFromDecodeReady(*sess, s->orig_on_app_message_, s->orig_cb_ctx_, msg, wp, lp); return; }
+    if (s->orig_on_app_message_) s->orig_on_app_message_(s->orig_cb_ctx_, msg, wp, lp);
 }
 void ViewerUiBridge::OnThemeChangedThunk(void* ctx, void*) { if (auto* s = FindBridge(ctx)) { s->RefreshSystemTheme(); if (s->providers_.request_redraw) s->providers_.request_redraw(s->providers_.redraw_ctx); } }
-bool ViewerUiBridge::OnCloseRequestedThunk(void* ctx, void* hwnd) {
-    if (auto* s = FindBridge(ctx)) { if (s->config_bridge_) (void)s->config_bridge_->FlushOnShutdown(s->providers_.window); if (s->orig_on_close_requested_) return s->orig_on_close_requested_(s->orig_cb_ctx_, hwnd); }
-    return true;
-}
+bool ViewerUiBridge::OnCloseRequestedThunk(void* ctx, void* hwnd) { if (auto* s = FindBridge(ctx)) { if (s->config_bridge_) (void)s->config_bridge_->FlushOnShutdown(s->providers_.window); if (s->orig_on_close_requested_) return s->orig_on_close_requested_(s->orig_cb_ctx_, hwnd); } return true; }
 void ViewerUiBridge::OnUiOverlayThunk(void* ctx, void* hwnd, qv::rhi::ISdfUiBatcher& b) { if (auto* s = static_cast<ViewerUiBridge*>(ctx)) s->EmitUiOverlay(hwnd, b); }
 
 void ViewerUiBridge::SyncUiAnimTimer(bool need_ticks) noexcept {
@@ -296,9 +298,8 @@ void ViewerUiBridge::HandleTimer(uint32_t timer_id) noexcept {
         }
         return;
     }
-    if (orig_on_timer_) {
-        orig_on_timer_(orig_cb_ctx_, timer_id);
-    }
+    if (timer_id == ViewerSession::kTimerSvgRoi) { if (auto* s = static_cast<ViewerSession*>(orig_cb_ctx_); s && plugin_bridge_ && plugin_bridge_->BookMode().RunVectorRoiTimer(*s)) return; }
+    if (orig_on_timer_) orig_on_timer_(orig_cb_ctx_, timer_id);
 }
 
 void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {

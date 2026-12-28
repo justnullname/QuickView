@@ -106,6 +106,35 @@ TEST(NavigatorAndCacheTests, ColdStartSeedHydratesOnNavigation) {
     EXPECT_EQ(nav->CurrentItem()->name_utf8, "img10.jpg");
 }
 
+TEST(NavigatorAndCacheTests, ExplicitDocumentSeedSurvivesHydrateDirectoryIsolated) {
+    // Regression guard: opening .pdf/.epub/.xps/.fb2 via drag-drop, Ctrl+O, or CLI must NEVER
+    // be wiped to empty (or hijacked to another image) when HydrateDirectory() runs!
+    MockFileSystem fs;
+    fs.dir_paths.push_back("C:/docs");
+    fs.entries = {
+        {"book.pdf",  "C:/docs/book.pdf",  987654u, 111u, false, false},
+        {"novel.epub","C:/docs/novel.epub",456789u, 222u, false, false},
+        {"photo.jpg", "C:/docs/photo.jpg", 12345u,  333u, false, false},
+    };
+    auto nav = CreateFileNavigator(&fs);
+    ASSERT_TRUE(nav->SeedSingleFile("C:/docs/book.pdf"));
+    ASSERT_TRUE(nav->HydrateDirectory());
+    EXPECT_FALSE(nav->IsSeedOnly());
+    ASSERT_EQ(nav->Count(), 1u);
+    ASSERT_NE(nav->CurrentItem(), nullptr);
+    EXPECT_EQ(nav->CurrentItem()->name_utf8, "book.pdf");
+    EXPECT_EQ(nav->CurrentItem()->size_bytes, 987654u);
+
+    // Pure document folder (zero regular images) also preserves explicit .epub/.xps/.fb2.
+    fs.entries.pop_back();
+    ASSERT_TRUE(nav->SeedSingleFile("C:/docs/novel.epub"));
+    ASSERT_TRUE(nav->HydrateDirectory());
+    ASSERT_EQ(nav->Count(), 1u);
+    ASSERT_NE(nav->CurrentItem(), nullptr);
+    EXPECT_EQ(nav->CurrentItem()->name_utf8, "novel.epub");
+    EXPECT_EQ(nav->CurrentItem()->size_bytes, 456789u);
+}
+
 TEST(NavigatorAndCacheTests, SkipsCloudPlaceholdersDuringDirectoryScan) {
     // Audit #3: offline cloud placeholders are skipped during scan; active opened file is allowed.
     MockFileSystem fs;

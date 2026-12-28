@@ -116,7 +116,41 @@ std::expected<qv::core::PixelFrame, qv::codecs::DecodeError> ViewerMediaBridge::
     qv::pal::IPlatform& platform,
     qv::core::IByteSource& src,
     std::string_view ext_utf8,
-    const qv::codecs::DecodeRequest& req) {
+    const qv::codecs::DecodeRequest& req,
+    qv::core::IPluginHost* plugin_host,
+    const qv::core::ConfigStore* config_store,
+    std::string_view file_path_utf8,
+    PluginDecodeMeta* out_plugin_meta) {
+    if (out_plugin_meta) *out_plugin_meta = PluginDecodeMeta{};
+    const auto try_plugin_pass = [&](QVX_DecoderPriority prio, qv::core::PixelFrame& out,
+                                     bool& out_budget_exceeded) -> bool {
+        out_budget_exceeded = false;
+        if (!plugin_host) return false;
+        PluginDecodeMeta local_meta{};
+        const uint8_t* mem_ptr = src.IsMapped() ? src.MappedView().data() : nullptr;
+        const size_t mem_len = src.IsMapped() ? src.MappedView().size() : 0u;
+        // Prefer disk path lease for real files (supports 2-slot LRU & region decode);
+        // fall back to memory-stream bypass when file_path_utf8 is empty (ArchiveVFS).
+        const bool ok = file_path_utf8.empty()
+                            ? TryDecodeWithPlugin(plugin_host, config_store, {}, mem_ptr, mem_len, ext_utf8, req, prio, out, local_meta)
+                            : TryDecodeWithPlugin(plugin_host, config_store, file_path_utf8, nullptr, 0u, ext_utf8, req, prio, out, local_meta);
+        out_budget_exceeded = local_meta.budget_exceeded;
+        if (ok && out_plugin_meta) *out_plugin_meta = std::move(local_meta);
+        return ok;
+    };
+
+    // Pass 1: OVERRIDE plugins (0-LoadLibrary short-circuit when takeover disabled).
+    if (plugin_host && plugin_host->HasOverrideDecoder()) {
+        qv::core::PixelFrame pout{};
+        bool plugin_oom = false;
+        if (try_plugin_pass(QVX_DECODER_PRIORITY_OVERRIDE, pout, plugin_oom) && pout.IsValid()) {
+            return pout;
+        }
+        if (plugin_oom) {
+            return std::unexpected(qv::codecs::DecodeError::BudgetExceeded);
+        }
+    }
+
     auto built_in = codecs.DecodeAuto(src, ext_utf8, req);
     if (built_in.has_value()) {
         auto& f = *built_in;
@@ -142,7 +176,18 @@ std::expected<qv::core::PixelFrame, qv::codecs::DecodeError> ViewerMediaBridge::
     qv::core::PixelFrame out{};
 
     if (kind == qv::codecs::FormatKind::Pdf || IsPdfExt(ext_utf8)) {
-        if (fb.RasterizePdfPageFallback(src, req.page_index, req.target_max_edge, out) && out.IsValid()) {
+        uint32_t pdf_pages = 1u;
+        if (fb.RasterizePdfPageFallback(src, req.page_index, req.target_max_edge, out, &pdf_pages) && out.IsValid()) {
+            if (out_plugin_meta) {
+                const uint32_t cnt = std::max(1u, pdf_pages);
+                out_plugin_meta->ok = true;
+                out_plugin_meta->plugin_id = "builtin.winrt_pdf";
+                out_plugin_meta->loader_name = "Windows.Data.Pdf";
+                out_plugin_meta->role = QVX_DECODER_ROLE_DOCUMENT;
+                out_plugin_meta->caps = QVX_DECODER_CAP_MULTIPAGE | QVX_DECODER_CAP_VECTOR_ROI;
+                out_plugin_meta->page_count = cnt;
+                out_plugin_meta->page_index = (req.page_index < cnt) ? req.page_index : 0u;
+            }
             return out;
         }
     }
@@ -162,6 +207,18 @@ std::expected<qv::core::PixelFrame, qv::codecs::DecodeError> ViewerMediaBridge::
             out.color.scanned_peak_scrgb = qv::codecs::EstimateFramePeakScRgb(out, out.color.transfer, 99.9f);
         }
         return out;
+    }
+
+    // Pass 3: FALLBACK plugins (also catches disabled-takeover OVERRIDE plugins when built-in/WIC failed).
+    if (plugin_host && plugin_host->HasAnyDecoder()) {
+        qv::core::PixelFrame pout{};
+        bool plugin_oom = false;
+        if (try_plugin_pass(QVX_DECODER_PRIORITY_FALLBACK, pout, plugin_oom) && pout.IsValid()) {
+            return pout;
+        }
+        if (plugin_oom) {
+            return std::unexpected(qv::codecs::DecodeError::BudgetExceeded);
+        }
     }
     return built_in;
 }

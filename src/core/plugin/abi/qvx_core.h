@@ -240,9 +240,33 @@ typedef struct QVX_PluginHeader {
 
     // --- Incremental v3.3 tail field (check struct_size >= offsetof + sizeof(void*)) ---
     int32_t (*execute_command)(const char* cmd_id, const char* ctx_json_utf8);
+
+    // --- Incremental v3.3 L2 InfoPanel metadata rows socket ---
+    // (check struct_size >= QVX_PLUGIN_HEADER_V3_3_INFO_ROWS_SIZE)
+    int32_t (*query_info_rows)(
+        const char*            file_path_utf8,
+        const QVX_CancelToken* cancel,
+        struct QVX_InfoRowList* out_rows
+    );
+    void (*free_info_rows)(struct QVX_InfoRowList* rows);
 } QVX_PluginHeader;
 
+typedef struct QVX_InfoRow {
+    uint32_t    struct_size; // sizeof(QVX_InfoRow)
+    const char* key_utf8;    // Compact row label (UTF-8)
+    const char* value_utf8;  // Display value (UTF-8)
+    const char* copy_utf8;   // Optional clipboard payload (NULL = copy value_utf8)
+} QVX_InfoRow;
+
+typedef struct QVX_InfoRowList {
+    uint32_t           struct_size;    // sizeof(QVX_InfoRowList)
+    uint32_t           row_count;
+    const QVX_InfoRow* rows;
+    void*              plugin_private; // Owned by plugin; released by free_info_rows()
+} QVX_InfoRowList;
+
 #define QVX_PLUGIN_HEADER_V3_0_SIZE offsetof(QVX_PluginHeader, execute_command)
+#define QVX_PLUGIN_HEADER_V3_3_INFO_ROWS_SIZE (offsetof(QVX_PluginHeader, free_info_rows) + sizeof(void*))
 
 // Standard entry points exported by every .qvx binary
 QVX_API bool qvx_init(const QVX_HostServices* host, const QVX_PluginHeader** out_header);

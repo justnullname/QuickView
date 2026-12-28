@@ -1,5 +1,6 @@
 #pragma once
 #include "qv_codecs/image_metadata.h"
+#include "qv_core/plugin_host.h"
 #include "qv_pal/platform.h"
 #include "qv_ui/info_panel.h"
 #include <atomic>
@@ -8,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace qv::app {
 
@@ -45,7 +47,8 @@ public:
                                      const qv::core::ColorMeta& color_meta,
                                      bool has_lut3d,
                                      bool is_full_mode,
-                                     bool is_cloud_placeholder) noexcept;
+                                     bool is_cloud_placeholder,
+                                     qv::core::IPluginHost* plugin_host = nullptr) noexcept;
 
     // Called on UI thread when kMsgMetadataReady arrives via ViewerUiBridge::OnAppMessageThunk.
     bool OnMetadataReadyMessage(uint64_t generation) noexcept;
@@ -71,6 +74,7 @@ private:
         uint64_t                    pending_gen = 0;
         std::string                 pending_path_utf8;
         qv::codecs::ImageMetadata   pending_meta{};
+        std::vector<qv::core::PluginInfoRowCopy> pending_plugin_rows{};
         qv::ui::MetadataLoadState   pending_state = qv::ui::MetadataLoadState::Idle;
         bool                        has_pending_result = false;
     };
@@ -79,6 +83,7 @@ private:
         std::shared_ptr<SharedState>       shared;
         std::shared_ptr<std::atomic<bool>> cancel_token;
         qv::pal::IPlatform*                platform = nullptr;
+        qv::core::IPluginHost*             plugin_host = nullptr;
         uint64_t                           generation = 0;
         std::string                        path_utf8;
         std::string                        loader_name;
@@ -97,6 +102,7 @@ private:
     std::string                        loader_name_;
     qv::ui::MetadataLoadState          state_ = qv::ui::MetadataLoadState::Idle;
     qv::codecs::ImageMetadata          cached_meta_{};
+    std::vector<qv::core::PluginInfoRowCopy> cached_plugin_rows_{};
 };
 
 } // namespace qv::app

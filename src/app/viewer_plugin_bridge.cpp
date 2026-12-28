@@ -157,6 +157,14 @@ void ViewerPluginBridge::OpenPluginsDirectory(ViewerSession& session) noexcept {
 void ViewerPluginBridge::BindToSession(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept {
     auto* host = session.services_.plugin_host.get();
     if (!host) return;
+    if (session.navigator_) {
+        std::vector<std::string> extra_exts;
+        host->CollectDynamicDecoderExtensions(QVX_DECODER_ROLE_IMAGE, extra_exts);
+        session.navigator_->SetExtraImageExtensions(extra_exts);
+    }
+    if (session.titan_bridge_) {
+        session.titan_bridge_->SetPluginContext(host, &session.services_.config_store);
+    }
     if (session.cmd_bus_) {
         (void)host->BindContributesToCommandBus(*session.cmd_bus_);
     }
@@ -208,6 +216,35 @@ void ViewerPluginBridge::HandlePendingOsdMessage(ViewerUiBridge& ui_bridge) noex
     }
 }
 
+void ViewerPluginBridge::SyncBookModeFromDecodeReady(ViewerSession& session,
+                                                     void (*orig_app_msg)(void*, uint32_t, uint64_t, int64_t),
+                                                     void* orig_ctx, uint32_t msg, uint64_t wp, int64_t lp) noexcept {
+    PluginDecodeMeta pmeta{};
+    uint32_t dw = 0u, dh = 0u;
+    std::string dpath;
+    bool dok = false;
+    {
+        std::lock_guard<std::mutex> lk(session.completed_mtx_);
+        if (session.latest_decode_ &&
+            session.latest_decode_->generation == session.active_decode_gen_.load(std::memory_order_acquire)) {
+            pmeta = session.latest_decode_->plugin_meta;
+            dpath = session.latest_decode_->path_utf8;
+            dok = session.latest_decode_->ok;
+            dw = session.latest_decode_->frame.source_width ? session.latest_decode_->frame.source_width : session.latest_decode_->frame.width;
+            dh = session.latest_decode_->frame.source_height ? session.latest_decode_->frame.source_height : session.latest_decode_->frame.height;
+        }
+    }
+    if (session.titan_bridge_) {
+        session.titan_bridge_->SetPluginContext(session.services_.plugin_host.get(), &session.services_.config_store);
+    }
+    if (orig_app_msg) orig_app_msg(orig_ctx, msg, wp, lp);
+    if (dok && pmeta.ok) {
+        book_mode_.OnDocumentActivated(dpath, pmeta.plugin_id, pmeta.role, pmeta.caps, pmeta.page_index, pmeta.page_count, dw, dh);
+    } else {
+        book_mode_.Clear(&session);
+    }
+}
+
 void ViewerPluginBridge::OnLanguageChanged(const qv::core::IPluginHost* host,
                                            std::string_view lang_bcp47) noexcept {
     if (host) {
@@ -216,6 +253,7 @@ void ViewerPluginBridge::OnLanguageChanged(const qv::core::IPluginHost* host,
 }
 
 void ViewerPluginBridge::DetachCallbacks(qv::core::IPluginHost* host) noexcept {
+    book_mode_.DetachWindow();
     if (bound_ && host) {
         qv::core::PluginHostCallbacks clear_mine{};
         clear_mine.ctx = &osd_cb_ctx_;

@@ -8,8 +8,8 @@
  * (at your option) any later version.
  */
 
-#include "Plugin/abi/qvx_core.h"
-#include "Plugin/abi/qvx_decoder.h"
+#include "qvx_core.h"
+#include "qvx_decoder.h"
 
 #include <windows.h>
 
@@ -488,6 +488,121 @@ void ShiftRight6Row16(const uint16_t* src, uint16_t* dst, int count) noexcept {
     for (; x < count; ++x) {
         dst[x] = static_cast<uint16_t>(src[x] >> 6);
     }
+}
+
+void ShiftLeft6Row16(const uint16_t* src, uint16_t* dst, int count) noexcept {
+    int x = 0;
+#if defined(_M_X64) || defined(__x86_64__)
+    for (; x + 8 <= count; x += 8) {
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + x));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + x), _mm_slli_epi16(v, 6));
+    }
+#endif
+    for (; x < count; ++x) {
+        dst[x] = static_cast<uint16_t>(src[x] << 6);
+    }
+}
+
+void InterleaveNv12Row8(const uint8_t* cb, const uint8_t* cr, uint8_t* uv, int chromaW) noexcept {
+    int x = 0;
+#if defined(_M_X64) || defined(__x86_64__)
+    for (; x + 16 <= chromaW; x += 16) {
+        const __m128i u = _mm_loadu_si128(reinterpret_cast<const __m128i*>(cb + x));
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(cr + x));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(uv + x * 2), _mm_unpacklo_epi8(u, v));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(uv + x * 2 + 16), _mm_unpackhi_epi8(u, v));
+    }
+#endif
+    for (; x < chromaW; ++x) {
+        uv[x * 2] = cb[x];
+        uv[x * 2 + 1] = cr[x];
+    }
+}
+
+void InterleaveP010Row16(const uint16_t* cb, const uint16_t* cr, uint16_t* uv, int chromaW) noexcept {
+    int x = 0;
+#if defined(_M_X64) || defined(__x86_64__)
+    for (; x + 8 <= chromaW; x += 8) {
+        const __m128i u = _mm_slli_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(cb + x)), 6);
+        const __m128i v = _mm_slli_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(cr + x)), 6);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(uv + x * 2), _mm_unpacklo_epi16(u, v));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(uv + x * 2 + 8), _mm_unpackhi_epi16(u, v));
+    }
+#endif
+    for (; x < chromaW; ++x) {
+        uv[x * 2] = static_cast<uint16_t>(cb[x] << 6);
+        uv[x * 2 + 1] = static_cast<uint16_t>(cr[x] << 6);
+    }
+}
+
+uint8_t ResolveQvxYuvMatrix(int nclxMatrix, int bitDepth, bool isHdrTransfer) noexcept {
+    if (nclxMatrix == 1) return 2u;                      // BT.709
+    if (nclxMatrix == 9 || nclxMatrix == 10) return 3u;  // BT.2020
+    if (nclxMatrix == 5 || nclxMatrix == 6) return 1u;   // BT.601
+    return (isHdrTransfer || bitDepth > 8) ? 3u : 1u;
+}
+
+bool PackHeifImageToSemiPlanarYuv(
+    const heif_image* img,
+    uint32_t w, uint32_t h,
+    bool isP010,
+    uint8_t** outY, uint32_t* outYStride,
+    uint8_t** outUv, uint32_t* outUvStride
+) noexcept {
+    if (!img || !outY || !outYStride || !outUv || !outUvStride || !g_host || !g_host->alloc_buffer) return false;
+    *outY = nullptr; *outUv = nullptr; *outYStride = 0; *outUvStride = 0;
+    int sY = 0, sCb = 0, sCr = 0;
+    const uint8_t* pY = heif_image_get_plane_readonly(img, heif_channel_Y, &sY);
+    const uint8_t* pCb = heif_image_get_plane_readonly(img, heif_channel_Cb, &sCb);
+    const uint8_t* pCr = heif_image_get_plane_readonly(img, heif_channel_Cr, &sCr);
+    const uint32_t uvW = (w + 1u) / 2u;
+    const uint32_t uvH = (h + 1u) / 2u;
+    if (!pY || !pCb || !pCr || sY <= 0 || sCb <= 0 || sCr <= 0) return false;
+    if (static_cast<uint32_t>(heif_image_get_width(img, heif_channel_Cb)) < uvW ||
+        static_cast<uint32_t>(heif_image_get_height(img, heif_channel_Cb)) < uvH ||
+        static_cast<uint32_t>(heif_image_get_width(img, heif_channel_Cr)) < uvW ||
+        static_cast<uint32_t>(heif_image_get_height(img, heif_channel_Cr)) < uvH) return false;
+    const uint64_t yRowMin = static_cast<uint64_t>(w) * (isP010 ? 2u : 1u);
+    const uint64_t uvRowMin = static_cast<uint64_t>(uvW) * (isP010 ? 4u : 2u);
+    const uint64_t yStride64 = (yRowMin + 63ULL) & ~63ULL;
+    const uint64_t uvStride64 = (uvRowMin + 63ULL) & ~63ULL;
+    const uint64_t yBytes64 = yStride64 * h;
+    const uint64_t uvBytes64 = uvStride64 * uvH;
+    if (yBytes64 + uvBytes64 > 1024ULL * 1024ULL * 1024ULL) return false;
+    uint8_t* yBuf = g_host->alloc_buffer(g_host->host_ctx, static_cast<size_t>(yBytes64), 64);
+    if (!yBuf) return false;
+    uint8_t* uvBuf = g_host->alloc_buffer(g_host->host_ctx, static_cast<size_t>(uvBytes64), 64);
+    if (!uvBuf) { SafeHostFreeBuffer(yBuf); return false; }
+    const uint32_t hwThreads = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
+    const uint32_t stripes = (static_cast<uint64_t>(w) * h >= 2000000ULL && hwThreads > 1u) ? hwThreads : 1u;
+    ParallelForWin32(stripes, stripes, [&](uint32_t si) noexcept {
+        const uint32_t y0 = static_cast<uint32_t>((static_cast<uint64_t>(h) * si) / stripes);
+        const uint32_t y1 = static_cast<uint32_t>((static_cast<uint64_t>(h) * (si + 1u)) / stripes);
+        const uint32_t uy0 = static_cast<uint32_t>((static_cast<uint64_t>(uvH) * si) / stripes);
+        const uint32_t uy1 = static_cast<uint32_t>((static_cast<uint64_t>(uvH) * (si + 1u)) / stripes);
+        if (isP010) {
+            for (uint32_t y = y0; y < y1; ++y) {
+                ShiftLeft6Row16(reinterpret_cast<const uint16_t*>(pY + static_cast<size_t>(y) * sY),
+                                reinterpret_cast<uint16_t*>(yBuf + static_cast<size_t>(y) * yStride64), static_cast<int>(w));
+            }
+            for (uint32_t y = uy0; y < uy1; ++y) {
+                InterleaveP010Row16(reinterpret_cast<const uint16_t*>(pCb + static_cast<size_t>(y) * sCb),
+                                    reinterpret_cast<const uint16_t*>(pCr + static_cast<size_t>(y) * sCr),
+                                    reinterpret_cast<uint16_t*>(uvBuf + static_cast<size_t>(y) * uvStride64), static_cast<int>(uvW));
+            }
+        } else {
+            for (uint32_t y = y0; y < y1; ++y) {
+                std::memcpy(yBuf + static_cast<size_t>(y) * yStride64, pY + static_cast<size_t>(y) * sY, w);
+            }
+            for (uint32_t y = uy0; y < uy1; ++y) {
+                InterleaveNv12Row8(pCb + static_cast<size_t>(y) * sCb, pCr + static_cast<size_t>(y) * sCr,
+                                   uvBuf + static_cast<size_t>(y) * uvStride64, static_cast<int>(uvW));
+            }
+        }
+    });
+    *outY = yBuf; *outYStride = static_cast<uint32_t>(yStride64);
+    *outUv = uvBuf; *outUvStride = static_cast<uint32_t>(uvStride64);
+    return true;
 }
 
 void DeinterleaveNv12Row8(const uint8_t* uv, uint8_t* cb, uint8_t* cr, int chromaW) noexcept {
@@ -1160,7 +1275,7 @@ void TryExtractAppleGainMap(
     const heif_image_handle* primaryHandle,
     QVX_DecoderFrame* outFrame
 ) noexcept {
-    if (!primaryHandle || !outFrame || outFrame->struct_size < sizeof(QVX_DecoderFrame) ||
+    if (!primaryHandle || !outFrame || outFrame->struct_size < QVX_DECODER_FRAME_V3_1_SIZE ||
         !g_host || !g_host->alloc_buffer) {
         return;
     }
@@ -1372,7 +1487,7 @@ void FinalizeDecoderFrame(
     outFrame->transfer_fn = doc->transferFn;
     outFrame->nominal_bit_depth = static_cast<uint32_t>(doc->bitDepth > 0 ? doc->bitDepth : 8);
 
-    if (clearBytes >= sizeof(QVX_DecoderFrame)) {
+    if (clearBytes >= QVX_DECODER_FRAME_V3_1_SIZE) {
         outFrame->source_width = doc->origWidth;
         outFrame->source_height = doc->origHeight;
     }
@@ -1386,7 +1501,17 @@ void FinalizeDecoderFrame(
     }
 
     CopyAsciiStr(outFrame->format_name, sizeof(outFrame->format_name), doc->formatName);
-    if (pixFmt == QVX_PIXFMT_RGBA16U && doc->IsHdrTransfer()) {
+    if (pixFmt == QVX_PIXFMT_P010 && doc->IsHdrTransfer()) {
+        std::snprintf(outFrame->format_details, sizeof(outFrame->format_details),
+                      "%s %d-bit HDR P010 (%s)", doc->formatName, doc->bitDepth,
+                      (doc->transferFn == QVX_TRANSFER_PQ) ? "PQ" : "HLG");
+    } else if (pixFmt == QVX_PIXFMT_P010) {
+        std::snprintf(outFrame->format_details, sizeof(outFrame->format_details),
+                      "%s %d-bit P010", doc->formatName, doc->bitDepth);
+    } else if (pixFmt == QVX_PIXFMT_NV12) {
+        std::snprintf(outFrame->format_details, sizeof(outFrame->format_details),
+                      "%s 8-bit NV12", doc->formatName);
+    } else if (pixFmt == QVX_PIXFMT_RGBA16U && doc->IsHdrTransfer()) {
         std::snprintf(outFrame->format_details, sizeof(outFrame->format_details),
                       "%s %d-bit HDR (%s)", doc->formatName, doc->bitDepth,
                       (doc->transferFn == QVX_TRANSFER_PQ) ? "PQ" : "HLG");
@@ -1954,6 +2079,37 @@ int32_t Dec_DecodePage(
     }
 
     const bool isHdrTransfer = d->IsHdrTransfer();
+    const bool preferYuv = params && params->struct_size >= sizeof(QVX_DecoderDecodeParams) && params->prefer_yuv_output;
+    const bool canEmitYuv = preferYuv && !isThumb && !d->hasAlpha && dstW == srcW && dstH == srcH &&
+                            out_frame->struct_size >= QVX_DECODER_FRAME_V3_3_SIZE &&
+                            cs == heif_colorspace_YCbCr &&
+                            heif_image_get_chroma_format(img) == heif_chroma_420;
+    if (canEmitYuv) {
+        const int yBpp = heif_image_get_bits_per_pixel_range(img, heif_channel_Y);
+        if (yBpp <= 8 || yBpp == 10) {
+            const bool isP010 = (yBpp == 10);
+            uint8_t* yBuf = nullptr; uint8_t* uvBuf = nullptr;
+            uint32_t yStride = 0; uint32_t uvStride = 0;
+            if (PackHeifImageToSemiPlanarYuv(img, dstW, dstH, isP010, &yBuf, &yStride, &uvBuf, &uvStride)) {
+                heif_image_release(img);
+                const QVX_PixelFormat yuvFmt = isP010 ? QVX_PIXFMT_P010 : QVX_PIXFMT_NV12;
+                FinalizeDecoderFrame(d, yBuf, dstW, dstH, yStride, yuvFmt, out_frame);
+                out_frame->uv_pixels = uvBuf;
+                out_frame->uv_stride = uvStride;
+                out_frame->yuv_matrix = ResolveQvxYuvMatrix(d->nclxMatrix, yBpp, isHdrTransfer);
+                out_frame->yuv_full_range = d->fullRange ? 1u : 0u;
+                if (preferHdr && !isHdrTransfer) {
+                    TryExtractAppleGainMap(d->primaryHandle, out_frame);
+                    if (out_frame->gainmap_pixels) {
+                        std::snprintf(out_frame->format_details, sizeof(out_frame->format_details),
+                                      "%s %d-bit %s [GainMap]", d->formatName, d->bitDepth, isP010 ? "P010" : "NV12");
+                    }
+                }
+                return QVX_OK;
+            }
+        }
+    }
+
     const bool emitRgba16U = !isThumb && d->bitDepth > 8 && (isHdrTransfer || preferHdr);
     const uint64_t bpp = emitRgba16U ? 8u : 4u;
     const uint64_t dstStride64 = (static_cast<uint64_t>(dstW) * bpp + 63u) & ~63ULL;
@@ -2133,7 +2289,7 @@ int32_t Plugin_SetParamNumber(const char* param_id, float value) {
 
 const QVX_PluginHeader g_pluginHeader = {
     sizeof(QVX_PluginHeader),
-    QVX_ABI_VERSION,
+    QVX_ABI_VERSION_CURRENT,
     kPluginId,
     "FFmpeg Media & HEIF Decoder",
     "QuickView Core Team",
@@ -2148,6 +2304,9 @@ const QVX_PluginHeader g_pluginHeader = {
     nullptr,
     nullptr,
     nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
     nullptr
 };
 
@@ -2156,7 +2315,7 @@ const QVX_PluginHeader g_pluginHeader = {
 extern "C" {
 
 QVX_API bool qvx_init(const QVX_HostServices* host, const QVX_PluginHeader** out_header) {
-    if (!host || !out_header || host->struct_size < sizeof(QVX_HostServices) ||
+    if (!host || !out_header || host->struct_size < QVX_HOST_SERVICES_V3_0_SIZE ||
         !host->alloc_buffer || !host->free_buffer) {
         return false;
     }

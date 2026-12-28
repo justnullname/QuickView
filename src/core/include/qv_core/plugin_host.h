@@ -22,7 +22,7 @@ inline constexpr uint32_t kMaxQvxFrameDim         = 65536u;
 inline constexpr uint64_t kMaxQvxFrameBytes       = 1024ull * 1024ull * 1024ull; // 1 GiB
 inline constexpr uint64_t kMaxQvxGainmapBytes     = 256ull * 1024ull * 1024ull;  // 256 MiB
 inline constexpr size_t   kDecoderLruCacheSlots   = 2u;
-inline constexpr uint32_t kPluginsCacheSchemaVer  = 1u;
+inline constexpr uint32_t kPluginsCacheSchemaVer  = 2u;
 
 struct PluginRootDir {
     std::string path_utf8{};
@@ -83,6 +83,17 @@ struct PluginDecoderMeta {
     std::vector<std::string> extensions{};  // Lowercase with leading dot
 };
 
+struct PluginInfoRowHook {
+    std::vector<std::string> extensions{};  // Lowercase with leading dot; empty = all files
+    int32_t                  order = 100;
+};
+
+struct PluginInfoRowCopy {
+    std::string key_utf8{};
+    std::string value_utf8{};
+    std::string copy_utf8{};
+};
+
 struct PluginDescriptor {
     std::string                        id{};
     std::string                        display_name_utf8{};
@@ -110,6 +121,7 @@ struct PluginDescriptor {
     std::vector<ContributedToolbarItem> toolbar_items{};
     std::vector<ContributedMenuItem>   menu_items{};
     std::vector<ContributedKeybinding> keybindings{};
+    std::vector<PluginInfoRowHook>     info_row_hooks{};
 };
 
 struct PluginParamOptionCopy {
@@ -229,8 +241,12 @@ std::string ResolveLocalizedText(const std::vector<PluginI18nEntry>& entries,
                                  std::string_view fallback_utf8);
 std::string SanitizePluginDataDirName(std::string_view plugin_id);
 
-// Validates a decoded QVX frame against hard memory/dimension limits.
-// On rejection, releases pixels, icc_data, and gainmap_pixels via free_fn (if provided).
+// Frees an allocation returned by PluginHost's QVX_HostServices::alloc_buffer.
+// Safe to attach to adopted PixelFrame::free_fn regardless of PluginHost lifetime.
+void PluginHostFreeBuffer(void* alloc_ctx, void* ptr) noexcept;
+
+// Validates a decoded QVX frame against hard memory/dimension limits (including NV12/P010 dual-plane).
+// On rejection, releases pixels, uv_pixels, icc_data, and gainmap_pixels via free_fn (if provided).
 bool ValidateQvxDecoderFrame(const QVX_DecoderFrame& frame,
                              void (*free_fn)(void*, uint8_t*),
                              void* host_ctx) noexcept;
@@ -247,6 +263,13 @@ public:
 
     const std::vector<PluginDescriptor>& Plugins() const noexcept { return plugins_; }
     const PluginDescriptor* Find(std::string_view plugin_id) const noexcept;
+    const PluginDescriptor* FindDecoderForExtension(std::string_view ext_lower,
+                                                    QVX_DecoderPriority prio,
+                                                    const ConfigStore* cfg_store) const noexcept;
+    void CollectDynamicDecoderExtensions(QVX_DecoderRole role,
+                                         std::vector<std::string>& out_exts) const;
+    std::vector<std::string> CollectMatchingInfoRowPlugins(std::string_view ext_lower,
+                                                           const ConfigStore* cfg_store) const;
     std::string DataRootUtf8() const { return data_root_utf8_; }
 
     bool HasAnyDecoder() const noexcept { return has_any_decoder_.load(std::memory_order_acquire); }
@@ -318,6 +341,42 @@ public:
                                                 uint64_t file_size,
                                                 uint64_t mtime_100ns) = 0;
     virtual void InvalidateDecoderCache(std::string_view plugin_id = {}) noexcept = 0;
+
+    // Capability-driven lookup & stream decode helpers (M4-B).
+    virtual const PluginDescriptor* FindDecoderForExtension(
+        std::string_view ext_lower,
+        QVX_DecoderPriority prio,
+        const ConfigStore* cfg_store) const noexcept {
+        (void)ext_lower; (void)prio; (void)cfg_store;
+        return nullptr;
+    }
+    virtual void CollectDynamicDecoderExtensions(
+        QVX_DecoderRole role,
+        std::vector<std::string>& out_exts) const {
+        (void)role; out_exts.clear();
+    }
+    virtual bool DecodePluginMemoryStream(
+        std::string_view plugin_id,
+        std::string_view virtual_name_utf8,
+        const uint8_t* mem_buf,
+        size_t mem_len,
+        uint32_t page_index,
+        const QVX_DecoderDecodeParams& params,
+        const QVX_CancelToken* cancel,
+        QVX_DecoderFrame& out_frame,
+        uint32_t* out_page_count) {
+        (void)plugin_id; (void)virtual_name_utf8; (void)mem_buf; (void)mem_len;
+        (void)page_index; (void)params; (void)cancel; (void)out_frame; (void)out_page_count;
+        return false;
+    }
+    virtual bool QueryPluginInfoRows(
+        std::string_view file_path_utf8,
+        std::string_view ext_lower,
+        const std::atomic<bool>* cancel_flag,
+        std::vector<PluginInfoRowCopy>& out_rows) {
+        (void)file_path_utf8; (void)ext_lower; (void)cancel_flag; out_rows.clear();
+        return false;
+    }
 
     virtual void ShutdownAllSafe() noexcept = 0;
 

@@ -262,8 +262,9 @@ PdfEngine& GetPdfEngine() {
 class Win32FallbackRasterizer final : public IFallbackRasterizer {
 public:
     bool RasterizePdfPageFallback(qv::core::IByteSource& src, uint32_t page_index,
-                                  uint32_t target_max_edge, qv::core::PixelFrame& out_frame) override {
-        return RasterizePdfPage(src, page_index, nullptr, target_max_edge, 0u, out_frame);
+                                  uint32_t target_max_edge, qv::core::PixelFrame& out_frame,
+                                  uint32_t* out_page_count = nullptr) override {
+        return RasterizePdfPage(src, page_index, nullptr, target_max_edge, 0u, out_frame, out_page_count);
     }
     bool RasterizePdfPageRoiFallback(qv::core::IByteSource& src, uint32_t page_index,
                                      const float norm_rect[4],
@@ -286,7 +287,8 @@ public:
 
 bool RasterizePdfPage(qv::core::IByteSource& src, uint32_t page_index,
                       const float* norm_rect, uint32_t target_max_edge_or_w,
-                      uint32_t explicit_h, qv::core::PixelFrame& out_frame) {
+                      uint32_t explicit_h, qv::core::PixelFrame& out_frame,
+                      uint32_t* out_page_count) {
     const uint64_t total = src.Size();
     if (total < 5u || total > kMaxPdfInputBytes) return false;
 
@@ -344,6 +346,7 @@ bool RasterizePdfPage(qv::core::IByteSource& src, uint32_t page_index,
 
     UINT32 page_count = 0;
     if (FAILED(doc->get_PageCount(&page_count)) || page_count == 0) return false;
+    if (out_page_count) *out_page_count = page_count;
 
     ComPtr<PdfAbi::IPdfPage> page;
     if (FAILED(doc->GetPage((page_index < page_count) ? page_index : 0u, &page)) || !page) return false;

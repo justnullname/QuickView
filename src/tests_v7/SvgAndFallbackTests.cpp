@@ -476,20 +476,28 @@ TEST(PalFallbackTests, WinRtPdfFallbackRunsOnMtaAndRejectsSta) {
     ASSERT_NE(platform, nullptr);
 
     bool mta_ok = false;
-    uint32_t out_w = 0, out_h = 0;
+    bool page2_ok = false;
+    uint32_t out_w = 0, out_h = 0, out_pages = 0;
     std::thread mta_thread([&]() {
         MemoryByteSource src(bytes);
         qv::core::PixelFrame frame{};
-        if (platform->FallbackRasterizer().RasterizePdfPageFallback(src, 0u, 1024u, frame)) {
+        if (platform->FallbackRasterizer().RasterizePdfPageFallback(src, 0u, 1024u, frame, &out_pages)) {
             mta_ok = frame.IsValid() && !frame.color.is_premultiplied;
             out_w = frame.width;
             out_h = frame.height;
+        }
+        qv::core::PixelFrame frame2{};
+        if (out_pages > 1u &&
+            platform->FallbackRasterizer().RasterizePdfPageFallback(src, 1u, 1024u, frame2)) {
+            page2_ok = frame2.IsValid();
         }
     });
     mta_thread.join();
     EXPECT_TRUE(mta_ok);
     EXPECT_GT(out_w, 0u);
     EXPECT_GT(out_h, 0u);
+    EXPECT_GT(out_pages, 1u);
+    EXPECT_TRUE(page2_ok);
 }
 
 TEST(PalFallbackTests, WicFallbackHandlesValidAndFusesGiantPixelBudget) {

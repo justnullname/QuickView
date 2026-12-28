@@ -1,5 +1,6 @@
 #include "viewer_session.h"
 #include "viewer_gallery_bridge.h"
+#include "viewer_plugin_bridge.h"
 #include "qv_codecs/exif_parser.h"
 #include "qv_core/str_util.h"
 #include <windows.h>
@@ -100,24 +101,22 @@ void ViewerSession::ConsumeBootFrame0IfReady() {
     std::string path;
     bool ok = false, was_downsampled = false, ram_guard_skipped = false, wv_deferred = false;
     uint32_t def_w = 0, def_h = 0;
+    PluginDecodeMeta boot_pmeta{};
     uint64_t t_io0 = 0, t_io1 = 0, t_pr0 = 0, t_pr1 = 0, t_ds = 0, t_de = 0;
     {
         std::lock_guard<std::mutex> lk(boot_slot_->mtx);
         decoded = std::move(boot_slot_->frame);
         loader = std::move(boot_slot_->loader_name);
         path = std::move(boot_slot_->path_utf8);
+        boot_pmeta = std::move(boot_slot_->plugin_meta);
         ok = boot_slot_->succeeded;
         was_downsampled = boot_slot_->was_downsampled;
         ram_guard_skipped = boot_slot_->ram_guard_skipped;
         wv_deferred = boot_slot_->is_webview_deferred;
-        def_w = boot_slot_->deferred_w;
-        def_h = boot_slot_->deferred_h;
-        t_io0 = boot_slot_->t_io_open_start_qpc;
-        t_io1 = boot_slot_->t_io_open_end_qpc;
-        t_pr0 = boot_slot_->t_probe_start_qpc;
-        t_pr1 = boot_slot_->t_probe_end_qpc;
-        t_ds = boot_slot_->t_dec_start_qpc;
-        t_de = boot_slot_->t_dec_end_qpc;
+        def_w = boot_slot_->deferred_w; def_h = boot_slot_->deferred_h;
+        t_io0 = boot_slot_->t_io_open_start_qpc; t_io1 = boot_slot_->t_io_open_end_qpc;
+        t_pr0 = boot_slot_->t_probe_start_qpc; t_pr1 = boot_slot_->t_probe_end_qpc;
+        t_ds = boot_slot_->t_dec_start_qpc; t_de = boot_slot_->t_dec_end_qpc;
     }
     boot_slot_->bound_window.store(nullptr, std::memory_order_release);
     boot_slot_.reset();
@@ -233,11 +232,13 @@ void ViewerSession::ConsumeBootFrame0IfReady() {
         }
     }
 
-    if (ok && img_logical_w_ > 0) {
-        RefreshWindowTitle();
-    } else if (!path.empty()) {
-        window_->SetTitle(ExtractFileNameView(path));
+    if (ok && boot_pmeta.ok && ui_bridge_ && ui_bridge_->PluginBridge()) {
+        ui_bridge_->PluginBridge()->BookMode().OnDocumentActivated(
+            path, boot_pmeta.plugin_id, boot_pmeta.role, boot_pmeta.caps,
+            boot_pmeta.page_index, boot_pmeta.page_count, img_logical_w_, img_logical_h_);
     }
+    if (ok && img_logical_w_ > 0) RefreshWindowTitle();
+    else if (!path.empty()) window_->SetTitle(ExtractFileNameView(path));
 
     window_->PostWindowAppMsg(kMsgDeferredHydrate, 0, 0);
 
@@ -283,6 +284,7 @@ void ViewerSession::OnGpuReadyForTakeover() {
             bench.t_gpu_upload_end_qpc = t_up1;
         }
         if (const auto* cur = navigator_->CurrentItem()) {
+            if (services_.plugin_host) titan_bridge_->SetPluginContext(services_.plugin_host.get(), &services_.config_store);
             titan_bridge_->BindImage(cur->full_path_utf8, qv::codecs::FormatKind::Unknown,
                                      img_logical_w_, img_logical_h_, img_raw_w_, img_raw_h_, services_.rhi.get());
             if (bench.mode == BenchMode::FirstFrame) {
@@ -420,6 +422,7 @@ bool ViewerSession::JumpToIndexAndDecode(size_t target_index) {
 
 bool ViewerSession::NavigateStep(int32_t delta) {
     if (delta == 0 || !window_) return false;
+    if (ui_bridge_ && ui_bridge_->PluginBridge() && ui_bridge_->PluginBridge()->BookMode().TryStepPage(*this, *ui_bridge_, delta)) return true;
     TeardownActiveMediaAndJobs();
     if (!((delta > 0) ? navigator_->Next() : navigator_->Prev())) return false;
     const int64_t idx = navigator_->CurrentIndex(); const auto* item = navigator_->CurrentItem();
@@ -532,8 +535,7 @@ bool ViewerSession::ApplyFrameToViewAndPresent(const qv::core::PixelFrame& frame
 void ViewerSession::RefreshWindowTitle() noexcept {
     if (!window_) return;
     const auto* item = navigator_ ? navigator_->CurrentItem() : nullptr;
-    const std::string_view fname = item ? ExtractFileNameView(item->full_path_utf8) : std::string_view("QuickView");
-    window_->SetTitle(fname);
+    window_->SetTitle(item ? ExtractFileNameView(item->full_path_utf8) : std::string_view("QuickView"));
     if (titan_bridge_ && titan_bridge_->ConsumeUiStateDirty() &&
         services_.rhi && services_.rhi->IsGpuReady()) {
         RenderCanvasGpu(false);

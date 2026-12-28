@@ -4,9 +4,11 @@
 #include "qv_core/plugin_host.h"
 #include "qv_pal/platform.h"
 #include "qv_ui/icon_library.h"
+#include "qv_ui/info_panel.h"
 #include "qv_ui/settings_view.h"
 #include "qv_ui/toolbar_view.h"
 #include "viewer_plugin_bridge.h"
+#include "viewer_plugin_decoder.h"
 #include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
@@ -60,6 +62,9 @@ std::string MakeMockManifest(std::string_view id, std::string_view ver,
              "    \"keybindings\": [\n"
              "      { \"command\": \"run\", \"key\": \"Alt+Shift+P\" },\n"
              "      { \"command\": \"run_hijack\", \"key\": \"F11\" }\n"
+             "    ],\n"
+             "    \"info_rows\": [\n"
+             "      { \"extensions\": [\".mock\"], \"order\": 50 }\n"
              "    ]\n"
              "  }\n";
     }
@@ -161,7 +166,7 @@ bool V30Init(const QVX_HostServices* host, const QVX_PluginHeader** out_hdr) {
         "1.0.0",
         QVX_FLAG_NONE,
         (1u << QVX_IFACE_DECODER),
-        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr
+        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr
     };
     *out_hdr = &kV30Hdr;
     return true;
@@ -445,5 +450,203 @@ TEST(PluginHostV7Tests, ConfigStorePluginParamsAndSettingsReflection) {
     EXPECT_TRUE(click_au.config_changed);
     EXPECT_NE(loaded.Config().auto_update_plugins, prev_au);
 
+    host->ShutdownAllSafe();
+}
+
+TEST(PluginHostV7Tests, MultiPlaneNv12AndP010AdoptAndReject) {
+    // 1. Valid NV12 adopt & clean release via PluginHostFreeBuffer.
+    auto make_host_buf = [](size_t n) -> uint8_t* {
+        void* raw = ::operator new(n + 64u + sizeof(void*));
+        const uintptr_t base = reinterpret_cast<uintptr_t>(raw) + sizeof(void*);
+        const uintptr_t aligned = (base + 63u) & ~static_cast<uintptr_t>(63u);
+        reinterpret_cast<void**>(aligned)[-1] = raw;
+        std::memset(reinterpret_cast<void*>(aligned), 0x80, n);
+        return reinterpret_cast<uint8_t*>(aligned);
+    };
+    QVX_DecoderFrame nv{};
+    nv.struct_size = QVX_DECODER_FRAME_V3_3_SIZE;
+    nv.width = 16u; nv.height = 16u; nv.stride = 16u;
+    nv.format = QVX_PIXFMT_NV12;
+    nv.pixels = make_host_buf(16u * 16u);
+    nv.uv_pixels = make_host_buf(16u * 8u);
+    nv.uv_stride = 16u;
+    nv.yuv_matrix = 2u; // BT.709
+    nv.yuv_full_range = 1u;
+    qv::core::PixelFrame pf_nv;
+    ASSERT_TRUE(qv::app::AdoptQvxDecoderFrame(nv, pf_nv, false));
+    EXPECT_EQ(pf_nv.format, qv::core::PixelFormat::NV12);
+    EXPECT_EQ(pf_nv.color.yuv_matrix, qv::core::YuvMatrix::BT709);
+    EXPECT_TRUE(pf_nv.color.yuv_full_range);
+    EXPECT_NE(pf_nv.planes[1].ptr, nullptr);
+    pf_nv.Release();
+
+    // 2. Valid P010 adopt & clean release.
+    QVX_DecoderFrame p0{};
+    p0.struct_size = QVX_DECODER_FRAME_V3_3_SIZE;
+    p0.width = 8u; p0.height = 8u; p0.stride = 16u;
+    p0.format = QVX_PIXFMT_P010;
+    p0.pixels = make_host_buf(16u * 8u);
+    p0.uv_pixels = make_host_buf(16u * 4u);
+    p0.uv_stride = 16u;
+    p0.yuv_matrix = 3u; // BT.2020
+    p0.yuv_full_range = 0u;
+    p0.transfer_fn = QVX_TRANSFER_PQ;
+    qv::core::PixelFrame pf_p0;
+    ASSERT_TRUE(qv::app::AdoptQvxDecoderFrame(p0, pf_p0, false));
+    EXPECT_EQ(pf_p0.format, qv::core::PixelFormat::P010);
+    EXPECT_EQ(pf_p0.color.yuv_matrix, qv::core::YuvMatrix::BT2020);
+    EXPECT_FALSE(pf_p0.color.yuv_full_range);
+    pf_p0.Release();
+
+    // 3. Reject malformed NV12/P010 (missing uv_pixels, short uv_stride, old struct_size) & verify 0 leaks.
+    struct FreeCnt { int calls = 0; } fc;
+    auto free_cnt = [](void* c, uint8_t* p) { ++static_cast<FreeCnt*>(c)->calls; delete[] p; };
+    QVX_DecoderFrame bad1{};
+    bad1.struct_size = QVX_DECODER_FRAME_V3_3_SIZE;
+    bad1.width = 8u; bad1.height = 8u; bad1.stride = 8u; bad1.format = QVX_PIXFMT_NV12;
+    bad1.pixels = new uint8_t[64]{}; bad1.uv_pixels = nullptr;
+    EXPECT_FALSE(qv::core::ValidateQvxDecoderFrame(bad1, free_cnt, &fc));
+    QVX_DecoderFrame bad2{};
+    bad2.struct_size = QVX_DECODER_FRAME_V3_3_SIZE;
+    bad2.width = 8u; bad2.height = 8u; bad2.stride = 16u; bad2.format = QVX_PIXFMT_P010;
+    bad2.pixels = new uint8_t[128]{}; bad2.uv_pixels = new uint8_t[16]{}; bad2.uv_stride = 4u;
+    EXPECT_FALSE(qv::core::ValidateQvxDecoderFrame(bad2, free_cnt, &fc));
+    QVX_DecoderFrame bad3{};
+    bad3.struct_size = QVX_DECODER_FRAME_V3_1_SIZE;
+    bad3.width = 8u; bad3.height = 8u; bad3.stride = 8u; bad3.format = QVX_PIXFMT_NV12;
+    bad3.pixels = new uint8_t[64]{};
+    EXPECT_FALSE(qv::core::ValidateQvxDecoderFrame(bad3, free_cnt, &fc));
+    EXPECT_EQ(fc.calls, 4);
+}
+
+TEST(PluginHostV7Tests, TakeoverConfigZeroLoadLibraryShortCircuit) {
+    TempPluginEnv env("takeover");
+    fs::create_directories(env.app_plugins / "mock");
+    fs::copy_file(QV_MOCK_QVX_PATH, env.app_plugins / "mock" / "mock.qvx", fs::copy_options::overwrite_existing);
+    WriteTextFile(env.app_plugins / "mock" / "manifest.json",
+                  MakeMockManifest("com.quickview.mock.contributes", "1.2.3", "3.3.0", "mock.qvx", true));
+
+    SpyPluginLoader spy(qv::pal::CreateWin32PluginLoader());
+    auto wfs = qv::pal::CreateWin32FileSystem();
+    qv::core::ConfigStore cfg;
+    cfg.Config().SetPluginParamNumber("com.quickview.mock.contributes", "takeover_builtin", 0.0f);
+    auto host = qv::core::CreatePluginHost(&spy, wfs.get(), &cfg);
+    ASSERT_TRUE(host->ScanManifestsStatic({{env.app_plugins.string(), false, true, false}}, env.data_root.string(), "en-US"));
+
+    // Disabled takeover_builtin skips OVERRIDE with 0 LoadLibrary calls,
+    // while still keeping the enabled plugin available in Pass 3 FALLBACK!
+    EXPECT_EQ(host->FindDecoderForExtension(".mock", QVX_DECODER_PRIORITY_OVERRIDE, &cfg), nullptr);
+    EXPECT_NE(host->FindDecoderForExtension(".mock", QVX_DECODER_PRIORITY_FALLBACK, &cfg), nullptr);
+    qv::codecs::DecodeRequest req{};
+    qv::core::PixelFrame pf;
+    qv::app::PluginDecodeMeta meta{};
+    EXPECT_FALSE(qv::app::TryDecodeWithPlugin(host.get(), &cfg, "dummy.mock", nullptr, 0u, ".mock", req,
+                                              QVX_DECODER_PRIORITY_OVERRIDE, pf, meta));
+    EXPECT_EQ(spy.load_calls.load(), 0);
+
+    // Disabled plugin is skipped in BOTH OVERRIDE and FALLBACK passes.
+    cfg.Config().FindOrAddPluginConfig("com.quickview.mock.contributes").enabled = false;
+    EXPECT_EQ(host->FindDecoderForExtension(".mock", QVX_DECODER_PRIORITY_FALLBACK, &cfg), nullptr);
+    cfg.Config().FindOrAddPluginConfig("com.quickview.mock.contributes").enabled = true;
+
+    // Re-enabling allows OVERRIDE & native NV12 decode.
+    cfg.Config().SetPluginParamNumber("com.quickview.mock.contributes", "takeover_builtin", 1.0f);
+    req.allow_yuv_output = true;
+    EXPECT_TRUE(qv::app::TryDecodeWithPlugin(host.get(), &cfg, "dummy.mock", nullptr, 0u, ".mock", req,
+                                             QVX_DECODER_PRIORITY_OVERRIDE, pf, meta));
+    EXPECT_EQ(pf.format, qv::core::PixelFormat::NV12);
+    EXPECT_EQ(spy.load_calls.load(), 1);
+    host->ShutdownAllSafe();
+}
+
+TEST(PluginHostV7Tests, ContributesInfoRowsL2QueryAndFree) {
+    TempPluginEnv env("inforows");
+    fs::create_directories(env.app_plugins / "mock");
+    fs::copy_file(QV_MOCK_QVX_PATH, env.app_plugins / "mock" / "mock.qvx", fs::copy_options::overwrite_existing);
+    WriteTextFile(env.app_plugins / "mock" / "manifest.json",
+                  MakeMockManifest("com.quickview.mock.contributes", "1.2.3", "3.3.0", "mock.qvx", true));
+
+    SpyPluginLoader spy(qv::pal::CreateWin32PluginLoader());
+    auto wfs = qv::pal::CreateWin32FileSystem();
+    qv::core::ConfigStore cfg;
+    auto host = qv::core::CreatePluginHost(&spy, wfs.get(), &cfg);
+    ASSERT_TRUE(host->ScanManifestsStatic({{env.app_plugins.string(), false, true, false}}, env.data_root.string(), "en-US"));
+
+    // Cache round-trip preserves info_row_hooks (QVC1 v2)!
+    ASSERT_TRUE(host->ScanManifestsStatic({{env.app_plugins.string(), false, true, false}}, env.data_root.string(), "en-US"));
+    EXPECT_TRUE(host->LastScanUsedCache());
+
+    // Non-matching extension -> 0 loads, 0 rows.
+    std::vector<qv::core::PluginInfoRowCopy> rows;
+    EXPECT_FALSE(host->QueryPluginInfoRows("a.png", ".png", nullptr, rows));
+    EXPECT_EQ(spy.load_calls.load(), 0);
+
+    // Matching extension -> queries row & renders in InfoPanel!
+    ASSERT_TRUE(host->QueryPluginInfoRows("a.mock", ".mock", nullptr, rows));
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0].key_utf8, "Prompt");
+    EXPECT_EQ(rows[0].value_utf8, "a mountain sunrise");
+
+    qv::ui::InfoPanel panel;
+    qv::ui::InfoPanelData idata{};
+    idata.file_name_utf8 = "a.mock";
+    idata.plugin_info_rows.push_back({rows[0].key_utf8, rows[0].value_utf8, rows[0].copy_utf8});
+    panel.BuildRows(idata, 220.0f, 12.0f, nullptr, 1.0f);
+    bool found_row = false;
+    for (const auto& r : panel.Rows()) {
+        if (r.label == "Prompt" && r.value == "a mountain sunrise" && r.copy_payload == "prompt:a mountain sunrise") {
+            found_row = true;
+        }
+    }
+    EXPECT_TRUE(found_row);
+    host->ShutdownAllSafe();
+}
+
+TEST(PluginHostV7Tests, RealPluginDecoderHeicNv12P010AndMuPdfSmoke) {
+    const fs::path plugins_dir = fs::path("out/build/Release-LTO/plugins");
+    const fs::path heic_sample = fs::path(L"Local-Files/test_img/Hdr/DJI_1_0616_D.heic");
+    const fs::path pdf_sample = fs::path(L"Local-Files/test_img/\x6587\x6863\x6D4B\x8BD5/\x80A1\x7968\x9B54\x6CD5\x5E08" L"2.pdf");
+    const std::string heic_u8 = qv::pal::Utf16ToUtf8(std::u16string_view(reinterpret_cast<const char16_t*>(heic_sample.c_str())));
+    const std::string pdf_u8 = qv::pal::Utf16ToUtf8(std::u16string_view(reinterpret_cast<const char16_t*>(pdf_sample.c_str())));
+    if (!fs::exists(plugins_dir)) {
+        GTEST_SKIP() << "Release-LTO plugins directory not present";
+    }
+    auto loader = qv::pal::CreateWin32PluginLoader();
+    auto wfs = qv::pal::CreateWin32FileSystem();
+    qv::core::ConfigStore cfg;
+    auto host = qv::core::CreatePluginHost(loader.get(), wfs.get(), &cfg);
+    TempPluginEnv env("realsmoke");
+    ASSERT_TRUE(host->ScanManifestsStatic({{plugins_dir.string(), false, true, false}}, env.data_root.string(), "en-US"));
+
+    if (host->FindPlugin("com.quickview.decoder.media_ffmpeg") && fs::exists(heic_sample)) {
+        qv::codecs::DecodeRequest req{};
+        req.allow_yuv_output = true;
+        qv::core::PixelFrame pf;
+        qv::app::PluginDecodeMeta meta{};
+        ASSERT_TRUE(qv::app::TryDecodeWithPlugin(host.get(), &cfg, heic_u8, nullptr, 0u, ".heic",
+                                                 req, QVX_DECODER_PRIORITY_OVERRIDE, pf, meta));
+        EXPECT_TRUE(pf.IsValid());
+        EXPECT_TRUE(pf.format == qv::core::PixelFormat::NV12 || pf.format == qv::core::PixelFormat::P010);
+        EXPECT_NE(pf.planes[1].ptr, nullptr);
+        pf.Release();
+    }
+    if (host->FindPlugin("com.quickview.decoder.mupdf") && fs::exists(pdf_sample)) {
+        qv::codecs::DecodeRequest req{};
+        req.allow_yuv_output = false;
+        req.page_index = 0u;
+        qv::core::PixelFrame pf;
+        qv::app::PluginDecodeMeta meta{};
+        ASSERT_TRUE(qv::app::TryDecodeWithPlugin(host.get(), &cfg, pdf_u8, nullptr, 0u, ".pdf",
+                                                 req, QVX_DECODER_PRIORITY_OVERRIDE, pf, meta));
+        EXPECT_TRUE(pf.IsValid());
+        EXPECT_GE(meta.page_count, 1u);
+        pf.Release();
+        const float rect[4] = {0.1f, 0.1f, 0.5f, 0.5f};
+        qv::core::PixelFrame roi;
+        EXPECT_TRUE(qv::app::TryDecodePluginRegion(host.get(), "com.quickview.decoder.mupdf", pdf_u8,
+                                                   0u, rect, 256u, 256u, nullptr, roi));
+        EXPECT_EQ(roi.width, 256u);
+        roi.Release();
+    }
     host->ShutdownAllSafe();
 }

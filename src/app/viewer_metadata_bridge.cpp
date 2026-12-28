@@ -47,6 +47,7 @@ void ViewerMetadataBridge::OnImageChanged(std::string_view path_utf8,
     }
     state_ = qv::ui::MetadataLoadState::Idle;
     cached_meta_ = qv::codecs::ImageMetadata{};
+    cached_plugin_rows_.clear();
 
     if (shared_) {
         std::lock_guard<std::mutex> lk(shared_->result_mtx);
@@ -54,6 +55,7 @@ void ViewerMetadataBridge::OnImageChanged(std::string_view path_utf8,
         shared_->pending_gen = 0u;
         shared_->pending_path_utf8.clear();
         shared_->pending_meta = qv::codecs::ImageMetadata{};
+        shared_->pending_plugin_rows.clear();
         shared_->pending_state = qv::ui::MetadataLoadState::Idle;
     }
 }
@@ -78,7 +80,8 @@ void ViewerMetadataBridge::EnsureRequested(ViewerSession& session,
         cm,
         has_lut3d,
         is_full_mode,
-        is_cloud_placeholder);
+        is_cloud_placeholder,
+        session.services_.plugin_host.get());
 }
 
 void ViewerMetadataBridge::EnsureRequestedWithServices(qv::pal::IPlatform* platform,
@@ -90,7 +93,8 @@ void ViewerMetadataBridge::EnsureRequestedWithServices(qv::pal::IPlatform* platf
                                                        const qv::core::ColorMeta& color_meta,
                                                        bool has_lut3d,
                                                        bool is_full_mode,
-                                                       bool is_cloud_placeholder) noexcept {
+                                                       bool is_cloud_placeholder,
+                                                       qv::core::IPluginHost* plugin_host) noexcept {
     if (path_utf8 != active_path_utf8_) {
         OnImageChanged(path_utf8, loader_name);
     }
@@ -107,6 +111,7 @@ void ViewerMetadataBridge::EnsureRequestedWithServices(qv::pal::IPlatform* platf
             shared_->pending_gen == generation_ &&
             shared_->pending_path_utf8 == active_path_utf8_) {
             cached_meta_ = std::move(shared_->pending_meta);
+            cached_plugin_rows_ = std::move(shared_->pending_plugin_rows);
             state_ = shared_->pending_state;
             shared_->has_pending_result = false;
             return;
@@ -133,6 +138,7 @@ void ViewerMetadataBridge::EnsureRequestedWithServices(qv::pal::IPlatform* platf
         shared_,
         cancel_token,
         platform,
+        plugin_host,
         generation_,
         active_path_utf8_,
         loader_name_,
@@ -187,6 +193,7 @@ bool ViewerMetadataBridge::OnMetadataReadyMessage(uint64_t generation) noexcept 
         return false;
     }
     cached_meta_ = std::move(shared_->pending_meta);
+    cached_plugin_rows_ = std::move(shared_->pending_plugin_rows);
     state_ = shared_->pending_state;
     shared_->has_pending_result = false;
     return true;
@@ -205,12 +212,18 @@ void ViewerMetadataBridge::ApplyToInfoPanelData(std::string_view active_path_utf
         out_data.gps_lat = 0.0;
         out_data.gps_lon = 0.0;
         out_data.gps_alt_m = 0.0;
+        out_data.plugin_info_rows.clear();
         return;
     }
 
     out_data.metadata_state = state_;
     if (state_ == qv::ui::MetadataLoadState::Ready) {
         ApplyExifToInfoPanelData(cached_meta_.exif, out_data);
+        out_data.plugin_info_rows.clear();
+        out_data.plugin_info_rows.reserve(cached_plugin_rows_.size());
+        for (const auto& pr : cached_plugin_rows_) {
+            out_data.plugin_info_rows.push_back({pr.key_utf8, pr.value_utf8, pr.copy_utf8});
+        }
         out_data.gps_utf8 = cached_meta_.gps_formatted_utf8;
         out_data.has_gps = cached_meta_.exif.has_gps;
         out_data.has_gps_alt = cached_meta_.exif.has_gps_altitude;
@@ -236,6 +249,7 @@ void ViewerMetadataBridge::ApplyToInfoPanelData(std::string_view active_path_utf
         out_data.gps_lat = 0.0;
         out_data.gps_lon = 0.0;
         out_data.gps_alt_m = 0.0;
+        out_data.plugin_info_rows.clear();
     }
 }
 
@@ -287,6 +301,19 @@ void ViewerMetadataBridge::RunProbeJob(void* raw_ctx, const bool* lane_cancel_fl
         }
     }
 
+    std::vector<qv::core::PluginInfoRowCopy> plugin_rows;
+    if (c->plugin_host && next_state != qv::ui::MetadataLoadState::SkippedCloud && !is_cancelled()) {
+        const size_t slash = c->path_utf8.find_last_of("\\/");
+        const size_t dot = c->path_utf8.find_last_of('.');
+        const std::string_view ext = (dot == std::string::npos || (slash != std::string::npos && dot < slash))
+                                         ? std::string_view{}
+                                         : std::string_view(c->path_utf8).substr(dot);
+        if (c->plugin_host->QueryPluginInfoRows(c->path_utf8, ext, c->cancel_token.get(), plugin_rows) &&
+            next_state == qv::ui::MetadataLoadState::Unavailable) {
+            next_state = qv::ui::MetadataLoadState::Ready;
+        }
+    }
+
     if (is_cancelled()) return;
 
     std::lock_guard<std::mutex> lk(c->shared->result_mtx);
@@ -295,6 +322,7 @@ void ViewerMetadataBridge::RunProbeJob(void* raw_ctx, const bool* lane_cancel_fl
     c->shared->pending_gen = c->generation;
     c->shared->pending_path_utf8 = c->path_utf8;
     c->shared->pending_meta = std::move(probed);
+    c->shared->pending_plugin_rows = std::move(plugin_rows);
     c->shared->pending_state = next_state;
     c->shared->has_pending_result = true;
     if (c->shared->window) {

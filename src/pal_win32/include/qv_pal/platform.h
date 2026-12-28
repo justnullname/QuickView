@@ -98,7 +98,8 @@ class IFallbackRasterizer {
 public:
     virtual ~IFallbackRasterizer() = default;
     virtual bool RasterizePdfPageFallback(qv::core::IByteSource& src, uint32_t page_index,
-                                          uint32_t target_max_edge, qv::core::PixelFrame& out_frame) = 0;
+                                          uint32_t target_max_edge, qv::core::PixelFrame& out_frame,
+                                          uint32_t* out_page_count = nullptr) = 0;
     virtual bool RasterizePdfPageRoiFallback(qv::core::IByteSource& src, uint32_t page_index,
                                              const float norm_rect[4],
                                              uint32_t dst_w, uint32_t dst_h,

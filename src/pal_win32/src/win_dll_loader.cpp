@@ -118,11 +118,15 @@ public:
         if (entry_abs_path_utf8.empty()) return nullptr;
         const std::u16string wpath = Utf8ToUtf16(entry_abs_path_utf8);
         if (wpath.empty()) return nullptr;
+        // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR requires a canonical absolute Win32 path (backslashes, no relative prefix).
+        wchar_t full_buf[4096]{};
+        const DWORD n = ::GetFullPathNameW(
+            reinterpret_cast<const wchar_t*>(wpath.c_str()), 4096u, full_buf, nullptr);
+        const wchar_t* load_path = (n > 0u && n < 4096u) ? full_buf : reinterpret_cast<const wchar_t*>(wpath.c_str());
         // Resolve private DLLs residing alongside the .qvx binary without hijacking System32.
         constexpr DWORD kLoadFlags =
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
-        HMODULE mod = ::LoadLibraryExW(
-            reinterpret_cast<const wchar_t*>(wpath.c_str()), nullptr, kLoadFlags);
+        HMODULE mod = ::LoadLibraryExW(load_path, nullptr, kLoadFlags);
         return static_cast<void*>(mod);
     }
 

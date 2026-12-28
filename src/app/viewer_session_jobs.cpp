@@ -1,4 +1,6 @@
 #include "viewer_session.h"
+#include "viewer_plugin_bridge.h"
+#include "viewer_plugin_decoder.h"
 #include "qv_codecs/exif_parser.h"
 #include "qv_core/str_util.h"
 #include <algorithm>
@@ -36,6 +38,11 @@ bool IsHeavyInteractiveExt(std::string_view ext) noexcept {
            qv::core::EqualsIgnoreCaseAscii(ext, ".hdp") ||
            qv::core::EqualsIgnoreCaseAscii(ext, ".pdf") ||
            qv::core::EqualsIgnoreCaseAscii(ext, ".ai") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".epub") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".xps") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".oxps") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".mobi") ||
+           qv::core::EqualsIgnoreCaseAscii(ext, ".fb2") ||
            qv::core::EqualsIgnoreCaseAscii(ext, ".psd") ||
            qv::core::EqualsIgnoreCaseAscii(ext, ".psb") ||
            qv::core::EqualsIgnoreCaseAscii(ext, ".tif") ||
@@ -220,6 +227,7 @@ void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_
         res->path_utf8 = c->path;
 
         const std::string_view ext = ExtractExtViewJobs(c->path);
+        EnsurePluginHostHydratedForExtension(c->session->services_, ext);
         // Stream JXL via ReadFile instead of MMF so 1.75 GB lossless JXLs never pin huge MMF views.
         const bool use_mmap = !qv::core::EqualsIgnoreCaseAscii(ext, ".jxl");
         auto src = c->session->services_.platform->OpenByteSource(c->path, use_mmap);
@@ -266,11 +274,16 @@ void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_
                         watchdog = std::make_unique<ScopedSystemMemoryWatchdog>(&local_cancel, cancel_flag);
                     }
                     auto dec = ViewerMediaBridge::DecodeWithPalFallback(
-                        *c->session->services_.codecs, *c->session->services_.platform, *src, ext, req);
+                        *c->session->services_.codecs, *c->session->services_.platform, *src, ext, req,
+                        c->session->services_.plugin_host.get(), &c->session->services_.config_store,
+                        c->path, &res->plugin_meta);
                     const bool mem_tripped = watchdog && watchdog->TrippedByMemory();
                     watchdog.reset();
                     if (dec.has_value()) {
                         res->frame = std::move(*dec);
+                        if (res->plugin_meta.ok && !res->plugin_meta.loader_name.empty()) {
+                            res->loader_name = res->plugin_meta.loader_name;
+                        }
                         res->ok = true;
                     } else {
                         if (mem_tripped || dec.error() == qv::codecs::DecodeError::BudgetExceeded) {
@@ -313,10 +326,16 @@ void ViewerSession::ScheduleNeighborsPrefetch(int32_t last_step_dir) {
         const auto* item = navigator_->ItemAt(static_cast<size_t>(idx));
         if (!item || item->is_cloud_placeholder || item->size_bytes > 16ull * 1024ull * 1024ull) continue;
         const std::string_view pext = ExtractExtViewJobs(item->full_path_utf8);
-        if (qv::core::EqualsIgnoreCaseAscii(pext, ".heic") || qv::core::EqualsIgnoreCaseAscii(pext, ".heif") ||
-            qv::core::EqualsIgnoreCaseAscii(pext, ".hif") || qv::core::EqualsIgnoreCaseAscii(pext, ".pdf") ||
-            qv::core::EqualsIgnoreCaseAscii(pext, ".jxr") || qv::core::EqualsIgnoreCaseAscii(pext, ".wdp") ||
-            qv::core::EqualsIgnoreCaseAscii(pext, ".hdp")) {
+        const bool has_small_img_plugin = services_.plugin_host && item->size_bytes <= 2ull * 1024ull * 1024ull &&
+            [&]() noexcept {
+                const auto* d = services_.plugin_host->FindDecoderForExtension(pext, QVX_DECODER_PRIORITY_OVERRIDE, &services_.config_store);
+                return d && d->decoder.role == QVX_DECODER_ROLE_IMAGE;
+            }();
+        if (!has_small_img_plugin &&
+            (qv::core::EqualsIgnoreCaseAscii(pext, ".heic") || qv::core::EqualsIgnoreCaseAscii(pext, ".heif") ||
+             qv::core::EqualsIgnoreCaseAscii(pext, ".hif") || qv::core::EqualsIgnoreCaseAscii(pext, ".pdf") ||
+             qv::core::EqualsIgnoreCaseAscii(pext, ".jxr") || qv::core::EqualsIgnoreCaseAscii(pext, ".wdp") ||
+             qv::core::EqualsIgnoreCaseAscii(pext, ".hdp"))) {
             continue;
         }
         const uint64_t kh = HashPath64Jobs(item->full_path_utf8);
@@ -338,7 +357,8 @@ void ViewerSession::ScheduleNeighborsPrefetch(int32_t last_step_dir) {
                 }
                 qv::codecs::DecodeRequest req{}; req.allow_yuv_output = true; req.cancel_flag = cancel_flag;
                 auto dec = ViewerMediaBridge::DecodeWithPalFallback(
-                    *c->session->services_.codecs, *c->session->services_.platform, *src, ext, req);
+                    *c->session->services_.codecs, *c->session->services_.platform, *src, ext, req,
+                    c->session->services_.plugin_host.get(), &c->session->services_.config_store, c->path);
                 if (dec.has_value() && !(cancel_flag && *cancel_flag) && dec->total_cpu_bytes <= 16u * 1024u * 1024u) {
                     (void)c->session->frame_cache_->Insert(c->nav_index, c->key_hash, std::move(*dec));
                 }

@@ -18,6 +18,8 @@
 #include <thread>
 #include <vector>
 
+namespace qv::core { class IPluginHost; class ConfigStore; }
+
 namespace qv::app {
 
 enum class TitanTier : uint8_t {
@@ -76,6 +78,11 @@ public:
                    uint32_t base_tex_w,
                    uint32_t base_tex_h,
                    qv::rhi::IRhiDevice* rhi);
+
+    void SetPluginContext(qv::core::IPluginHost* host, const qv::core::ConfigStore* cfg_store) noexcept {
+        plugin_host_ = host;
+        plugin_cfg_ = cfg_store;
+    }
 
     void Clear(qv::rhi::IRhiDevice* rhi) noexcept;
 
@@ -172,6 +179,9 @@ private:
     bool SliceBatchFromMaster(const std::vector<qv::core::TileKey>& keys, uint8_t lod);
 
     std::unique_ptr<qv::core::TileScheduler> tile_scheduler_;
+    qv::core::IPluginHost*                   plugin_host_ = nullptr;
+    const qv::core::ConfigStore*             plugin_cfg_ = nullptr;
+    std::string                              tile_plugin_id_;
     std::string                              path_utf8_;
     qv::codecs::FormatKind                   format_ = qv::codecs::FormatKind::Unknown;
     std::atomic<TitanTier>                   tier_{TitanTier::None};

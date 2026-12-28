@@ -95,9 +95,21 @@ int32_t MockGetPageInfo(QVX_DecoderDoc, uint32_t idx, QVX_DecoderPageInfo* out_i
     return QVX_OK;
 }
 
-int32_t MockDecodePage(QVX_DecoderDoc, uint32_t, const QVX_DecoderDecodeParams*,
+int32_t MockDecodePage(QVX_DecoderDoc, uint32_t, const QVX_DecoderDecodeParams* params,
                        const QVX_CancelToken*, QVX_DecoderFrame* out_frame) {
     if (!out_frame || !g_host || !g_host->alloc_buffer) return QVX_E_INVALIDARG;
+    const bool want_yuv = params && params->struct_size >= sizeof(QVX_DecoderDecodeParams) && params->prefer_yuv_output;
+    if (want_yuv && out_frame->struct_size >= QVX_DECODER_FRAME_V3_3_SIZE) {
+        uint8_t* y = g_host->alloc_buffer(g_host->host_ctx, 16u, 64u);
+        uint8_t* uv = g_host->alloc_buffer(g_host->host_ctx, 8u, 64u);
+        if (!y || !uv) { if (y) g_host->free_buffer(g_host->host_ctx, y); if (uv) g_host->free_buffer(g_host->host_ctx, uv); return QVX_E_OUTOFMEMORY; }
+        std::memset(y, 128, 16u); std::memset(uv, 128, 8u);
+        out_frame->pixels = y; out_frame->width = 4u; out_frame->height = 4u; out_frame->stride = 4u;
+        out_frame->format = QVX_PIXFMT_NV12;
+        out_frame->uv_pixels = uv; out_frame->uv_stride = 4u;
+        out_frame->yuv_matrix = 2u; out_frame->yuv_full_range = 1u;
+        return QVX_OK;
+    }
     uint8_t* px = g_host->alloc_buffer(g_host->host_ctx, 4u * 4u * 4u, 64u);
     if (!px) return QVX_E_OUTOFMEMORY;
     std::memset(px, 0xFF, 64u);
@@ -164,6 +176,32 @@ int32_t ExecuteCommand(const char* cmd_id, const char* ctx_json_utf8) {
     return QVX_OK;
 }
 
+std::atomic<int32_t> g_info_row_calls{0};
+std::atomic<int32_t> g_info_row_frees{0};
+
+int32_t MockQueryInfoRows(const char* file_path_utf8, const QVX_CancelToken*, QVX_InfoRowList* out_rows) {
+    if (!out_rows || out_rows->struct_size < sizeof(QVX_InfoRowList) || !file_path_utf8) return QVX_E_INVALIDARG;
+    g_info_row_calls.fetch_add(1);
+    auto* storage = new QVX_InfoRow[1]{};
+    storage[0].struct_size = sizeof(QVX_InfoRow);
+    storage[0].key_utf8 = "Prompt";
+    storage[0].value_utf8 = "a mountain sunrise";
+    storage[0].copy_utf8 = "prompt:a mountain sunrise";
+    out_rows->row_count = 1u;
+    out_rows->rows = storage;
+    out_rows->plugin_private = storage;
+    return QVX_OK;
+}
+
+void MockFreeInfoRows(QVX_InfoRowList* rows) {
+    if (!rows || !rows->plugin_private) return;
+    g_info_row_frees.fetch_add(1);
+    delete[] static_cast<QVX_InfoRow*>(rows->plugin_private);
+    rows->plugin_private = nullptr;
+    rows->rows = nullptr;
+    rows->row_count = 0u;
+}
+
 const QVX_PluginHeader kHeader = {
     sizeof(QVX_PluginHeader),
     QVX_ABI_VERSION_CURRENT,
@@ -182,7 +220,9 @@ const QVX_PluginHeader kHeader = {
     nullptr,
     nullptr,
     nullptr,
-    &ExecuteCommand
+    &ExecuteCommand,
+    &MockQueryInfoRows,
+    &MockFreeInfoRows
 };
 
 } // namespace
@@ -209,6 +249,8 @@ QVX_API void qvx_shutdown(void) {
 QVX_API int32_t mock_get_open_count(void) { return g_open_count.load(); }
 QVX_API int32_t mock_get_close_count(void) { return g_close_count.load(); }
 QVX_API int32_t mock_get_shutdown_count(void) { return g_shutdown_count.load(); }
+QVX_API int32_t mock_get_info_row_calls(void) { return g_info_row_calls.load(); }
+QVX_API int32_t mock_get_info_row_frees(void) { return g_info_row_frees.load(); }
 QVX_API float mock_get_float_val(void) { std::lock_guard<std::mutex> lk(g_mtx); return g_float_val; }
 QVX_API const char* mock_get_last_cmd(void) { std::lock_guard<std::mutex> lk(g_mtx); return g_last_cmd.c_str(); }
 QVX_API const char* mock_get_str_val(void) { std::lock_guard<std::mutex> lk(g_mtx); return g_str_val.c_str(); }

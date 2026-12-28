@@ -192,6 +192,24 @@ void ParseManifestI18n(yyjson_val* i18n_obj,
             }
         }
     }
+    if (yyjson_val* irs = JGet(contrib, "info_rows"); yyjson_is_arr(irs)) {
+        size_t i = 0, m = 0;
+        yyjson_val* it = nullptr;
+        yyjson_arr_foreach(irs, i, m, it) {
+            if (!yyjson_is_obj(it)) continue;
+            PluginInfoRowHook hk{};
+            if (yyjson_val* ov = JGet(it, "order"); yyjson_is_int(ov)) {
+                hk.order = static_cast<int32_t>(yyjson_get_sint(ov));
+            }
+            if (yyjson_val* exs = JGet(it, "extensions"); yyjson_is_arr(exs)) {
+                size_t j = 0, mj = 0; yyjson_val* ex = nullptr;
+                yyjson_arr_foreach(exs, j, mj, ex) {
+                    if (const auto s = ReadStr(ex); !s.empty()) hk.extensions.push_back(ToLowerAscii(s));
+                }
+            }
+            d.info_row_hooks.push_back(std::move(hk));
+        }
+    }
 }
 
 } // namespace
@@ -467,6 +485,99 @@ const PluginDescriptor* PluginRegistry::Find(std::string_view plugin_id) const n
         if (p.id == plugin_id) return &p;
     }
     return nullptr;
+}
+
+const PluginDescriptor* PluginRegistry::FindDecoderForExtension(
+    std::string_view ext_lower, QVX_DecoderPriority prio, const ConfigStore* cfg_store) const noexcept {
+    if (ext_lower.empty()) return nullptr;
+    const std::string ext_low = ToLowerAscii(ext_lower);
+    std::string ext_key("takeover_");
+    ext_key.append(ext_low.starts_with('.') ? std::string_view(ext_low).substr(1u) : std::string_view(ext_low));
+    const PluginDescriptor* best = nullptr;
+    for (const auto& p : plugins_) {
+        if (p.incompatible_abi || !p.has_decoder_meta || (p.interfaces_mask & (1u << QVX_IFACE_DECODER)) == 0u) continue;
+        if (std::find(p.decoder.extensions.begin(), p.decoder.extensions.end(), ext_low) == p.decoder.extensions.end()) continue;
+        bool enabled = true, takeover = true;
+        if (cfg_store) {
+            for (const auto& pc : cfg_store->Config().plugin_configs) {
+                if (pc.plugin_id != p.id) continue;
+                enabled = pc.enabled;
+                for (const auto& pr : pc.params) {
+                    if (!pr.is_string && (pr.key == "takeover_builtin" || pr.key == ext_key) && pr.num_val < 0.5f) takeover = false;
+                }
+                break;
+            }
+        }
+        if (!enabled) continue;
+        const bool is_ovr = (p.decoder.priority == static_cast<uint8_t>(QVX_DECODER_PRIORITY_OVERRIDE));
+        if (prio == QVX_DECODER_PRIORITY_OVERRIDE ? (!is_ovr || !takeover) : (is_ovr && takeover)) continue;
+        if (!best || p.version > best->version) best = &p;
+    }
+    return best;
+}
+
+void PluginRegistry::CollectDynamicDecoderExtensions(QVX_DecoderRole role, std::vector<std::string>& out_exts) const {
+    out_exts.clear();
+    for (const auto& p : plugins_) {
+        if (p.incompatible_abi || !p.has_decoder_meta || (p.interfaces_mask & (1u << QVX_IFACE_DECODER)) == 0u) continue;
+        if (p.decoder.role != static_cast<uint8_t>(role)) continue;
+        for (const auto& ex : p.decoder.extensions) {
+            if (std::find(out_exts.begin(), out_exts.end(), ex) == out_exts.end()) out_exts.push_back(ex);
+        }
+    }
+}
+
+std::vector<std::string> PluginRegistry::CollectMatchingInfoRowPlugins(std::string_view ext_lower, const ConfigStore* cfg_store) const {
+    const std::string ext_low = ToLowerAscii(ext_lower);
+    struct Match { int32_t order; std::string id; };
+    std::vector<Match> matches;
+    for (const auto& p : plugins_) {
+        if (p.incompatible_abi || p.info_row_hooks.empty()) continue;
+        if (cfg_store) {
+            bool en = true;
+            for (const auto& pc : cfg_store->Config().plugin_configs) if (pc.plugin_id == p.id) { en = pc.enabled; break; }
+            if (!en) continue;
+        }
+        for (const auto& hk : p.info_row_hooks) {
+            if (hk.extensions.empty() || std::find(hk.extensions.begin(), hk.extensions.end(), ext_low) != hk.extensions.end()) {
+                matches.push_back({hk.order, p.id}); break;
+            }
+        }
+    }
+    std::sort(matches.begin(), matches.end(), [](const Match& a, const Match& b) { return a.order < b.order; });
+    std::vector<std::string> out; out.reserve(matches.size());
+    for (auto& m : matches) out.push_back(std::move(m.id));
+    return out;
+}
+
+bool ValidateQvxDecoderFrame(const QVX_DecoderFrame& frame, void (*free_fn)(void*, uint8_t*), void* host_ctx) noexcept {
+    auto reject = [&]() noexcept {
+        if (free_fn) {
+            if (frame.pixels) free_fn(host_ctx, frame.pixels);
+            if (frame.icc_data) free_fn(host_ctx, frame.icc_data);
+            if (frame.struct_size >= QVX_DECODER_FRAME_V3_1_SIZE && frame.gainmap_pixels) free_fn(host_ctx, frame.gainmap_pixels);
+            if (frame.struct_size >= QVX_DECODER_FRAME_V3_3_SIZE && frame.uv_pixels) free_fn(host_ctx, frame.uv_pixels);
+        }
+        return false;
+    };
+    if (!frame.width || !frame.height || frame.width > kMaxQvxFrameDim || frame.height > kMaxQvxFrameDim || !frame.pixels) return reject();
+    if (frame.format == QVX_PIXFMT_NV12 || frame.format == QVX_PIXFMT_P010) {
+        const bool is_p010 = (frame.format == QVX_PIXFMT_P010);
+        const uint64_t y_bytes = static_cast<uint64_t>(frame.stride) * frame.height;
+        const uint64_t uv_bytes = static_cast<uint64_t>(frame.uv_stride) * ((static_cast<uint64_t>(frame.height) + 1u) / 2u);
+        if (frame.struct_size < QVX_DECODER_FRAME_V3_3_SIZE || !frame.uv_pixels ||
+            frame.stride < static_cast<uint64_t>(frame.width) * (is_p010 ? 2u : 1u) ||
+            frame.uv_stride < ((static_cast<uint64_t>(frame.width) + 1u) / 2u) * (is_p010 ? 4u : 2u) ||
+            !y_bytes || !uv_bytes || y_bytes > kMaxQvxFrameBytes || uv_bytes > kMaxQvxFrameBytes || y_bytes + uv_bytes > kMaxQvxFrameBytes) return reject();
+    } else {
+        const uint32_t bpp = (frame.format == QVX_PIXFMT_RGBA16F || frame.format == QVX_PIXFMT_RGBA16U) ? 8u : (frame.format == QVX_PIXFMT_RGBA32F ? 16u : 4u);
+        const uint64_t total_bytes = static_cast<uint64_t>(frame.stride) * frame.height;
+        if (static_cast<uint64_t>(frame.stride) < static_cast<uint64_t>(frame.width) * bpp || !total_bytes || total_bytes > kMaxQvxFrameBytes) return reject();
+    }
+    if (frame.struct_size >= QVX_DECODER_FRAME_V3_1_SIZE && frame.gainmap_pixels &&
+        (!frame.gainmap_width || !frame.gainmap_height || frame.gainmap_stride < frame.gainmap_width ||
+         static_cast<uint64_t>(frame.gainmap_stride) * frame.gainmap_height > kMaxQvxGainmapBytes)) return reject();
+    return true;
 }
 
 } // namespace qv::core

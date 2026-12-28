@@ -549,6 +549,8 @@ add_executable(QuickView7 WIN32
     app/viewer_modal_bridge.cpp
     app/viewer_settings_bridge.cpp
     app/viewer_plugin_bridge.cpp
+    app/viewer_plugin_decoder.cpp
+    app/viewer_book_mode.cpp
     app/viewer_ui_bridge.cpp
     app/bench_hooks.cpp
     app/res/QuickView7.rc
@@ -656,6 +658,8 @@ if(TARGET GTest::gtest_main)
         app/viewer_modal_bridge.cpp
         app/viewer_settings_bridge.cpp
         app/viewer_plugin_bridge.cpp
+        app/viewer_plugin_decoder.cpp
+        app/viewer_book_mode.cpp
         app/viewer_ui_bridge.cpp
         app/bench_hooks.cpp
     )
@@ -683,6 +687,8 @@ if(TARGET GTest::gtest_main)
         app/viewer_modal_bridge.cpp
         app/viewer_settings_bridge.cpp
         app/viewer_plugin_bridge.cpp
+        app/viewer_plugin_decoder.cpp
+        app/viewer_book_mode.cpp
         app/viewer_ui_bridge.cpp
         app/bench_hooks.cpp
         PROPERTIES COMPILE_DEFINITIONS "UNICODE;_UNICODE;WIN32_LEAN_AND_MEAN;NOMINMAX"

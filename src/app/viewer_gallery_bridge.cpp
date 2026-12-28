@@ -1,6 +1,7 @@
 #include "viewer_gallery_bridge.h"
 #include "viewer_color_bridge.h"
 #include "viewer_info_meta.h"
+#include "viewer_plugin_bridge.h"
 #include "qv_codecs/image_metadata.h"
 #include "viewer_media_bridge.h"
 #include "viewer_session.h"
@@ -347,6 +348,11 @@ void ViewerGalleryBridge::UpdateInfoPanelData(ViewerSession& session, ViewerUiBr
         info_data_.anim_disposal = session.media_bridge_->AnimFrameDisposal();
         info_data_.page_index = session.media_bridge_->AnimFrameIndex() + 1u;
         info_data_.page_total = session.media_bridge_->AnimFrameCount();
+    } else if (ui_bridge.PluginBridge() && ui_bridge.PluginBridge()->BookMode().IsMultiPage()) {
+        info_data_.is_animated = false;
+        info_data_.anim_frame_delay_ms = 0u;
+        info_data_.anim_disposal = 0u;
+        ui_bridge.PluginBridge()->BookMode().ApplyToInfoPanelData(info_data_.full_path_utf8, info_data_);
     } else if (has_ready_meta && ready_meta.page_total > 1u) {
         info_data_.is_animated = false;
         info_data_.anim_frame_delay_ms = 0u;

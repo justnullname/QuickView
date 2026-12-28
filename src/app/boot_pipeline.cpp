@@ -1,5 +1,6 @@
 #include "boot_pipeline.h"
 #include "viewer_media_bridge.h"
+#include "viewer_plugin_decoder.h"
 #include "qv_codecs/exif_parser.h"
 #include "qv_core/str_util.h"
 #include <algorithm>
@@ -107,6 +108,7 @@ std::unique_ptr<ViewerSession> BootCreateViewerWindow(
             uint32_t def_w = 0, def_h = 0;
             qv::core::PixelFrame frame;
             std::string loader;
+            PluginDecodeMeta pmeta{};
 
             const std::string_view ext = GetExtView(c->slot->path_utf8);
             const bool use_mmap = !qv::core::EqualsIgnoreCaseAscii(ext, ".jxl");
@@ -114,6 +116,7 @@ std::unique_ptr<ViewerSession> BootCreateViewerWindow(
                 c->src = c->services->platform->OpenByteSource(c->slot->path_utf8, use_mmap);
             }
             if (c->src) {
+                EnsurePluginHostHydratedForExtension(*c->services, ext);
                 const auto probe = c->services->codecs->DetectAndProbe(*c->src, ext);
                 loader.assign(probe.format_name);
 
@@ -138,6 +141,8 @@ std::unique_ptr<ViewerSession> BootCreateViewerWindow(
                     } else if (c->peek_max_edge > c->vp_max_edge * 2u) {
                         req.target_max_edge = c->vp_max_edge;
                         downsampled = true;
+                    } else if (IsPluginEligibleExtension(ext) && c->src->Size() > 16ull * 1024ull * 1024ull) {
+                        req.target_max_edge = 4096u;
                     }
                     req.cancel_flag = cancel_flag;
 
@@ -171,11 +176,13 @@ std::unique_ptr<ViewerSession> BootCreateViewerWindow(
                             watchdog = std::make_unique<ScopedSystemMemoryWatchdog>(&local_cancel, cancel_flag);
                         }
                         auto dec = ViewerMediaBridge::DecodeWithPalFallback(
-                            *c->services->codecs, *c->services->platform, *c->src, ext, req);
+                            *c->services->codecs, *c->services->platform, *c->src, ext, req,
+                            c->services->plugin_host.get(), &c->services->config_store, c->slot->path_utf8, &pmeta);
                         const bool mem_tripped = watchdog && watchdog->TrippedByMemory();
                         watchdog.reset();
                         if (dec.has_value()) {
                             frame = std::move(*dec);
+                            if (pmeta.ok && !pmeta.loader_name.empty()) loader = pmeta.loader_name;
                             ok = true;
                             if (frame.is_partial_preview ||
                                 frame.source_width > frame.width ||
@@ -207,6 +214,7 @@ std::unique_ptr<ViewerSession> BootCreateViewerWindow(
                 c->slot->is_webview_deferred = wv_deferred;
                 c->slot->deferred_w = def_w;
                 c->slot->deferred_h = def_h;
+                c->slot->plugin_meta = std::move(pmeta);
                 c->slot->completed.store(true, std::memory_order_release);
             }
 

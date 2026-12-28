@@ -961,7 +961,7 @@ if(libheif_FOUND AND FFMPEG_FOUND)
             $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/OPT:REF;/OPT:ICF>
         )
     endif()
-    target_include_directories(media_ffmpeg PRIVATE QuickView ${FFMPEG_INCLUDE_DIRS})
+    target_include_directories(media_ffmpeg PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/core/plugin/abi" ${FFMPEG_INCLUDE_DIRS})
     target_link_directories(media_ffmpeg PRIVATE ${FFMPEG_LIBRARY_DIRS})
     target_link_libraries(media_ffmpeg PRIVATE
         heif

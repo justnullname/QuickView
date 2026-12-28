@@ -1,4 +1,5 @@
 #pragma once
+#include "viewer_plugin_decoder.h"
 #include "qv_codecs/archive_vfs.h"
 #include "qv_codecs/decoder.h"
 #include "qv_codecs/svg_classifier.h"
@@ -45,7 +46,11 @@ public:
         qv::pal::IPlatform& platform,
         qv::core::IByteSource& src,
         std::string_view ext_utf8,
-        const qv::codecs::DecodeRequest& req);
+        const qv::codecs::DecodeRequest& req,
+        qv::core::IPluginHost* plugin_host = nullptr,
+        const qv::core::ConfigStore* config_store = nullptr,
+        std::string_view file_path_utf8 = {},
+        PluginDecodeMeta* out_plugin_meta = nullptr);
 
     // Notifies bridge that a new path is active; handles WebView2 complex SVG routing,
     // static PlutoSVG ROI state, and animation decoder arming.

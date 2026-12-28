@@ -109,6 +109,13 @@ struct InfoPanelData {
     uint32_t                  hist_r[256] = {};
     uint32_t                  hist_g[256] = {};
     uint32_t                  hist_b[256] = {};
+
+    struct PluginInfoRow {
+        std::string key_utf8;
+        std::string value_utf8;
+        std::string copy_utf8;
+    };
+    std::vector<PluginInfoRow> plugin_info_rows{};
 };
 
 struct InfoPanelConfig {

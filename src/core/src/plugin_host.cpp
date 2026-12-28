@@ -1,6 +1,8 @@
 #include "qv_core/plugin_host.h"
+#include "qv_core/str_util.h"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -39,22 +41,11 @@ void HostFreeBuffer(void*, uint8_t* ptr) noexcept {
     ::operator delete(raw);
 }
 
-uint32_t BytesPerPixelForQvxFormat(QVX_PixelFormat fmt) noexcept {
-    switch (fmt) {
-        case QVX_PIXFMT_RGBA16F:
-        case QVX_PIXFMT_RGBA16U: return 8u;
-        case QVX_PIXFMT_RGBA32F: return 16u;
-        case QVX_PIXFMT_NV12:
-        case QVX_PIXFMT_P010:    return 1u;
-        default:                 return 4u;
-    }
-}
-
 bool IsValidHeaderAbi(uint32_t abi_ver) noexcept {
-    const uint32_t maj = (abi_ver >> 16u) & 0xFFFFu;
-    const uint32_t min = (abi_ver >> 8u) & 0xFFu;
-    return maj == 3u && min <= 3u;
-}
+        const uint32_t maj = (abi_ver >> 16u) & 0xFFFFu;
+        const uint32_t min = (abi_ver >> 8u) & 0xFFu;
+        return maj == 3u && min <= 3u;
+    }
 
 struct HostPathCtx {
     std::string* plugin_dir = nullptr;
@@ -84,30 +75,7 @@ void CachedDecoderDoc::Release() noexcept {
     }
 }
 
-bool ValidateQvxDecoderFrame(const QVX_DecoderFrame& frame,
-                             void (*free_fn)(void*, uint8_t*),
-                             void* host_ctx) noexcept {
-    auto reject = [&]() noexcept {
-        if (free_fn) {
-            if (frame.pixels) free_fn(host_ctx, frame.pixels);
-            if (frame.icc_data) free_fn(host_ctx, frame.icc_data);
-            if (frame.struct_size >= sizeof(QVX_DecoderFrame) && frame.gainmap_pixels) {
-                free_fn(host_ctx, frame.gainmap_pixels);
-            }
-        }
-        return false;
-    };
-
-    if (frame.width == 0u || frame.height == 0u || frame.width > kMaxQvxFrameDim || frame.height > kMaxQvxFrameDim || !frame.pixels) return reject();
-    const uint64_t min_row = static_cast<uint64_t>(frame.width) * BytesPerPixelForQvxFormat(frame.format);
-    const uint64_t total_bytes = static_cast<uint64_t>(frame.stride) * static_cast<uint64_t>(frame.height);
-    if (static_cast<uint64_t>(frame.stride) < min_row || total_bytes == 0u || total_bytes > kMaxQvxFrameBytes) return reject();
-    if (frame.struct_size >= sizeof(QVX_DecoderFrame) && frame.gainmap_pixels) {
-        const uint64_t gm_bytes = static_cast<uint64_t>(frame.gainmap_stride) * static_cast<uint64_t>(frame.gainmap_height);
-        if (frame.gainmap_width == 0u || frame.gainmap_height == 0u || frame.gainmap_stride < frame.gainmap_width || gm_bytes > kMaxQvxGainmapBytes) return reject();
-    }
-    return true;
-}
+void PluginHostFreeBuffer(void* alloc_ctx, void* ptr) noexcept { HostFreeBuffer(alloc_ctx, static_cast<uint8_t*>(ptr)); }
 
 class PluginHost final : public IPluginHost {
 public:
@@ -278,25 +246,20 @@ public:
 
     bool ApplyPluginParamNumber(std::string_view plugin_id, std::string_view param_id, float value) override {
         const QVX_PluginHeader* hdr = nullptr;
-        {
-            std::lock_guard<std::mutex> lk(mtx_);
-            if (auto* s = FindSlotLocked(plugin_id); s && s->is_loaded && !s->shutdown_called) hdr = s->header;
-        }
+        { std::lock_guard<std::mutex> lk(mtx_); if (auto* s = FindSlotLocked(plugin_id); s && s->is_loaded && !s->shutdown_called) hdr = s->header; }
         if (!hdr || !hdr->set_param_number) return false;
-        const std::string key_z(param_id);
-        return hdr->set_param_number(key_z.c_str(), value) == QVX_OK;
+        const bool ok = hdr->set_param_number(std::string(param_id).c_str(), value) == QVX_OK;
+        if (ok) InvalidateDecoderCache(plugin_id);
+        return ok;
     }
 
     bool ApplyPluginParamString(std::string_view plugin_id, std::string_view param_id, std::string_view val) override {
         const QVX_PluginHeader* hdr = nullptr;
-        {
-            std::lock_guard<std::mutex> lk(mtx_);
-            if (auto* s = FindSlotLocked(plugin_id); s && s->is_loaded && !s->shutdown_called) hdr = s->header;
-        }
+        { std::lock_guard<std::mutex> lk(mtx_); if (auto* s = FindSlotLocked(plugin_id); s && s->is_loaded && !s->shutdown_called) hdr = s->header; }
         if (!hdr || !hdr->set_param_string) return false;
-        const std::string key_z(param_id);
-        const std::string val_z(val);
-        return hdr->set_param_string(key_z.c_str(), val_z.c_str()) == QVX_OK;
+        const bool ok = hdr->set_param_string(std::string(param_id).c_str(), std::string(val).c_str()) == QVX_OK;
+        if (ok) InvalidateDecoderCache(plugin_id);
+        return ok;
     }
 
     size_t BindContributesToCommandBus(CommandBus& bus) override {
@@ -440,6 +403,62 @@ public:
             }
         }
         for (size_t i = 0u; i < ecnt; ++i) evicted[i]->Release();
+    }
+    const PluginDescriptor* FindDecoderForExtension(std::string_view ext_lower, QVX_DecoderPriority prio, const ConfigStore* cfg_store) const noexcept override {
+        return registry_.FindDecoderForExtension(ext_lower, prio, cfg_store);
+    }
+    void CollectDynamicDecoderExtensions(QVX_DecoderRole role, std::vector<std::string>& out_exts) const override {
+        registry_.CollectDynamicDecoderExtensions(role, out_exts);
+    }
+    bool DecodePluginMemoryStream(std::string_view plugin_id, std::string_view virtual_name_utf8, const uint8_t* mem_buf, size_t mem_len,
+                                  uint32_t page_index, const QVX_DecoderDecodeParams& params, const QVX_CancelToken* cancel,
+                                  QVX_DecoderFrame& out_frame, uint32_t* out_page_count) override {
+        if (!mem_buf || mem_len == 0u || shutting_down_.load(std::memory_order_acquire) || !EnsurePluginLoaded(plugin_id)) return false;
+        const QVX_Decoder_VTable* vt = nullptr; std::atomic<int32_t>* active_ctr = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(mtx_); LoadedSlot* s = FindSlotLocked(plugin_id);
+            if (!s || !s->is_loaded || s->shutdown_called || !s->decoder_vt || !s->decoder_vt->open_document || !s->decoder_vt->decode_page) return false;
+            vt = s->decoder_vt; active_ctr = &s->active_leases; active_ctr->fetch_add(1, std::memory_order_acq_rel);
+        }
+        QVX_DecoderDoc doc = nullptr;
+        const bool opened = (vt->open_document(std::string(virtual_name_utf8).c_str(), mem_buf, mem_len, &doc) == QVX_OK && doc);
+        bool ok = false;
+        if (opened) {
+            if (out_page_count && vt->get_page_info) {
+                QVX_DecoderPageInfo pi{}; pi.struct_size = sizeof(pi);
+                if (vt->get_page_info(doc, page_index, &pi) == QVX_OK && pi.page_count > 0u) *out_page_count = pi.page_count;
+            }
+            ok = (vt->decode_page(doc, page_index, &params, cancel, &out_frame) == QVX_OK);
+            if (vt->close_document) vt->close_document(doc);
+        }
+        active_ctr->fetch_sub(1, std::memory_order_release);
+        return ok;
+    }
+    bool QueryPluginInfoRows(std::string_view file_path_utf8, std::string_view ext_lower, const std::atomic<bool>* cancel_flag,
+                             std::vector<PluginInfoRowCopy>& out_rows) override {
+        out_rows.clear();
+        if (file_path_utf8.empty() || shutting_down_.load(std::memory_order_acquire)) return false;
+        const auto matches = registry_.CollectMatchingInfoRowPlugins(ext_lower, config_store_);
+        if (matches.empty()) return false;
+        struct CancelCtx { const std::atomic<bool>* flag; std::chrono::steady_clock::time_point deadline; } cctx{cancel_flag, std::chrono::steady_clock::now() + std::chrono::milliseconds(200)};
+        const QVX_CancelToken tok{[](void* c) -> bool { auto* x = static_cast<CancelCtx*>(c); return (x->flag && x->flag->load(std::memory_order_acquire)) || std::chrono::steady_clock::now() >= x->deadline; }, &cctx};
+        const std::string path_z(file_path_utf8);
+        for (const auto& pid : matches) {
+            if (tok.check_cancel(&cctx) || !EnsurePluginLoaded(pid)) break;
+            const QVX_PluginHeader* hdr = GetLoadedHeader(pid);
+            if (!hdr || hdr->struct_size < QVX_PLUGIN_HEADER_V3_3_INFO_ROWS_SIZE || !hdr->query_info_rows || !hdr->free_info_rows) continue;
+            QVX_InfoRowList list{}; list.struct_size = sizeof(list);
+            if (hdr->query_info_rows(path_z.c_str(), &tok, &list) == QVX_OK && list.rows) {
+                const uint32_t rc = std::min<uint32_t>(list.row_count, 64u);
+                for (uint32_t i = 0u; i < rc; ++i) {
+                    const auto& row = list.rows[i];
+                    if (row.struct_size < sizeof(QVX_InfoRow) || !row.key_utf8 || !row.value_utf8) continue;
+                    out_rows.push_back({row.key_utf8, row.value_utf8, row.copy_utf8 ? row.copy_utf8 : row.value_utf8});
+                }
+                hdr->free_info_rows(&list);
+            }
+        }
+        return !out_rows.empty();
     }
     void ShutdownAllSafe() noexcept override {
         shutting_down_.store(true, std::memory_order_release);

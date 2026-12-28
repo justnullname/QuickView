@@ -1,7 +1,9 @@
 #define PSAPI_VERSION 2
 #include "bench_hooks.h"
 #include "viewer_media_bridge.h"
+#include "viewer_plugin_decoder.h"
 #include "qv_codecs/preview_extractor.h"
+#include "qv_core/plugin_host.h"
 #include "qv_core/str_util.h"
 #include <windows.h>
 #include <psapi.h>
@@ -245,6 +247,29 @@ int RunHeadlessDecodeBenchmark(const BenchContext& ctx, qv::pal::IPlatform& plat
     if (!src) {
         src = platform.OpenByteSource(ctx.input_path_utf8, true);
     }
+    const bool from_archive = !archive_img_bytes.empty();
+    std::unique_ptr<qv::core::IPluginLoader> plugin_loader;
+    std::unique_ptr<qv::core::IPluginHost> plugin_host;
+    qv::core::ConfigStore bench_cfg;
+    auto bench_fs = qv::pal::CreateWin32FileSystem();
+    if (!ctx.config_path_utf8.empty()) {
+        std::vector<uint8_t> cbytes;
+        if (qv::pal::ReadWholeFileBytes(ctx.config_path_utf8, cbytes)) {
+            (void)bench_cfg.LoadFromJsonBytes(cbytes);
+        }
+    }
+    if (IsPluginEligibleExtension(effective_ext) && bench_fs) {
+        plugin_loader = qv::pal::CreateWin32PluginLoader();
+        if (plugin_loader) {
+            plugin_host = qv::core::CreatePluginHost(plugin_loader.get(), bench_fs.get(), &bench_cfg);
+            std::vector<qv::core::PluginRootDir> roots;
+            std::string data_root;
+            plugin_loader->ResolvePluginRoots(platform.ExeDirUtf8(), platform.IsPackagedMsix(),
+                                              platform.IsPortableMode(), roots, data_root);
+            (void)plugin_host->ScanManifestsStatic(roots, data_root, "en-US");
+        }
+    }
+    const std::string_view plugin_path = from_archive ? std::string_view{} : std::string_view(ctx.input_path_utf8);
     if (src) {
         const auto probe = registry->DetectAndProbe(*src, effective_ext);
         loader_name.assign(probe.format_name);
@@ -258,6 +283,7 @@ int RunHeadlessDecodeBenchmark(const BenchContext& ctx, qv::pal::IPlatform& plat
             const uint64_t ts = QueryQpcNow();
             bool ok = false;
             bool capped = false;
+            PluginDecodeMeta pmeta{};
 
             if (is_preview) {
                 qv::codecs::PreviewRequest preq{};
@@ -276,13 +302,16 @@ int RunHeadlessDecodeBenchmark(const BenchContext& ctx, qv::pal::IPlatform& plat
                     dreq.target_max_edge = 512u;
                     dreq.is_thumbnail = true;
                     dreq.allow_yuv_output = false;
-                    auto dres = ViewerMediaBridge::DecodeWithPalFallback(*registry, platform, *src, effective_ext, dreq);
+                    auto dres = ViewerMediaBridge::DecodeWithPalFallback(
+                        *registry, platform, *src, effective_ext, dreq,
+                        plugin_host.get(), &bench_cfg, plugin_path, &pmeta);
                     if (dres.has_value()) {
                         ok = true;
                         dec_w = dres->width;
                         dec_h = dres->height;
                         if (dres->source_width > 0) src_w = dres->source_width;
                         if (dres->source_height > 0) src_h = dres->source_height;
+                        if (pmeta.ok && !pmeta.loader_name.empty()) loader_name = pmeta.loader_name;
                     } else if (dres.error() == qv::codecs::DecodeError::BudgetExceeded) {
                         capped = true;
                     }
@@ -291,13 +320,16 @@ int RunHeadlessDecodeBenchmark(const BenchContext& ctx, qv::pal::IPlatform& plat
                 qv::codecs::DecodeRequest dreq{};
                 dreq.target_max_edge = 0u;
                 dreq.allow_yuv_output = true;
-                auto dres = ViewerMediaBridge::DecodeWithPalFallback(*registry, platform, *src, effective_ext, dreq);
+                auto dres = ViewerMediaBridge::DecodeWithPalFallback(
+                    *registry, platform, *src, effective_ext, dreq,
+                    plugin_host.get(), &bench_cfg, plugin_path, &pmeta);
                 if (dres.has_value()) {
                     ok = true;
                     dec_w = dres->width;
                     dec_h = dres->height;
                     src_w = dres->source_width ? dres->source_width : dres->width;
                     src_h = dres->source_height ? dres->source_height : dres->height;
+                    if (pmeta.ok && !pmeta.loader_name.empty()) loader_name = pmeta.loader_name;
                 } else if (dres.error() == qv::codecs::DecodeError::BudgetExceeded) {
                     capped = true;
                 }

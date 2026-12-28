@@ -59,6 +59,7 @@ struct BootFrameSlot {
     bool                              is_webview_deferred = false;
     uint32_t                          deferred_w = 0;
     uint32_t                          deferred_h = 0;
+    PluginDecodeMeta                  plugin_meta{};
     std::atomic<bool>                 completed{false};
     std::atomic<qv::pal::IWindow*>    bound_window{nullptr};
 };
@@ -73,6 +74,7 @@ class ViewerSession {
     friend class ViewerModalBridge;
     friend class ViewerSettingsBridge;
     friend class ViewerPluginBridge;
+    friend class ViewerBookMode;
     friend struct ViewerSessionTestAccessor;
 public:
     static constexpr uint32_t kMsgGpuReady = 1u;        // WM_APP + 1 (matches D3D11RhiDevice)
@@ -117,6 +119,7 @@ private:
         std::string          path_utf8;
         std::string          loader_name;
         qv::core::PixelFrame frame;
+        PluginDecodeMeta     plugin_meta{};
         bool                 ok = false;
         bool                 ram_guard_skipped = false;
         bool                 is_webview_deferred = false;

@@ -1,4 +1,5 @@
 #include "viewer_input_router.h"
+#include "viewer_plugin_bridge.h"
 #include "qv_core/hotkey_table.h"
 #include "qv_core/mouse_gesture_table.h"
 #include "viewer_gallery_bridge.h"
@@ -107,6 +108,9 @@ void ViewerInputRouter::RegisterCommands(ViewerSession& session, ViewerUiBridge&
         qv::core::WHEN_HAS_IMAGE,
         [](void* c, const qv::core::CommandContext&) {
             auto* s = static_cast<ViewerSession*>(c);
+            if (s->ui_bridge_ && s->ui_bridge_->PluginBridge() && s->ui_bridge_->PluginBridge()->BookMode().IsMultiPage()) {
+                return s->ui_bridge_->PluginBridge()->BookMode().TryJumpToPage(*s, *s->ui_bridge_, 0u);
+            }
             if (!s->navigator_) return false;
             if (s->navigator_->IsSeedOnly()) {
                 (void)s->navigator_->HydrateDirectory();
@@ -120,6 +124,10 @@ void ViewerInputRouter::RegisterCommands(ViewerSession& session, ViewerUiBridge&
         qv::core::WHEN_HAS_IMAGE,
         [](void* c, const qv::core::CommandContext&) {
             auto* s = static_cast<ViewerSession*>(c);
+            if (s->ui_bridge_ && s->ui_bridge_->PluginBridge() && s->ui_bridge_->PluginBridge()->BookMode().IsMultiPage()) {
+                const uint32_t pc = s->ui_bridge_->PluginBridge()->BookMode().PageCount();
+                return s->ui_bridge_->PluginBridge()->BookMode().TryJumpToPage(*s, *s->ui_bridge_, pc > 0u ? pc - 1u : 0u);
+            }
             if (!s->navigator_) return false;
             if (s->navigator_->IsSeedOnly()) {
                 (void)s->navigator_->HydrateDirectory();

@@ -6,7 +6,8 @@ namespace qv::pal::fallback {
 
 bool RasterizePdfPage(qv::core::IByteSource& src, uint32_t page_index,
                       const float* norm_rect, uint32_t target_max_edge_or_w,
-                      uint32_t explicit_h, qv::core::PixelFrame& out_frame);
+                      uint32_t explicit_h, qv::core::PixelFrame& out_frame,
+                      uint32_t* out_page_count = nullptr);
 
 bool RasterizeMetafile(qv::core::IByteSource& src, uint32_t max_edge,
                        qv::core::PixelFrame& out_frame);

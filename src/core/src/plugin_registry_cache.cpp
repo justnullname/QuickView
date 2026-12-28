@@ -119,6 +119,14 @@ bool PluginRegistry::TryLoadCache(std::string_view cache_path, std::string_view 
         for (auto& k : d.keybindings) {
             if (!r.Str(k.command_id) || !r.U16(k.vk) || !r.U8(k.modifiers)) return false;
         }
+        if (!r.U32(n) || n > 128u) return false;
+        d.info_row_hooks.resize(n);
+        for (auto& h : d.info_row_hooks) {
+            uint32_t m = 0u;
+            if (!r.U32(reinterpret_cast<uint32_t&>(h.order)) || !r.U32(m) || m > 128u) return false;
+            h.extensions.resize(m);
+            for (auto& ex : h.extensions) if (!r.Str(ex)) return false;
+        }
         loaded.push_back(std::move(d));
     }
     plugins_ = std::move(loaded);
@@ -170,6 +178,12 @@ void PluginRegistry::SaveCache(std::string_view cache_path, std::string_view lan
         PutU32(buf, static_cast<uint32_t>(d.keybindings.size()));
         for (const auto& k : d.keybindings) {
             PutStr(buf, k.command_id); PutU16(buf, k.vk); PutU8(buf, k.modifiers);
+        }
+        PutU32(buf, static_cast<uint32_t>(d.info_row_hooks.size()));
+        for (const auto& h : d.info_row_hooks) {
+            PutU32(buf, static_cast<uint32_t>(h.order));
+            PutU32(buf, static_cast<uint32_t>(h.extensions.size()));
+            for (const auto& ex : h.extensions) PutStr(buf, ex);
         }
     }
     (void)loader_->WriteFileBytesAtomic(cache_path, buf);

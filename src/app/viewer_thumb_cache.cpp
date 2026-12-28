@@ -287,18 +287,15 @@ void ViewerGalleryBridge::RequestVisibleThumbs(size_t first_idx, size_t last_idx
         }
 
         struct ThumbJobCtx {
-            ViewerGalleryBridge*               self;
-            std::shared_ptr<std::atomic<bool>> alive;
-            qv::pal::IPlatform*                platform;
-            qv::codecs::CodecRegistry*         codecs;
-            std::string                        path_utf8;
-            std::string                        ext_lower;
-            uint32_t                           tier_px;
-            uint64_t                           epoch;
-            bool                               in_flight_released = false;
+            ViewerGalleryBridge* self; std::shared_ptr<std::atomic<bool>> alive;
+            qv::pal::IPlatform* platform; qv::codecs::CodecRegistry* codecs;
+            qv::core::IPluginHost* plugin_host; const qv::core::ConfigStore* cfg_store;
+            std::string path_utf8; std::string ext_lower; uint32_t tier_px; uint64_t epoch;
+            bool in_flight_released = false;
         };
         auto* jctx = new ThumbJobCtx{
-            this, alive_, platform, codecs, item->full_path_utf8, item->ext_lower, desired_tier_px, cur_epoch, false};
+            this, alive_, platform, codecs, bound_session_->services_.plugin_host.get(), &bound_session_->services_.config_store,
+            item->full_path_utf8, item->ext_lower, desired_tier_px, cur_epoch, false};
 
         qv::core::JobDesc job{};
         job.lane = qv::core::JobLane::ThumbnailAndIo;
@@ -331,7 +328,7 @@ void ViewerGalleryBridge::RequestVisibleThumbs(size_t first_idx, size_t last_idx
                     qv::codecs::DecodeRequest req{};
                     req.target_max_edge = c->tier_px; req.is_thumbnail = true;
                     req.fast_first_frame_preview = true; req.allow_yuv_output = false; req.cancel_flag = cancel_flag;
-                    auto r = ViewerMediaBridge::DecodeWithPalFallback(*c->codecs, *c->platform, *src, c->ext_lower, req);
+                    auto r = ViewerMediaBridge::DecodeWithPalFallback(*c->codecs, *c->platform, *src, c->ext_lower, req, c->plugin_host, c->cfg_store, c->path_utf8);
                     if (r.has_value() && r->IsValid()) {
                         frame = std::move(*r);
                         DownscaleThumbnailFrameIfNeeded(frame, c->tier_px);

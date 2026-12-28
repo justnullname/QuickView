@@ -1,6 +1,7 @@
 #include "viewer_toolbar_commands.h"
 #include "viewer_gallery_bridge.h"
 #include "viewer_media_bridge.h"
+#include "viewer_plugin_bridge.h"
 #include "viewer_session.h"
 #include "viewer_titan_bridge.h"
 #include "viewer_ui_bridge.h"
@@ -24,6 +25,9 @@ void ViewerToolbarCommands::RedrawAfterViewMutate(ViewerSession& s) noexcept {
     }
     if (s.media_bridge_ && s.media_bridge_->IsWebViewSvgActive() && s.window_) {
         s.window_->SetTimerMs(ViewerSession::kTimerSvgRoi, 50u);
+    }
+    if (s.ui_bridge_ && s.ui_bridge_->PluginBridge()) {
+        s.ui_bridge_->PluginBridge()->BookMode().ScheduleVectorRoiIfNeeded(s);
     }
 }
 
@@ -232,6 +236,9 @@ uint32_t ViewerToolbarCommands::ComputeWhenMask(const ViewerSession& session) no
     }
     if (session.color_bridge_ && session.color_bridge_->IsHdrOutputActive()) {
         mask |= qv::core::WHEN_IS_HDR_ACTIVE;
+    }
+    if (session.ui_bridge_ && session.ui_bridge_->PluginBridge() && session.ui_bridge_->PluginBridge()->BookMode().IsMultiPage()) {
+        mask |= qv::core::WHEN_IS_BOOK_MODE | qv::core::WHEN_IS_MULTIPAGE;
     }
     return mask;
 }
