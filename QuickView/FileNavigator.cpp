@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "LocalizedText.h"
 #include "FileNavigator.h"
 #include <shlobj.h>
 #include <exdisp.h>
@@ -698,7 +699,7 @@ std::wstring FileNavigator::Next(bool /*unused*/) {
             if (stepPath.empty() && g_runtime.NavTraverse) {
                 std::wstring nextFolderImg = FindAdjacentFolderImage(true);
                 if (!nextFolderImg.empty()) {
-                    m_crossFolderMessage = L">>> Entering [" + std::wstring(QuickView::FileNameView(QuickView::ParentPathView(nextFolderImg))) + L"] >>>";
+                    m_crossFolderMessage = AppStrings::ZhCN(L">>> Entering [", L">>> 进入 [") + std::wstring(QuickView::FileNameView(QuickView::ParentPathView(nextFolderImg))) + L"] >>>";
                     return nextFolderImg;
                 }
             }
@@ -739,7 +740,7 @@ std::wstring FileNavigator::Next(bool /*unused*/) {
         if (shouldTraverse) {
             std::wstring nextFolderImg = FindAdjacentFolderImage(true);
             if (!nextFolderImg.empty()) {
-                m_crossFolderMessage = L">>> Entering [" + std::wstring(QuickView::FileNameView(QuickView::ParentPathView(nextFolderImg))) + L"] >>>";
+                m_crossFolderMessage = AppStrings::ZhCN(L">>> Entering [", L">>> 进入 [") + std::wstring(QuickView::FileNameView(QuickView::ParentPathView(nextFolderImg))) + L"] >>>";
                 return nextFolderImg;
             }
         }
@@ -800,7 +801,7 @@ std::wstring FileNavigator::Previous(bool /*unused*/) {
             if (stepPath.empty() && g_runtime.NavTraverse) {
                 std::wstring prevFolderImg = FindAdjacentFolderImage(false);
                 if (!prevFolderImg.empty()) {
-                    m_crossFolderMessage = L"<<< Entering [" + std::wstring(QuickView::FileNameView(QuickView::ParentPathView(prevFolderImg))) + L"] <<<";
+                    m_crossFolderMessage = AppStrings::ZhCN(L"<<< Entering [", L"<<< 进入 [") + std::wstring(QuickView::FileNameView(QuickView::ParentPathView(prevFolderImg))) + L"] <<<";
                     return prevFolderImg;
                 }
             }
@@ -841,7 +842,7 @@ std::wstring FileNavigator::Previous(bool /*unused*/) {
         if (shouldTraverse) {
             std::wstring prevFolderImg = FindAdjacentFolderImage(false);
             if (!prevFolderImg.empty()) {
-                m_crossFolderMessage = L"<<< Entering [" + std::wstring(QuickView::FileNameView(QuickView::ParentPathView(prevFolderImg))) + L"] <<<";
+                m_crossFolderMessage = AppStrings::ZhCN(L"<<< Entering [", L"<<< 进入 [") + std::wstring(QuickView::FileNameView(QuickView::ParentPathView(prevFolderImg))) + L"] <<<";
                 return prevFolderImg;
             }
         }

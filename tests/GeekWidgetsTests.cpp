@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "gtest/gtest.h"
 #include "GeekWidgets.h"
+#include "LocalizedText.h"
 
 using namespace QuickView::UI::GeekWidgets;
 
@@ -60,3 +61,25 @@ TEST(GeekWidgetsTests, CalculateSegmentWidthsSpan) {
     EXPECT_NEAR(widths[0] + widths[1], 200.f, 0.01f);
 }
 
+
+TEST(LocalizedTextTests, KeepsPanelKeysAndDecoderValuesIndependentOfLanguage) {
+    const auto previous = AppStrings::ActiveLanguage();
+    AppStrings::SetLanguage(AppStrings::Language::ChineseSimplified);
+    const std::wstring key = L"File";
+    EXPECT_EQ(AppStrings::InfoLabel(key), L"文件名");
+    EXPECT_EQ(key, L"File");
+    EXPECT_EQ(AppStrings::InfoLabel(L"HDR Pro"), L"HDR 详情");
+    EXPECT_EQ(AppStrings::InfoLabel(L"W.Bal"), L"白平衡");
+    EXPECT_EQ(AppStrings::InfoLabel(L"GPS"), L"GPS");
+    EXPECT_EQ(AppStrings::InfoValue(L"Aperture Priority"), L"光圈优先");
+    EXPECT_EQ(AppStrings::FormatDescription(L"10-bit AVIF [Lossless]"), L"10 位 AVIF [无损]");
+    EXPECT_EQ(AppStrings::FormatDescription(L"AlphaTest RGB"), L"AlphaTest RGB");
+    EXPECT_EQ(AppStrings::DownloadStatus(L"Downloading (52%)..."), L"下载中 (52%)...");
+    EXPECT_EQ(AppStrings::ExportFormat(L"AVIF Image (*.avif)"), L"AVIF 图像 (*.avif)");
+    AppStrings::SetLanguage(AppStrings::Language::English);
+    EXPECT_EQ(AppStrings::InfoLabel(key), L"File");
+    EXPECT_EQ(AppStrings::FormatDescription(L"8-bit Lossy"), L"8-bit Lossy");
+    AppStrings::SetLanguage(AppStrings::Language::ChineseTraditional);
+    EXPECT_EQ(AppStrings::InfoValue(L"Auto"), L"Auto");
+    AppStrings::SetLanguage(previous);
+}

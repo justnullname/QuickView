@@ -1,4 +1,5 @@
 #include "CompareController.h"
+#include "LocalizedText.h"
 #include "StringUtils.h"
 #include "AsyncJob.h"
 #include "SettingsOverlay.h"
@@ -165,7 +166,7 @@ std::wstring SettingsOverlay::GetRealWindowsVersion() {
             }
         }
     }
-    return L"Windows (Unknown)"; 
+    return AppStrings::ZhCN(L"Windows (Unknown)", L"Windows（未知版本）");
 }
 
 void SettingsOverlay::OnGlassMaterialChanged(bool save) {
@@ -230,7 +231,7 @@ std::wstring GetSystemInfo() {
 
     const char* hwTarget = ImageLoaderSimd::GetActiveTargetName();
     std::wstring targetW = QuickView::Utf8ToWide(hwTarget ? hwTarget : "");
-    std::wstring simd = L"SIMD: Highway " + targetW + L" [Active]";
+    std::wstring simd = L"SIMD: Highway " + targetW + AppStrings::ZhCN(L" [Active]", L" [已启用]");
 
     return osVer + L" | " + arch + L" | " + simd;
 }
@@ -420,6 +421,7 @@ const SettingsOverlay::TagCloudCacheEntry& SettingsOverlay::EnsureTagCloudLayout
         std::wstring_view optName = opt;
         if (opt == L"Size" && item.tagCloudNoLimit) optName = L"Size & Zoom";
 
+        optName = AppStrings::InfoLabel(optName);
         std::wstring displayText(optName);
         if (isActive && !item.tagCloudNoSort) {
             displayText = std::to_wstring(activeIndex) + L". " + std::wstring(optName);
@@ -469,7 +471,7 @@ void SettingsOverlay::ToggleTagCloudOption(SettingsItem& item, int idx) {
             if (item.tagCloudNoLimit || static_cast<int>(activeItems.size()) < kInfoPanelLiteMaxItems) {
                 activeItems.push_back(std::wstring(clickedOpt));
             } else {
-                item.statusText = L"Limit reached (max 8 items)";
+                item.statusText = AppStrings::ZhCN(L"Limit reached (max 8 items)", L"最多只能选择 8 项");
                 item.statusColor = D2D1::ColorF(1.0f, 0.35f, 0.35f, 1.0f);
                 item.statusSetTime = GetTickCount();
             }
@@ -1137,12 +1139,12 @@ namespace {
 
         s_aiUi.protocolOptions = {
             L"Google Gemini REST (models/...:generateContent)",
-            L"OpenAI Chat Completions (/chat/completions)",
-            L"OpenAI Images Generation (/images/generations)",
-            L"OpenAI Images Edit (/images/edits)",
-            L"Local SD WebUI / Forge (/sdapi/v1/img2img)",
-            L"Local ComfyUI (/prompt)",
-            L"Universal JSON POST (Custom)"
+            AppStrings::ZhCN(L"OpenAI Chat Completions (/chat/completions)", L"OpenAI 对话补全 (/chat/completions)"),
+            AppStrings::ZhCN(L"OpenAI Images Generation (/images/generations)", L"OpenAI 图像生成 (/images/generations)"),
+            AppStrings::ZhCN(L"OpenAI Images Edit (/images/edits)", L"OpenAI 图像编辑 (/images/edits)"),
+            AppStrings::ZhCN(L"Local SD WebUI / Forge (/sdapi/v1/img2img)", L"本地 SD WebUI / Forge (/sdapi/v1/img2img)"),
+            AppStrings::ZhCN(L"Local ComfyUI (/prompt)", L"本地 ComfyUI (/prompt)"),
+            AppStrings::ZhCN(L"Universal JSON POST (Custom)", L"通用 JSON POST（自定义）")
         };
 
         s_aiUi.maxResOptions = {
@@ -1515,7 +1517,7 @@ namespace {
 
                 // 2. Protocol Select ComboBox
                 SettingsItem itemProto;
-                itemProto.label = isZh ? L"API 协议标准 (Protocol)" : L"API Protocol Standard";
+                itemProto.label = isZh ? L"API 协议" : L"API Protocol Standard";
                 itemProto.type = OptionType::ComboBox;
                 itemProto.pIntVal = &s_aiUi.profileProtocolIndices[i];
                 itemProto.pStrVal = reinterpret_cast<std::wstring*>(i);
@@ -1908,7 +1910,7 @@ namespace {
             newAct.id = GenerateUniqueCustomId("action_custom_", [&](const std::string& cid) {
                 return std::any_of(acts.begin(), acts.end(), [&](const auto& a) { return a.id == cid; });
             });
-            newAct.name = L"Action " + std::to_wstring(acts.size() + 1);
+            newAct.name = AppStrings::ZhCN(L"Action ", L"动作 ") + std::to_wstring(acts.size() + 1);
             newAct.promptTemplate = L"Describe or modify the image";
             newAct.negativePrompt = L"blurry, noise, low quality, artifacts, distorted, bad quality";
             newAct.scopeMode = QuickView::AI::ScopeMode::FullImage;
@@ -1935,7 +1937,7 @@ namespace {
             if (i < 9) swprintf_s(actNumBuf, L"[%d] ", static_cast<int>(i + 1));
             else swprintf_s(actNumBuf, L"[•] ");
 
-            std::wstring actTitle = actNumBuf + a.name;
+            std::wstring actTitle = actNumBuf + AppStrings::ActionLabel(a.id, a.name);
             SettingsItem itemActCard = { actTitle, OptionType::AccordionCardHeader, nullptr };
             itemActCard.isActivated = s_aiUi.actionExpanded[i];
             itemActCard.pIntVal = reinterpret_cast<int*>(i);
@@ -2141,7 +2143,7 @@ namespace {
 
                     // Sampling Steps ComboBox
                     SettingsItem itemSteps;
-                    itemSteps.label = IsSimplifiedChinese() ? L"采样步数 (Steps)" : L"Sampling Steps";
+                    itemSteps.label = IsSimplifiedChinese() ? L"采样步数" : L"Sampling Steps";
                     itemSteps.tooltipText = IsSimplifiedChinese() ?
                         L"扩散迭代步数（仅生图/扩散模型生效）。25 步为兼顾画质与耗时的推荐平衡点；更高步数细节更细腻但耗时成倍增加。" :
                         L"Sampling iterations for diffusion. 25 steps is the recommended golden balance between quality and latency.";
@@ -2227,14 +2229,14 @@ void SettingsOverlay::BuildGeneralTab(SettingsTab& tabGeneral) {
     // Language ComboBox
     SettingsItem itemLang = { AppStrings::g.Settings_Label_Language, OptionType::ComboBox, nullptr, nullptr, BindEnum(&g_config.Language) };
     { const std::wstring_view opts[] = { 
-        L"Auto", 
-        L"English", 
-        L"Chinese (Simplified)", 
-        L"Chinese (Traditional)", 
-        L"Japanese", 
-        L"Russian", 
-        L"German", 
-        L"Spanish" 
+        AppStrings::ZhCN(L"Auto", L"自动"),
+        AppStrings::ZhCN(L"English", L"英语"),
+        AppStrings::ZhCN(L"Chinese (Simplified)", L"简体中文"),
+        AppStrings::ZhCN(L"Chinese (Traditional)", L"繁体中文"),
+        AppStrings::ZhCN(L"Japanese", L"日语"),
+        AppStrings::ZhCN(L"Russian", L"俄语"),
+        AppStrings::ZhCN(L"German", L"德语"),
+        AppStrings::ZhCN(L"Spanish", L"西班牙语")
     }; AssignOptions(itemLang, opts); }
     itemLang.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) {
         AppStrings::SetLanguage((AppStrings::Language)g_config.Language);
@@ -3108,7 +3110,7 @@ void SettingsOverlay::BuildVisualsTab(SettingsTab& tabVisuals) {
     scaleOption.label = AppStrings::g.Settings_Label_InfoPanelScale;
     scaleOption.type = OptionType::ComboBox;
     scaleOption.pIntVal = &g_config.InfoPanelScale;
-    { const std::wstring_view opts[] = { L"Global", L"100%", L"125%", L"150%", L"175%", L"200%" }; AssignOptions(scaleOption, opts); }
+    { const std::wstring_view opts[] = { AppStrings::ZhCN(L"Global", L"跟随全局设置"), L"100%", L"125%", L"150%", L"175%", L"200%" }; AssignOptions(scaleOption, opts); }
     scaleOption.onChange = []([[maybe_unused]] SettingsOverlay* overlay, [[maybe_unused]] SettingsItem* item) { SaveConfig(); };
     tabVisuals.items.push_back(std::move(scaleOption));
     // --- Slideshow ---
@@ -3621,7 +3623,7 @@ void SettingsOverlay::BuildImageTab(SettingsTab& tabImage) {
         ZeroMemory(&ofn, sizeof(ofn));
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = g_mainHwnd;
-        ofn.lpstrFilter = L"ICC Profiles (*.icc;*.icm)\0*.icc;*.icm\0All Files (*.*)\0*.*\0";
+        ofn.lpstrFilter = AppStrings::ZhCN(L"ICC Profiles (*.icc;*.icm)\0*.icc;*.icm\0All Files (*.*)\0*.*\0", L"ICC 配置文件 (*.icc;*.icm)\0*.icc;*.icm\0所有文件 (*.*)\0*.*\0");
         ofn.lpstrFile = filename;
         ofn.nMaxFile = MAX_PATH;
         ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
@@ -4340,10 +4342,10 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                             const ActiveDownloadEntry dl = findDownload(act.key);
                             if (dl.isDownloading) {
                                 itemUpd.progress = dl.progress;
-                                itemUpd.buttonText = dl.statusText;
+                                itemUpd.buttonText = AppStrings::DownloadStatus(dl.statusText);
                                 itemUpd.isDisabled = true;
                             } else if (!dl.statusText.empty()) {
-                                itemUpd.buttonText = dl.statusText;
+                                itemUpd.buttonText = AppStrings::DownloadStatus(dl.statusText);
                             } else {
                                 std::wstring wVer = Utf8ToWide(rp.version);
                                 wchar_t updBuf[128]{};
@@ -4400,10 +4402,10 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                             const ActiveDownloadEntry dl = findDownload(act.key);
                             if (dl.isDownloading) {
                                 itemDl.progress = dl.progress;
-                                itemDl.buttonText = dl.statusText;
+                                itemDl.buttonText = AppStrings::DownloadStatus(dl.statusText);
                                 itemDl.isDisabled = true;
                             } else if (!dl.statusText.empty()) {
-                                itemDl.buttonText = dl.statusText;
+                                itemDl.buttonText = AppStrings::DownloadStatus(dl.statusText);
                             }
                             itemDl.onChange = [](SettingsOverlay* overlay, SettingsItem* item) {
                                 if (!item || !item->pIntVal) return;
@@ -4774,10 +4776,10 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                         const ActiveDownloadEntry dl = findDownload(act.key);
                         if (dl.isDownloading) {
                             itemAsset.progress = dl.progress;
-                            itemAsset.buttonText = dl.statusText;
+                            itemAsset.buttonText = AppStrings::DownloadStatus(dl.statusText);
                             itemAsset.isDisabled = true;
                         } else if (!dl.statusText.empty()) {
-                            itemAsset.buttonText = dl.statusText;
+                            itemAsset.buttonText = AppStrings::DownloadStatus(dl.statusText);
                         }
                         itemAsset.onChange = [](SettingsOverlay* overlay, SettingsItem* item) {
                             if (!item || !item->pIntVal) return;
@@ -4926,10 +4928,10 @@ void SettingsOverlay::BuildPluginsTab(SettingsTab& tabPlugins) {
                 const ActiveDownloadEntry dl = findDownload(act.key);
                 if (dl.isDownloading) {
                     itemMkt.progress = dl.progress;
-                    itemMkt.buttonText = dl.statusText;
+                    itemMkt.buttonText = AppStrings::DownloadStatus(dl.statusText);
                     itemMkt.isDisabled = true;
                 } else if (!dl.statusText.empty()) {
-                    itemMkt.buttonText = dl.statusText;
+                    itemMkt.buttonText = AppStrings::DownloadStatus(dl.statusText);
                 }
                 itemMkt.onChange = [](SettingsOverlay* overlay, SettingsItem* item) {
                     if (!item || !item->pIntVal) return;
@@ -5267,7 +5269,7 @@ void SettingsOverlay::BuildAdvancedTab(SettingsTab& tabAdvanced) {
              std::wstring status;
              if (policy.enablePrefetch) {
                  wchar_t buf[64];
-                 swprintf_s(buf, L"Limit: %d MB | +%d", (int)(policy.maxCacheMemory / 1024 / 1024), policy.lookAheadCount);
+                 swprintf_s(buf, AppStrings::ZhCN(L"Limit: %d MB | +%d", L"上限：%d MB | 预加载 +%d"), (int)(policy.maxCacheMemory / 1024 / 1024), policy.lookAheadCount);
                  status = buf;
              } else {
                  status = AppStrings::g.Settings_Option_Off;
@@ -5302,7 +5304,7 @@ void SettingsOverlay::BuildAdvancedTab(SettingsTab& tabAdvanced) {
         ZeroMemory(&ofn, sizeof(ofn));
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = g_mainHwnd;
-        ofn.lpstrFilter = L"Executable Files (*.exe;*.bat;*.cmd)\0*.exe;*.bat;*.cmd\0All Files (*.*)\0*.*\0";
+        ofn.lpstrFilter = AppStrings::ZhCN(L"Executable Files (*.exe;*.bat;*.cmd)\0*.exe;*.bat;*.cmd\0All Files (*.*)\0*.*\0", L"可执行文件 (*.exe;*.bat;*.cmd)\0*.exe;*.bat;*.cmd\0所有文件 (*.*)\0*.*\0");
         ofn.lpstrFile = filename;
         ofn.nMaxFile = MAX_PATH;
         ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
@@ -6310,8 +6312,10 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
         
         m_textFormatBadge->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         m_textFormatBadge->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        pRT->DrawText(L"Tab / ↑↓  Navigate", 18, m_textFormatBadge.Get(), hintRect1, m_brushTextDim.Get());
-        pRT->DrawText(L"Ctrl+Tab  Switch Tab", 20, m_textFormatBadge.Get(), hintRect2, m_brushTextDim.Get());
+        const std::wstring_view navigationHint = AppStrings::ZhCN(L"Tab / ↑↓  Navigate", L"Tab / ↑↓  导航");
+        pRT->DrawText(navigationHint.data(), static_cast<UINT32>(navigationHint.size()), m_textFormatBadge.Get(), hintRect1, m_brushTextDim.Get());
+        const std::wstring_view tabHint = AppStrings::ZhCN(L"Ctrl+Tab  Switch Tab", L"Ctrl+Tab  切换选项卡");
+        pRT->DrawText(tabHint.data(), static_cast<UINT32>(tabHint.size()), m_textFormatBadge.Get(), hintRect2, m_brushTextDim.Get());
 
         // 3. Content Area (Right portion of HUD)
         float contentX = hudX + sidebarW + padding;
@@ -6736,7 +6740,7 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
                 D2D1_RECT_F btnRect = D2D1::RectF(contentX, contentY, contentX + contentW, contentY + 36.0f * s);
                 item.rect = btnRect;
                 item.interactRect = btnRect;
-                bool isUpToDate = (item.statusText == L"Up to date");
+                bool isUpToDate = (item.statusText == AppStrings::g.Settings_Status_UpToDate);
                 std::wstring text = item.statusText.empty() ? item.buttonText : item.statusText;
                 
                 using namespace QuickView::UI;
@@ -6840,7 +6844,7 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
                      float gapW = 8.0f * s;
                      float textW = 0.0f;
                      
-                     std::wstring label = L"Help / Keys";
+                     std::wstring label = AppStrings::ZhCN(L"Help / Keys", L"帮助与快捷键");
                      ComPtr<IDWriteTextLayout> layout;
                      if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(label.c_str(), (UINT32)label.length(), m_textFormatItem.Get(), 1000.0f, 100.0f, &layout))) {
                          DWRITE_TEXT_METRICS m = {};
@@ -7416,7 +7420,7 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
                      D2D1_RECT_F btnRect = D2D1::RectF(btnLeft, btnCy - btnH * 0.5f, btnRight, btnCy + btnH * 0.5f);
                      item.interactRect = btnRect;
 
-                     std::wstring btnText = item.buttonText.empty() ? std::wstring(L"Select") : item.buttonText;
+                     std::wstring btnText = item.buttonText.empty() ? std::wstring(AppStrings::ZhCN(L"Select", L"选择")) : item.buttonText;
                      if (item.isActivated && item.buttonActivatedText != nullptr && item.buttonActivatedText[0] != L'\0') {
                          btnText = item.buttonActivatedText;
                      }
@@ -7599,7 +7603,8 @@ void SettingsOverlay::Render(ID2D1DeviceContext* pRT, float winW, float winH) {
                      m_textFormatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                      m_textFormatItem->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                      m_textFormatItem->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                     pRT->DrawText(L"Pick Color...", 13, m_textFormatItem.Get(), btnRect, textBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP); 
+                     const std::wstring_view pickColor = AppStrings::ZhCN(L"Pick Color...", L"选择颜色…");
+                     pRT->DrawText(pickColor.data(), static_cast<UINT32>(pickColor.size()), m_textFormatItem.Get(), btnRect, textBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                      m_textFormatItem->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
                      m_textFormatItem->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                      m_textFormatItem->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -10407,7 +10412,8 @@ void SettingsOverlay::DrawNewBadge(ID2D1DeviceContext* pRT, float badgeX, float 
     // Draw Micro text "NEW" strictly centered horizontally and vertically
     m_textFormatBadge->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     m_textFormatBadge->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    pRT->DrawText(L"NEW", 3, m_textFormatBadge.Get(), badgeRect, m_brushOnAccent.Get());
+    const std::wstring_view badgeLabel = AppStrings::ZhCN(L"NEW", L"新");
+    pRT->DrawText(badgeLabel.data(), static_cast<UINT32>(badgeLabel.size()), m_textFormatBadge.Get(), badgeRect, m_brushOnAccent.Get());
 }
 
 D2D1_RECT_F SettingsOverlay::GetGestureDropdownRect() const {

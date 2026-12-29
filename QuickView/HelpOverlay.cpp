@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "LocalizedText.h"
 #include "HelpOverlay.h"
 #include "GalleryOverlay.h"
 #include "AppStrings.h"
@@ -196,7 +197,8 @@ void HelpOverlay::Render(ID2D1RenderTarget* pRT, float winW, float winH) {
     pRT->DrawRoundedRectangle(D2D1::RoundedRect(m_finalRect, 8.0f * s, 8.0f * s), m_brushBorder.Get(), 1.0f * s);
 
     // Header Title
-    pRT->DrawText(L"QuickView Help", 14, m_fmtHeader.Get(), D2D1::RectF(x + 24.0f * s, y + 16.0f * s, x + panelW, y + 60.0f * s), m_brushText.Get());
+    const std::wstring_view helpTitle = AppStrings::ZhCN(L"QuickView Help", L"QuickView 帮助");
+    pRT->DrawText(helpTitle.data(), static_cast<UINT32>(helpTitle.size()), m_fmtHeader.Get(), D2D1::RectF(x + 24.0f * s, y + 16.0f * s, x + panelW, y + 60.0f * s), m_brushText.Get());
     
     // Close Button [ X ]
     m_closeRect = D2D1::RectF(x + panelW - 40.0f * s, y + 12.0f * s, x + panelW - 12.0f * s, y + 40.0f * s);

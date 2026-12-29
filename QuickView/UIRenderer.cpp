@@ -1,4 +1,5 @@
 #include "UIRenderer.h"
+#include "LocalizedText.h"
 #include "RatingStore.h"
 #include "StringUtils.h"
 #include "AppStrings.h"
@@ -2540,11 +2541,11 @@ void UIRenderer::DrawDebugHUD(ID2D1DeviceContext* dc) {
         toggleY += 16.0f;
     };
     
-    DrawToggle(L"Fast [Ctl1]", g_runtime.EnableScout);
-    DrawToggle(L"Heavy[Ctl2]", g_runtime.EnableHeavy);
-    DrawToggle(L"Grid [Ctl4]", m_showTileGrid);
-    DrawToggle(L"HdrSm[Ctl5]", g_runtime.ForceHdrSimulation);
-    DrawToggle(L"GPU TM", g_runtime.LastFrameGpuToneMapped);
+    DrawToggle(AppStrings::ZhCN(L"Fast [Ctl1]", L"快速 [Ctl1]"), g_runtime.EnableScout);
+    DrawToggle(AppStrings::ZhCN(L"Heavy[Ctl2]", L"重载 [Ctl2]"), g_runtime.EnableHeavy);
+    DrawToggle(AppStrings::ZhCN(L"Grid [Ctl4]", L"网格 [Ctl4]"), m_showTileGrid);
+    DrawToggle(AppStrings::ZhCN(L"HdrSm[Ctl5]", L"模拟 [Ctl5]"), g_runtime.ForceHdrSimulation);
+    DrawToggle(AppStrings::ZhCN(L"GPU TM", L"GPU 映射"), g_runtime.LastFrameGpuToneMapped);
     
     // [Direct D2D] Pipeline Indicator - Shows which path was used for last upload
     toggleY += 6.0f;  // Small gap
@@ -2556,17 +2557,20 @@ void UIRenderer::DrawDebugHUD(ID2D1DeviceContext* dc) {
         if (channel == 1) {
             // Green = Direct D2D path (Zero-Copy)
             dc->FillRoundedRectangle(D2D1::RoundedRect(pipeRect, 3, 3), greenBrush.Get());
-            dc->DrawText(L"Direct D2D", 10, m_debugFormat.Get(), 
+            const std::wstring_view directLabel = AppStrings::ZhCN(L"Direct D2D", L"D2D 直绘");
+            dc->DrawText(directLabel.data(), static_cast<UINT32>(directLabel.size()), m_debugFormat.Get(),
                     D2D1::RectF(pipeRect.left + 4, pipeRect.top, pipeRect.right, pipeRect.bottom), blackTransBrush.Get());
         } else if (channel == 2) {
             // Yellow = WIC Fallback path
             dc->FillRoundedRectangle(D2D1::RoundedRect(pipeRect, 3, 3), yellowBrush.Get());
-            dc->DrawText(L"WIC Path", 8, m_debugFormat.Get(), 
+            const std::wstring_view wicLabel = AppStrings::ZhCN(L"WIC Path", L"WIC 路径");
+            dc->DrawText(wicLabel.data(), static_cast<UINT32>(wicLabel.size()), m_debugFormat.Get(),
                     D2D1::RectF(pipeRect.left + 4, pipeRect.top, pipeRect.right, pipeRect.bottom), blackTransBrush.Get());
         } else if (channel == 3) {
             // Blue = Scout path (Thumbnail)
             dc->FillRoundedRectangle(D2D1::RoundedRect(pipeRect, 3, 3), blueBrush.Get());
-            dc->DrawText(L"Scout", 5, m_debugFormat.Get(), 
+            const std::wstring_view scoutLabel = AppStrings::ZhCN(L"Scout", L"预读");
+            dc->DrawText(scoutLabel.data(), static_cast<UINT32>(scoutLabel.size()), m_debugFormat.Get(),
                     D2D1::RectF(pipeRect.left + 4, pipeRect.top, pipeRect.right, pipeRect.bottom), whiteBrush.Get());
         } else {
             // Gray = Unknown/Initial
@@ -2630,7 +2634,7 @@ void UIRenderer::DrawDebugHUD(ID2D1DeviceContext* dc) {
         L"Titan: %d/%d", 
         s.fps,
         s.loaderName[0] == 0 ? L"-" : s.loaderName,
-        s.isScaled ? L"  [Scaled]" : L"",
+        s.isScaled ? AppStrings::ZhCN(L"  [Scaled]", L"  [已缩放]") : L"",
         s.tilesReady, s.tileCount);
     
     dc->DrawText(buffer, (UINT32)wcslen(buffer), m_debugFormat.Get(), 
@@ -2642,7 +2646,7 @@ void UIRenderer::DrawDebugHUD(ID2D1DeviceContext* dc) {
 
     // Scout Stats + Time [Dual Timing] - Use full width, status moved below
     // FastLane Stats + Time
-    swprintf_s(buffer, L"[ FAST ] Queue:%d  Drop:%d  Dec: %dms   Tot: %dms", 
+    swprintf_s(buffer, AppStrings::ZhCN(L"[ FAST ] Queue:%d  Drop:%d  Dec: %dms   Tot: %dms", L"[ 快速 ] 队列：%d  丢弃：%d  解码：%dms   总计：%dms"),
         s.fastQueue, s.fastDropped, s.fastDecodeTime, s.fastTotalTime);
     dc->DrawText(buffer, wcslen(buffer), m_debugFormat.Get(), D2D1::RectF(px, py, px + hudW - 20, py+20), whiteBrush.Get());
     
@@ -2650,15 +2654,17 @@ void UIRenderer::DrawDebugHUD(ID2D1DeviceContext* dc) {
     D2D1_RECT_F scoutStatusRect = D2D1::RectF(px + hudW - 70, py, px + hudW - 20, py + 16);
     if (s.fastWorking) {
         dc->FillRectangle(scoutStatusRect, greenBrush.Get());
-        dc->DrawText(L"WORK", 4, m_debugFormat.Get(), D2D1::RectF(scoutStatusRect.left+5, scoutStatusRect.top, scoutStatusRect.right, scoutStatusRect.bottom), blackTransBrush.Get());
+        const std::wstring_view busyLabel = AppStrings::ZhCN(L"WORK", L"忙碌");
+        dc->DrawText(busyLabel.data(), static_cast<UINT32>(busyLabel.size()), m_debugFormat.Get(), D2D1::RectF(scoutStatusRect.left+5, scoutStatusRect.top, scoutStatusRect.right, scoutStatusRect.bottom), blackTransBrush.Get());
     } else {
         dc->DrawRectangle(scoutStatusRect, grayBrush.Get());
-        dc->DrawText(L"IDLE", 4, m_debugFormat.Get(), D2D1::RectF(scoutStatusRect.left+5, scoutStatusRect.top, scoutStatusRect.right, scoutStatusRect.bottom), grayBrush.Get());
+        const std::wstring_view idleLabel = AppStrings::ZhCN(L"IDLE", L"空闲");
+        dc->DrawText(idleLabel.data(), static_cast<UINT32>(idleLabel.size()), m_debugFormat.Get(), D2D1::RectF(scoutStatusRect.left+5, scoutStatusRect.top, scoutStatusRect.right, scoutStatusRect.bottom), grayBrush.Get());
     }
     
     // Heavy
     py += 25.0f;
-    swprintf_s(buffer, L"[ HEAVY ] Pool: %d  Cncl: %d", s.heavyWorkerCount, g_debugMetrics.heavyCancellations.load());
+    swprintf_s(buffer, AppStrings::ZhCN(L"[ HEAVY ] Pool: %d  Cncl: %d", L"[ 重载 ] 线程池：%d  取消：%d"), s.heavyWorkerCount, g_debugMetrics.heavyCancellations.load());
     dc->DrawText(buffer, wcslen(buffer), m_debugFormat.Get(), D2D1::RectF(px, py, px + hudW - 20, py+20), whiteBrush.Get());
     
     py += 20.0f;
@@ -2723,13 +2729,15 @@ void UIRenderer::DrawDebugHUD(ID2D1DeviceContext* dc) {
     bool isHit = (s.cacheSlots[curIdx] == ImageEngine::CacheStatus::HEAVY);
     
     if (isHit) {
-        dc->DrawText(L"CACHE HIT \u26A1", 11, m_debugFormat.Get(), D2D1::RectF(px, py, px+150, py+20), greenBrush.Get());
+        const std::wstring_view cacheLabel = AppStrings::ZhCN(L"CACHE HIT \u26A1", L"命中缓存 ⚡");
+        dc->DrawText(cacheLabel.data(), static_cast<UINT32>(cacheLabel.size()), m_debugFormat.Get(), D2D1::RectF(px, py, px+150, py+20), greenBrush.Get());
     } else {
-        dc->DrawText(L"LOADING... \u23F3", 12, m_debugFormat.Get(), D2D1::RectF(px, py, px+150, py+20), yellowBrush.Get());
+        const std::wstring_view loadingLabel = AppStrings::ZhCN(L"LOADING... \u23F3", L"加载中… ⏳");
+        dc->DrawText(loadingLabel.data(), static_cast<UINT32>(loadingLabel.size()), m_debugFormat.Get(), D2D1::RectF(px, py, px+150, py+20), yellowBrush.Get());
     }
     
     // Draw Lookahead Info
-    wchar_t laBuf[32]; swprintf_s(laBuf, L"Lookahead: +%d", s.prefetchLookAhead);
+    wchar_t laBuf[32]; swprintf_s(laBuf, AppStrings::ZhCN(L"Lookahead: +%d", L"预加载：+%d"), s.prefetchLookAhead);
     dc->DrawText(laBuf, wcslen(laBuf), m_debugFormat.Get(), D2D1::RectF(px+160, py, px+300, py+20), whiteBrush.Get());
     
     py += 20.0f;
@@ -2786,7 +2794,7 @@ void UIRenderer::DrawDebugHUD(ID2D1DeviceContext* dc) {
         int count = g_pImageEngine->GetCacheItemCount();
         
         wchar_t cacheBuf[128];
-        swprintf_s(cacheBuf, L"Cache: %llu / %llu MB (%d Items)", used/1024/1024, limit/1024/1024, count);
+        swprintf_s(cacheBuf, AppStrings::ZhCN(L"Cache: %llu / %llu MB (%d Items)", L"缓存：%llu / %llu MB（%d 项）"), used/1024/1024, limit/1024/1024, count);
         
         // Draw below the slots (py is currently at top of slots)
         // [HUD Adjust] +5px gap between slot strip and Cache text
@@ -2809,7 +2817,7 @@ void UIRenderer::DrawDebugHUD(ID2D1DeviceContext* dc) {
         dc->FillRectangle(D2D1::RectF(px, py, px+barW*ratio, py+barH), greenBrush.Get()); // Cyan/Green
     }
     // Text (Arena + Sys)
-    swprintf_s(buf, L"Arena: %llu / %llu MB    Sys: %llu MB", 
+    swprintf_s(buf, AppStrings::ZhCN(L"Arena: %llu / %llu MB    Sys: %llu MB", L"内存池：%llu / %llu MB    系统：%llu MB"),
         s.pmrUsed / 1024/1024, s.pmrCapacity / 1024/1024,
         s.sysMemory / 1024/1024);
         
@@ -2883,7 +2891,7 @@ namespace {
                 baseStr = std::to_wstring(g_navigator.Index() + 1) + L"/" + std::to_wstring(g_navigator.Count());
             }
             if (!g_navigator.IsBookModeActive() && meta.PageCount > 1 && !meta.IsIcoOverview) {
-                std::wstring pageTag = L"P" + std::to_wstring(meta.CurrentPage + 1) + L"/" + std::to_wstring(meta.PageCount);
+                std::wstring pageTag = AppStrings::ZhCN(L"P", L"第 ") + std::to_wstring(meta.CurrentPage + 1) + L"/" + std::to_wstring(meta.PageCount) + AppStrings::ZhCN(L"", L" 页");
                 if (!baseStr.empty()) return baseStr + L" (" + pageTag + L")";
                 return pageTag;
             }
@@ -2915,7 +2923,7 @@ namespace {
         else if (key == L"Size") {
             if (meta.Format == L"ICO" && meta.IsIcoOverview && meta.PageCount > 1) {
                 wchar_t sz[48];
-                swprintf_s(sz, L"%u sizes", meta.PageCount);
+                swprintf_s(sz, AppStrings::ZhCN(L"%u sizes", L"%u 种尺寸"), meta.PageCount);
                 return std::wstring(sz);
             }
             const auto& editState = GetPaneContext(PaneSlot::Primary).editState;
@@ -2991,14 +2999,14 @@ namespace {
                 }
             }
             if (!fmtStr.empty()) {
-                return fmtStr;
+                return AppStrings::FormatDescription(fmtStr);
             }
             return std::nullopt;
         }
         else if (key == L"Sharp") {
             if (meta.HasSharpness) {
                 wchar_t sz[64];
-                swprintf_s(sz, L"S:%.0f", meta.Sharpness);
+                swprintf_s(sz, AppStrings::ZhCN(L"S:%.0f", L"清晰度 %.0f"), meta.Sharpness);
                 return sz;
             }
             return std::nullopt;
@@ -3006,7 +3014,7 @@ namespace {
         else if (key == L"Ent") {
             if (meta.HasEntropy) {
                 wchar_t sz[64];
-                swprintf_s(sz, L"E:%.2f", meta.Entropy);
+                swprintf_s(sz, AppStrings::ZhCN(L"E:%.2f", L"信息熵 %.2f"), meta.Entropy);
                 return sz;
             }
             return std::nullopt;
@@ -3052,7 +3060,7 @@ namespace {
             return std::nullopt;
         }
         else if (key == L"Flash") {
-            if (!meta.Flash.empty()) return meta.Flash;
+            if (!meta.Flash.empty()) return std::wstring(AppStrings::InfoValue(meta.Flash));
             return std::nullopt;
         }
         else if (key == L"GPS") {
@@ -3085,8 +3093,9 @@ namespace {
                 }
             }
             if (!colorText.empty()) {
+                colorText = AppStrings::InfoValue(colorText);
                 if (meta.HasEmbeddedColorProfile.has_value()) {
-                    colorText += (*meta.HasEmbeddedColorProfile) ? L" [ICC]" : L" (Untagged)";
+                    colorText += (*meta.HasEmbeddedColorProfile) ? L" [ICC]" : AppStrings::ZhCN(L" (Untagged)", L"（无标记）");
                 }
                 return colorText;
             }
@@ -3099,15 +3108,15 @@ namespace {
             return std::nullopt;
         }
         else if (key == L"W.Bal") {
-            if (!meta.WhiteBalance.empty()) return meta.WhiteBalance;
+            if (!meta.WhiteBalance.empty()) return std::wstring(AppStrings::InfoValue(meta.WhiteBalance));
             return std::nullopt;
         }
         else if (key == L"Meter") {
-            if (!meta.MeteringMode.empty()) return meta.MeteringMode;
+            if (!meta.MeteringMode.empty()) return std::wstring(AppStrings::InfoValue(meta.MeteringMode));
             return std::nullopt;
         }
         else if (key == L"Prog") {
-            if (!meta.ExposureProgram.empty()) return meta.ExposureProgram;
+            if (!meta.ExposureProgram.empty()) return std::wstring(AppStrings::InfoValue(meta.ExposureProgram));
             return std::nullopt;
         }
         else if (key == L"Program") {
@@ -3203,7 +3212,7 @@ D2D1_SIZE_F UIRenderer::GetRequiredInfoPanelSize() const {
         const_cast<UIRenderer*>(this)->BuildInfoGrid();
         const std::vector<InfoRow>& rows = m_infoGrid;
         float width = 0.0f;
-        const float baseWidth = (GRID_ICON_WIDTH + GRID_LABEL_WIDTH + GRID_PADDING) * s;
+        const float baseWidth = (GRID_ICON_WIDTH + (AppStrings::IsZhCN() ? 80.0f : GRID_LABEL_WIDTH) + GRID_PADDING) * s;
         for (const auto& row : rows) {
             float rowWidth = baseWidth + MeasureTextWidth(row.valueMain) + 16.0f * s;
             if (!row.valueSub.empty()) rowWidth += MeasureTextWidth(row.valueSub) + 16.0f * s;
@@ -3237,6 +3246,7 @@ std::wstring UIRenderer::BuildCompactInfoText(float maxFileW) const {
     bool hasHistR = !g_currentMetadata.HistR.empty();
     
     uint64_t stateHash = 0;
+    CombineHash(stateHash, AppStrings::IsZhCN());
     CombineHash(stateHash, currentZoom);
     CombineHash(stateHash, g_imagePath);
     CombineHash(stateHash, g_navigator.Index());
@@ -3330,7 +3340,7 @@ UIRenderer::TooltipInfo UIRenderer::GetTooltipInfo(std::wstring_view label) cons
     if (label == L"Sharp") return { AppStrings::g.HUD_Tip_Sharp_Desc, AppStrings::g.HUD_Tip_Sharp_High, AppStrings::g.HUD_Tip_Sharp_Low, AppStrings::g.HUD_Tip_Sharp_Ref };
     if (label == L"Ent") return { AppStrings::g.HUD_Tip_Ent_Desc, AppStrings::g.HUD_Tip_Ent_High, AppStrings::g.HUD_Tip_Ent_Low, AppStrings::g.HUD_Tip_Ent_Ref };
     if (label == L"BPP") return { AppStrings::g.HUD_Tip_BPP_Desc, AppStrings::g.HUD_Tip_BPP_High, AppStrings::g.HUD_Tip_BPP_Low, AppStrings::g.HUD_Tip_BPP_Ref };
-    if (label == L"File") return { L"Internal Filename", L"Source path of comparison image", L"N/A", L"N/A" };
+    if (label == L"File") return { AppStrings::ZhCN(L"Internal Filename", L"内部文件名"), AppStrings::ZhCN(L"Source path of comparison image", L"对比图像的源路径"), AppStrings::ZhCN(L"N/A", L"不适用"), AppStrings::ZhCN(L"N/A", L"不适用") };
     return { L"", L"", L"", L"" };
 }
 
@@ -3403,22 +3413,22 @@ std::vector<InfoRow> UIRenderer::BuildGridRows(const CImageLoader::ImageMetadata
             std::wstring posSub;
             std::wstring posFull;
             if (g_navigator.IsBookModeActive()) {
-                posSub = L"Multi-Page";
+                posSub = AppStrings::ZhCN(L"Multi-Page", L"多页");
                 if (metadata.Format == L"ICO" && !metadata.IcoFrameSummary.empty()) {
                     posFull = metadata.IcoFrameSummary;
                 }
             } else if (metadata.Format == L"ICO" && metadata.PageCount > 1) {
                 wchar_t subBuf[64];
                 if (metadata.IsIcoOverview) {
-                    swprintf_s(subBuf, L"All \u00B7 %u sizes", metadata.PageCount);
+                    swprintf_s(subBuf, AppStrings::ZhCN(L"All \u00B7 %u sizes", L"全部 · %u 种尺寸"), metadata.PageCount);
                 } else {
-                    swprintf_s(subBuf, L"P%u/%u", metadata.CurrentPage + 1, metadata.PageCount);
+                    swprintf_s(subBuf, AppStrings::ZhCN(L"P%u/%u", L"第 %u/%u 页"), metadata.CurrentPage + 1, metadata.PageCount);
                 }
                 posSub = subBuf;
                 posFull = metadata.IcoFrameSummary;
             } else if (metadata.PageCount > 1) {
                 wchar_t subBuf[48];
-                swprintf_s(subBuf, L"P%u/%u", metadata.CurrentPage + 1, metadata.PageCount);
+                swprintf_s(subBuf, AppStrings::ZhCN(L"P%u/%u", L"第 %u/%u 页"), metadata.CurrentPage + 1, metadata.PageCount);
                 posSub = subBuf;
             }
             PushInfoRow(rows, L"\U0001F4C1", L"Position", posMain, posSub, posFull,
@@ -3450,7 +3460,7 @@ std::vector<InfoRow> UIRenderer::BuildGridRows(const CImageLoader::ImageMetadata
             std::wstring_view ext = QuickView::ExtensionOf(imagePath);
             if (!ext.empty() && ext.front() == L'.') ext.remove_prefix(1);
             wchar_t detBuf[64];
-            swprintf_s(detBuf, L"(sidecar; %.*s has %d)", static_cast<int>(ext.size()), ext.data(), rating->otherStars);
+            swprintf_s(detBuf, AppStrings::ZhCN(L"(sidecar; %.*s has %d)", L"（附属文件评分；%.*s 为 %d 星）"), static_cast<int>(ext.size()), ext.data(), rating->otherStars);
             detail = detBuf;
         }
         std::wstring full(stars);
@@ -3529,7 +3539,7 @@ std::vector<InfoRow> UIRenderer::BuildGridRows(const CImageLoader::ImageMetadata
     }
     if (metadata.Format == L"ICO" && metadata.IsIcoOverview && metadata.PageCount > 1) {
         wchar_t szCount[48];
-        swprintf_s(szCount, L"%u sizes", metadata.PageCount);
+        swprintf_s(szCount, AppStrings::ZhCN(L"%u sizes", L"%u 种尺寸"), metadata.PageCount);
         PushInfoRow(rows, L"\U0001F4D0", L"Size", szCount, {}, metadata.IcoFrameSummary, TruncateMode::EndEllipsis);
     } else if (displayW > 0 && displayH > 0) {
         UINT64 totalPixels = (UINT64)displayW * displayH;
@@ -3625,8 +3635,9 @@ std::vector<InfoRow> UIRenderer::BuildGridRows(const CImageLoader::ImageMetadata
         }
         if (!colorText.empty()) {
             // Suffix: determined solely by HasEmbeddedColorProfile state
+            colorText = AppStrings::InfoValue(colorText);
             if (metadata.HasEmbeddedColorProfile.has_value()) {
-                colorText += (*metadata.HasEmbeddedColorProfile) ? L" [ICC]" : L" (Untagged)";
+                colorText += (*metadata.HasEmbeddedColorProfile) ? L" [ICC]" : AppStrings::ZhCN(L" (Untagged)", L"（无标记）");
             }
             PushInfoRow(rows, L"\U0001F3A8", L"Profile", colorText);
         }
@@ -3640,18 +3651,18 @@ std::vector<InfoRow> UIRenderer::BuildGridRows(const CImageLoader::ImageMetadata
         std::wstring hdrSummaryDetail; 
         if (metadata.hdrMetadata.hasGainMap) {
             const std::wstring altStops = FormatHdrStops(metadata.hdrMetadata.gainMapAlternateHeadroom);
-            if (!altStops.empty()) hdrSummaryDetail = L"Alt " + altStops;
+            if (!altStops.empty()) hdrSummaryDetail = AppStrings::ZhCN(L"Alt ", L"备用 ") + altStops;
         }
 
         if (!hdrSummary.empty() || !hdrDetailTooltip.empty()) {
             PushInfoRow(rows, L"\U0001F31F", L"HDR",
-                hdrSummary.empty() ? std::wstring_view(L"Metadata") : std::wstring_view(hdrSummary),
+                hdrSummary.empty() ? std::wstring_view(AppStrings::ZhCN(L"Metadata", L"元数据")) : std::wstring_view(hdrSummary),
                 g_runtime.ShowHdrDetailsExpanded ? std::wstring_view{} : std::wstring_view(hdrSummaryDetail),
                 hdrSummary + (hdrDetailTooltip.empty() ? L"" : L"\n" + hdrDetailTooltip),
                 TruncateMode::EndEllipsis);
         }
         PushInfoRow(rows, L"\U0001F9EA", L"HDR Pro",
-            g_runtime.ShowHdrDetailsExpanded ? L"Hide professional details" : L"Show professional details",
+            g_runtime.ShowHdrDetailsExpanded ? AppStrings::ZhCN(L"Hide professional details", L"收起专业信息") : AppStrings::ZhCN(L"Show professional details", L"展开专业信息"),
             g_runtime.ShowHdrDetailsExpanded ? L"\u25BE" : L"\u25B8",
             {}, TruncateMode::EndEllipsis, true);
 
@@ -3667,14 +3678,14 @@ std::vector<InfoRow> UIRenderer::BuildGridRows(const CImageLoader::ImageMetadata
                                             metadata.FormatDetails.find(L"Float") != std::wstring::npos ||
                                             metadata.FormatDetails.find(L"RAW") != std::wstring::npos ||
                                             metadata.FormatDetails.find(L"DDS") != std::wstring::npos);
-                swprintf_s(bitBuf, (metadata.colorInfo.IsSceneLinear() && isFloatFormat) ? L"%d-bit Float" : L"%d-bit", bitDepth);
+                swprintf_s(bitBuf, (metadata.colorInfo.IsSceneLinear() && isFloatFormat) ? AppStrings::ZhCN(L"%d-bit Float", L"%d 位浮点") : AppStrings::ZhCN(L"%d-bit", L"%d 位"), bitDepth);
                 PushInfoRow(rows, L"\U0001F522", L"BitDepth", bitBuf);
             }
             const QuickView::TransferFunction effectiveTransfer =
                 metadata.hdrMetadata.transfer != QuickView::TransferFunction::Unknown
                     ? metadata.hdrMetadata.transfer
                     : metadata.colorInfo.transfer;
-            PushInfoRow(rows, L"\U0001F4A0", L"Transfer", QuickView::ToString(effectiveTransfer));
+            PushInfoRow(rows, L"\U0001F4A0", L"Transfer", AppStrings::InfoValue(QuickView::ToString(effectiveTransfer)));
             if (metadata.ColorSpace.empty()) {
                 const wchar_t* primaries = QuickView::ToString(metadata.hdrMetadata.primaries);
                 if (primaries && wcscmp(primaries, L"Unknown") != 0) {
@@ -3693,13 +3704,13 @@ std::vector<InfoRow> UIRenderer::BuildGridRows(const CImageLoader::ImageMetadata
             }
             PushInfoRow(rows, L"\U0001F6E0", L"Pipeline", BuildRenderPathLabel(metadata, displayState), {}, {}, TruncateMode::EndEllipsis);
             if (metadata.MeasuredPeakNits > 0.0f) {
-                PushInfoRow(rows, L"\U00002600", L"ImagePeak", FormatHdrNits(metadata.MeasuredPeakNits), {}, L"Max content luminance detected by SIMD scan");
+                PushInfoRow(rows, L"\U00002600", L"ImagePeak", FormatHdrNits(metadata.MeasuredPeakNits), {}, AppStrings::ZhCN(L"Max content luminance detected by SIMD scan", L"通过 SIMD 扫描测得的最大内容亮度"));
             }
             PushInfoRow(rows, L"\U0001F4A1", L"Display", BuildDisplayHeadroomLabel(displayState), {}, {}, TruncateMode::EndEllipsis);
 
             if (metadata.hdrMetadata.hasGainMap) {
-                PushInfoRow(rows, L"\U0001F5BC", L"Base", L"SDR Base Layer", {}, {}, TruncateMode::EndEllipsis);
-                PushInfoRow(rows, L"\U0001F4C8", L"GainMap", L"Present (ISO 21496-1)", metadata.hdrMetadata.gainMapApplied ? L"Applied" : L"Detected", {}, TruncateMode::EndEllipsis);
+                PushInfoRow(rows, L"\U0001F5BC", L"Base", AppStrings::ZhCN(L"SDR Base Layer", L"SDR 基础层"), {}, {}, TruncateMode::EndEllipsis);
+                PushInfoRow(rows, L"\U0001F4C8", L"GainMap", AppStrings::ZhCN(L"Present (ISO 21496-1)", L"存在（ISO 21496-1）"), metadata.hdrMetadata.gainMapApplied ? AppStrings::ZhCN(L"Applied", L"已应用") : AppStrings::ZhCN(L"Detected", L"已检测到"), {}, TruncateMode::EndEllipsis);
                 const std::wstring gainRatio = BuildGainRatioLabel(metadata.hdrMetadata);
                 if (!gainRatio.empty()) {
                     PushInfoRow(rows, L"\U00002696", L"GainRatio", gainRatio, {}, gainRatio, TruncateMode::EndEllipsis);
@@ -3714,23 +3725,23 @@ std::vector<InfoRow> UIRenderer::BuildGridRows(const CImageLoader::ImageMetadata
 
     // Restore Missing EXIF Rows for Info Panel
     if (!metadata.Flash.empty()) {
-        PushInfoRow(rows, L"\U0001F4A1", L"Flash", metadata.Flash);
+        PushInfoRow(rows, L"\U0001F4A1", L"Flash", AppStrings::InfoValue(metadata.Flash));
     }
     if (!metadata.WhiteBalance.empty()) {
-        PushInfoRow(rows, L"\U0001F321", L"W.Bal", metadata.WhiteBalance);
+        PushInfoRow(rows, L"\U0001F321", L"W.Bal", AppStrings::InfoValue(metadata.WhiteBalance));
     }
     if (!metadata.MeteringMode.empty()) {
-        PushInfoRow(rows, L"\U000025CE", L"Meter", metadata.MeteringMode);
+        PushInfoRow(rows, L"\U000025CE", L"Meter", AppStrings::InfoValue(metadata.MeteringMode));
     }
     if (!metadata.ExposureProgram.empty()) {
-        PushInfoRow(rows, L"\U0001F4CA", L"Prog", metadata.ExposureProgram, {}, metadata.ExposureProgram, TruncateMode::EndEllipsis);
+        PushInfoRow(rows, L"\U0001F4CA", L"Prog", AppStrings::InfoValue(metadata.ExposureProgram), {}, AppStrings::InfoValue(metadata.ExposureProgram), TruncateMode::EndEllipsis);
     }
     if (!metadata.Software.empty()) {
         PushInfoRow(rows, L"\U0001F4BB", L"Program", metadata.Software, {}, metadata.Software, TruncateMode::EndEllipsis);
     }
 
 	    if (!metadata.Format.empty() || !metadata.FormatDetails.empty()) {
-	        std::wstring formatText = metadata.Format.empty() ? L"Image" : metadata.Format;
+	        std::wstring formatText = metadata.Format.empty() ? AppStrings::ZhCN(L"Image", L"图像") : metadata.Format;
 	        std::wstring formatTokens;
 
 	        int chromaRank = -1;
@@ -3749,7 +3760,7 @@ std::vector<InfoRow> UIRenderer::BuildGridRows(const CImageLoader::ImageMetadata
 	        }
 
 	        AppendFormatToken(formatText, formatTokens);
-	        PushInfoRow(rows, L"\U0001F39E", L"Format", formatText, {}, metadata.FormatDetails, TruncateMode::EndEllipsis);
+	        PushInfoRow(rows, L"\U0001F39E", L"Format", AppStrings::FormatDescription(formatText), {}, AppStrings::FormatDescription(metadata.FormatDetails), TruncateMode::EndEllipsis);
 	    }
 
     // Advanced Metrics at the very bottom
@@ -3779,7 +3790,7 @@ std::vector<InfoRow> UIRenderer::BuildGridRows(const CImageLoader::ImageMetadata
                 info.lowMeaning,
                 info.reference);
             if (row.fullText.empty()) {
-                row.fullText = std::wstring(row.label ? row.label : L"") + L": " + row.valueMain;
+                row.fullText = std::wstring(AppStrings::InfoLabel(row.label ? row.label : L"")) + L": " + row.valueMain;
                 if (!row.valueSub.empty()) row.fullText += L" " + row.valueSub;
             }
             row.fullText += L"\n\n";
@@ -3829,7 +3840,7 @@ namespace {
     static std::wstring FormatHdrStops(float stops) {
         if (!(stops > 0.0f)) return L"";
         wchar_t buf[32];
-        swprintf_s(buf, L"%+.2f st", stops);
+        swprintf_s(buf, AppStrings::ZhCN(L"%+.2f st", L"%+.2f 档"), stops);
         return buf;
     }
 
@@ -3859,7 +3870,7 @@ namespace {
     static std::wstring BuildDynamicRangeLabel(const CImageLoader::ImageMetadata& metadata) {
         const auto& hdr = metadata.hdrMetadata;
         if (metadata.FormatDetails.find(L"Ultra HDR") != std::wstring::npos || hdr.hasGainMap) {
-            return L"Ultra HDR (Gain Map)";
+            return AppStrings::ZhCN(L"Ultra HDR (Gain Map)", L"Ultra HDR（增益图）");
         }
         if (hdr.transfer == QuickView::TransferFunction::PQ) return L"HDR10 (PQ)";
         if (hdr.transfer == QuickView::TransferFunction::HLG) return L"HLG";
@@ -3867,7 +3878,7 @@ namespace {
             return L"HDR";
         }
         if (metadata.colorInfo.IsSceneLinear()) {
-            return L"HDR (Linear)";
+            return AppStrings::ZhCN(L"HDR (Linear)", L"HDR（线性）");
         }
         return L"SDR";
     }
@@ -3877,11 +3888,11 @@ namespace {
         const bool hdrContent = IsHdrLikeContent(metadata);
         if (hdrContent) {
             if (displayState.advancedColorActive && g_config.IsAdvancedColorEnabled(displayState.advancedColorActive)) {
-                return L"[HDR Direct] DirectComposition scRGB (FP16)";
+                return AppStrings::ZhCN(L"[HDR Direct] DirectComposition scRGB (FP16)", L"[HDR 直出] DirectComposition scRGB (FP16)");
             }
-            return L"[SDR Fallback] GPU Tone Mapped to SDR";
+            return AppStrings::ZhCN(L"[SDR Fallback] GPU Tone Mapped to SDR", L"[SDR 回退] GPU 色调映射至 SDR");
         }
-        return L"[SDR Native] D2D Color Management";
+        return AppStrings::ZhCN(L"[SDR Native] D2D Color Management", L"[原生 SDR] D2D 色彩管理");
     }
 
     static float ResolveDisplayPeakNitsForLabel(const QuickView::DisplayColorState& displayState) {
@@ -3904,15 +3915,15 @@ namespace {
 
         std::wstring peakSuffix = L"";
         if (g_config.HdrPeakNitsOverride > 0.0f) {
-            peakSuffix = L" (Override)";
+            peakSuffix = AppStrings::ZhCN(L" (Override)", L"（手动指定）");
         } else if (displayState.advancedColorActive && displayState.maxLuminanceNits > 0.0f && displayState.maxLuminanceNits < 400.0f) {
-            peakSuffix = L" (EDID Fix)";
+            peakSuffix = AppStrings::ZhCN(L" (EDID Fix)", L"（EDID 修正）");
         }
 
         std::wstring label = FormatHdrRatio(peak / sdrWhite);
         if (!label.empty()) label += L" ";
         wchar_t buf[128];
-        swprintf_s(buf, L"(%.0f SDR / %.0f Max / %.0f Full)", sdrWhite, peak, full);
+        swprintf_s(buf, AppStrings::ZhCN(L"(%.0f SDR / %.0f Max / %.0f Full)", L"(SDR %.0f / 峰值 %.0f / 全屏 %.0f)"), sdrWhite, peak, full);
         label += buf;
         label += peakSuffix;
         return label;
@@ -3922,12 +3933,12 @@ namespace {
         if (!(hdr.masteringMinNits > 0.0f) && !(hdr.masteringMaxNits > 0.0f)) return L"";
         std::wstring label;
         if (hdr.masteringMinNits > 0.0f) {
-            label += L"Min ";
+            label += AppStrings::ZhCN(L"Min ", L"最小 ");
             label += FormatHdrNits(hdr.masteringMinNits);
         }
         if (hdr.masteringMaxNits > 0.0f) {
             if (!label.empty()) label += L", ";
-            label += L"Max ";
+            label += AppStrings::ZhCN(L"Max ", L"最大 ");
             label += FormatHdrNits(hdr.masteringMaxNits);
         }
         return label;
@@ -3937,9 +3948,9 @@ namespace {
         if (!hdr.hasGainMap) return L"";
         const float minRatio = exp2f(hdr.gainMapBaseHeadroom);
         const float maxRatio = exp2f((hdr.gainMapAlternateHeadroom > hdr.gainMapBaseHeadroom) ? hdr.gainMapAlternateHeadroom : hdr.gainMapBaseHeadroom);
-        std::wstring label = L"Min ";
+        std::wstring label = AppStrings::ZhCN(L"Min ", L"最小 ");
         label += FormatHdrRatio(minRatio);
-        label += L", Max ";
+        label += AppStrings::ZhCN(L", Max ", L"，最大 ");
         label += FormatHdrRatio(maxRatio);
         return label;
     }
@@ -3958,7 +3969,7 @@ namespace {
         }
         weight = (std::clamp)(weight, 0.0f, 1.0f);
         wchar_t buf[80];
-        swprintf_s(buf, L"%.2f (%.2f st target)", weight, currentStops);
+        swprintf_s(buf, AppStrings::ZhCN(L"%.2f (%.2f st target)", L"%.2f（目标 %.2f 档）"), weight, currentStops);
         return buf;
     }
 
@@ -4004,7 +4015,7 @@ namespace {
             // Keep it simple for summary
         } else if (hdr.hasGainMap) {
             if (!summary.empty()) summary += L" ";
-            summary += L"[GainMap]";
+            summary += AppStrings::ZhCN(L"[GainMap]", L"[增益图]");
         }
 
         return summary;
@@ -4033,17 +4044,17 @@ namespace {
             if (!baseStops.empty() || !altStops.empty() || !appliedStops.empty()) {
                 if (!detail.empty()) detail += L"  ";
                 if (!baseStops.empty()) {
-                    detail += L"Base ";
+                    detail += AppStrings::ZhCN(L"Base ", L"基础 ");
                     detail += baseStops;
                 }
                 if (!altStops.empty()) {
                     if (!detail.empty() && detail.back() != L' ') detail += L"  ";
-                    detail += L"Alt ";
+                    detail += AppStrings::ZhCN(L"Alt ", L"备用 ");
                     detail += altStops;
                 }
                 if (!appliedStops.empty()) {
                     if (!detail.empty() && detail.back() != L' ') detail += L"  ";
-                    detail += L"Applied ";
+                    detail += AppStrings::ZhCN(L"Applied ", L"已应用 ");
                     detail += appliedStops;
                 }
             }
@@ -4058,6 +4069,7 @@ void UIRenderer::BuildInfoGrid() {
     bool hasHistR = !g_currentMetadata.HistR.empty();
     
     uint64_t stateHash = 0;
+    CombineHash(stateHash, AppStrings::IsZhCN());
     CombineHash(stateHash, currentZoom);
     CombineHash(stateHash, g_imagePath);
     CombineHash(stateHash, g_navigator.Index());
@@ -4126,7 +4138,7 @@ void UIRenderer::DrawInfoGrid(ID2D1DeviceContext* dc, float startX, float startY
     dc->CreateSolidColorBrush(palette.hoverFill, &brushHover);
     
     const float iconW = GRID_ICON_WIDTH * s;
-    const float labelW = GRID_LABEL_WIDTH * s;
+    const float labelW = (AppStrings::IsZhCN() ? 80.0f : GRID_LABEL_WIDTH) * s;
     const float rowH = GRID_ROW_HEIGHT * s;
     const float gridPad = GRID_PADDING * s;
     float valueColStart = startX + iconW + labelW;
@@ -4157,8 +4169,9 @@ void UIRenderer::DrawInfoGrid(ID2D1DeviceContext* dc, float startX, float startY
         // Label column (theme-aware dim)
         D2D1_RECT_F labelRect = D2D1::RectF(startX + iconW, y, valueColStart, y + rowH);
         const float labelMaxWidth = (labelW > 6.0f * s) ? (labelW - 6.0f * s) : labelW;
-        const std::wstring displayLabel = MakeEndEllipsis(labelMaxWidth, row.label ? row.label : L"");
-        const bool labelTruncated = row.label ? (displayLabel != row.label) : false;
+        const auto labelText = AppStrings::InfoLabel(row.label ? row.label : L"");
+        const std::wstring displayLabel = MakeEndEllipsis(labelMaxWidth, labelText);
+        const bool labelTruncated = row.label ? (displayLabel != labelText) : false;
         dc->DrawText(displayLabel.c_str(), (UINT32)displayLabel.length(), m_panelFormat.Get(), labelRect, brushDim.Get());
         
         // Value column - apply truncation
@@ -4196,7 +4209,7 @@ void UIRenderer::DrawInfoGrid(ID2D1DeviceContext* dc, float startX, float startY
         row.isTruncated = (row.displayText != row.valueMain) || (displaySub != row.valueSub) || labelTruncated;
 
         if (row.fullText.empty()) {
-            row.fullText = std::wstring(row.label ? row.label : L"") + L": " + row.valueMain;
+            row.fullText = std::wstring(AppStrings::InfoLabel(row.label ? row.label : L"")) + L": " + row.valueMain;
             if (!row.valueSub.empty()) {
                 row.fullText += L" " + row.valueSub;
             }
@@ -4406,11 +4419,13 @@ void UIRenderer::DrawCompareHistogram(ID2D1DeviceContext* dc, D2D1_RECT_F rect, 
         float center = rect.left + (rect.right - rect.left) / 2.0f;
 
         m_panelFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-        dc->DrawText(L"Left Histogram \x25A0", 16, m_panelFormat.Get(),
+        const std::wstring_view leftHistogram = AppStrings::ZhCN(L"Left Histogram \x25A0", L"左图直方图 ■");
+        dc->DrawText(leftHistogram.data(), static_cast<UINT32>(leftHistogram.size()), m_panelFormat.Get(),
                      D2D1::RectF(rect.left, legendY, center - 10.0f * m_uiScale, legendY + 14.0f * m_uiScale), leftBrush.Get());
 
         m_panelFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-        dc->DrawText(L"\x25A0 Right Histogram", 17, m_panelFormat.Get(),
+        const std::wstring_view rightHistogram = AppStrings::ZhCN(L"\x25A0 Right Histogram", L"■ 右图直方图");
+        dc->DrawText(rightHistogram.data(), static_cast<UINT32>(rightHistogram.size()), m_panelFormat.Get(),
                      D2D1::RectF(center + 10.0f * m_uiScale, legendY, rect.right, legendY + 14.0f * m_uiScale), rightBrush.Get());
 
         // Reset Alignment
@@ -4427,9 +4442,9 @@ void UIRenderer::DrawCompactInfo(ID2D1DeviceContext* dc) {
     // Initial build with full filename (no truncation)
     if (m_animState.IsAnimated) {
         wchar_t frameBuf[256];
-        const wchar_t* dispName = L"Keep";
-        if (m_animState.CurrentDisposal == QuickView::FrameDisposalMode::RestoreBackground) dispName = L"BG";
-        else if (m_animState.CurrentDisposal == QuickView::FrameDisposalMode::RestorePrevious) dispName = L"Prev";
+        const wchar_t* dispName = AppStrings::ZhCN(L"Keep", L"保留");
+        if (m_animState.CurrentDisposal == QuickView::FrameDisposalMode::RestoreBackground) dispName = AppStrings::ZhCN(L"BG", L"背景");
+        else if (m_animState.CurrentDisposal == QuickView::FrameDisposalMode::RestorePrevious) dispName = AppStrings::ZhCN(L"Prev", L"上一帧");
         
         std::wstring fileName = g_imagePath.substr(g_imagePath.find_last_of(L"\\/") + 1);
         if (m_animState.TotalFrames > 0) {
@@ -4822,7 +4837,7 @@ void UIRenderer::DrawInfoPanel(ID2D1DeviceContext* dc) {
     // Panel Rect
     float padding = 8.0f * s;
     float width = 0.0f;
-    const float baseWidth = (GRID_ICON_WIDTH + GRID_LABEL_WIDTH + GRID_PADDING) * s;
+    const float baseWidth = (GRID_ICON_WIDTH + (AppStrings::IsZhCN() ? 80.0f : GRID_LABEL_WIDTH) + GRID_PADDING) * s;
     for (const auto& row : m_infoGrid) {
         float rowWidth = baseWidth + MeasureTextWidth(row.valueMain) + 16.0f * s;
         if (!row.valueSub.empty()) rowWidth += MeasureTextWidth(row.valueSub) + 16.0f * s;
@@ -4969,14 +4984,15 @@ void UIRenderer::DrawInfoPanel(ID2D1DeviceContext* dc) {
         
         float line2Y = gpsY + 20.0f * s;
         if (g_currentMetadata.Altitude != 0) {
-            wchar_t altBuf[64]; swprintf_s(altBuf, L"Alt: %.1fm", g_currentMetadata.Altitude);
+            wchar_t altBuf[64]; swprintf_s(altBuf, AppStrings::ZhCN(L"Alt: %.1fm", L"海拔：%.1f 米"), g_currentMetadata.Altitude);
             dc->DrawText(altBuf, (UINT32)wcslen(altBuf), m_panelFormat.Get(), D2D1::RectF(startX + padding, line2Y, startX + width - 90.0f * s, line2Y + 18.0f * s), brushMain.Get());
         }
         
         m_gpsLinkRect = D2D1::RectF(startX + width - 85.0f * s, line2Y, startX + width - padding, line2Y + 18.0f * s);
         ComPtr<ID2D1SolidColorBrush> brushLink;
         dc->CreateSolidColorBrush(palette.accent, &brushLink);
-        dc->DrawText(L"OpenMap", 7, m_panelFormat.Get(), m_gpsLinkRect, brushLink.Get());
+        const std::wstring_view openMap = AppStrings::ZhCN(L"OpenMap", L"打开地图");
+        dc->DrawText(openMap.data(), static_cast<UINT32>(openMap.size()), m_panelFormat.Get(), m_gpsLinkRect, brushLink.Get());
         currentY += 45.0f * s;
     }
 }
@@ -5693,6 +5709,7 @@ void UIRenderer::DrawCompareInfoHUD(ID2D1DeviceContext* dc) {
     bool rightHistR = !rightMeta.HistR.empty();
     
     uint64_t stateHash = 0;
+    CombineHash(stateHash, AppStrings::IsZhCN());
     CombineHash(stateHash, currentZoom);
     CombineHash(stateHash, leftMeta.SourcePath);
     CombineHash(stateHash, rightMeta.SourcePath);
@@ -5753,26 +5770,26 @@ void UIRenderer::DrawCompareInfoHUD(ID2D1DeviceContext* dc) {
         // This is a strong indicator of upscaling, checked first.
         if (meta.Width >= 3000 && meta.Sharpness < 100.0) {
             outColor = 1; // Bad
-            return L"⚠️ Fake High-Res";
+            return AppStrings::ZhCN(L"⚠️ Fake High-Res", L"⚠️ 疑似插值放大");
         }
         
         // 2. Noisy / Raw (Extreme Sharpness and Entropy)
         // Must be checked before "Photo (Perfect)" to avoid being swallowed.
         if (meta.Sharpness > 1000.0 && meta.Entropy > 7.5) {
             outColor = 2; // Warn
-            return L"⚡ Noisy / Raw";
+            return AppStrings::ZhCN(L"⚡ Noisy / Raw", L"⚡ 噪点多 / 原始图像");
         }
         
         // 3. Soft / Blurry (Low Sharpness and Entropy)
         if (meta.Sharpness < 150.0 && meta.Entropy < 6.8) {
             outColor = 2; // Warn
-            return L"💨 Soft / Blurry";
+            return AppStrings::ZhCN(L"💨 Soft / Blurry", L"💨 偏软 / 模糊");
         }
         
         // 4. Photo (Perfect) (High Entropy and Solid Sharpness)
         if (meta.Entropy > 7.0 && meta.Sharpness > 400.0) {
             outColor = 0; // Good
-            return L"🏆 Photo (Perfect)";
+            return AppStrings::ZhCN(L"🏆 Photo (Perfect)", L"🏆 照片（极佳）");
         }
         
         return L"";
@@ -5814,7 +5831,7 @@ void UIRenderer::DrawCompareInfoHUD(ID2D1DeviceContext* dc) {
 	    if (hudMode == 0) {
 	        // Lite Mode
 	        hudGroups = {
-	            { L"LITE MODE", { L"File", L"RAW", L"Rating", L"Size", L"Disk", L"Sharp", L"Ent", L"BPP", L"Date", L"HDR" } }
+	            { AppStrings::ZhCN(L"LITE MODE", L"精简模式"), { L"File", L"RAW", L"Rating", L"Size", L"Disk", L"Sharp", L"Ent", L"BPP", L"Date", L"HDR" } }
 	        };
 	    } else {
 	        hudGroups = {
@@ -5824,14 +5841,14 @@ void UIRenderer::DrawCompareInfoHUD(ID2D1DeviceContext* dc) {
 	        if (hudMode == 2) {
 	            // Full mode includes optics plus richer encoding/color information.
 	            hudGroups.push_back({ AppStrings::g.HUD_Group_Encoding, { L"Camera", L"Exp", L"Lens", L"Focal", L"Profile", L"Flash", L"W.Bal", L"Meter", L"Prog", L"Program" } });
-	            hudGroups.push_back({ L"HDR & GainMap", { L"HDR Pro", L"D.Range", L"BitDepth", L"Transfer", L"Gamut", L"MaxCLL", L"MaxFALL", L"Mastering", L"Pipeline", L"ImagePeak", L"Display", L"Base", L"GainMap", L"GainRatio", L"Blend" } });
+	            hudGroups.push_back({ AppStrings::ZhCN(L"HDR & GainMap", L"HDR 与增益图"), { L"HDR Pro", L"D.Range", L"BitDepth", L"Transfer", L"Gamut", L"MaxCLL", L"MaxFALL", L"Mastering", L"Pipeline", L"ImagePeak", L"Display", L"Base", L"GainMap", L"GainRatio", L"Blend" } });
 	        }
 	    }
 
 		    const float rowH = 20.0f * s;
 		    const float padding = 6.0f * s;
 		    const float headerH = (leftTag.empty() && rightTag.empty()) ? 0 : 24.0f * s;
-		    const float labelW = 64.0f * s;
+		    const float labelW = (AppStrings::IsZhCN() ? 92.0f : 64.0f) * s;
 		    const float valGap = 4.0f * s;
 
 			    float desiredValW = 120.0f * s;
@@ -6052,7 +6069,8 @@ void UIRenderer::DrawCompareInfoHUD(ID2D1DeviceContext* dc) {
             if (icon) {
                 dc->DrawText(icon, (UINT32)wcslen(icon), m_panelFormat.Get(), iconRect, brushText.Get());
             }
-            dc->DrawText(label.data(), (UINT32)label.length(), m_panelFormat.Get(), nameRect, brushLabel.Get());
+            const auto labelText = AppStrings::InfoLabel(label);
+            dc->DrawText(labelText.data(), (UINT32)labelText.length(), m_panelFormat.Get(), nameRect, brushLabel.Get());
 
             // Draw Values
 	            auto DrawValue = [&](const InfoRow* row, float x, float w, bool isLeft) {

@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "LocalizedText.h"
 #include "ThemeSystem.h"
 #include "ThemePalette.h"
 #include "AiActionManager.h"
@@ -121,7 +122,7 @@ namespace QuickView::UI::ThemeSystem {
 
     bool ExportTheme(HWND hwnd, const AppConfig& config) {
         std::wstring path = ShowFileDialog(hwnd, true,
-            L"QuickView Theme (*.qvtheme)\0*.qvtheme\0All Files (*.*)\0*.*\0", L"qvtheme");
+            AppStrings::ZhCN(L"QuickView Theme (*.qvtheme)\0*.qvtheme\0All Files (*.*)\0*.*\0", L"QuickView 主题 (*.qvtheme)\0*.qvtheme\0所有文件 (*.*)\0*.*\0"), L"qvtheme");
         if (path.empty()) return false;
 
         yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
@@ -184,7 +185,7 @@ namespace QuickView::UI::ThemeSystem {
 
     bool ImportTheme(HWND hwnd, AppConfig& config) {
         std::wstring path = ShowFileDialog(hwnd, false,
-            L"QuickView Theme (*.qvtheme)\0*.qvtheme\0All Files (*.*)\0*.*\0", L"qvtheme");
+            AppStrings::ZhCN(L"QuickView Theme (*.qvtheme)\0*.qvtheme\0All Files (*.*)\0*.*\0", L"QuickView 主题 (*.qvtheme)\0*.qvtheme\0所有文件 (*.*)\0*.*\0"), L"qvtheme");
         if (path.empty()) return false;
 
         HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -292,7 +293,7 @@ namespace QuickView::UI::ConfigIO {
         QuickView::AI::AiActionManager::Instance().SaveConfig();
 
         std::wstring dest = ShowFileDialog(hwnd, true,
-            L"QuickView Config (*.ini)\0*.ini\0All Files (*.*)\0*.*\0", L"ini", L"QuickView.ini");
+            AppStrings::ZhCN(L"QuickView Config (*.ini)\0*.ini\0All Files (*.*)\0*.*\0", L"QuickView 配置 (*.ini)\0*.ini\0所有文件 (*.*)\0*.*\0"), L"ini", L"QuickView.ini");
         if (dest.empty()) return false;
 
         std::wstring src = GetConfigPath();
@@ -316,7 +317,7 @@ namespace QuickView::UI::ConfigIO {
 
     bool ImportConfig(HWND hwnd) {
         std::wstring src = ShowFileDialog(hwnd, false,
-            L"QuickView Config (*.ini)\0*.ini\0All Files (*.*)\0*.*\0", L"ini");
+            AppStrings::ZhCN(L"QuickView Config (*.ini)\0*.ini\0All Files (*.*)\0*.*\0", L"QuickView 配置 (*.ini)\0*.ini\0所有文件 (*.*)\0*.*\0"), L"ini");
         if (src.empty()) return false;
         if (!LooksLikeQuickViewIni(src)) return false;
 

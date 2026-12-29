@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "LocalizedText.h"
 #include "QuickViewETW.h"
 #include "AsyncJob.h"
 static constexpr const char* CURRENT_MODULE = "Main";
@@ -3950,7 +3951,7 @@ static std::wstring FormatDisplayTitleName(const std::wstring& path, const CImag
     if (meta.Format == L"ICO" && meta.PageCount > 1) {
         if (meta.IsIcoOverview) {
             wchar_t suf[64]{};
-            swprintf_s(suf, L" [All \x00B7 %u sizes]", meta.PageCount);
+            swprintf_s(suf, AppStrings::ZhCN(L" [All \x00B7 %u sizes]", L" [全部 · %u 种尺寸]"), meta.PageCount);
             name += suf;
         } else {
             wchar_t suf[64]{};
@@ -3959,7 +3960,7 @@ static std::wstring FormatDisplayTitleName(const std::wstring& path, const CImag
         }
     } else if (meta.PageCount > 1) {
         wchar_t suf[48]{};
-        swprintf_s(suf, L" [Page %u/%u]", meta.CurrentPage + 1, meta.PageCount);
+        swprintf_s(suf, AppStrings::ZhCN(L" [Page %u/%u]", L" [第 %u/%u 页]"), meta.CurrentPage + 1, meta.PageCount);
         name += suf;
     }
     return name;
@@ -4048,7 +4049,7 @@ static void SyncMultiPageAndIcoToolbar(HWND hwnd, const std::wstring& path, cons
             g_lastMultiPageOsdHost = physical;
             wchar_t osdBuf[96]{};
             if (isIcoOrCur) {
-                swprintf_s(osdBuf, L"%s \x00B7 %u sizes (Alt+\u2190/\u2192)", meta.Format.c_str(), meta.PageCount);
+                swprintf_s(osdBuf, AppStrings::ZhCN(L"%s \x00B7 %u sizes (Alt+\u2190/\u2192)", L"%s · %u 种尺寸 (Alt+←/→)"), meta.Format.c_str(), meta.PageCount);
             } else if (meta.Format == L"PDF") {
                 swprintf_s(osdBuf, L"PDF \x00B7 %u / %u (Alt+\u2190/\u2192)", meta.CurrentPage + 1, meta.PageCount);
             } else {
@@ -5087,9 +5088,11 @@ bool SaveCurrentImage(bool saveAs) {
         auto formats = QuickView::ImageExporter::GetSupportedExportFormats();
         std::wstring filterStr;
         for (const auto& fmt : formats) {
-            filterStr += fmt.DisplayName + L"\0*" + fmt.Ext + L"\0";
+            filterStr += AppStrings::ExportFormat(fmt.DisplayName);
+            filterStr.append(L"\0*", 2).append(fmt.Ext).push_back(L'\0');
         }
-        filterStr += L"All Files (*.*)\0*.*\0\0";
+        filterStr += AppStrings::ZhCN(L"All Files (*.*)", L"所有文件 (*.*)");
+        filterStr.append(L"\0*.*\0", 5);
         filterStr.push_back(L'\0');
 
         ofn.lpstrFilter = filterStr.data();
@@ -5109,14 +5112,14 @@ bool SaveCurrentImage(bool saveAs) {
     wchar_t tempPath[MAX_PATH];
     if (GetTempPathW(MAX_PATH, tempPath) == 0) {
         SetCursor(hOldCursor);
-        MessageBoxW(nullptr, L"Failed to get temporary path.", L"Save Error", MB_ICONERROR);
+        MessageBoxW(nullptr, AppStrings::ZhCN(L"Failed to get temporary path.", L"无法获取临时目录。"), AppStrings::ZhCN(L"Save Error", L"保存出错"), MB_ICONERROR);
         return false;
     }
 
     wchar_t tempFile[MAX_PATH];
     if (GetTempFileNameW(tempPath, L"QV", 0, tempFile) == 0) {
         SetCursor(hOldCursor);
-        MessageBoxW(nullptr, L"Failed to generate temporary filename.", L"Save Error", MB_ICONERROR);
+        MessageBoxW(nullptr, AppStrings::ZhCN(L"Failed to generate temporary filename.", L"无法生成临时文件名。"), AppStrings::ZhCN(L"Save Error", L"保存出错"), MB_ICONERROR);
         return false;
     }
     
@@ -5126,8 +5129,8 @@ bool SaveCurrentImage(bool saveAs) {
         DeleteFileW(workFile.c_str());
         SetCursor(hOldCursor);
         wchar_t err[256];
-        swprintf_s(err, L"Failed to create working copy.\nError: %d", GetLastError());
-        MessageBoxW(nullptr, err, L"Save Error", MB_ICONERROR);
+        swprintf_s(err, AppStrings::ZhCN(L"Failed to create working copy.\nError: %d", L"无法创建工作副本。\n错误代码：%d"), GetLastError());
+        MessageBoxW(nullptr, err, AppStrings::ZhCN(L"Save Error", L"保存出错"), MB_ICONERROR);
         return false;
     }
     
@@ -5168,7 +5171,7 @@ bool SaveCurrentImage(bool saveAs) {
     if (transformError) {
         DeleteFileW(workFile.c_str());
         SetCursor(hOldCursor);
-        MessageBoxW(nullptr, (L"Transformation failed: " + errorMsg).c_str(), L"Save Error", MB_ICONERROR);
+        MessageBoxW(nullptr, (AppStrings::ZhCN(L"Transformation failed: ", L"变换失败：") + errorMsg).c_str(), AppStrings::ZhCN(L"Save Error", L"保存出错"), MB_ICONERROR);
         return false;
     }
     
@@ -6785,13 +6788,13 @@ bool CheckUnsavedChanges(HWND hwnd, QuickView::PendingAction pending = QuickView
     };
 
     const wchar_t* checkboxLabel = AppStrings::g.Checkbox_AlwaysSaveLossless;
-    std::wstring qualityMsg = L"Quality: Lossless";
+    std::wstring qualityMsg = AppStrings::ZhCN(L"Quality: Lossless", L"质量：无损");
     if (primaryPane.editState.Quality == EditQuality::EdgeAdapted) {
         checkboxLabel = AppStrings::g.Checkbox_AlwaysSaveEdgeAdapted;
-        qualityMsg = L"Quality: Edge Adapted";
+        qualityMsg = AppStrings::ZhCN(L"Quality: Edge Adapted", L"质量：边缘已调整");
     } else if (primaryPane.editState.Quality == EditQuality::Lossy) {
         checkboxLabel = AppStrings::g.Checkbox_AlwaysSaveLossy;
-        qualityMsg = L"Quality: Lossy Re-encoded";
+        qualityMsg = AppStrings::ZhCN(L"Quality: Lossy Re-encoded", L"质量：有损重新编码");
     }
 
     DialogResult result = AppContext::GetInstance().DialogCtrl->ShowDialog(
@@ -9051,7 +9054,7 @@ void PerformTransform(HWND hwnd, TransformType type) {
             case TransformType::Rotate180: return AppStrings::g.Action_Rotate180;
             case TransformType::FlipHorizontal: return AppStrings::g.Action_FlipH;
             case TransformType::FlipVertical: return AppStrings::g.Action_FlipV;
-            default: return L"Transform";
+            default: return AppStrings::ZhCN(L"Transform", L"变换");
         }
     };
     
@@ -11229,7 +11232,7 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
                 size_t pos = fileName.find_last_of(L"\\/");
                 if (pos != std::wstring::npos) fileName = fileName.substr(pos + 1);
                 
-                g_osd.Show(hwnd, L"Proofing: " + fileName, false, false, QuickView::UI::Theme::GetThemePalette().accentText);
+                g_osd.Show(hwnd, AppStrings::ZhCN(L"Proofing: ", L"软打样：") + fileName, false, false, QuickView::UI::Theme::GetThemePalette().accentText);
                 
                 RefreshImageDisplay(hwnd);
                 if (!contextLeft) ScheduleGamutWarningAnalysis(hwnd);
@@ -11373,7 +11376,8 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
                 AppStrings::g.Settings_Label_FileAssocCatExtRaw,
                 AppStrings::g.Settings_Label_FileAssocCatArchive,
             };
-            std::wstring filterStr = QuickView::GetSupportedExtensionsFilter(catLabels);
+            std::wstring filterStr = QuickView::GetSupportedExtensionsFilter(catLabels,
+                AppStrings::ZhCN(L"All Supported Files", L"所有支持的文件"), AppStrings::ZhCN(L"All Files", L"所有文件"));
             ofn.lpstrFilter = filterStr.c_str();
             ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
                 if (GetOpenFileNameW(&ofn)) {
@@ -12173,7 +12177,7 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
                      g_preserveViewStateOnNextLoad = true;
                      ReleaseImageResources();
                      LoadImageAsync(hwnd, toRaw ? g_pairViewRawPath.c_str() : g_pairViewRenderedPath.c_str());
-                     g_osd.Show(hwnd, toRaw ? L"Paired RAW (Full Decode)" : L"Paired Rendered Image", false);
+                     g_osd.Show(hwnd, toRaw ? AppStrings::ZhCN(L"Paired RAW (Full Decode)", L"配对 RAW（完整解码）") : AppStrings::ZhCN(L"Paired Rendered Image", L"配对的已渲染图像"), false);
                      RequestRepaint(PaintLayer::All);
                      break;
                  }
@@ -12206,7 +12210,7 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
                  }
              }
              
-             std::wstring msg = g_runtime.ForceRawDecode ? L"RAW: Full Decode (Temporary)" : L"RAW: Embedded Preview (Temporary)";
+             std::wstring msg = g_runtime.ForceRawDecode ? AppStrings::ZhCN(L"RAW: Full Decode (Temporary)", L"RAW：完整解码（临时）") : AppStrings::ZhCN(L"RAW: Embedded Preview (Temporary)", L"RAW：内嵌预览（临时）");
              g_osd.Show(hwnd, msg, false);
              RequestRepaint(PaintLayer::All);
              break;
@@ -12232,14 +12236,14 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
             g_config.NavLoop = !g_config.NavLoop;
             g_runtime.NavLoop = g_config.NavLoop;
             SaveConfig();
-            g_osd.Show(hwnd, g_runtime.NavLoop ? L"Navigation Loop: ON" : L"Navigation Loop: OFF", false);
+            g_osd.Show(hwnd, g_runtime.NavLoop ? AppStrings::ZhCN(L"Navigation Loop: ON", L"循环浏览已开启") : AppStrings::ZhCN(L"Navigation Loop: OFF", L"循环浏览已关闭"), false);
             break;
         }
         case IDM_NAV_THROUGH: {
             g_config.NavTraverse = !g_config.NavTraverse;
             g_runtime.NavTraverse = g_config.NavTraverse;
             SaveConfig();
-            g_osd.Show(hwnd, g_runtime.NavTraverse ? L"Traverse Subfolders: ON" : L"Traverse Subfolders: OFF", false);
+            g_osd.Show(hwnd, g_runtime.NavTraverse ? AppStrings::ZhCN(L"Traverse Subfolders: ON", L"已开启遍历子文件夹") : AppStrings::ZhCN(L"Traverse Subfolders: OFF", L"已关闭遍历子文件夹"), false);
             break;
         }
 
@@ -12268,7 +12272,7 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
              }
              if (!contextLeft) ScheduleGamutWarningAnalysis(hwnd);
 
-             std::wstring msg = L"Color Space: ";
+             std::wstring msg = AppStrings::ZhCN(L"Color Space: ", L"色彩空间：");
              switch (newMode) {
                  case 0: msg += AppStrings::g.Settings_Option_CmsUnmanaged; break;
                  case 1: msg += AppStrings::g.Settings_Option_Auto; break;
@@ -12291,13 +12295,13 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
                  currentProfile = g_config.CustomSoftProofProfile;
              }
              if (currentProfile.empty()) {
-                 g_osd.Show(hwnd, L"Please select a Soft Proof Profile first.", false);
+                 g_osd.Show(hwnd, AppStrings::ZhCN(L"Please select a Soft Proof Profile first.", L"请先选择软打样配置文件。"), false);
                  break;
              }
              currentEnable = !currentEnable;
              RefreshImageDisplay(hwnd);
              if (!contextLeft) ScheduleGamutWarningAnalysis(hwnd);
-             g_osd.Show(hwnd, currentEnable ? L"Soft Proofing: ON" : L"Soft Proofing: OFF", false);
+             g_osd.Show(hwnd, currentEnable ? AppStrings::ZhCN(L"Soft Proofing: ON", L"软打样已开启") : AppStrings::ZhCN(L"Soft Proofing: OFF", L"软打样已关闭"), false);
              break;
         }
         case IDM_SOFT_PROOF_CUSTOM: {
@@ -12310,7 +12314,7 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
              }
              RefreshImageDisplay(hwnd);
              if (!contextLeft) ScheduleGamutWarningAnalysis(hwnd);
-             g_osd.Show(hwnd, L"Soft Proofing Target Updated", false);
+             g_osd.Show(hwnd, AppStrings::ZhCN(L"Soft Proofing Target Updated", L"软打样目标已更新"), false);
              break;
         }
 
@@ -12320,10 +12324,10 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
 
              if (isCurrentlyPixelArt) {
                  g_runtime.PixelArtModeOverride = 2; // Force OFF
-                 g_osd.Show(hwnd, L"Pixel Art Mode: OFF", false);
+                 g_osd.Show(hwnd, AppStrings::ZhCN(L"Pixel Art Mode: OFF", L"像素画模式已关闭"), false);
              } else {
                  g_runtime.PixelArtModeOverride = 1; // Force ON
-                 g_osd.Show(hwnd, L"Pixel Art Mode: ON", false);
+                 g_osd.Show(hwnd, AppStrings::ZhCN(L"Pixel Art Mode: ON", L"像素画模式已开启"), false);
              }
 
              // Update interpolation immediately by redrawing the surface
@@ -12380,14 +12384,14 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
                     std::wstring basePath = (lastDot != std::wstring_view::npos) ? std::wstring(contextPath.substr(0, lastDot)) : std::wstring(contextPath);
                     std::wstring newPath = basePath + std::wstring(newExt);
                     
-                    std::wstring msg = L"Format detected: " + contextMeta.Format + L"\nChange extension to " + std::wstring(newExt) + L"?";
+                    std::wstring msg = AppStrings::ZhCN(L"Format detected: ", L"检测到格式：") + contextMeta.Format + AppStrings::ZhCN(L"\nChange extension to ", L"\n是否将扩展名改为 ") + std::wstring(newExt) + L"?";
                     
                     std::vector<DialogButton> buttons = {
-                        { DialogResult::Yes, L"Rename", true },
-                        { DialogResult::Cancel, L"Cancel" }
+                        { DialogResult::Yes, AppStrings::ZhCN(L"Rename", L"重命名"), true },
+                        { DialogResult::Cancel, AppStrings::g.Dialog_Cancel }
                     };
                     
-                    DialogResult result = AppContext::GetInstance().DialogCtrl->ShowDialog(hwnd, L"Fix Extension", msg, D2D1::ColorF(D2D1::ColorF::Orange), buttons);
+                    DialogResult result = AppContext::GetInstance().DialogCtrl->ShowDialog(hwnd, AppStrings::ZhCN(L"Fix Extension", L"修正扩展名"), msg, D2D1::ColorF(D2D1::ColorF::Orange), buttons);
                     if (result == DialogResult::Yes) {
                         if (contextLeft) {
                             if (MoveFileW(contextPath.c_str(), newPath.c_str())) {
@@ -12395,7 +12399,7 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
                                     [](void* u, bool success) {
                                         auto h = static_cast<HWND>(u);
                                         if (IsWindow(h) && success) {
-                                            g_osd.Show(h, L"Extension Fixed (Left)", false);
+                                            g_osd.Show(h, AppStrings::ZhCN(L"Extension Fixed (Left)", L"已修正左图扩展名"), false);
                                             MarkCompareDirty();
                                             RequestRepaint(PaintLayer::Image | PaintLayer::Static);
                                         }
@@ -12403,7 +12407,7 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
                                     hwnd
                                 ));
                             } else {
-                                g_osd.Show(hwnd, std::wstring(L"Rename Failed"), true);
+                                g_osd.Show(hwnd, std::wstring(AppStrings::g.OSD_RenameFailed), true);
                             }
                         } else {
                             ReleaseImageResources();
@@ -12412,12 +12416,12 @@ static LRESULT HandleWmCommand(HWND hwnd, WPARAM wParam, [[maybe_unused]] LPARAM
                                 g_preservedViewState = GetPaneContext(PaneSlot::Primary).view;
                                 g_preserveViewStateOnNextLoad = true;
                                 LoadImageAsync(hwnd, newPath);
-                                g_osd.Show(hwnd, L"Extension Fixed", false);
+                                g_osd.Show(hwnd, AppStrings::ZhCN(L"Extension Fixed", L"已修正扩展名"), false);
                             } else {
                                 g_preservedViewState = GetPaneContext(PaneSlot::Primary).view;
                                 g_preserveViewStateOnNextLoad = true;
                                 LoadImageAsync(hwnd, GetPaneContext(PaneSlot::Primary).path); // Reload old
-                                g_osd.Show(hwnd, std::wstring(L"Rename Failed"), true);
+                                g_osd.Show(hwnd, std::wstring(AppStrings::g.OSD_RenameFailed), true);
                             }
                         }
                     }
@@ -14378,7 +14382,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if (SUCCEEDED(hrPrint)) {
                 g_osd.Show(hwnd, AppStrings::g.OSD_PrintJobFinished, false, false, D2D1::ColorF(D2D1::ColorF::White), OSDPosition::Bottom, 5000);
             } else {
-                g_osd.Show(hwnd, L"Print Job Failed", false, false, D2D1::ColorF(D2D1::ColorF::Red), OSDPosition::Bottom, 5000);
+                g_osd.Show(hwnd, AppStrings::ZhCN(L"Print Job Failed", L"打印任务失败"), false, false, D2D1::ColorF(D2D1::ColorF::Red), OSDPosition::Bottom, 5000);
             }
         }
 
@@ -14394,14 +14398,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     // [HEIC] HEVC Video Extensions missing — prompt user to install
     case WM_APP + 99: {
         std::vector<DialogButton> buttons = {
-            { DialogResult::Custom1, L"Standard Version ($0.99)", true },
-            { DialogResult::Custom2, L"OEM Version (Device)", false },
-            { DialogResult::Cancel,  L"Cancel" }
+            { DialogResult::Custom1, AppStrings::ZhCN(L"Standard Version ($0.99)", L"标准版（0.99 美元）"), true },
+            { DialogResult::Custom2, AppStrings::ZhCN(L"OEM Version (Device)", L"设备制造商版（OEM）"), false },
+            { DialogResult::Cancel,  AppStrings::g.Dialog_Cancel }
         };
         DialogResult dlgResult = AppContext::GetInstance().DialogCtrl->ShowDialog(hwnd,
-            L"HEVC Codec Required",
-            L"This HEIC/HEIF image requires the HEVC Video Extensions for Windows.\n"
-            L"Please choose the version that fits your device to enable decoding.",
+            AppStrings::ZhCN(L"HEVC Codec Required", L"需要 HEVC 解码器"),
+            AppStrings::ZhCN(L"This HEIC/HEIF image requires the HEVC Video Extensions for Windows.\n"
+                L"Please choose the version that fits your device to enable decoding.",
+                L"此 HEIC/HEIF 图像需要 Windows HEVC 视频扩展。\n请选择适合此设备的版本以启用解码。"),
             D2D1::ColorF(D2D1::ColorF::Orange), buttons);
 
         if (dlgResult == DialogResult::Custom1) {
@@ -17941,7 +17946,7 @@ SKIP_EDGE_NAV:;
                 case ToolbarButtonID::AnimDirtyRect:
                     if (GetPaneContext(PaneSlot::Primary).resource.animator) {
                         g_showAnimDirtyRect = !g_showAnimDirtyRect;
-                        g_osd.Show(hwnd, g_showAnimDirtyRect ? L"[Animation] Dirty Rect: ON" : L"[Animation] Dirty Rect: OFF", true);
+                        g_osd.Show(hwnd, g_showAnimDirtyRect ? AppStrings::ZhCN(L"[Animation] Dirty Rect: ON", L"[动画] 已显示更新区域") : AppStrings::ZhCN(L"[Animation] Dirty Rect: OFF", L"[动画] 已隐藏更新区域"), true);
                         RequestRepaint(PaintLayer::Dynamic);
                     }
                     break;
@@ -19600,7 +19605,7 @@ void ProcessEngineEvents(HWND hwnd) {
                 wchar_t titleBuf[2048];
                 if (isPreview) {
                     const std::wstring dispName = FormatDisplayTitleName(evt.filePath, GetPaneContext(PaneSlot::Primary).metadata);
-                    swprintf_s(titleBuf, L"Loading... %s - %s", dispName.c_str(), g_szWindowTitle);
+                    swprintf_s(titleBuf, AppStrings::ZhCN(L"Loading... %s - %s", L"加载中… %s - %s"), dispName.c_str(), g_szWindowTitle);
                 } else {
                      // [RAW+JPEG Pairing] Flag the hidden RAW in the title, e.g. "IMG_001.JPG (+CR3)"
                      std::wstring titleName = FormatDisplayTitleName(evt.filePath, GetPaneContext(PaneSlot::Primary).metadata);
@@ -20206,7 +20211,7 @@ static bool ApplyPhase1PlaceholderFrame(
     const std::wstring physicalName = FileNavigator::GetPhysicalPath(path);
     const size_t namePos = physicalName.find_last_of(L"\\/");
     const wchar_t* name = (namePos == std::wstring::npos) ? physicalName.c_str() : physicalName.c_str() + namePos + 1;
-    swprintf_s(titleBuf, L"Loading... %s - %s", name, g_szWindowTitle);
+    swprintf_s(titleBuf, AppStrings::ZhCN(L"Loading... %s - %s", L"加载中… %s - %s"), name, g_szWindowTitle);
     SetWindowTextW(hwnd, titleBuf);
 
     RenderImageToDComp(hwnd, GetPaneContext(PaneSlot::Primary).resource, false);
@@ -21053,7 +21058,7 @@ void Navigate(HWND hwnd, int direction) {
                 g_osd.Show(hwnd, crossMsg.c_str());
             } else if (GetPaneContext(PaneSlot::Primary).navigator.HitEnd() && g_runtime.NavLoop) {
                 wchar_t buf[256];
-                swprintf_s(buf, L"[Loop] %d / %zu", GetPaneContext(PaneSlot::Primary).navigator.Index() + 1, GetPaneContext(PaneSlot::Primary).navigator.Count());
+                swprintf_s(buf, AppStrings::ZhCN(L"[Loop] %d / %zu", L"[循环] %d / %zu"), GetPaneContext(PaneSlot::Primary).navigator.Index() + 1, GetPaneContext(PaneSlot::Primary).navigator.Count());
                 g_osd.Show(hwnd, buf, false);
             }
 
@@ -21107,7 +21112,7 @@ void Navigate(HWND hwnd, int direction) {
             g_osd.Show(hwnd, crossMsg.c_str());
         } else if (GetPaneContext(PaneSlot::Primary).navigator.HitEnd() && g_runtime.NavLoop) {
             wchar_t buf[256];
-            swprintf_s(buf, L"[Loop] %d / %zu", GetPaneContext(PaneSlot::Primary).navigator.Index() + 1, GetPaneContext(PaneSlot::Primary).navigator.Count());
+            swprintf_s(buf, AppStrings::ZhCN(L"[Loop] %d / %zu", L"[循环] %d / %zu"), GetPaneContext(PaneSlot::Primary).navigator.Index() + 1, GetPaneContext(PaneSlot::Primary).navigator.Count());
             g_osd.Show(hwnd, buf, false);
         }
 
@@ -22235,7 +22240,7 @@ static void UndoLastMemoryTransform(HWND hwnd, EditState& state) {
     D2D1_COLOR_F osdColor = isNeutral ? D2D1::ColorF(D2D1::ColorF::LightGreen)
                                       : (isViewOnly ? D2D1::ColorF(0.62f, 0.85f, 1.0f) : state.GetQualityColor());
     if (!isNeutral || state.IsDirty) {
-        msg = L"Undo: ";
+        msg = AppStrings::ZhCN(L"Undo: ", L"撤销：");
         if (type == TransformType::Rotate90CW) msg += AppStrings::g.Action_RotateCW;
         else if (type == TransformType::Rotate90CCW) msg += AppStrings::g.Action_RotateCCW;
         else if (type == TransformType::Rotate180) msg += AppStrings::g.Action_Rotate180;
@@ -22310,10 +22315,10 @@ static void ApplyRatingToCurrentImage(HWND hwnd, int stars) {
 
     switch (RatingStore::GetWritability(rendered, raw)) {
     case RatingStore::Writability::UnsupportedFormat:
-        g_osd.Show(hwnd, L"This format cannot store a rating", false);
+        g_osd.Show(hwnd, AppStrings::ZhCN(L"This format cannot store a rating", L"此格式不支持保存评分"), false);
         return;
     case RatingStore::Writability::ReadOnlyFile:
-        g_osd.Show(hwnd, L"File is read-only", false);
+        g_osd.Show(hwnd, AppStrings::ZhCN(L"File is read-only", L"文件为只读"), false);
         return;
     case RatingStore::Writability::Writable:
         break;

@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "LocalizedText.h"
 #include "ExportPanel.h"
 #include "AppStrings.h"
 #include "ImageExporter.h"
@@ -343,7 +344,7 @@ void ExportPanel::Show(HWND hwnd, int initialWidth, int initialHeight, const std
         }
     }
 
-    m_estimatedSizeStr = L"Size: Estimating...";
+    m_estimatedSizeStr = AppStrings::ZhCN(L"Size: Estimating...", L"大小：估算中…");
 
     // 1. Initialize ICC Profiles List
     m_iccProfiles.clear();
@@ -380,12 +381,12 @@ void ExportPanel::Show(HWND hwnd, int initialWidth, int initialHeight, const std
         }
 
         if (parsedName.empty() || parsedName == L"Embedded Profile") {
-            parsedName = L"Emb ICC";
+            parsedName = AppStrings::ZhCN(L"Emb ICC", L"内嵌 ICC");
         } else {
             if (parsedName.length() > 12) {
-                parsedName = L"Emb (" + parsedName.substr(0, 9) + L"...)";
+                parsedName = AppStrings::ZhCN(L"Emb (", L"内嵌 (") + parsedName.substr(0, 9) + L"...)";
             } else {
-                parsedName = L"Emb (" + parsedName + L")";
+                parsedName = AppStrings::ZhCN(L"Emb (", L"内嵌 (") + parsedName + L")";
             }
         }
         item.displayName = parsedName;
@@ -648,11 +649,11 @@ void ExportPanel::OnEstimateReady(uint64_t gen, uint64_t bytes) {
 
     wchar_t buf[64];
     if (bytes == 0) {
-        swprintf_s(buf, L"Size: ~ N/A");
+        swprintf_s(buf, AppStrings::ZhCN(L"Size: ~ N/A", L"大小：未知"));
     } else if (bytes < 1024 * 1024) {
-        swprintf_s(buf, L"Size: ~ %.1f KB", (float)bytes / 1024.0f);
+        swprintf_s(buf, AppStrings::ZhCN(L"Size: ~ %.1f KB", L"大小：约 %.1f KB"), (float)bytes / 1024.0f);
     } else {
-        swprintf_s(buf, L"Size: ~ %.2f MB", (float)bytes / (1024.0f * 1024.0f));
+        swprintf_s(buf, AppStrings::ZhCN(L"Size: ~ %.2f MB", L"大小：约 %.2f MB"), (float)bytes / (1024.0f * 1024.0f));
     }
     
     m_estimatedSizeStr = std::wstring(buf);
@@ -1232,14 +1233,17 @@ void ExportPanel::CommitSave(bool overwrite) {
         std::wstring filterStr;
         if (!m_availableFormats.empty() && m_selectedFormatIndex >= 0 && m_selectedFormatIndex < (int)m_availableFormats.size()) {
             const auto& sel = m_availableFormats[m_selectedFormatIndex];
-            filterStr += sel.DisplayName + L"\0*" + sel.Ext + L"\0";
+            filterStr += AppStrings::ExportFormat(sel.DisplayName);
+            filterStr.append(L"\0*", 2).append(sel.Ext).push_back(L'\0');
             ofn.lpstrDefExt = sel.Ext.c_str() + 1;
         }
 
         for (const auto& fmt : m_availableFormats) {
-            filterStr += fmt.DisplayName + L"\0*" + fmt.Ext + L"\0";
+            filterStr += AppStrings::ExportFormat(fmt.DisplayName);
+            filterStr.append(L"\0*", 2).append(fmt.Ext).push_back(L'\0');
         }
-        filterStr += L"All Files\0*.*\0\0";
+        filterStr += AppStrings::ZhCN(L"All Files", L"所有文件");
+        filterStr.append(L"\0*.*\0\0", 6);
 
         std::vector<wchar_t> filterBuf(filterStr.begin(), filterStr.end());
         filterBuf.push_back(L'\0');
@@ -1351,8 +1355,8 @@ void ExportPanel::OnExportDone(bool success, const std::wstring &errorMsg,
     ExecutePendingAction();
   } else {
     // Export failed — show error, remain on ExportPanel for retry
-    m_estimatedSizeStr = L"Size: Error";
-    MessageBoxW(m_hwnd, errorMsg.c_str(), L"Export Error",
+    m_estimatedSizeStr = AppStrings::ZhCN(L"Size: Error", L"大小：估算失败");
+    MessageBoxW(m_hwnd, AppStrings::ExportError(errorMsg.c_str()), AppStrings::ZhCN(L"Export Error", L"导出出错"),
                 MB_OK | MB_ICONERROR);
     TriggerAsyncEstimate(); // Re-estimate for retry
     RequestRepaint(PaintLayer::All);
@@ -1474,7 +1478,7 @@ void ExportPanel::Render(ID2D1DeviceContext* dc, float width, float height, IDWr
     // 5. Width & Height Capsules + Reset Buttons ([↺] [W] [🔒] [H] [↺])
     QuickView::UI::GeekWidgets::DrawResetButton(dc, layout.widthResetRect, m_hoverState == HoverState::WidthResetBtn, textFormat, s, widgetPal);
 
-    DrawCapsule(dc, layout.widthRect, L"W", 
+    DrawCapsule(dc, layout.widthRect, AppStrings::ZhCN(L"W", L"宽"),
         (m_focusedState == HoverState::WidthCapsule) ? m_inputBuf : std::to_wstring(m_targetWidth), 
         HoverState::WidthCapsule, textFormat);
 
@@ -1490,7 +1494,7 @@ void ExportPanel::Render(ID2D1DeviceContext* dc, float width, float height, IDWr
         QuickView::UI::GeekWidgets::DrawLockIcon(dc, layout.lockRect, m_lockAspectRatio, lockIconBrush.Get(), s);
     }
 
-    DrawCapsule(dc, layout.heightRect, L"H", 
+    DrawCapsule(dc, layout.heightRect, AppStrings::ZhCN(L"H", L"高"),
         (m_focusedState == HoverState::HeightCapsule) ? m_inputBuf : std::to_wstring(m_targetHeight), 
         HoverState::HeightCapsule, textFormat);
 
@@ -1501,7 +1505,7 @@ void ExportPanel::Render(ID2D1DeviceContext* dc, float width, float height, IDWr
 
     // 6.2 Lossless Checkbox (Conditional)
     if (layout.showLosslessCheckbox) {
-        DrawCheckbox(dc, layout.losslessCheckboxRect, L"Save Lossless", m_isLossless, HoverState::LosslessCheckbox, textFormat);
+        DrawCheckbox(dc, layout.losslessCheckboxRect, AppStrings::ZhCN(L"Save Lossless", L"无损保存"), m_isLossless, HoverState::LosslessCheckbox, textFormat);
     }
 
     // 6.5 Quality Slider (Conditional)
@@ -1665,9 +1669,9 @@ void ExportPanel::DrawFormatDropdown(ID2D1DeviceContext* dc, const D2D1_RECT_F& 
     bool isLight = IsLightThemeActive();
 
     // 1. Draw Closed Dropdown Pill using GeekWidgets
-    std::wstring label = L"JPEG Image (*.jpg)";
+    std::wstring label = AppStrings::ZhCN(L"JPEG Image (*.jpg)", L"JPEG 图像 (*.jpg)");
     if (m_selectedFormatIndex >= 0 && m_selectedFormatIndex < (int)m_availableFormats.size()) {
-        label = m_availableFormats[m_selectedFormatIndex].DisplayName;
+        label = AppStrings::ExportFormat(m_availableFormats[m_selectedFormatIndex].DisplayName);
     }
 
     const auto& tp = QuickView::UI::Theme::GetThemePalette();
@@ -1688,7 +1692,7 @@ void ExportPanel::DrawFormatDropdown(ID2D1DeviceContext* dc, const D2D1_RECT_F& 
         std::vector<std::wstring> names;
         names.reserve(layout.visibleFormatCount);
         for (int i = 0; i < layout.visibleFormatCount && i < static_cast<int>(m_availableFormats.size()); ++i) {
-            names.push_back(m_availableFormats[i].DisplayName);
+            names.push_back(AppStrings::ExportFormat(m_availableFormats[i].DisplayName));
         }
         int hoverIdx = (m_hoverState == HoverState::FormatDropdownItem) ? m_hoverFormatItemIndex : -1;
         DrawDropdownPopupInternal(dc, layout.formatPopupRect, layout.formatPopupY, layout.formatItemH,
@@ -1805,7 +1809,7 @@ void ExportPanel::DrawQualitySlider(ID2D1DeviceContext* dc, const D2D1_RECT_F& r
         bool showCaret = ((ms / 500) % 2 == 0);
         swprintf_s(dispBuf, L"%s%s", m_inputBuf, showCaret ? L"|" : L"");
     } else {
-        swprintf_s(dispBuf, L"Quality: %d%%", m_jpegQuality);
+        swprintf_s(dispBuf, AppStrings::ZhCN(L"Quality: %d%%", L"质量：%d%%"), m_jpegQuality);
     }
 
     const auto& tp = QuickView::UI::Theme::GetThemePalette();

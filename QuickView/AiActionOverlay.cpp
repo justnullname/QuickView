@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "LocalizedText.h"
 #include "AiActionOverlay.h"
 #include "AiActionManager.h"
 #include "AppContext.h"
@@ -527,7 +528,7 @@ void AiActionOverlay::UpdateFilteredActions() {
 
         for (size_t i = 0; i < actions.size(); ++i) {
             const auto& act = actions[i];
-            std::wstring nameLower = act.name;
+            std::wstring nameLower = AppStrings::ActionLabel(act.id, act.name) + L" " + act.name;
             for (auto& c : nameLower) c = towlower(c);
             std::wstring promptLower = act.promptTemplate;
             for (auto& c : promptLower) c = towlower(c);
@@ -724,6 +725,7 @@ void AiActionOverlay::TriggerAction(size_t filteredIndex) {
     if (actualIndex >= actions.size()) return;
 
     const auto& act = actions[actualIndex];
+    const auto actionLabel = AppStrings::ActionLabel(act.id, act.name);
     AI::AiActionManager::Instance().SetLastActionId(act.id);
 
     bool hasActiveSelection = g_cropState.IsActive && g_cropState.Mode == RegionInteractionMode::AiInpaint &&
@@ -734,7 +736,7 @@ void AiActionOverlay::TriggerAction(size_t filteredIndex) {
 
         wchar_t guide[256] = { 0 };
         const wchar_t* guideFmt = AppStrings::g.OSD_AiInpaintGuideActionFormat ? AppStrings::g.OSD_AiInpaintGuideActionFormat : L"请使用鼠标左键框选区域，按 Enter 执行 [%s]";
-        swprintf_s(guide, guideFmt, act.name.c_str());
+        swprintf_s(guide, guideFmt, actionLabel.c_str());
         g_osd.Show(m_hwnd ? m_hwnd : g_mainHwnd, guide, false, false, QuickView::UI::Theme::GetThemePalette().accentText, OSDPosition::Bottom, 5000);
         return;
     }
@@ -759,14 +761,14 @@ void AiActionOverlay::TriggerAction(size_t filteredIndex) {
 
     wchar_t initMsg[256] = { 0 };
     const wchar_t* prepFmt = AppStrings::g.OSD_AiPreparing ? AppStrings::g.OSD_AiPreparing : L"AI: %s 准备中 (Esc取消)...";
-    swprintf_s(initMsg, prepFmt, act.name.c_str());
+    swprintf_s(initMsg, prepFmt, actionLabel.c_str());
     g_osd.StartPersistentTask(hwnd, initMsg, D2D1::ColorF(D2D1::ColorF::White), OSDPosition::Bottom, 0.05f);
 
     uint64_t currentTaskId = AI::AiActionManager::Instance().ExecuteAction(
-        act, hwnd, MakeWindowCompletionCallback(act.name),
+        act, hwnd, MakeWindowCompletionCallback(actionLabel),
         m_currentPromptText, cropL, cropT, cropR, cropB);
 
-    StartProgressPoller(hwnd, currentTaskId, act.name, isSdWebUi, std::move(baseUrl));
+    StartProgressPoller(hwnd, currentTaskId, actionLabel, isSdWebUi, std::move(baseUrl));
 }
 
 void AiActionOverlay::StartInpaintSelection(std::wstring customPrompt, std::string pendingActionId) {
@@ -1176,7 +1178,8 @@ void AiActionOverlay::Render(ID2D1DeviceContext* dc, float winW, float winH) {
             // Action Name
             float actTextX = itemBadgeX + itemBadgeW + 8.0f * m_uiScale;
             D2D1_RECT_F actTextR = D2D1::RectF(actTextX, itemR.top + 4.0f * m_uiScale, itemR.right - 75.0f * m_uiScale, itemR.bottom - 4.0f * m_uiScale);
-            dc->DrawText(act.name.c_str(), static_cast<UINT32>(act.name.size()), m_fontItem.Get(), actTextR, m_brushText.Get());
+            const auto actionLabel = AppStrings::ActionLabel(act.id, act.name);
+            dc->DrawText(actionLabel.c_str(), static_cast<UINT32>(actionLabel.size()), m_fontItem.Get(), actTextR, m_brushText.Get());
 
             // Scope Tag
             const wchar_t* tagStr = L"";
