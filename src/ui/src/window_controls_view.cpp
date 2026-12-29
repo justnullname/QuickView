@@ -248,24 +248,26 @@ void WindowControlsView::Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& t
     }
     batcher.PushPrimitive(cap_prim);
 
-    // 1. Subtle resting Pin active plinth (matches ToolbarView: airy translucent tint + crisp 1dp accent hairline,
-    //    never a heavy opaque sticker!).
+    // 1. Analytic radial accent backlight glow for active Pin (matches ToolbarView: borderless soft halo,
+    //    high-contrast opposite-polarity icon ink on top, zero texture taps).
     const float drop_h = DpToPx(26.0f, s), drop_y = cap.CenterY() - drop_h * 0.5f;
-    const float bw1 = std::max(1.0f, std::floor(s + 0.5f));
     Rect pin_plinth{};
     if (always_on_top) {
         const Rect pin_br = ComputeButtonRect(WindowControlButton::Pin, vp_w_px, s);
         const float pw = DpToPx(28.0f, s);
         pin_plinth = Rect{pin_br.CenterX() - pw * 0.5f, drop_y, pw, drop_h};
-        qv::rhi::SdfPrimitive plinth{};
-        pin_plinth.ToArray(plinth.rect);
-        plinth.corner_radius = pin_plinth.h * 0.5f;
-        plinth.squircle_n = 2.0f;
-        plinth.fill_rgba8 = ScaleColorAlpha(tokens.accent, (tokens.is_dark ? 0.16f : 0.12f) * opacity_);
-        plinth.border_rgba8 = ScaleColorAlpha(tokens.accent_hover, (tokens.is_dark ? 0.70f : 0.60f) * opacity_);
-        plinth.border_width = bw1;
-        plinth.glass_strength = 0.0f;
-        batcher.PushPrimitive(plinth);
+        const float glow_d = std::max(drop_h, cap.h - DpToPx(2.0f, s));
+        const Rect gr{pin_br.CenterX() - glow_d * 0.5f, cap.CenterY() - glow_d * 0.5f, glow_d, glow_d};
+        qv::rhi::SdfPrimitive glow{};
+        gr.ToArray(glow.rect);
+        glow.corner_radius = 0.0f;
+        glow.squircle_n = 2.0f;
+        glow.fill_rgba8 = ResolveActiveGlowFill(tokens, opacity_);
+        glow.border_rgba8 = 0u;
+        glow.border_width = 0.0f;
+        glow.glass_strength = 0.0f;
+        glow.smin_k = -3.0f;
+        batcher.PushPrimitive(glow);
     }
 
     // 2. Hover LiquidDroplet lens (matches ToolbarView: spring inertia + C3 smin fusion with Pin plinth,
@@ -319,7 +321,7 @@ void WindowControlsView::Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& t
             if (prs || hov) icon_col = tokens.danger_fg;
         } else if (btn == WindowControlButton::Pin) {
             icon_id = always_on_top ? "view.unpin" : "view.pin";
-            if (always_on_top) icon_col = tokens.accent_hover;
+            if (always_on_top) icon_col = ResolveActiveGlowInk(tokens);
         } else if (btn == WindowControlButton::Minimize) {
             icon_id = "ui.minimize";
         } else {

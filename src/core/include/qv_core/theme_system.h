@@ -13,6 +13,7 @@ struct SystemThemeSnapshot {
     bool     system_is_dark = true;
     bool     high_contrast = false;
     uint32_t accent_argb8 = 0xFF0078D4u; // 0xAARRGGBB (Windows default blue)
+    uint32_t accent_palette[7] = {};     // Optional Windows AccentPalette slots 0..6 (Light3..Dark3)
 };
 
 // Resolved semantic color palette in 0xAARRGGBB format (matches RHI/DComp convention).

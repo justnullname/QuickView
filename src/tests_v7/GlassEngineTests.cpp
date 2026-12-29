@@ -294,8 +294,9 @@ TEST(GlassEngineTests, ToolbarLiquidDropletIsPureHoverWithoutToggleFighting) {
     ASSERT_GE(b_idle.prims.size(), 3u);
     EXPECT_GT(b_idle.prims[0].glass_strength, 0.5f); // Main ClearCapsule
     for (size_t i = 1; i < b_idle.prims.size(); ++i) {
-        EXPECT_FLOAT_EQ(b_idle.prims[i].glass_strength, 0.0f); // Resting plinth: zero glass-on-glass
-        EXPECT_GT(b_idle.prims[i].border_width, 0.5f);
+        EXPECT_FLOAT_EQ(b_idle.prims[i].glass_strength, 0.0f); // Radial accent backlight glow: zero glass-on-glass
+        EXPECT_FLOAT_EQ(b_idle.prims[i].smin_k, -3.0f);
+        EXPECT_FLOAT_EQ(b_idle.prims[i].border_width, 0.0f);
         EXPECT_GT(b_idle.prims[i].fill_rgba8 >> 24u, 0u);
     }
 
@@ -321,6 +322,43 @@ TEST(GlassEngineTests, ToolbarLiquidDropletIsPureHoverWithoutToggleFighting) {
     EXPECT_GT(droplet.glass_strength, 0.5f);
     EXPECT_GT(droplet.smin_k, 1.0f);
     EXPECT_GT(droplet.partner_rect[2], 10.0f);
+
+    // 3) Windows AccentPalette neon slot picking + integer RGB neonization resilience:
+    //    real muted navy palette (#1A3A5B + slots), bright yellow (#FFB900), and gray (#4C4A48).
+    auto check_auto_accent = [&](uint32_t raw_argb, bool is_dark, bool with_palette) {
+        qv::core::SystemThemeSnapshot s_auto{};
+        s_auto.system_is_dark = is_dark;
+        s_auto.accent_argb8 = raw_argb;
+        if (with_palette) {
+            s_auto.accent_palette[0] = 0xFFCDE6EDu;
+            s_auto.accent_palette[1] = 0xFFACC5D5u;
+            s_auto.accent_palette[2] = 0xFF718CABu;
+            s_auto.accent_palette[3] = 0xFF5B769Bu;
+            s_auto.accent_palette[4] = 0xFF475C81u;
+            s_auto.accent_palette[5] = 0xFF2E3C60u;
+            s_auto.accent_palette[6] = 0xFF10173Au;
+        }
+        const auto t_auto = qv::ui::BuildUiTokens(cfg, s_auto, 1.0f, "en-US");
+        if (with_palette) {
+            EXPECT_EQ(t_auto.raw_accent, 0xFF5B769Bu);
+        }
+        const uint32_t gf = qv::ui::ResolveActiveGlowFill(t_auto, 1.0f);
+        const uint32_t gi = qv::ui::ResolveActiveGlowInk(t_auto);
+        const float a = static_cast<float>((gf >> 24u) & 0xFFu) / 255.0f;
+        EXPECT_GE(a, 0.85f);
+        const uint32_t gr = (gf >> 16u) & 0xFFu, gg = (gf >> 8u) & 0xFFu, gb = gf & 0xFFu;
+        EXPECT_GE((std::max)(gr, (std::max)(gg, gb)), 80u);
+        const float lg = qv::core::ComputeRelativeLuminance(gf);
+        const float li = qv::core::ComputeRelativeLuminance(gi);
+        const float cr = ((std::max)(lg, li) + 0.05f) / ((std::min)(lg, li) + 0.05f);
+        EXPECT_GE(cr, 4.5f);
+    };
+    check_auto_accent(0xFF1A3A5Bu, true,  true);
+    check_auto_accent(0xFF1A3A5Bu, false, true);
+    check_auto_accent(0xFFFFB900u, true,  false);
+    check_auto_accent(0xFFFFB900u, false, false);
+    check_auto_accent(0xFF4C4A48u, true,  false);
+    check_auto_accent(0xFF4C4A48u, false, false);
 }
 
 TEST(GlassEngineTests, WarpHorizontalTopEdgeRefractsVerticalWhiteLineLaterallyWhileCenterStaysFlat) {

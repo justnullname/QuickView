@@ -354,7 +354,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
             (ev.type == qv::core::InputEventType::MouseDown || ev.type == qv::core::InputEventType::MouseMove || ev.type == qv::core::InputEventType::MouseUp)) return;
         if (ev.type == qv::core::InputEventType::MouseMove && !session->dragging_window_) {
             const auto res = ui_root_.HandlePointerMove(px, py, now_ms, static_cast<float>(cw), static_cast<float>(ch), ui_scale, tb_state, session->cmd_bus_.get(), &panels, session->input_arbiter_.get(), raw_dpi);
-            providers_.window->SetCursorShape(res.cursor);
+            if (res.consumed || is_grid || !plugin_bridge_) providers_.window->SetCursorShape(res.cursor);
             gallery_bridge_->ApplyUiOutcome(*session, *this, res, now_ms);
             if (ui_root_.Toolbar().IsAnimating() || ui_root_.WindowControls().NeedsAnimTick() || ui_root_.Gallery().NeedsAnimTick() || gallery_bridge_->HasPendingUploads()) SyncUiAnimTimer(true);
             if (res.needs_redraw && providers_.request_redraw) providers_.request_redraw(providers_.redraw_ctx);

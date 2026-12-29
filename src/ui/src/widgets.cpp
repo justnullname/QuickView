@@ -183,6 +183,14 @@ void DrawButton(qv::rhi::ISdfUiBatcher& batcher,
     if (opts.pill_shape) {
         radius = std::min(rect_px.w, rect_px.h) * 0.5f;
     }
+    if (!opts.disabled && opts.fg_override_rgba8 != 0u) {
+        fg = opts.fg_override_rgba8;
+        if (opts.active && (opts.variant == ButtonVariant::IconGhost || opts.variant == ButtonVariant::Pill)) {
+            bg = opts.hovered ? tokens.bg_hover : tokens.bg_normal;
+            border = 0u;
+            border_w = 0.0f;
+        }
+    }
     const uint32_t bg_final = ScaleColorAlpha(bg, op);
     const uint32_t bd_final = ScaleColorAlpha(border, op);
     if ((bg_final >> 24u) > 0u || (bd_final >> 24u) > 0u) {

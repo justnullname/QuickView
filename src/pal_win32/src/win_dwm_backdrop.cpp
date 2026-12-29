@@ -251,6 +251,20 @@ qv::core::SystemThemeSnapshot QueryWin32SystemTheme() noexcept {
             const uint32_t b = (abgr >> 16u) & 0xFFu;
             snap.accent_argb8 = 0xFF000000u | (r << 16u) | (g << 8u) | b;
         }
+
+        uint8_t pal_raw[32]{};
+        DWORD pal_sz = sizeof(pal_raw);
+        if (s_reg_get(HKEY_CURRENT_USER,
+                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent",
+                      L"AccentPalette", RRF_RT_REG_BINARY, nullptr, pal_raw, &pal_sz) == ERROR_SUCCESS &&
+            pal_sz >= 28u) {
+            for (size_t i = 0; i < 7u; ++i) {
+                snap.accent_palette[i] = 0xFF000000u |
+                    (static_cast<uint32_t>(pal_raw[i * 4u + 0u]) << 16u) |
+                    (static_cast<uint32_t>(pal_raw[i * 4u + 1u]) << 8u) |
+                    static_cast<uint32_t>(pal_raw[i * 4u + 2u]);
+            }
+        }
     }
     return snap;
 }

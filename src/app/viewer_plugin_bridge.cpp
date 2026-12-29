@@ -402,11 +402,16 @@ bool ViewerPluginBridge::HandlePointerInput(ViewerSession& session, ViewerUiBrid
         if (!r.clicked_url_utf8.empty()) return ocr_bridge_.HandleOverlayPointerOutcome(session, ui_bridge, true, r.clicked_url_utf8, false, nullptr);
         return r.consumed;
     }
-    if (ev.type == qv::core::InputEventType::MouseMove && ov.HasActiveInteraction()) {
-        const auto r = ov.OnPointerMove(px, py, now_ms);
-        if (r.compare_ratio_changed) sr_bridge_.OnCompareRatioChanged(session, r.compare_ratio);
-        else if (r.needs_redraw) session.RenderCanvasGpu(false);
-        return r.consumed;
+    if (ev.type == qv::core::InputEventType::MouseMove) {
+        if (ov.HasActiveInteraction() || !ov.OcrDoc().Empty() || ov.IsCompareDividerActive()) {
+            const auto r = ov.OnPointerMove(px, py, now_ms);
+            session.window_->SetCursorShape(r.cursor);
+            if (r.compare_ratio_changed) sr_bridge_.OnCompareRatioChanged(session, r.compare_ratio);
+            else if (r.needs_redraw) session.RenderCanvasGpu(false);
+            return r.consumed;
+        }
+        session.window_->SetCursorShape(qv::core::CursorShape::Default);
+        return false;
     }
     if (ev.type == qv::core::InputEventType::MouseUp && ev.button == qv::core::MouseButton::Left && ov.HasActiveInteraction()) {
         const auto r = ov.OnPointerUp(px, py, now_ms);

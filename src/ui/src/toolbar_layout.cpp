@@ -37,11 +37,15 @@ std::string_view ResolveToolbarTooltip(Language lang,
     if (k == "transform.rotate_left")  return GetString(lang, StringId::Toolbar_Tooltip_RotateL);
     if (k == "transform.rotate_right") return GetString(lang, StringId::Toolbar_Tooltip_RotateR);
     if (k == "transform.flip_h")       return GetString(lang, StringId::Toolbar_Tooltip_FlipH);
+    if (k == "view.lock_window")       return GetString(lang, StringId::Toolbar_Tooltip_Lock);
+    if (k == "view.book_mode")         return GetString(lang, StringId::Toolbar_Tooltip_BookModeOn);
     if (k == "view.zoom_100")          return GetString(lang, StringId::Context_ActualSize);
     if (k == "view.fit")               return GetString(lang, StringId::Context_FitWindow);
     if (k == "view.gallery")           return GetString(lang, StringId::Toolbar_Tooltip_Gallery);
     if (k == "view.info")              return GetString(lang, StringId::Toolbar_Tooltip_Info);
     if (k == "tools.ocr")              return GetString(lang, StringId::Toolbar_Tooltip_Ocr);
+    if (k == "image.raw_toggle")       return GetString(lang, StringId::Toolbar_Tooltip_RawFull);
+    if (k == "image.gamut_warning")    return GetString(lang, StringId::Toolbar_Tooltip_GamutWarning);
     if (k == "ocr.copy")               return GetString(lang, StringId::Toolbar_Tooltip_OcrCopy);
     if (k == "ocr.select_all")         return GetString(lang, StringId::Toolbar_Tooltip_OcrSelectAll);
     if (k == "ocr.fallback")           return GetString(lang, StringId::Toolbar_Tooltip_OcrFallback);
@@ -65,11 +69,15 @@ void ToolbarLayoutConfig::InitDefaults() {
         {"core.transform.rotate_left",  "transform.rotate_left",  "", "", true, false, 80,  false},
         {"core.transform.rotate_right", "transform.rotate_right", "", "", true, false, 80,  false},
         {"core.transform.flip_h",       "transform.flip_h",       "", "", true, false, 70,  false},
+        {"core.view.lock_window",       "view.lock_window",       "", "", true, false, 65,  false},
+        {"core.view.book_mode",         "view.book_mode",         "", "", true, false, 60,  false},
         {"core.view.zoom_100",          "view.zoom_100",          "", "", true, false, 85,  false},
         {"core.view.fit",               "view.fit",               "", "", true, false, 85,  false},
         {"core.view.gallery",           "view.gallery",           "", "", true, false, 45,  false},
         {"core.view.info",              "view.info",              "", "", true, false, 55,  false},
         {"core.tools.ocr",              "tool.ocr",               "", "", true, false, 50,  false},
+        {"core.image.raw_toggle",       "image.raw_toggle",       "", "", true, false, 62,  false},
+        {"core.image.gamut_warning",    "ui.warning",             "", "", true, false, 42,  false},
         {"core.view.minimap",           "view.minimap",           "", "", true, false, 40,  false},
         {"core.toolbar.pin",            "view.pin",               "", "", true, true,  95,  false},
     };

@@ -64,8 +64,18 @@ bool ToolbarView::ComputeLayout(float viewport_w_px,
         const auto& it = src[i];
         if (!it.visible && !it.required) continue;
         // v6 rule: gallery button auto-hides when window w < 600dp or h < 450dp
-        if (StripCorePrefix(it.command_key) == "view.gallery" && (vp_w_dip < 600.0f || vp_h_dip < 450.0f)) {
+        const std::string_view bare = StripCorePrefix(it.command_key);
+        if (bare == "view.gallery" && (vp_w_dip < 600.0f || vp_h_dip < 450.0f)) {
             continue;
+        }
+        // Zero-clutter contextual auto-hide: hide Book Mode / RAW Toggle when inactive.
+        if (bare == "view.book_mode" || bare == "image.raw_toggle") {
+            const bool enabled = (cmd_bus && it.cached_cmd_id != qv::core::kInvalidCommandId)
+                                     ? cmd_bus->IsEnabled(it.cached_cmd_id, state.active_when_mask)
+                                     : ((bare == "view.book_mode")
+                                            ? ((state.active_when_mask & qv::core::WHEN_IS_MULTIPAGE) != 0u)
+                                            : ((state.active_when_mask & qv::core::WHEN_HAS_RAW_OR_PAIR) != 0u));
+            if (!enabled) continue;
         }
         const bool is_pill = !it.is_separator && !it.label.empty();
         const float item_w = it.is_separator ? sep_w : (is_pill ? pill_w : btn_d);
@@ -207,7 +217,9 @@ bool ToolbarView::Update(uint64_t now_ms,
         return false;
     }
 
-    const bool want_visible = state.pinned || pointer_in_zone_ || scrub_dragging_ || speed_popup_open_;
+    const bool want_visible = state.pinned || state.mode == ToolbarMode::Ocr ||
+                              state.mode == ToolbarMode::Compare || pointer_in_zone_ ||
+                              scrub_dragging_ || speed_popup_open_;
     const float dt_sec = (last_update_ms_ > 0 && now_ms > last_update_ms_)
                              ? std::min(0.1f, static_cast<float>(now_ms - last_update_ms_) * 0.001f)
                              : 0.016f;
@@ -496,10 +508,8 @@ void ToolbarView::Emit(qv::rhi::ISdfUiBatcher& batcher,
     }
     batcher.PushPrimitive(cap_prim);
 
-    // Interactive hover/active liquid droplet lens (0 extra primitives when idle).
-    if (tokens.glass_enabled) {
-        EmitLiquidDroplet(batcher, tokens);
-    }
+    // Active radial accent backlight glows + interactive hover liquid droplet lens.
+    EmitLiquidDroplet(batcher, tokens);
 
     // Toolbar buttons driven strictly by CommandBus descriptors.
     char speed_label[16]{};
@@ -524,6 +534,7 @@ void ToolbarView::Emit(qv::rhi::ISdfUiBatcher& batcher,
         b.hovered = !tokens.glass_enabled && (hovered_slot_ == static_cast<int32_t>(i));
         b.pressed = !tokens.glass_enabled && (pressed_slot_ == static_cast<int32_t>(i));
         b.active = sl.checked; b.disabled = !sl.enabled;
+        if (sl.checked && sl.enabled) b.fg_override_rgba8 = ResolveActiveGlowInk(tokens);
         b.badge_count = sl.badge_count; b.badge_highlight = sl.highlight; b.opacity = opacity_;
         widgets::DrawButton(batcher, tokens, sl.rect_px, b);
     }

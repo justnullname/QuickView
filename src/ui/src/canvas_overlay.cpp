@@ -60,6 +60,29 @@ void PushSolidRect(qv::rhi::ISdfUiBatcher& batcher, float x, float y, float w, f
     batcher.PushPrimitive(p);
 }
 
+std::string EllipsizeUrlUtf8(const qv::rhi::ISdfUiBatcher& batcher, std::string_view text,
+                             float font_px, float max_w, std::string_view locale) {
+    if (text.empty() || max_w <= 1.0f) return {};
+    if (batcher.MeasureTextWidthPx(text, font_px, locale, false) <= max_w) {
+        return std::string(text);
+    }
+    constexpr std::string_view kEll = "...";
+    const float ell_w = batcher.MeasureTextWidthPx(kEll, font_px, locale, false);
+    if (ell_w >= max_w) return std::string(kEll);
+    size_t best = 0u;
+    for (size_t i = 0u; i < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        const size_t step = (c < 0x80u) ? 1u : ((c & 0xE0u) == 0xC0u) ? 2u : ((c & 0xF0u) == 0xE0u) ? 3u : 4u;
+        const size_t next = std::min(text.size(), i + step);
+        if (batcher.MeasureTextWidthPx(text.substr(0u, next), font_px, locale, false) + ell_w > max_w) break;
+        best = next;
+        i = next;
+    }
+    std::string out(text.substr(0u, best));
+    out.append(kEll);
+    return out;
+}
+
 } // namespace
 
 void CanvasOverlayView::NormImageToScreen(float nx, float ny, const CanvasTransformSnapshot& tf,
@@ -104,6 +127,9 @@ void CanvasOverlayView::ClearOcr() noexcept {
     ocr_dragging_ = false;
     ocr_drag_crossed_ = false;
     ocr_anchor_ = {};
+    hovered_line_idx_ = -1;
+    hovered_url_line_idx_ = -1;
+    hovered_url_quad_ = {};
     hovered_url_.clear();
 }
 
@@ -148,7 +174,7 @@ bool CanvasOverlayView::HasVisibleContent(uint64_t now_ms) const noexcept {
     if (compare_active_ || roi_.dragging || !custom_boxes_.empty() || ShouldShowScanStrip(now_ms)) {
         return true;
     }
-    if (!ocr_doc_.Empty() && (ocr_explicit_mode_ || ocr_sel_.active)) return true;
+    if (!ocr_doc_.Empty() && (ocr_explicit_mode_ || ocr_sel_.active || !hovered_url_.empty())) return true;
     return false;
 }
 
@@ -266,6 +292,7 @@ OverlayPointerResult CanvasOverlayView::OnPointerMove(float x_px, float y_px, ui
         res.needs_redraw = true;
         res.compare_ratio_changed = true;
         res.compare_ratio = compare_split_ratio_;
+        res.cursor = qv::core::CursorShape::SizeWE;
         return res;
     }
     if (roi_.dragging) {
@@ -273,9 +300,11 @@ OverlayPointerResult CanvasOverlayView::OnPointerMove(float x_px, float y_px, ui
         roi_.cur_y_px = y_px;
         res.consumed = true;
         res.needs_redraw = true;
+        res.cursor = qv::core::CursorShape::Crosshair;
         return res;
     }
     if (ocr_dragging_) {
+        res.cursor = qv::core::CursorShape::IBeam;
         const float dx = x_px - ocr_down_x_;
         const float dy = y_px - ocr_down_y_;
         if (!ocr_drag_crossed_ && (dx * dx + dy * dy) < (kDragPassThroughPx * kDragPassThroughPx)) {
@@ -295,7 +324,60 @@ OverlayPointerResult CanvasOverlayView::OnPointerMove(float x_px, float y_px, ui
         res.needs_redraw = true;
         return res;
     }
+
+    // Idle hover feedback: compare handle, armed ROI crosshair, OCR text IBeam / URL Hand + pill.
+    if (compare_active_ && tf_.viewport_w_px > 1.0f &&
+        std::fabs(x_px - tf_.viewport_w_px * compare_split_ratio_) <= 8.0f) {
+        res.cursor = qv::core::CursorShape::SizeWE;
+        return res;
+    }
+    if (roi_.armed) {
+        res.cursor = qv::core::CursorShape::Crosshair;
+        return res;
+    }
+    int32_t new_hover_line = -1;
+    int32_t new_hover_url_line = -1;
+    qv::core::OcrQuad new_url_quad{};
+    std::string_view new_url{};
+    if (!ocr_doc_.Empty()) {
+        float nx = 0.0f, ny = 0.0f;
+        if (ScreenToNormImage(x_px, y_px, tf_, nx, ny)) {
+            const auto hit = qv::core::HitTestToken(ocr_doc_, nx, ny);
+            if (hit.Valid() && static_cast<size_t>(hit.line_idx) < ocr_doc_.lines.size()) {
+                new_hover_line = hit.line_idx;
+                const auto& line = ocr_doc_.lines[static_cast<size_t>(hit.line_idx)];
+                if ((line.flags & QVX_TEXT_FLAG_URL) != 0u) {
+                    new_hover_url_line = hit.line_idx;
+                    new_url_quad = line.quad;
+                    new_url = ocr_doc_.LineText(static_cast<size_t>(hit.line_idx));
+                    res.cursor = qv::core::CursorShape::Hand;
+                } else {
+                    res.cursor = qv::core::CursorShape::IBeam;
+                }
+            }
+        }
+    }
+    if (new_hover_line != hovered_line_idx_ || new_hover_url_line != hovered_url_line_idx_ ||
+        new_url != hovered_url_) {
+        const bool url_changed = (new_hover_url_line != hovered_url_line_idx_ || new_url != hovered_url_);
+        hovered_line_idx_ = new_hover_line;
+        hovered_url_line_idx_ = new_hover_url_line;
+        hovered_url_quad_ = new_url_quad;
+        hovered_url_.assign(new_url);
+        if (ocr_explicit_mode_ || url_changed) {
+            res.needs_redraw = true;
+        }
+    }
     return res;
+}
+
+bool CanvasOverlayView::OnPointerLeave() noexcept {
+    const bool had_hover = (hovered_line_idx_ >= 0 || hovered_url_line_idx_ >= 0 || !hovered_url_.empty());
+    hovered_line_idx_ = -1;
+    hovered_url_line_idx_ = -1;
+    hovered_url_quad_ = {};
+    hovered_url_.clear();
+    return had_hover;
 }
 
 OverlayPointerResult CanvasOverlayView::OnPointerUp(float x_px, float y_px, uint64_t) noexcept {
@@ -369,18 +451,31 @@ void CanvasOverlayView::Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& to
     if (!HasVisibleContent(now_ms)) return;
     const float s = (tokens.dpi_scale > 0.25f) ? tokens.dpi_scale : 1.0f;
     const uint32_t accent = tokens.accent;
-    const uint32_t sel_fill = (accent & 0x00FFFFFFu) | 0x59000000u;
+    const uint32_t accent_rgb = accent & 0x00FFFFFFu;
+    const uint32_t line_fill = accent_rgb | 0x18000000u;     // ~9.5% adaptive tint
+    const uint32_t line_border = accent_rgb | 0x5C000000u;   // ~36% soft border
+    const uint32_t hover_fill = accent_rgb | 0x30000000u;    // ~19% hover fill
+    const uint32_t hover_border = accent_rgb | 0xB8000000u;  // ~72% hover border
+    const uint32_t sel_fill = accent_rgb | (ocr_explicit_mode_ ? 0x66000000u : 0x61000000u);
 
-    // 1. OCR line boxes (explicit mode) and selected token highlights (zero glass blur!).
+    // 1. OCR line boxes (explicit mode only; silent mode draws 0 idle boxes) and selected tokens.
     if (!ocr_doc_.Empty()) {
         for (size_t li = 0u; li < ocr_doc_.lines.size(); ++li) {
             const auto& line = ocr_doc_.lines[li];
             const bool is_url = (line.flags & QVX_TEXT_FLAG_URL) != 0u;
+            const bool is_hov = (hovered_line_idx_ == static_cast<int32_t>(li));
             if (ocr_explicit_mode_) {
-                EmitQuadRect(batcher, line.quad,
-                             is_url ? 0x26299FFFu : 0x18FFFFFFu,
-                             is_url ? 0xCC3399FFu : 0x44FFFFFFu,
-                             is_url ? 1.5f : 1.0f, 2.0f * s);
+                if (is_url) {
+                    EmitQuadRect(batcher, line.quad,
+                                 is_hov ? 0x42299FFFu : 0x26299FFFu,
+                                 is_hov ? 0xF23399FFu : 0xCC3399FFu,
+                                 1.5f, 2.0f * s);
+                } else {
+                    EmitQuadRect(batcher, line.quad,
+                                 is_hov ? hover_fill : line_fill,
+                                 is_hov ? hover_border : line_border,
+                                 is_hov ? 1.25f : 1.0f, 2.0f * s);
+                }
             }
             if (ocr_sel_.active && ocr_sel_.IsLineSelected(static_cast<int32_t>(li))) {
                 if (line.token_count == 0u) {
@@ -394,6 +489,39 @@ void CanvasOverlayView::Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& to
                     }
                 }
             }
+        }
+    }
+
+    // 1b. Compact floating URL hover preview pill (0 extra glass blur passes).
+    if (!hovered_url_.empty() && viewport_w_px > 24.0f) {
+        const float font_px = tokens.font_caption_dip * s;
+        const float pad_x = 8.0f * s;
+        const float pad_y = 4.0f * s;
+        const float max_text_w = std::max(40.0f * s, viewport_w_px - 16.0f * s - pad_x * 2.0f);
+        const std::string disp_url = EllipsizeUrlUtf8(batcher, hovered_url_, font_px, max_text_w, tokens.locale_bcp47);
+        if (!disp_url.empty()) {
+            const float text_w = batcher.MeasureTextWidthPx(disp_url, font_px, tokens.locale_bcp47, false);
+            const float pill_w = std::min(viewport_w_px - 16.0f * s, text_w + pad_x * 2.0f);
+            const float pill_h = font_px + pad_y * 2.0f + 2.0f * s;
+            float sx0 = 0.0f, sy0 = 0.0f, sx1 = 0.0f, sy1 = 0.0f;
+            NormImageToScreen(hovered_url_quad_.min_x, hovered_url_quad_.min_y, tf_, sx0, sy0);
+            NormImageToScreen(hovered_url_quad_.max_x, hovered_url_quad_.max_y, tf_, sx1, sy1);
+            const float anchor_cx = (sx0 + sx1) * 0.5f;
+            const float top_edge = std::min(sy0, sy1);
+            const float bot_edge = std::max(sy0, sy1);
+            const float px = std::clamp(anchor_cx - pill_w * 0.5f, 8.0f * s,
+                                        std::max(8.0f * s, viewport_w_px - pill_w - 8.0f * s));
+            const float gap = 6.0f * s;
+            const float py = (top_edge >= pill_h + gap + 4.0f * s)
+                                 ? (top_edge - pill_h - gap)
+                                 : std::min(std::max(4.0f * s, viewport_h_px - pill_h - 4.0f * s), bot_edge + gap);
+            const uint32_t pill_fill = tokens.is_dark ? 0xE6161B22u : 0xF2F7F9FCu;
+            const uint32_t pill_border = 0x883399FFu;
+            const uint32_t pill_fg = tokens.is_dark ? 0xFFEFF4FAu : 0xFF1A222Du;
+            PushSolidRect(batcher, px, py, pill_w, pill_h, pill_fill, pill_border, 1.0f, pill_h * 0.5f);
+            const float text_y = py + std::floor((pill_h - font_px * 1.25f) * 0.5f + 0.5f);
+            batcher.PushTextRun(disp_url, px + pad_x, text_y, std::max(8.0f, pill_w - pad_x * 2.0f),
+                                font_px, pill_fg, tokens.locale_bcp47, false);
         }
     }
 

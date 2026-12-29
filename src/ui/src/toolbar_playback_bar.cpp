@@ -236,36 +236,37 @@ void ToolbarView::EmitLiquidDroplet(qv::rhi::ISdfUiBatcher& batcher,
     const float drop_h = std::max(DpToPx(24.0f, s), capsule_rect_.h - DpToPx(10.0f, s));
     const float drop_y = capsule_rect_.y + (capsule_rect_.h - drop_h) * 0.5f;
     const float min_drop_w = DpToPx(38.0f, s);
-    const float border_px = std::max(1.0f, std::floor(s + 0.5f));
 
-    // 1) Persistent resting lightweight capsule plinths for active toggle buttons (Pin, Info, Gallery, 1:1...).
-    // Uses pure lightweight translucent fill + hairline accent contour (zero glass-on-glass).
-    const float fill_a = tokens.is_dark ? 0.22f : 0.16f;
-    const float edge_a = tokens.is_dark ? 0.52f : 0.42f;
-    const uint32_t active_fill = ScaleColorAlpha(tokens.accent, fill_a * opacity_);
-    const uint32_t active_border = ScaleColorAlpha(tokens.accent, edge_a * opacity_);
+    // 1) Analytic Gaussian-plateau radial accent backlight glow for active/locked toggle buttons
+    //    (vivid hue-preserved core + wide silky aura, opposite-polarity high-contrast icon ink on top).
+    const float glow_h = std::max(drop_h, capsule_rect_.h - DpToPx(2.0f, s));
+    const float glow_y = capsule_rect_.y + (capsule_rect_.h - glow_h) * 0.5f;
+    const uint32_t glow_fill = ResolveActiveGlowFill(tokens, opacity_);
 
     Rect active_rects[16]{};
     size_t active_count = 0u;
     for (const auto& sl : slots_) {
         if (!sl.checked || !sl.enabled) continue;
         const float aw = std::max(min_drop_w, sl.rect_px.w + DpToPx(4.0f, s));
-        const Rect ar{sl.rect_px.CenterX() - aw * 0.5f, drop_y, aw, drop_h};
-        qv::rhi::SdfPrimitive plinth{};
-        ar.ToArray(plinth.rect);
-        plinth.corner_radius = ar.h * 0.5f;
-        plinth.squircle_n = 2.0f;
-        plinth.fill_rgba8 = active_fill;
-        plinth.border_rgba8 = active_border;
-        plinth.border_width = border_px;
-        plinth.glass_strength = 0.0f;
-        batcher.PushPrimitive(plinth);
+        const float gw = std::max(glow_h, sl.rect_px.w + DpToPx(10.0f, s));
+        const Rect gr{sl.rect_px.CenterX() - gw * 0.5f, glow_y, gw, glow_h};
+        qv::rhi::SdfPrimitive glow{};
+        gr.ToArray(glow.rect);
+        glow.corner_radius = 0.0f;
+        glow.squircle_n = 2.0f;
+        glow.fill_rgba8 = glow_fill;
+        glow.border_rgba8 = 0u;
+        glow.border_width = 0.0f;
+        glow.glass_strength = 0.0f;
+        glow.smin_k = -3.0f;        // Analytic radial backlight glow mode
+        batcher.PushPrimitive(glow);
         if (active_count < 16u) {
-            active_rects[active_count++] = ar;
+            active_rects[active_count++] = Rect{sl.rect_px.CenterX() - aw * 0.5f, drop_y, aw, drop_h};
         }
     }
 
-    // 2) Pure hover liquid droplet lens (spring inertia + press swell + C3 smin fusion with nearby active plinth).
+    // 2) Pure hover liquid droplet lens (glass mode only; spring inertia + press swell + C3 smin fusion).
+    if (!tokens.glass_enabled) return;
     const bool show_hover = (lens_initialized_ && lens_alpha_ > 0.01f);
     if (!show_hover) return;
 

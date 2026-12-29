@@ -209,6 +209,50 @@ uint32_t ScaleColorAlpha(uint32_t argb8, float alpha_mul) noexcept {
     return (std::min(na, 255u) << 24u) | (argb8 & 0x00FFFFFFu);
 }
 
+namespace {
+
+uint32_t PickMostNeonPaletteColor(const qv::core::SystemThemeSnapshot& sys, bool use_custom) noexcept {
+    uint32_t best = sys.accent_argb8;
+    if (use_custom) return best;
+    uint32_t best_score = 0u;
+    for (uint32_t c : sys.accent_palette) {
+        if ((c >> 24u) == 0u) continue;
+        const uint32_t r = (c >> 16u) & 0xFFu, g = (c >> 8u) & 0xFFu, b = c & 0xFFu;
+        const uint32_t mx = std::max(r, std::max(g, b));
+        const uint32_t mn = std::min(r, std::min(g, b));
+        const uint32_t score = (mx - mn) * 4u + mx;
+        if (score > best_score) { best_score = score; best = c; }
+    }
+    return best;
+}
+
+} // namespace
+
+uint32_t ResolveActiveGlowFill(const UiTokens& tok, float opacity) noexcept {
+    const uint8_t alpha = Float01ToU8((tok.is_dark ? 0.90f : 0.88f) * std::clamp(opacity, 0.0f, 1.0f));
+    const uint32_t src = (tok.raw_accent != 0u) ? tok.raw_accent : tok.accent;
+    const uint32_t r = (src >> 16u) & 0xFFu, g = (src >> 8u) & 0xFFu, b = src & 0xFFu;
+    const uint32_t mx = std::max(r, std::max(g, b));
+    const uint32_t mn = std::min(r, std::min(g, b));
+    if (mx - mn < 24u) {
+        return tok.is_dark ? PackArgb8(alpha, 220u, 232u, 248u) : PackArgb8(alpha, 40u, 56u, 80u);
+    }
+    // Pure integer RGB neonization: strip 85% gray floor & push dominant channel to neon peak (exact hue lock).
+    const uint32_t base = (mn * 85u) / 100u;
+    const uint32_t dmax = std::max<uint32_t>(1u, mx - base);
+    const uint32_t peak = tok.is_dark ? 222u : 216u;
+    return PackArgb8(alpha,
+                     static_cast<uint8_t>(((r - base) * peak) / dmax),
+                     static_cast<uint8_t>(((g - base) * peak) / dmax),
+                     static_cast<uint8_t>(((b - base) * peak) / dmax));
+}
+
+uint32_t ResolveActiveGlowInk(const UiTokens& tok) noexcept {
+    const uint32_t c = ResolveActiveGlowFill(tok, 1.0f);
+    const uint32_t luma = (77u * ((c >> 16u) & 0xFFu) + 150u * ((c >> 8u) & 0xFFu) + 29u * (c & 0xFFu)) >> 8u;
+    return (luma > 148u) ? 0xFF0E1117u : 0xFFFFFFFFu;
+}
+
 UiTokens BuildUiTokens(const qv::core::AppConfig& cfg,
                        const qv::core::SystemThemeSnapshot& sys,
                        float dpi_scale,
@@ -246,6 +290,7 @@ UiTokens BuildUiTokens(const qv::core::AppConfig& cfg,
     UiTokens t{};
     PopulateTokensFromPalette(t, palette, dpi_scale, cfg.ui_scale_preset, resolved_lang, resolved_bcp47,
                               cfg.glass_enabled, cfg.rounded_corners, surface_opacity_scale);
+    t.raw_accent = PickMostNeonPaletteColor(eff_sys, cfg.accent_mode == 1);
 
     t.icon_stroke_weight = (cfg.theme_icon_stroke_weight == 1) ? 0.85f : 1.0f;
     t.glass_preset = std::clamp(cfg.glass_preset, 0, 2);

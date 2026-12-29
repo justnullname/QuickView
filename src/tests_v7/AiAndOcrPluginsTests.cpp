@@ -35,7 +35,9 @@ public:
     }
     void PushTexturedQuad(const qv::rhi::UiTexturedQuad&) override {}
     void PushGlyphQuad(const qv::rhi::GlyphQuad&) override {}
-    void PushTextRun(std::string_view, float, float, float, float, uint32_t, std::string_view, bool) override {}
+    void PushTextRun(std::string_view t, float, float, float, float, uint32_t, std::string_view, bool) override {
+        text_runs.emplace_back(t);
+    }
     float MeasureTextWidthPx(std::string_view s, float sz, std::string_view, bool) const noexcept override {
         return static_cast<float>(s.size()) * sz * 0.5f;
     }
@@ -47,6 +49,7 @@ public:
     void FlushUiPasses(void*) override {}
 
     std::vector<qv::rhi::SdfPrimitive> prims;
+    std::vector<std::string>           text_runs;
     uint32_t glass_count = 0u;
 };
 
@@ -267,6 +270,89 @@ TEST(AiAndOcrPluginsTests, CanvasOverlayInteractionAndFourPxPassThrough) {
     EXPECT_NEAR(captured_roi[1], 0.3f, 0.01f);
     EXPECT_NEAR(captured_roi[2], 0.7f, 0.01f);
     EXPECT_NEAR(captured_roi[3], 0.8f, 0.01f);
+}
+
+TEST(AiAndOcrPluginsTests, CanvasOverlayDualTrackHighlightsHoverCursorAndUrlPill) {
+    qv::ui::CanvasOverlayView ov;
+    qv::ui::CanvasTransformSnapshot tf{};
+    tf.viewport_w_px = 1000.0f; tf.viewport_h_px = 1000.0f;
+    tf.image_w = 1000.0f; tf.image_h = 1000.0f; tf.zoom_scale = 1.0f;
+    ov.SetCanvasTransform(tf);
+
+    const std::string pool = "Hellohttps://example.com";
+    QVX_TextToken toks[2]{};
+    toks[0] = {MakeQuad(0.1f, 0.1f, 0.4f, 0.2f), 0u, 5u, 1.0f, 0u, {}};
+    toks[1] = {MakeQuad(0.1f, 0.3f, 0.6f, 0.4f), 5u, 19u, 1.0f, 0u, {}};
+    QVX_TextLine lines[2]{};
+    lines[0] = {MakeQuad(0.1f, 0.1f, 0.4f, 0.2f), 0u, 5u, 0u, 1u, 1.0f, QVX_TEXT_FLAG_NONE};
+    lines[1] = {MakeQuad(0.1f, 0.3f, 0.6f, 0.4f), 5u, 19u, 1u, 1u, 1.0f, QVX_TEXT_FLAG_URL};
+    QVX_TextResult tr{sizeof(QVX_TextResult), 0.0f, 2u, lines, 2u, toks,
+                      static_cast<uint32_t>(pool.size()), pool.data(), nullptr};
+    OcrDocument doc;
+    ASSERT_TRUE(qv::core::AdoptQvxTextResult(tr, "mock", doc));
+    ov.SetOcrDocument(std::move(doc), false); // Silent mode first
+
+    qv::ui::UiTokens tokens{};
+    tokens.dpi_scale = 1.0f;
+    tokens.accent = 0xFF2288EEu;
+    tokens.is_dark = false; // White PDF scenario!
+
+    // 1. Silent mode without hover/selection emits 0 primitives (zero clutter).
+    RecordingBatcher silent_b;
+    ov.Emit(silent_b, tokens, 1000.0f, 1000.0f, 100u);
+    EXPECT_EQ(silent_b.ActivePrimitiveCount(), 0u);
+    EXPECT_EQ(silent_b.ActiveGlassCount(), 0u);
+
+    // 2. Hover plain text in silent mode -> IBeam cursor, still 0 idle boxes.
+    const auto mv_text = ov.OnPointerMove(200.0f, 150.0f, 110u);
+    EXPECT_EQ(mv_text.cursor, qv::core::CursorShape::IBeam);
+    EXPECT_EQ(ov.HoveredLineIndex(), 0);
+    RecordingBatcher silent_hov_b;
+    ov.Emit(silent_hov_b, tokens, 1000.0f, 1000.0f, 120u);
+    EXPECT_EQ(silent_hov_b.ActivePrimitiveCount(), 0u);
+
+    // 3. Hover URL line -> Hand cursor + URL preview pill (0 glass passes).
+    const auto mv_url = ov.OnPointerMove(200.0f, 350.0f, 130u);
+    EXPECT_EQ(mv_url.cursor, qv::core::CursorShape::Hand);
+    EXPECT_EQ(ov.HoveredUrl(), "https://example.com");
+    RecordingBatcher url_b;
+    ov.Emit(url_b, tokens, 1000.0f, 1000.0f, 140u);
+    EXPECT_EQ(url_b.ActiveGlassCount(), 0u);
+    EXPECT_GE(url_b.ActivePrimitiveCount(), 1u);
+    ASSERT_EQ(url_b.text_runs.size(), 1u);
+    EXPECT_EQ(url_b.text_runs[0], "https://example.com");
+
+    // 4. Explicit OCR mode: accent-tinted non-white line box (~9.5% fill / ~36% border).
+    ov.SetOcrExplicitMode(true);
+    (void)ov.OnPointerMove(800.0f, 800.0f, 150u); // Clear hover
+    RecordingBatcher exp_b;
+    ov.Emit(exp_b, tokens, 1000.0f, 1000.0f, 160u);
+    EXPECT_EQ(exp_b.ActiveGlassCount(), 0u);
+    ASSERT_EQ(exp_b.prims.size(), 2u);
+    EXPECT_EQ(exp_b.prims[0].fill_rgba8, 0x182288EEu);
+    EXPECT_EQ(exp_b.prims[0].border_rgba8, 0x5C2288EEu);
+    EXPECT_NE(exp_b.prims[0].fill_rgba8, 0x18FFFFFFu); // Must never be white-on-white!
+
+    // 5. Explicit OCR mode hover deepens plain text line (~19% fill / ~72% border).
+    const auto exp_hov = ov.OnPointerMove(200.0f, 150.0f, 170u);
+    EXPECT_TRUE(exp_hov.needs_redraw);
+    EXPECT_EQ(exp_hov.cursor, qv::core::CursorShape::IBeam);
+    RecordingBatcher exp_hov_b;
+    ov.Emit(exp_hov_b, tokens, 1000.0f, 1000.0f, 180u);
+    EXPECT_EQ(exp_hov_b.ActiveGlassCount(), 0u);
+    ASSERT_EQ(exp_hov_b.prims.size(), 2u);
+    EXPECT_EQ(exp_hov_b.prims[0].fill_rgba8, 0x302288EEu);
+    EXPECT_EQ(exp_hov_b.prims[0].border_rgba8, 0xB82288EEu);
+
+    // 6. Compare divider hover returns SizeWE; armed ROI returns Crosshair.
+    ov.SetCompareDivider(true, 0.5f);
+    EXPECT_EQ(ov.OnPointerMove(500.0f, 500.0f, 190u).cursor, qv::core::CursorShape::SizeWE);
+    ov.SetCompareDivider(false, 0.5f);
+    ov.BeginRoiSelection(nullptr, nullptr);
+    EXPECT_EQ(ov.OnPointerMove(100.0f, 100.0f, 200u).cursor, qv::core::CursorShape::Crosshair);
+    EXPECT_TRUE(ov.OnPointerLeave());
+    EXPECT_EQ(ov.HoveredLineIndex(), -1);
+    EXPECT_TRUE(ov.HoveredUrl().empty());
 }
 
 TEST(AiAndOcrPluginsTests, SrBridgeCancelIsolationAndFsrFallback) {

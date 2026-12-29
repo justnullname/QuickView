@@ -405,6 +405,7 @@ void UiRoot::HandlePointerLeave(uint64_t now_ms) noexcept {
     minimap_.OnPointerLeave();
     gallery_.OnPointerLeave(now_ms);
     confirm_dialog_.OnPointerLeave();
+    (void)overlay_.OnPointerLeave();
     if (prev_grid_hovered_) {
         prev_grid_hovered_ = false;
         debug_hud_.SetGridButtonHovered(false);

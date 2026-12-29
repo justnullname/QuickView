@@ -1,5 +1,6 @@
 #pragma once
 #include "qv_core/ocr_service.h"
+#include "qv_core/types.h"
 #include "qv_rhi/sdf_ui.h"
 #include "qv_ui/ui_tokens.h"
 #include <cstdint>
@@ -46,15 +47,16 @@ struct RoiSelectionState {
 };
 
 struct OverlayPointerResult {
-    bool        consumed = false;
-    bool        needs_redraw = false;
-    bool        roi_completed = false;
-    float       roi_norm[4] = {};
-    std::string clicked_url_utf8{};
-    std::string clicked_tag_id{};
-    bool        selection_changed = false;
-    bool        compare_ratio_changed = false;
-    float       compare_ratio = 0.5f;
+    bool                  consumed = false;
+    bool                  needs_redraw = false;
+    bool                  roi_completed = false;
+    float                 roi_norm[4] = {};
+    std::string           clicked_url_utf8{};
+    std::string           clicked_tag_id{};
+    bool                  selection_changed = false;
+    bool                  compare_ratio_changed = false;
+    float                 compare_ratio = 0.5f;
+    qv::core::CursorShape cursor = qv::core::CursorShape::Default;
 };
 
 // Pure-SDF GPU canvas vector overlay layer (ZERO extra glass blur passes; ActiveGlassCount == 0).
@@ -104,7 +106,11 @@ public:
                                        uint64_t now_ms, uint8_t click_count = 1u) noexcept;
     OverlayPointerResult OnPointerMove(float x_px, float y_px, uint64_t now_ms) noexcept;
     OverlayPointerResult OnPointerUp(float x_px, float y_px, uint64_t now_ms) noexcept;
+    bool OnPointerLeave() noexcept;
     bool HandleEscapeTwoStage() noexcept; // Returns true if consumed (cleared sel/ROI/mode)
+
+    int32_t HoveredLineIndex() const noexcept { return hovered_line_idx_; }
+    std::string_view HoveredUrl() const noexcept { return hovered_url_; }
 
     void Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens,
               float viewport_w_px, float viewport_h_px, uint64_t now_ms) noexcept;
@@ -133,6 +139,9 @@ private:
     bool                          compare_active_ = false;
     float                         compare_split_ratio_ = 0.5f;
     bool                          divider_dragging_ = false;
+    int32_t                       hovered_line_idx_ = -1;
+    int32_t                       hovered_url_line_idx_ = -1;
+    qv::core::OcrQuad             hovered_url_quad_{};
     std::string                   hovered_url_{};
 };
 

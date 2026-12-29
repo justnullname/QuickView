@@ -61,6 +61,7 @@ struct UiTokens {
     uint32_t fg_muted = 0xFFB0B7C3u;
     uint32_t fg_disabled = 0x66B0B7C3u;
 
+    uint32_t raw_accent = 0xFF0078D4u; // Pre-clamped Windows/custom accent hue for vivid radial glow
     uint32_t accent = 0xFF4CC2FFu;
     uint32_t accent_hover = 0xFF6CD0FFu;
     uint32_t accent_fg = 0xFF0A0D12u;
@@ -124,6 +125,11 @@ float ResolveEffectiveUiScale(float raw_dpi_scale, int32_t preset) noexcept;
 
 // Scales the alpha channel of an 0xAARRGGBB color by [0, 1].
 uint32_t ScaleColorAlpha(uint32_t argb8, float alpha_mul) noexcept;
+
+// High-contrast radial accent backlight glow (peak center RGBA8) and opposite-polarity
+// icon ink for active/locked toggle buttons in Toolbar and WindowControls.
+uint32_t ResolveActiveGlowFill(const UiTokens& tok, float opacity) noexcept;
+uint32_t ResolveActiveGlowInk(const UiTokens& tok) noexcept;
 
 // Builds complete ThemePalette + UiTokens directly from AppConfig + OS theme snapshot + DPI + system locale.
 UiTokens BuildUiTokens(const qv::core::AppConfig& cfg,

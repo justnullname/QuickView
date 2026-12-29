@@ -250,17 +250,29 @@ float4 PSMain(VSOut inp) : SV_Target {
             float3 out_rgb = (a_rim.rgb * rim_a + a_fill.rgb * fill_a * (1.0f - rim_a)) / out_a;
             return float4(SrgbToScRgbIfNeeded(out_rgb) * out_a, saturate(out_a));
         }
-        // Mode smin_k <= -1.5f (-2.0f): analytic anti-aliased line segment.
-        float2 seg_a = p.partner_rect.xy;
-        float2 seg_b = p.partner_rect.zw;
-        float hw = max(p.params0.z * 0.5f, 0.5f);
-        float2 pa = inp.px_pos - seg_a;
-        float2 ba = seg_b - seg_a;
-        float h = saturate(dot(pa, ba) / max(dot(ba, ba), 1e-6f));
-        float cov = saturate(0.5f - (length(pa - ba * h) - hw));
-        float out_a = a_fill.a * cov;
+        if (p.params2.z > -2.5f) {
+            // Mode smin_k == -2.0f: analytic anti-aliased line segment.
+            float2 seg_a = p.partner_rect.xy;
+            float2 seg_b = p.partner_rect.zw;
+            float hw = max(p.params0.z * 0.5f, 0.5f);
+            float2 pa = inp.px_pos - seg_a;
+            float2 ba = seg_b - seg_a;
+            float h = saturate(dot(pa, ba) / max(dot(ba, ba), 1e-6f));
+            float cov = saturate(0.5f - (length(pa - ba * h) - hw));
+            float out_a = a_fill.a * cov;
+            if (out_a <= 0.0005f) discard;
+            return float4(SrgbToScRgbIfNeeded(a_fill.rgb) * out_a, saturate(out_a));
+        }
+        // Mode smin_k <= -2.5f (-3.0f): lightweight polynomial neon tube glow
+        // (zero sqrt/exp/pow/smoothstep/texture taps; C1 smooth falloff + subtle white-hot core).
+        float2 g_half = max(p.rect.zw * 0.5f, 1.0f);
+        float2 g_rel = (inp.px_pos - (p.rect.xy + g_half)) / g_half;
+        float t = saturate(1.0f - dot(g_rel, g_rel));
+        float glow = t * t;
+        float out_a = a_fill.a * glow;
         if (out_a <= 0.0005f) discard;
-        return float4(SrgbToScRgbIfNeeded(a_fill.rgb) * out_a, saturate(out_a));
+        float3 neon_rgb = lerp(a_fill.rgb, float3(1.0f, 1.0f, 1.0f), glow * glow * 0.14f);
+        return float4(SrgbToScRgbIfNeeded(neon_rgb) * out_a, out_a);
     }
 
     // Fast early-out for axis-aligned unrounded solid rects (dimmers, 1px dividers, hairlines).

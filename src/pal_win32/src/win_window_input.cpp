@@ -93,6 +93,12 @@ void ApplyWin32CursorShape(qv::core::CursorShape shape) noexcept {
         res = IDC_SIZEALL;
     } else if (shape == qv::core::CursorShape::SizeNS) {
         res = IDC_SIZENS;
+    } else if (shape == qv::core::CursorShape::IBeam) {
+        res = IDC_IBEAM;
+    } else if (shape == qv::core::CursorShape::SizeWE) {
+        res = IDC_SIZEWE;
+    } else if (shape == qv::core::CursorShape::Crosshair) {
+        res = IDC_CROSS;
     }
     ::SetCursor(::LoadCursorW(nullptr, res));
 }

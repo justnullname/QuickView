@@ -35,7 +35,7 @@ TEST(UiLayoutAndPolicyTests, NarrowWindowCullsNonRequiredRightToLeftThenHidesWho
     qv::ui::Rect cap{}, scrub{}, fpill{}, spcap{};
     std::vector<qv::ui::ToolbarResolvedSlot> wide_slots;
     ASSERT_TRUE(tb.ComputeLayout(1280.0f, 800.0f, 1.0f, st, nullptr, cap, scrub, fpill, spcap, wide_slots));
-    EXPECT_EQ(wide_slots.size(), 12u);
+    EXPECT_EQ(wide_slots.size(), 14u);
 
     // Narrow to 300px: non-required items culled, required items (nav.prev, nav.next, toolbar.pin) stay.
     std::vector<qv::ui::ToolbarResolvedSlot> mid_slots;
@@ -81,6 +81,74 @@ TEST(UiLayoutAndPolicyTests, ToolbarCustomizationOrderAndRequiredButtonProtectio
     for (const auto& s : slots) {
         EXPECT_NE(s.command_key, "core.view.minimap");
     }
+}
+
+TEST(UiLayoutAndPolicyTests, ToolbarContextualButtonsAutoHideAndOcrModeStaysVisible) {
+    qv::ui::ToolbarView tb;
+    qv::ui::ToolbarRuntimeState st{};
+    st.mode = qv::ui::ToolbarMode::Standard;
+    st.active_when_mask = qv::core::WHEN_HAS_IMAGE;
+
+    auto has_key = [](const std::vector<qv::ui::ToolbarResolvedSlot>& slots, std::string_view key) {
+        for (const auto& s : slots) {
+            if (s.command_key == key) return true;
+        }
+        return false;
+    };
+
+    qv::ui::Rect cap{}, scrub{}, fpill{}, spcap{};
+    std::vector<qv::ui::ToolbarResolvedSlot> slots;
+
+    // 1. Standard non-RAW single image: lock_window & gamut_warning visible; book_mode & raw_toggle hidden.
+    ASSERT_TRUE(tb.ComputeLayout(1280.0f, 800.0f, 1.0f, st, nullptr, cap, scrub, fpill, spcap, slots));
+    EXPECT_TRUE(has_key(slots, "core.view.lock_window"));
+    EXPECT_TRUE(has_key(slots, "core.image.gamut_warning"));
+    EXPECT_FALSE(has_key(slots, "core.view.book_mode"));
+    EXPECT_FALSE(has_key(slots, "core.image.raw_toggle"));
+
+    // 2. Multi-page document reveals book_mode; raw_toggle remains hidden.
+    st.active_when_mask = qv::core::WHEN_HAS_IMAGE | qv::core::WHEN_IS_MULTIPAGE;
+    ASSERT_TRUE(tb.ComputeLayout(1280.0f, 800.0f, 1.0f, st, nullptr, cap, scrub, fpill, spcap, slots));
+    EXPECT_TRUE(has_key(slots, "core.view.book_mode"));
+    EXPECT_FALSE(has_key(slots, "core.image.raw_toggle"));
+
+    // 3. RAW image reveals raw_toggle; book_mode stays hidden.
+    st.active_when_mask = qv::core::WHEN_HAS_IMAGE | qv::core::WHEN_HAS_RAW_OR_PAIR;
+    ASSERT_TRUE(tb.ComputeLayout(1280.0f, 800.0f, 1.0f, st, nullptr, cap, scrub, fpill, spcap, slots));
+    EXPECT_FALSE(has_key(slots, "core.view.book_mode"));
+    EXPECT_TRUE(has_key(slots, "core.image.raw_toggle"));
+
+    // 4. Same contextual auto-hide applies when CommandBus is bound.
+    auto bus = qv::core::CreateCommandBus();
+    qv::core::CommandDesc d_book{};
+    d_book.id = 2115u; d_book.key = "core.view.book_mode"; d_book.required_mask = qv::core::WHEN_IS_MULTIPAGE;
+    d_book.invoke = [](void*, const qv::core::CommandContext&) { return true; };
+    qv::core::CommandDesc d_raw{};
+    d_raw.id = 2116u; d_raw.key = "core.image.raw_toggle"; d_raw.required_mask = qv::core::WHEN_HAS_RAW_OR_PAIR;
+    d_raw.invoke = [](void*, const qv::core::CommandContext&) { return true; };
+    ASSERT_NE(bus->RegisterCommand(d_book), qv::core::kInvalidCommandId);
+    ASSERT_NE(bus->RegisterCommand(d_raw), qv::core::kInvalidCommandId);
+    st.active_when_mask = qv::core::WHEN_HAS_IMAGE;
+    ASSERT_TRUE(tb.ComputeLayout(1280.0f, 800.0f, 1.0f, st, bus.get(), cap, scrub, fpill, spcap, slots));
+    EXPECT_FALSE(has_key(slots, "core.view.book_mode"));
+    EXPECT_FALSE(has_key(slots, "core.image.raw_toggle"));
+
+    // 5. ToolbarMode::Ocr and Compare keep toolbar visible even when pinned == false.
+    qv::ui::ToolbarView tb_ocr;
+    qv::ui::ToolbarRuntimeState ocr_st{};
+    ocr_st.mode = qv::ui::ToolbarMode::Ocr;
+    ocr_st.pinned = false;
+    ocr_st.ui_animations_enabled = false;
+    (void)tb_ocr.Update(100u, 1280.0f, 800.0f, 1.0f, ocr_st, nullptr);
+    EXPECT_TRUE(tb_ocr.IsVisible());
+    EXPECT_GE(tb_ocr.Opacity(), 0.99f);
+
+    qv::ui::ToolbarView tb_cmp;
+    qv::ui::ToolbarRuntimeState cmp_st = ocr_st;
+    cmp_st.mode = qv::ui::ToolbarMode::Compare;
+    (void)tb_cmp.Update(100u, 1280.0f, 800.0f, 1.0f, cmp_st, nullptr);
+    EXPECT_TRUE(tb_cmp.IsVisible());
+    EXPECT_GE(tb_cmp.Opacity(), 0.99f);
 }
 
 TEST(UiLayoutAndPolicyTests, OsdDualStackPriorityAndGlobalDisable) {
@@ -2154,9 +2222,10 @@ TEST(UiLayoutAndPolicyTests, WindowControlsViewClearCapsuleAutoHideHitTestAndAvo
     wc.SetAutoHide(false);
     EXPECT_TRUE(wc.IsVisible());
     wc.Emit(b, tok, 1280.0f, 720.0f, true, true, false);
-    ASSERT_EQ(b.prims.size(), 2u); // ClearCapsule + subtle Pin plinth (0 hover droplet when idle!)
-    EXPECT_GT(b.prims[1].border_width, 0.5f);
-    EXPECT_LT(((b.prims[1].fill_rgba8 >> 24u) & 0xFFu), 0x40u); // Airy translucent fill, NOT loud opaque disc!
+    ASSERT_EQ(b.prims.size(), 2u); // ClearCapsule + radial accent Pin glow (0 hover droplet when idle!)
+    EXPECT_FLOAT_EQ(b.prims[1].smin_k, -3.0f);
+    EXPECT_FLOAT_EQ(b.prims[1].border_width, 0.0f);
+    EXPECT_GT(((b.prims[1].fill_rgba8 >> 24u) & 0xFFu), 0x50u); // Smooth radial center peak (clamped high-contrast glow)
     const auto expected_cap = tok.BuildSurfacePrimitive(
         qv::ui::SurfaceVariant::ClearCapsule, cap, cap.h * 0.5f, 1.0f);
     EXPECT_FLOAT_EQ(b.prims[0].glass_strength, expected_cap.glass_strength);

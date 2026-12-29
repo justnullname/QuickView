@@ -164,11 +164,13 @@ void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_
         uint64_t       key_hash = 0;
         std::string    path;
         bool           allow_yuv = true;
+        bool           force_full_raw = false;
     };
 
     const std::string_view ext_v = ExtractExtViewJobs(path_utf8);
+    const bool force_full_raw = services_.config_store.Config().force_raw_decode;
     auto* tctx = new DecodeTaskCtx{
-        this, gen, nav_index, HashPath64Jobs(path_utf8), std::string(path_utf8), allow_yuv
+        this, gen, nav_index, HashPath64Jobs(path_utf8), std::string(path_utf8), allow_yuv, force_full_raw
     };
 
     qv::core::JobDesc job{};
@@ -227,6 +229,7 @@ void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_
         if (src) {
             qv::codecs::DecodeRequest req{};
             req.allow_yuv_output = c->allow_yuv;
+            req.force_full_raw = c->force_full_raw;
             req.cancel_flag = cancel_flag;
             const auto probe = c->session->services_.codecs->DetectAndProbe(*src, eff_ext);
             if (c->session->services_.bench.mode == BenchMode::None && probe.is_vector &&

@@ -1,4 +1,5 @@
 #include "viewer_toolbar_commands.h"
+#include "qv_core/supported_extensions.h"
 #include "viewer_gallery_bridge.h"
 #include "viewer_media_bridge.h"
 #include "viewer_plugin_bridge.h"
@@ -14,6 +15,22 @@ namespace qv::app {
 namespace {
 
 using CmdBindCtx = ToolbarCmdBindCtx;
+
+bool ComputeBookReadTargetScale(uint32_t lw, uint32_t lh,
+                                const qv::core::TransformState& tf,
+                                uint32_t client_w, uint32_t client_h,
+                                float& out_fit, float& out_target,
+                                qv::core::SizeU& out_vd) noexcept {
+    if (lw == 0u || lh == 0u) return false;
+    out_vd = qv::core::ComputeVisualDimensions(lw, lh, tf);
+    const float cw = static_cast<float>(client_w);
+    const float ch = static_cast<float>(client_h);
+    out_fit = qv::core::ComputeFitScale(
+        static_cast<float>(out_vd.width), static_cast<float>(out_vd.height), cw, ch);
+    const float width_s = (out_vd.width > 0u && cw > 0.0f) ? (cw / static_cast<float>(out_vd.width)) : out_fit;
+    out_target = (width_s > out_fit * 1.02f) ? width_s : std::max(1.0f, out_fit * 1.25f);
+    return true;
+}
 
 } // namespace
 
@@ -225,12 +242,138 @@ void ViewerToolbarCommands::RegisterAll(ViewerSession& session, ViewerUiBridge& 
         [](void*, const qv::core::CommandContext&) {
             return true;
         });
+
+    reg(2114u, "core.view.lock_window", "view.lock_window",
+        qv::core::CommandGroup::View, qv::core::WHEN_NONE,
+        [](void* c, const qv::core::CommandContext&) {
+            auto* b = static_cast<CmdBindCtx*>(c);
+            b->session->window_locked_ = !b->session->window_locked_;
+            const bool locked = b->session->window_locked_;
+            b->session->services_.config_store.Mutate(qv::core::kDomView, [locked](qv::core::AppConfig& cfg) {
+                cfg.auto_fit_window = !locked;
+            });
+            const auto sid = locked ? qv::ui::StringId::Toolbar_Tooltip_Lock
+                                    : qv::ui::StringId::Toolbar_Tooltip_Unlock;
+            b->ui->ShowTransientOsd(qv::ui::GetString(b->ui->ActiveLanguage(), sid), qv::pal::SteadyClockMs());
+            return true;
+        },
+        [](void* c, uint32_t) {
+            auto* b = static_cast<CmdBindCtx*>(c);
+            return qv::core::CommandBadge{0u, false, b->session->window_locked_};
+        });
+
+    reg(2115u, "core.view.book_mode", "view.book_mode",
+        qv::core::CommandGroup::View, qv::core::WHEN_IS_MULTIPAGE,
+        [](void* c, const qv::core::CommandContext&) {
+            auto* b = static_cast<CmdBindCtx*>(c);
+            auto& s = *b->session;
+            float fit_s = 1.0f, target_s = 1.0f;
+            qv::core::SizeU vd{};
+            if (!ComputeBookReadTargetScale(s.img_logical_w_, s.img_logical_h_, s.view_.transform,
+                                            s.client_w_, s.client_h_, fit_s, target_s, vd)) return false;
+            const float cw = static_cast<float>(s.client_w_);
+            const float ch = static_cast<float>(s.client_h_);
+            const bool at_read = (std::fabs(s.view_.scale - target_s) <= target_s * 0.05f);
+            if (at_read) {
+                s.view_.scale = fit_s;
+                s.view_.pan_x = 0.0f;
+                s.view_.pan_y = 0.0f;
+            } else {
+                s.view_.scale = target_s;
+                s.view_.pan_x = 0.0f;
+                const float sh = static_cast<float>(vd.height) * target_s;
+                s.view_.pan_y = (sh > ch) ? ((sh - ch) * 0.5f) : 0.0f;
+                const auto cp = qv::core::ClampPan(
+                    static_cast<float>(vd.width), static_cast<float>(vd.height),
+                    s.view_.scale, cw, ch, s.view_.pan_x, s.view_.pan_y, false);
+                s.view_.pan_x = cp.x;
+                s.view_.pan_y = cp.y;
+            }
+            RedrawAfterViewMutate(s);
+            ShowZoomOsd(s, *b->ui, qv::pal::SteadyClockMs());
+            return true;
+        },
+        [](void* c, uint32_t) {
+            auto* b = static_cast<CmdBindCtx*>(c);
+            float fit_s = 1.0f, target_s = 1.0f;
+            qv::core::SizeU vd{};
+            const auto& s = *b->session;
+            if (!ComputeBookReadTargetScale(s.img_logical_w_, s.img_logical_h_, s.view_.transform,
+                                            s.client_w_, s.client_h_, fit_s, target_s, vd)) return qv::core::CommandBadge{};
+            const bool at_read = (std::fabs(b->session->view_.scale - target_s) <= target_s * 0.05f);
+            return qv::core::CommandBadge{0u, false, at_read};
+        });
+
+    reg(2116u, "core.image.raw_toggle", "image.raw_toggle",
+        qv::core::CommandGroup::View, qv::core::WHEN_HAS_RAW_OR_PAIR,
+        [](void* c, const qv::core::CommandContext&) {
+            auto* b = static_cast<CmdBindCtx*>(c);
+            auto& s = *b->session;
+            bool full_raw = false;
+            s.services_.config_store.Mutate(qv::core::kDomImage, [&](qv::core::AppConfig& cfg) {
+                cfg.force_raw_decode = !cfg.force_raw_decode;
+                full_raw = cfg.force_raw_decode;
+            });
+            if (s.navigator_) {
+                if (const auto* cur = s.navigator_->CurrentItem()) {
+                    uint64_t h = 14695981039346656037ull;
+                    for (unsigned char ch : cur->full_path_utf8) {
+                        h ^= (ch >= 'A' && ch <= 'Z') ? static_cast<unsigned char>(ch + 32) : ch;
+                        h *= 1099511628211ull;
+                    }
+                    if (s.frame_cache_) (void)s.frame_cache_->Remove(h);
+                    s.SubmitActiveDecode(
+                        s.navigator_->CurrentIndex(), cur->full_path_utf8,
+                        s.services_.rhi && s.window_ &&
+                            s.services_.rhi->IsTakeoverCommitted(s.window_->NativeHandle()));
+                }
+            }
+            const auto sid = full_raw ? qv::ui::StringId::Toolbar_Tooltip_RawFull
+                                      : qv::ui::StringId::Toolbar_Tooltip_RawPreview;
+            b->ui->ShowTransientOsd(qv::ui::GetString(b->ui->ActiveLanguage(), sid), qv::pal::SteadyClockMs());
+            return true;
+        },
+        [](void* c, uint32_t) {
+            auto* b = static_cast<CmdBindCtx*>(c);
+            return qv::core::CommandBadge{
+                0u, false, b->session->services_.config_store.Config().force_raw_decode};
+        });
+
+    reg(2117u, "core.image.gamut_warning", "ui.warning",
+        qv::core::CommandGroup::View, qv::core::WHEN_HAS_IMAGE,
+        [](void* c, const qv::core::CommandContext&) {
+            auto* b = static_cast<CmdBindCtx*>(c);
+            auto& s = *b->session;
+            bool enabled = false;
+            s.services_.config_store.Mutate(qv::core::kDomImage, [&](qv::core::AppConfig& cfg) {
+                cfg.gamut_warning_mode = (cfg.gamut_warning_mode == 0) ? 2 : 0;
+                enabled = (cfg.gamut_warning_mode != 0);
+            });
+            s.RenderCanvasGpu(false);
+            b->ui->ShowTransientOsd(
+                qv::ui::GetString(b->ui->ActiveLanguage(), qv::ui::StringId::Toolbar_Tooltip_GamutWarning),
+                qv::pal::SteadyClockMs());
+            (void)enabled;
+            return true;
+        },
+        [](void* c, uint32_t) {
+            auto* b = static_cast<CmdBindCtx*>(c);
+            const bool on = (b->session->services_.config_store.Config().gamut_warning_mode != 0);
+            return qv::core::CommandBadge{0u, on, on};
+        });
 }
 
 uint32_t ViewerToolbarCommands::ComputeWhenMask(const ViewerSession& session) noexcept {
     uint32_t mask = qv::core::WHEN_NONE;
     if (session.img_logical_w_ > 0u && session.img_logical_h_ > 0u) {
         mask |= qv::core::WHEN_HAS_IMAGE;
+    }
+    if (session.navigator_) {
+        if (const auto* cur = session.navigator_->CurrentItem()) {
+            if (qv::core::IsRawExtension(qv::core::ExtractExtensionUtf8(cur->full_path_utf8))) {
+                mask |= qv::core::WHEN_HAS_RAW_OR_PAIR;
+            }
+        }
     }
     if (session.media_bridge_ && session.media_bridge_->IsAnimationActive()) {
         mask |= qv::core::WHEN_IS_ANIMATED;
