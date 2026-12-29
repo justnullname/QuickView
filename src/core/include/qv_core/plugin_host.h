@@ -22,7 +22,7 @@ inline constexpr uint32_t kMaxQvxFrameDim         = 65536u;
 inline constexpr uint64_t kMaxQvxFrameBytes       = 1024ull * 1024ull * 1024ull; // 1 GiB
 inline constexpr uint64_t kMaxQvxGainmapBytes     = 256ull * 1024ull * 1024ull;  // 256 MiB
 inline constexpr size_t   kDecoderLruCacheSlots   = 2u;
-inline constexpr uint32_t kPluginsCacheSchemaVer  = 2u;
+inline constexpr uint32_t kPluginsCacheSchemaVer  = 3u;
 
 struct PluginRootDir {
     std::string path_utf8{};
@@ -58,7 +58,7 @@ struct ContributedCommand {
 
 struct ContributedToolbarItem {
     std::string command_id{};      // Canonical "ext.<plugin_id>.<id>"
-    uint8_t     mode = 0u;         // 0=standard, 1=animated
+    uint8_t     mode = 0u;         // 0=standard, 1=animated, 2=ocr, 3=compare
     int32_t     order = 100;
     bool        required = false;
     bool        has_badge = false;
@@ -117,6 +117,9 @@ struct PluginDescriptor {
     std::string                        abi_status_note{};
     bool                               has_decoder_meta = false;
     PluginDecoderMeta                  decoder{};
+    std::string                        processor_kind{}; // e.g. "upscaler"
+    std::string                        analyzer_kind{};  // e.g. "ocr"
+    std::string                        indexer_kind{};   // e.g. "similarity"
     std::vector<ContributedCommand>    commands{};
     std::vector<ContributedToolbarItem> toolbar_items{};
     std::vector<ContributedMenuItem>   menu_items{};
@@ -129,13 +132,36 @@ struct PluginParamOptionCopy {
     std::string label_utf8{};
 };
 
+enum class PluginParamBinding : uint8_t {
+    Native = 0,
+    ActivePreset = 1
+};
+
+struct PluginPresetReflect {
+    std::string preset_id{};
+    std::string display_name_utf8{};
+    std::string description_utf8{};
+    std::string required_asset_id{};
+    bool        is_installed = true;
+    float       scale_factor = 1.0f;
+};
+
+struct PluginSlotCaps {
+    uint32_t processor_kind = 0u;
+    uint32_t processor_caps = 0u;
+    uint32_t analyzer_caps = 0u;
+    uint32_t indexer_caps = 0u;
+};
+
 struct PluginParamReflect {
     std::string                        id{};
     std::string                        label_utf8{};
     std::string                        tooltip_utf8{};
     std::string                        group_utf8{};
     std::string                        visible_for_preset{};
+    std::string                        visible_if{};
     QVX_ParamType                      type = QVX_PARAM_TYPE_BOOL;
+    PluginParamBinding                 binding = PluginParamBinding::Native;
     bool                               bool_default = false;
     int32_t                            int_min = 0;
     int32_t                            int_max = 100;
@@ -147,6 +173,7 @@ struct PluginParamReflect {
     float                              float_default = 0.0f;
     int32_t                            enum_default = 0;
     std::vector<PluginParamOptionCopy> enum_options{};
+    std::vector<std::string>           enum_keys{};
     std::string                        str_default{};
     uint32_t                           str_max_len = 256u;
     std::string                        format_str{};
@@ -266,6 +293,9 @@ public:
     const PluginDescriptor* FindDecoderForExtension(std::string_view ext_lower,
                                                     QVX_DecoderPriority prio,
                                                     const ConfigStore* cfg_store) const noexcept;
+    const PluginDescriptor* FindPluginByInterface(uint32_t iface_id,
+                                                    std::string_view preferred_id,
+                                                    const ConfigStore* cfg_store) const noexcept;
     void CollectDynamicDecoderExtensions(QVX_DecoderRole role,
                                          std::vector<std::string>& out_exts) const;
     std::vector<std::string> CollectMatchingInfoRowPlugins(std::string_view ext_lower,
@@ -326,6 +356,13 @@ public:
 
     virtual bool QueryPluginParams(std::string_view plugin_id,
                                    std::vector<PluginParamReflect>& out_params) const = 0;
+    virtual bool QueryPluginPresets(std::string_view plugin_id,
+                                    std::vector<PluginPresetReflect>& out_presets,
+                                    PluginSlotCaps* out_caps = nullptr) const {
+        (void)plugin_id; out_presets.clear();
+        if (out_caps) *out_caps = {};
+        return false;
+    }
     virtual bool ApplyPluginParamNumber(std::string_view plugin_id,
                                         std::string_view param_id, float value) = 0;
     virtual bool ApplyPluginParamString(std::string_view plugin_id,
@@ -348,6 +385,13 @@ public:
         QVX_DecoderPriority prio,
         const ConfigStore* cfg_store) const noexcept {
         (void)ext_lower; (void)prio; (void)cfg_store;
+        return nullptr;
+    }
+    virtual const PluginDescriptor* FindPluginByInterface(
+        uint32_t iface_id,
+        std::string_view preferred_id,
+        const ConfigStore* cfg_store) const noexcept {
+        (void)iface_id; (void)preferred_id; (void)cfg_store;
         return nullptr;
     }
     virtual void CollectDynamicDecoderExtensions(
@@ -386,6 +430,11 @@ public:
     virtual bool    DidSkipShutdownForActiveLease(std::string_view plugin_id) const noexcept = 0;
     virtual const QVX_HostServices* HostServices() const noexcept = 0;
 };
+
+// Helper implemented in plugin_registry_cache.cpp to inspect presets & caps from any loaded QVX header.
+bool QueryPluginPresetsFromHeader(const QVX_PluginHeader* hdr,
+                                  std::vector<PluginPresetReflect>& out_presets,
+                                  PluginSlotCaps* out_caps);
 
 std::unique_ptr<IPluginHost> CreatePluginHost(IPluginLoader* loader,
                                               const IFileSystem* fs,

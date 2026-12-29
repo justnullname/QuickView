@@ -102,7 +102,9 @@ bool ViewerUiBridge::ShouldSkipCleanCanvasOverlay(bool cfg_dirty, bool has_pendi
         ui_root_.WindowControls().IsVisible() || ui_root_.WindowControls().NeedsAnimTick() ||
         ui_root_.Gallery().IsVisible() || ui_root_.Gallery().IsTopHotspotVisualVisible() ||
         ui_root_.Gallery().NeedsAnimTick() || ui_root_.GestureWheel().IsActive() ||
-        ui_root_.ConfirmDialog().IsOpen() || ui_root_.Settings().IsOpen()) {
+        ui_root_.ConfirmDialog().IsOpen() || ui_root_.Settings().IsOpen() ||
+        ui_root_.Overlay().HasVisibleContent(0u) || ui_root_.Overlay().IsOcrScanning() ||
+        ui_root_.Overlay().HasActiveInteraction() || !ui_root_.Overlay().OcrDoc().Empty()) {
         return false;
     }
     auto* session = static_cast<ViewerSession*>(orig_cb_ctx_);

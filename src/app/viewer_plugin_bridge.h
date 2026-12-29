@@ -1,5 +1,7 @@
 #pragma once
 #include "viewer_book_mode.h"
+#include "viewer_ocr_bridge.h"
+#include "viewer_sr_bridge.h"
 #include "qv_core/command_bus.h"
 #include "qv_core/config_store.h"
 #include "qv_core/plugin_host.h"
@@ -37,6 +39,7 @@ public:
     void RescanPlugins(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept;
     void OpenPluginsDirectory(ViewerSession& session) noexcept;
     void BindToSession(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept;
+    void OnPluginConfigChanged(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept;
     void RegisterContributedIcons(qv::rhi::ISdfUiBatcher& batcher,
                                   const qv::core::IPluginHost* host) noexcept;
     void HandlePendingOsdMessage(ViewerUiBridge& ui_bridge) noexcept;
@@ -47,6 +50,17 @@ public:
     void DetachCallbacks(qv::core::IPluginHost* host) noexcept;
     ViewerBookMode& BookMode() noexcept { return book_mode_; }
     const ViewerBookMode& BookMode() const noexcept { return book_mode_; }
+    ViewerSrBridge& SrBridge() noexcept { return sr_bridge_; }
+    const ViewerSrBridge& SrBridge() const noexcept { return sr_bridge_; }
+    ViewerOcrBridge& OcrBridge() noexcept { return ocr_bridge_; }
+    const ViewerOcrBridge& OcrBridge() const noexcept { return ocr_bridge_; }
+
+    bool HandleAppMessage(ViewerSession& session, ViewerUiBridge& ui_bridge, uint32_t msg, uint64_t wp, int64_t lp) noexcept;
+    bool HandleTimer(ViewerSession& session, ViewerUiBridge& ui_bridge, uint32_t timer_id) noexcept;
+    bool HandleKeyInput(ViewerSession& session, ViewerUiBridge& ui_bridge, const qv::core::InputEvent& ev, uint64_t now_ms) noexcept;
+    bool HandlePointerInput(ViewerSession& session, ViewerUiBridge& ui_bridge, const qv::core::InputEvent& ev, uint64_t now_ms) noexcept;
+    void SyncOverlayTransform(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept;
+    void OnImageChanged(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept;
 
 private:
     struct PendingOsd {
@@ -67,6 +81,16 @@ private:
     std::mutex              osd_mtx_;
     std::vector<PendingOsd> pending_osds_;
     ViewerBookMode          book_mode_{};
+    ViewerSrBridge          sr_bridge_{};
+    ViewerOcrBridge         ocr_bridge_{};
+    uint64_t                last_click_ms_ = 0u;
+    float                   last_click_x_ = 0.0f;
+    float                   last_click_y_ = 0.0f;
+    uint8_t                 click_streak_ = 0u;
+    std::string             last_ocr_path_{};
+    uint8_t                 last_ocr_rot_ = 0u;
+    bool                    last_ocr_flip_ = false;
+    float                   last_sr_zoom_ = 1.0f;
 };
 
 } // namespace qv::app

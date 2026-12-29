@@ -98,6 +98,7 @@ struct PluginParamEntry {
 struct PluginConfigEntry {
     std::string                   plugin_id{};
     bool                          enabled = true;
+    std::string                   active_preset{};
     std::vector<PluginParamEntry> params{};
     bool operator==(const PluginConfigEntry&) const noexcept = default;
 };
@@ -122,6 +123,7 @@ struct AppConfig {
     // Structured sub-configurations.
     WindowGeometry                window_geometry{};
     bool                          geometry_dirty = false;
+    std::vector<std::string>      active_override_exts{}; // Local snapshot: latency-sensitive override exts
     ToolbarLayoutConfig           toolbar_layouts{};
     ContextMenuLayoutConfig       context_menu_layout{};
     std::vector<MouseGestureRule> mouse_gestures{};

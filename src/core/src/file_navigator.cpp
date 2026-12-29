@@ -34,10 +34,19 @@ public:
         extra_image_exts_.assign(exts_lower.begin(), exts_lower.end());
     }
 
+    void SetDynamicExtensions(std::span<const std::string> extra_image_exts,
+                              std::span<const std::string> extra_doc_exts) override {
+        extra_image_exts_.assign(extra_image_exts.begin(), extra_image_exts.end());
+        extra_doc_exts_.assign(extra_doc_exts.begin(), extra_doc_exts.end());
+    }
+
     bool IsAllowedImageExtension(std::string_view ext_utf8) const noexcept {
         if (IsRegularImageExtension(ext_utf8)) return true;
-        if (extra_image_exts_.empty() || IsArchiveExtension(ext_utf8)) return false;
+        if (IsDocumentExtension(ext_utf8) || IsArchiveExtension(ext_utf8)) return false;
         const std::string low = ToLowerAscii(ext_utf8);
+        for (const auto& ex : extra_doc_exts_) {
+            if (ex == low) return false;
+        }
         for (const auto& ex : extra_image_exts_) {
             if (ex == low) return true;
         }
@@ -338,6 +347,7 @@ private:
     std::string          current_dir_;
     std::vector<NavItem>     items_;
     std::vector<std::string> extra_image_exts_;
+    std::vector<std::string> extra_doc_exts_;
     int64_t              current_index_ = -1;
     bool                 is_seed_only_ = false;
     bool                 exif_fuse_tripped_ = false;

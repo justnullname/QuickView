@@ -1,4 +1,5 @@
 #include "viewer_media_bridge.h"
+#include "qv_core/format_registry.h"
 #include "qv_codecs/color_math.h"
 #include "qv_core/str_util.h"
 #include "qv_core/supported_extensions.h"
@@ -488,7 +489,8 @@ qv::pal::ExplorerCursorState ViewerMediaBridge::QueryExplorerCursorDeferred(std:
 bool ViewerMediaBridge::TryOpenArchiveFirstImage(std::string_view archive_path_utf8,
                                                  qv::pal::IPlatform& platform,
                                                  std::vector<uint8_t>& out_bytes,
-                                                 std::string& out_entry_ext) {
+                                                 std::string& out_entry_ext,
+                                                 const qv::core::FormatRegistry* fmt_reg) {
     out_bytes.clear();
     out_entry_ext.clear();
     auto src = platform.OpenByteSource(archive_path_utf8, true);
@@ -500,7 +502,9 @@ bool ViewerMediaBridge::TryOpenArchiveFirstImage(std::string_view archive_path_u
         const auto* entry = (*vfs)->EntryAt(i);
         if (!entry || entry->uncomp_size == 0 || entry->uncomp_size > 64u * 1024u * 1024u) continue;
         const std::string_view eext = ExtOfPath(entry->name_utf8);
-        if (!qv::core::IsSupportedExtension(eext)) continue;
+        const bool ok_ext = fmt_reg ? (fmt_reg->IsPlaylistImage(eext) || fmt_reg->IsDocument(eext))
+                                    : qv::core::IsSupportedExtension(eext);
+        if (!ok_ext) continue;
         out_bytes.resize(entry->uncomp_size);
         auto ex = (*vfs)->ExtractEntry(i, out_bytes);
         if (ex.has_value() && *ex > 0) {

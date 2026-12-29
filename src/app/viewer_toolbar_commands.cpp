@@ -28,6 +28,7 @@ void ViewerToolbarCommands::RedrawAfterViewMutate(ViewerSession& s) noexcept {
     }
     if (s.ui_bridge_ && s.ui_bridge_->PluginBridge()) {
         s.ui_bridge_->PluginBridge()->BookMode().ScheduleVectorRoiIfNeeded(s);
+        s.ui_bridge_->PluginBridge()->SrBridge().OnZoomChanged(s, *s.ui_bridge_);
     }
 }
 
@@ -237,8 +238,16 @@ uint32_t ViewerToolbarCommands::ComputeWhenMask(const ViewerSession& session) no
     if (session.color_bridge_ && session.color_bridge_->IsHdrOutputActive()) {
         mask |= qv::core::WHEN_IS_HDR_ACTIVE;
     }
-    if (session.ui_bridge_ && session.ui_bridge_->PluginBridge() && session.ui_bridge_->PluginBridge()->BookMode().IsMultiPage()) {
-        mask |= qv::core::WHEN_IS_BOOK_MODE | qv::core::WHEN_IS_MULTIPAGE;
+    if (session.ui_bridge_ && session.ui_bridge_->PluginBridge()) {
+        if (session.ui_bridge_->PluginBridge()->BookMode().IsMultiPage()) {
+            mask |= qv::core::WHEN_IS_BOOK_MODE | qv::core::WHEN_IS_MULTIPAGE;
+        }
+        if (session.ui_bridge_->PluginBridge()->SrBridge().IsCompareActive()) {
+            mask |= qv::core::WHEN_IS_COMPARE_MODE;
+        }
+    }
+    if (session.ui_bridge_ && session.ui_bridge_->Root().Overlay().IsOcrExplicitMode()) {
+        mask |= qv::core::WHEN_IS_OCR_MODE;
     }
     return mask;
 }
@@ -247,9 +256,15 @@ qv::ui::ToolbarRuntimeState ViewerToolbarCommands::BuildRuntimeState(
     const ViewerSession& session, const ViewerUiBridge& ui_bridge) noexcept {
     qv::ui::ToolbarRuntimeState st{};
     st.active_when_mask = ComputeWhenMask(session);
-    st.mode = ((st.active_when_mask & qv::core::WHEN_IS_ANIMATED) != 0u)
-                  ? qv::ui::ToolbarMode::Animated
-                  : qv::ui::ToolbarMode::Standard;
+    if ((st.active_when_mask & qv::core::WHEN_IS_COMPARE_MODE) != 0u) {
+        st.mode = qv::ui::ToolbarMode::Compare;
+    } else if ((st.active_when_mask & qv::core::WHEN_IS_OCR_MODE) != 0u) {
+        st.mode = qv::ui::ToolbarMode::Ocr;
+    } else if ((st.active_when_mask & qv::core::WHEN_IS_ANIMATED) != 0u) {
+        st.mode = qv::ui::ToolbarMode::Animated;
+    } else {
+        st.mode = qv::ui::ToolbarMode::Standard;
+    }
     st.pinned = ui_bridge.IsToolbarPinned();
     const auto* cfg = ui_bridge.ActiveConfig();
     st.show_toolbar = cfg ? cfg->show_toolbar : true;
@@ -266,6 +281,11 @@ qv::ui::ToolbarRuntimeState ViewerToolbarCommands::BuildRuntimeState(
     } else {
         st.anim_frame_index = 0u;
         st.anim_frame_count = 0u;
+    }
+    if (session.ui_bridge_ && session.ui_bridge_->PluginBridge() &&
+        session.ui_bridge_->PluginBridge()->BookMode().IsMultiPage()) {
+        st.doc_page_index = session.ui_bridge_->PluginBridge()->BookMode().PageIndex();
+        st.doc_page_count = session.ui_bridge_->PluginBridge()->BookMode().PageCount();
     }
     return st;
 }

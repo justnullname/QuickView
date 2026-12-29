@@ -2,7 +2,9 @@
 #include "viewer_plugin_bridge.h"
 #include "viewer_plugin_decoder.h"
 #include "qv_codecs/exif_parser.h"
+#include "qv_core/format_registry.h"
 #include "qv_core/str_util.h"
+#include "qv_core/supported_extensions.h"
 #include <algorithm>
 #include <cstdint>
 
@@ -20,46 +22,7 @@ uint64_t HashPath64Jobs(std::string_view path_utf8) noexcept {
 }
 
 std::string_view ExtractExtViewJobs(std::string_view p) noexcept {
-    const size_t slash = p.find_last_of("\\/");
-    const size_t dot = p.find_last_of('.');
-    return (dot == std::string_view::npos || (slash != std::string_view::npos && dot < slash))
-               ? std::string_view{}
-               : p.substr(dot);
-}
-
-// Route WIC/HEIF/JXR/PDF/RAW/heavy formats to the Heavy multi-core pool so they never
-// starve the dedicated Fast interactive lane when rapidly switching regular images.
-bool IsHeavyInteractiveExt(std::string_view ext) noexcept {
-    return qv::core::EqualsIgnoreCaseAscii(ext, ".heic") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".heif") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".hif") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".jxr") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".wdp") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".hdp") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".pdf") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".ai") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".epub") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".xps") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".oxps") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".mobi") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".fb2") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".psd") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".psb") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".tif") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".tiff") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".exr") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".hdr") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".dng") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".cr2") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".cr3") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".nef") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".arw") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".orf") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".rw2") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".raf") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".avif") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".avifs") ||
-           qv::core::EqualsIgnoreCaseAscii(ext, ".jxl");
+    return qv::core::ExtractExtensionUtf8(p);
 }
 
 } // namespace
@@ -213,7 +176,7 @@ void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_
     job.generation_id = gen;
     job.priority = 1000;
     job.requires_disk_io = true;
-    job.is_heavy_format = IsHeavyInteractiveExt(ext_v);
+    job.is_heavy_format = services_.format_registry.IsHeavyDecodeExtension(ext_v);
     job.ctx = tctx;
     job.cleanup_fn = [](void* p) { delete static_cast<DecodeTaskCtx*>(p); };
     job.run_fn = [](void* p, const bool* cancel_flag) {
@@ -332,10 +295,7 @@ void ViewerSession::ScheduleNeighborsPrefetch(int32_t last_step_dir) {
                 return d && d->decoder.role == QVX_DECODER_ROLE_IMAGE;
             }();
         if (!has_small_img_plugin &&
-            (qv::core::EqualsIgnoreCaseAscii(pext, ".heic") || qv::core::EqualsIgnoreCaseAscii(pext, ".heif") ||
-             qv::core::EqualsIgnoreCaseAscii(pext, ".hif") || qv::core::EqualsIgnoreCaseAscii(pext, ".pdf") ||
-             qv::core::EqualsIgnoreCaseAscii(pext, ".jxr") || qv::core::EqualsIgnoreCaseAscii(pext, ".wdp") ||
-             qv::core::EqualsIgnoreCaseAscii(pext, ".hdp"))) {
+            qv::core::GetBuiltInDecodeTier(pext) == qv::core::BuiltInDecodeTier::SlowOsFallback) {
             continue;
         }
         const uint64_t kh = HashPath64Jobs(item->full_path_utf8);

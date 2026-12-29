@@ -15,7 +15,9 @@ namespace qv::ui {
 
 enum class ToolbarMode : uint8_t {
     Standard = 0,
-    Animated = 1
+    Animated = 1,
+    Ocr      = 2,
+    Compare  = 3
 };
 
 inline constexpr std::string_view kToolbarSeparatorCommandKey = qv::core::kSeparatorCommandId;
@@ -55,6 +57,9 @@ public:
     // Reorders an item within a mode (for settings drag-and-drop customization).
     bool MoveItem(ToolbarMode mode, size_t from_index, size_t to_index) noexcept;
 
+    // Removes all plugin-contributed toolbar items across all 4 modes (live disable/rescan sync).
+    void ClearPluginItems() noexcept;
+
     // Registers or appends a plugin-contributed toolbar item (M4 extensibility).
     bool AppendItem(ToolbarMode mode, ToolbarItemConfig item);
 
@@ -70,10 +75,16 @@ private:
 
     std::vector<ToolbarItemConfig>      standard_defaults_;
     std::vector<ToolbarItemConfig>      animated_defaults_;
+    std::vector<ToolbarItemConfig>      ocr_defaults_;
+    std::vector<ToolbarItemConfig>      compare_defaults_;
     std::vector<ToolbarItemConfig>      standard_items_;
     std::vector<ToolbarItemConfig>      animated_items_;
+    std::vector<ToolbarItemConfig>      ocr_items_;
+    std::vector<ToolbarItemConfig>      compare_items_;
     std::vector<ToolbarItemConfig>      plugin_standard_items_;
     std::vector<ToolbarItemConfig>      plugin_animated_items_;
+    std::vector<ToolbarItemConfig>      plugin_ocr_items_;
+    std::vector<ToolbarItemConfig>      plugin_compare_items_;
     mutable const qv::core::CommandBus* last_cmd_bus_ = nullptr;
     mutable uint64_t                    last_cmd_bus_revision_ = 0u;
 };
@@ -90,6 +101,8 @@ struct ToolbarRuntimeState {
     uint32_t    anim_frame_index = 0;
     uint32_t    anim_frame_count = 0;
     float       anim_speed = 1.0f;
+    uint32_t    doc_page_index = 0;
+    uint32_t    doc_page_count = 0;
     float       bottom_safe_margin_dp = 0.0f;
     bool        window_always_on_top = false;
     bool        window_is_maximized_or_fullscreen = false;

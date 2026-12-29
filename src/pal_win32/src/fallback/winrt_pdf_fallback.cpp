@@ -281,6 +281,12 @@ public:
                               const bool* cancel_flag = nullptr) override {
         return RasterizeWic(src, target_max_edge, out_frame, cancel_flag);
     }
+    bool RecognizeOcrFallback(const qv::core::PixelFrame& bgra,
+                              std::string_view lang_hint,
+                              const bool* cancel_flag,
+                              qv::core::OcrDocument& out_doc) override {
+        return RecognizeOcrWinRt(bgra, lang_hint, cancel_flag, out_doc);
+    }
 };
 
 } // namespace

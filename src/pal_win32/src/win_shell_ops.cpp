@@ -1,5 +1,6 @@
 #include "qv_pal/platform.h"
 #include "pal_internal.h"
+#include "qv_core/format_registry.h"
 #include <windows.h>
 #include <commdlg.h>
 #include <shellapi.h>
@@ -56,21 +57,68 @@ const ShellOpsApi& GetShellOpsApi() noexcept {
 
 } // namespace
 
-bool ShowOpenImageFileDialogUtf8(void* owner_hwnd, std::string& out_path_utf8) noexcept {
+namespace {
+
+void AppendUtf16Z(std::vector<wchar_t>& dst, std::string_view utf8) {
+    const std::u16string w = Utf8ToUtf16(utf8);
+    for (char16_t ch : w) dst.push_back(static_cast<wchar_t>(ch));
+}
+
+void BuildComDlgFilter(std::span<const qv::core::OpenFilterGroup> groups,
+                       std::string_view all_files_label_utf8,
+                       std::vector<wchar_t>& out_filter) {
+    out_filter.clear();
+    out_filter.reserve(1024u);
+    for (const auto& g : groups) {
+        if (g.label_utf8.empty() || g.extensions.empty()) continue;
+        AppendUtf16Z(out_filter, g.label_utf8);
+        AppendUtf16Z(out_filter, " (");
+        const size_t preview = std::min<size_t>(g.extensions.size(), 6u);
+        for (size_t i = 0; i < preview; ++i) {
+            if (i > 0) AppendUtf16Z(out_filter, "; ");
+            out_filter.push_back(L'*');
+            AppendUtf16Z(out_filter, g.extensions[i]);
+        }
+        if (g.extensions.size() > preview) AppendUtf16Z(out_filter, "; ...");
+        out_filter.push_back(L')');
+        out_filter.push_back(L'\0');
+        for (size_t i = 0; i < g.extensions.size(); ++i) {
+            if (i > 0) out_filter.push_back(L';');
+            out_filter.push_back(L'*');
+            AppendUtf16Z(out_filter, g.extensions[i]);
+        }
+        out_filter.push_back(L'\0');
+    }
+    AppendUtf16Z(out_filter, all_files_label_utf8.empty() ? std::string_view("All Files") : all_files_label_utf8);
+    out_filter.push_back(L'\0');
+    AppendUtf16Z(out_filter, "*.*");
+    out_filter.push_back(L'\0');
+    out_filter.push_back(L'\0');
+}
+
+} // namespace
+
+bool ShowOpenImageFileDialogUtf8(void* owner_hwnd, std::string& out_path_utf8,
+                                 std::span<const qv::core::OpenFilterGroup> filter_groups,
+                                 std::string_view all_files_label_utf8) noexcept {
     out_path_utf8.clear();
     const auto& api = GetComDlgApi();
     if (!api.GetOpenFileNameFn) return false;
 
-    static constexpr wchar_t kFilter[] =
-        L"Images & Documents\0*.png;*.jpg;*.jpeg;*.webp;*.jxl;*.avif;*.heic;*.heif;*.hif;*.gif;*.bmp;*.tif;*.tiff;*.psd;*.psb;*.exr;*.hdr;*.svg;*.svgz;*.ico;*.ani;*.tga;*.cr2;*.cr3;*.nef;*.arw;*.dng;*.raf;*.rw2;*.orf;*.pdf;*.epub;*.xps;*.oxps;*.mobi;*.fb2;*.ai;*.cbz;*.cbr\0"
-        L"Documents (PDF/EPUB/XPS/MOBI/FB2)\0*.pdf;*.epub;*.xps;*.oxps;*.mobi;*.fb2;*.ai\0"
-        L"All Files\0*.*\0";
+    std::vector<qv::core::OpenFilterGroup> fallback_groups;
+    if (filter_groups.empty()) {
+        qv::core::FormatRegistry reg;
+        reg.BuildOpenDialogFilterGroups({}, {}, fallback_groups);
+        filter_groups = fallback_groups;
+    }
+    std::vector<wchar_t> filter_buf;
+    BuildComDlgFilter(filter_groups, all_files_label_utf8, filter_buf);
 
     std::vector<wchar_t> file_buf(4096u, L'\0');
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = static_cast<HWND>(owner_hwnd);
-    ofn.lpstrFilter = kFilter;
+    ofn.lpstrFilter = filter_buf.data();
     ofn.nFilterIndex = 1;
     ofn.lpstrFile = file_buf.data();
     ofn.nMaxFile = static_cast<DWORD>(file_buf.size());

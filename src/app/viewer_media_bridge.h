@@ -16,6 +16,8 @@
 #include <string>
 #include <string_view>
 
+namespace qv::core { class FormatRegistry; }
+
 namespace qv::app {
 
 struct SvgRoiResult {
@@ -116,7 +118,8 @@ public:
     static bool TryOpenArchiveFirstImage(std::string_view archive_path_utf8,
                                          qv::pal::IPlatform& platform,
                                          std::vector<uint8_t>& out_bytes,
-                                         std::string& out_entry_ext);
+                                         std::string& out_entry_ext,
+                                         const qv::core::FormatRegistry* fmt_reg = nullptr);
 
     void Shutdown() noexcept;
 

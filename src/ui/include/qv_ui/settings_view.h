@@ -55,6 +55,17 @@ public:
     bool ExpandPluginCardForTest(std::string_view plugin_id) noexcept;
     size_t ReflectedParamCount(std::string_view plugin_id) const noexcept;
     bool IsPluginDropdownOpen() const noexcept { return open_pl_enum_card_ >= 0; }
+    size_t ExtBindableCommandCount() const noexcept { return ext_bindable_cmds_.size(); }
+    void RefreshExtBindableCommands(const qv::core::AppConfig& cfg) noexcept;
+    int32_t TotalWheelOptionCount() const noexcept;
+    std::string_view WheelOptionKeyAt(int32_t idx) const noexcept;
+    int32_t MouseActionOptionCountEx(uint8_t trig) const noexcept;
+    std::string_view MouseActionOptionKeyAt(uint8_t trig, int32_t idx) const noexcept;
+    static bool IsPluginParamVisible(const qv::core::AppConfig& cfg,
+                                     std::string_view plugin_id,
+                                     const std::vector<qv::core::PluginParamReflect>& all_params,
+                                     const qv::core::PluginParamReflect& pr,
+                                     std::string_view active_preset) noexcept;
 
     // Exposes currently focused TextField (inline numeric editor or search bar) for dynamic Win32 IME.
     TextField* ActiveTextField() noexcept;
@@ -192,6 +203,21 @@ private:
                                  SettingsActionResult& out) noexcept;
     bool HandlePluginDropdownWheel(float delta_y, float dpi, SettingsActionResult& out) noexcept;
     void ClearPluginPopupState() noexcept;
+    std::string_view ResolveExtHotkeyActionId(int32_t schema_idx) const noexcept;
+    void AppendExtHotkeyLayoutRows(bool searching, std::string_view query, float dpi_scale, float& y_cur) noexcept;
+    void EmitExtHotkeyRow(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok, const LayoutRow& lr, const qv::core::AppConfig& cfg) noexcept;
+    void HandleExtHotkeyRowClick(float x, float y, const LayoutRow& lr, qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept;
+    std::string_view WheelOptionLabelAt(Language lang, int32_t idx) const noexcept;
+    std::string_view FindExtCommandLabel(std::string_view action_key) const noexcept;
+    std::string_view FindExtCommandIcon(std::string_view action_key) const noexcept;
+    int32_t FindWheelOptionIndexEx(std::string_view action_key) const noexcept;
+
+    struct ExtBindableCmd {
+        std::string command_id{};
+        std::string title_utf8{};
+        std::string icon_id{};
+    };
+    std::vector<ExtBindableCmd> ext_bindable_cmds_{};
 
     struct CachedHotkeyRow {
         int32_t schema_idx = -1;
@@ -297,8 +323,18 @@ private:
         float                                    expanded_desc_wrap_w = 0.0f;
         std::vector<qv::core::PluginParamReflect> params{};
         Rect                                     header_rect{};
+        Rect                                     enable_rect{};
         std::vector<Rect>                        ctrl_rects{};
     };
+    void PopulatePluginCardParams(PluginCardState& cs, Language lang) noexcept;
+    static float ReadPluginParamNum(const qv::core::AppConfig& cfg,
+                                    std::string_view plugin_id,
+                                    const qv::core::PluginParamReflect& pr) noexcept;
+    static void WritePluginParamNum(qv::core::AppConfig& cfg,
+                                    qv::core::IPluginHost* host,
+                                    std::string_view plugin_id,
+                                    const qv::core::PluginParamReflect& pr,
+                                    float val) noexcept;
     qv::core::IPluginHost*       plugin_host_ = nullptr;
     std::vector<PluginCardState> plugin_cards_{};
     Rect                         pl_open_dir_rect_{};

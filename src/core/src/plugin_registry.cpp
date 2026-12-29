@@ -1,4 +1,5 @@
 #include "qv_core/plugin_host.h"
+#include "qv_core/format_registry.h"
 #include "qv_core/hotkey_table.h"
 #include "qv_core/str_util.h"
 #include "yyjson.h"
@@ -7,6 +8,9 @@
 #include <cstring>
 
 namespace qv::core {
+
+void ParsePluginContributesJson(yyjson_val* contrib, std::string_view lang_bcp47, PluginDescriptor& d);
+void ParsePluginSlotKindsJson(yyjson_val* root, PluginDescriptor& d);
 
 namespace {
 
@@ -62,34 +66,11 @@ uint32_t MapWhenToken(std::string_view tok) noexcept {
     return 0u;
 }
 
-std::string CanonicalizeExtId(std::string_view plugin_id, std::string_view raw) {
-    if (raw.starts_with(kExtCommandPrefix)) return std::string(raw);
-    std::string out("ext.");
-    out.append(plugin_id);
-    out.push_back('.');
-    out.append(raw);
-    return out;
-}
-
 bool ShouldReplaceExisting(const PluginDescriptor& cur, const PluginDescriptor& cand) noexcept {
     if (cand.is_builtin_msix != cur.is_builtin_msix) return cand.is_builtin_msix;
     if (cand.version != cur.version) return cand.version > cur.version;
     if (cand.is_app_dir != cur.is_app_dir) return cand.is_app_dir;
     return false;
-}
-
-void ReadI18nObj(yyjson_val* obj, std::vector<PluginI18nEntry>& out) {
-    out.clear();
-    if (!yyjson_is_obj(obj)) return;
-    size_t idx = 0, max = 0;
-    yyjson_val* k = nullptr;
-    yyjson_val* v = nullptr;
-    yyjson_obj_foreach(obj, idx, max, k, v) {
-        const auto txt = ReadStr(v);
-        if (!txt.empty()) {
-            out.push_back({ToLowerAscii(ReadStr(k)), std::string(txt)});
-        }
-    }
 }
 
 void ParseManifestI18n(yyjson_val* i18n_obj,
@@ -109,105 +90,6 @@ void ParseManifestI18n(yyjson_val* i18n_obj,
         }
         if (const auto ds = JStr(v, "desc"); !ds.empty()) {
             out_descs.push_back({lang, std::string(ds)});
-        }
-    }
-}
-
-[[clang::noinline]] void ParseContributes(yyjson_val* contrib, std::string_view lang_bcp47, PluginDescriptor& d) {
-    if (!yyjson_is_obj(contrib)) return;
-    if (yyjson_val* cmds = JGet(contrib, "commands"); yyjson_is_arr(cmds)) {
-        size_t i = 0, m = 0;
-        yyjson_val* it = nullptr;
-        yyjson_arr_foreach(cmds, i, m, it) {
-            if (!yyjson_is_obj(it)) continue;
-            const auto raw_id = JStr(it, "id");
-            if (raw_id.empty()) continue;
-            ContributedCommand c{};
-            c.raw_id.assign(raw_id);
-            c.id = CanonicalizeExtId(d.id, raw_id);
-            ReadI18nObj(JGet(it, "title_i18n"), c.title_i18n);
-            const auto title_fb = JStr(it, "title");
-            c.title_utf8 = ResolveLocalizedText(c.title_i18n, lang_bcp47, title_fb.empty() ? raw_id : title_fb);
-            if (const auto svg = JStr(it, "icon_svg_path"); !svg.empty()) {
-                c.icon_id = c.id;
-                c.icon_svg_path.assign(svg);
-            }
-            if (const auto wexpr = JStr(it, "when"); !wexpr.empty()) {
-                (void)ParseWhenExpression(wexpr, c.required_mask, c.forbidden_mask);
-            }
-            if (yyjson_val* bnd = JGet(it, "bindable"); yyjson_is_bool(bnd)) {
-                c.bindable = yyjson_get_bool(bnd);
-            }
-            d.commands.push_back(std::move(c));
-        }
-    }
-    if (yyjson_val* tbs = JGet(contrib, "toolbar"); yyjson_is_arr(tbs)) {
-        size_t i = 0, m = 0;
-        yyjson_val* it = nullptr;
-        yyjson_arr_foreach(tbs, i, m, it) {
-            if (!yyjson_is_obj(it)) continue;
-            const auto cmd = JStr(it, "command");
-            if (cmd.empty()) continue;
-            ContributedToolbarItem ti{};
-            ti.command_id = CanonicalizeExtId(d.id, cmd);
-            const auto mode = JStr(it, "mode");
-            ti.mode = (mode == "animated") ? 1u : 0u;
-            if (yyjson_val* ov = JGet(it, "order"); yyjson_is_int(ov)) {
-                ti.order = static_cast<int32_t>(yyjson_get_sint(ov));
-            }
-            if (yyjson_val* rq = JGet(it, "required"); yyjson_is_bool(rq)) ti.required = yyjson_get_bool(rq);
-            if (yyjson_val* bg = JGet(it, "has_badge"); yyjson_is_bool(bg)) ti.has_badge = yyjson_get_bool(bg);
-            d.toolbar_items.push_back(std::move(ti));
-        }
-    }
-    if (yyjson_val* ms = JGet(contrib, "menus"); yyjson_is_arr(ms)) {
-        size_t i = 0, m = 0;
-        yyjson_val* it = nullptr;
-        yyjson_arr_foreach(ms, i, m, it) {
-            if (!yyjson_is_obj(it)) continue;
-            const auto cmd = JStr(it, "command");
-            if (cmd.empty()) continue;
-            ContributedMenuItem mi{};
-            mi.command_id = CanonicalizeExtId(d.id, cmd);
-            const auto grp = JStr(it, "group");
-            mi.group = grp.empty() ? std::string("tools") : std::string(grp);
-            if (yyjson_val* ov = JGet(it, "order"); yyjson_is_int(ov)) {
-                mi.order = static_cast<int32_t>(yyjson_get_sint(ov));
-            }
-            d.menu_items.push_back(std::move(mi));
-        }
-    }
-    if (yyjson_val* kbs = JGet(contrib, "keybindings"); yyjson_is_arr(kbs)) {
-        size_t i = 0, m = 0;
-        yyjson_val* it = nullptr;
-        yyjson_arr_foreach(kbs, i, m, it) {
-            if (!yyjson_is_obj(it)) continue;
-            const auto cmd = JStr(it, "command");
-            const auto key = JStr(it, "key");
-            if (cmd.empty() || key.empty()) continue;
-            ContributedKeybinding kb{};
-            if (ParseKeybindingString(key, kb.vk, kb.modifiers)) {
-                kb.command_id = CanonicalizeExtId(d.id, cmd);
-                d.keybindings.push_back(std::move(kb));
-            }
-        }
-    }
-    if (yyjson_val* irs = JGet(contrib, "info_rows"); yyjson_is_arr(irs)) {
-        size_t i = 0, m = 0;
-        yyjson_val* it = nullptr;
-        yyjson_arr_foreach(irs, i, m, it) {
-            if (!yyjson_is_obj(it)) continue;
-            PluginInfoRowHook hk{};
-            if (yyjson_val* ov = JGet(it, "order"); yyjson_is_int(ov)) {
-                hk.order = static_cast<int32_t>(yyjson_get_sint(ov));
-            }
-            if (yyjson_val* exs = JGet(it, "extensions"); yyjson_is_arr(exs)) {
-                size_t j = 0, mj = 0; yyjson_val* ex = nullptr;
-                yyjson_arr_foreach(exs, j, mj, ex) {
-                    if (const auto s = ReadStr(ex); !s.empty()) hk.extensions.push_back(ToLowerAscii(s));
-                }
-            }
-            d.info_row_hooks.push_back(std::move(hk));
         }
     }
 }
@@ -415,7 +297,8 @@ bool PluginRegistry::ParseManifest(const DiscoveredManifest& dm, std::string_vie
                     if (const auto ex = ReadStr(it); !ex.empty()) d.decoder.extensions.push_back(ToLowerAscii(ex));
                 }
             }
-            ParseContributes(JGet(root, "contributes"), lang_bcp47, d);
+            ParsePluginSlotKindsJson(root, d);
+            ParsePluginContributesJson(JGet(root, "contributes"), lang_bcp47, d);
             ok = true;
         }
     }
@@ -487,25 +370,35 @@ const PluginDescriptor* PluginRegistry::Find(std::string_view plugin_id) const n
     return nullptr;
 }
 
+const PluginDescriptor* PluginRegistry::FindPluginByInterface(uint32_t iface_id, std::string_view preferred_id, const ConfigStore* cfg_store) const noexcept {
+    const uint32_t bit = (iface_id < 32u) ? (1u << iface_id) : 0u;
+    if (bit == 0u) return nullptr;
+    const PluginDescriptor* best = nullptr;
+    for (const auto& p : plugins_) {
+        if (p.incompatible_abi || (p.interfaces_mask & bit) == 0u) continue;
+        bool en = true;
+        if (cfg_store) for (const auto& pc : cfg_store->Config().plugin_configs) if (pc.plugin_id == p.id) { en = pc.enabled; break; }
+        if (!en) continue;
+        if (!preferred_id.empty() && p.id == preferred_id) return &p;
+        if (!best || p.version > best->version) best = &p;
+    }
+    return best;
+}
+
 const PluginDescriptor* PluginRegistry::FindDecoderForExtension(
     std::string_view ext_lower, QVX_DecoderPriority prio, const ConfigStore* cfg_store) const noexcept {
     if (ext_lower.empty()) return nullptr;
     const std::string ext_low = ToLowerAscii(ext_lower);
-    std::string ext_key("takeover_");
-    ext_key.append(ext_low.starts_with('.') ? std::string_view(ext_low).substr(1u) : std::string_view(ext_low));
     const PluginDescriptor* best = nullptr;
     for (const auto& p : plugins_) {
         if (p.incompatible_abi || !p.has_decoder_meta || (p.interfaces_mask & (1u << QVX_IFACE_DECODER)) == 0u) continue;
         if (std::find(p.decoder.extensions.begin(), p.decoder.extensions.end(), ext_low) == p.decoder.extensions.end()) continue;
-        bool enabled = true, takeover = true;
+        bool enabled = true;
+        bool takeover = (cfg_store != nullptr) ? FormatRegistry::EffectiveTakeoverEnabled(p, ext_low, cfg_store->Config())
+                                               : (GetBuiltInDecodeTier(ext_low) != BuiltInDecodeTier::FastBuiltIn);
         if (cfg_store) {
-            for (const auto& pc : cfg_store->Config().plugin_configs) {
-                if (pc.plugin_id != p.id) continue;
-                enabled = pc.enabled;
-                for (const auto& pr : pc.params) {
-                    if (!pr.is_string && (pr.key == "takeover_builtin" || pr.key == ext_key) && pr.num_val < 0.5f) takeover = false;
-                }
-                break;
+            if (const auto* pc = cfg_store->Config().FindPluginConfig(p.id)) {
+                enabled = pc->enabled;
             }
         }
         if (!enabled) continue;

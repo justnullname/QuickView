@@ -213,13 +213,16 @@ public:
         out_params.reserve(cnt);
         for (uint32_t i = 0u; i < cnt; ++i) {
             const QVX_ParamDesc* pd = s->header->get_param_desc(i);
-            if (!pd || pd->struct_size < sizeof(QVX_ParamDesc) || !pd->id) continue;
+            if (!pd || pd->struct_size < QVX_PARAM_DESC_V3_0_SIZE || !pd->id) continue;
             PluginParamReflect pr{};
             pr.id.assign(pd->id);
             pr.label_utf8 = pd->label ? pd->label : pd->id;
             if (pd->tooltip) pr.tooltip_utf8.assign(pd->tooltip);
             if (pd->group) pr.group_utf8.assign(pd->group);
             if (pd->visible_for_preset) pr.visible_for_preset.assign(pd->visible_for_preset);
+            if (pd->struct_size >= sizeof(QVX_ParamDesc) && pd->visible_if) {
+                pr.visible_if.assign(pd->visible_if);
+            }
             pr.type = pd->type;
             if (pd->type == QVX_PARAM_TYPE_BOOL) pr.bool_default = pd->bool_param.default_val;
             else if (pd->type == QVX_PARAM_TYPE_INT) {
@@ -242,6 +245,13 @@ public:
             out_params.push_back(std::move(pr));
         }
         return true;
+    }
+
+    bool QueryPluginPresets(std::string_view plugin_id,
+                            std::vector<PluginPresetReflect>& out_presets,
+                            PluginSlotCaps* out_caps) const override {
+        const QVX_PluginHeader* hdr = GetLoadedHeader(plugin_id);
+        return QueryPluginPresetsFromHeader(hdr, out_presets, out_caps);
     }
 
     bool ApplyPluginParamNumber(std::string_view plugin_id, std::string_view param_id, float value) override {
@@ -270,6 +280,11 @@ public:
         size_t count = 0u;
         for (const auto& p : registry_.Plugins()) {
             if (p.incompatible_abi) continue;
+            if (config_store_) {
+                if (const auto* pc = config_store_->Config().FindPluginConfig(p.id); pc && !pc->enabled) {
+                    continue;
+                }
+            }
             for (const auto& c : p.commands) {
                 CommandBindSlot* slot_ptr = nullptr;
                 for (const auto& existing : cmd_bind_slots_) {
@@ -406,6 +421,9 @@ public:
     }
     const PluginDescriptor* FindDecoderForExtension(std::string_view ext_lower, QVX_DecoderPriority prio, const ConfigStore* cfg_store) const noexcept override {
         return registry_.FindDecoderForExtension(ext_lower, prio, cfg_store);
+    }
+    const PluginDescriptor* FindPluginByInterface(uint32_t iface_id, std::string_view preferred_id, const ConfigStore* cfg_store) const noexcept override {
+        return registry_.FindPluginByInterface(iface_id, preferred_id, cfg_store);
     }
     void CollectDynamicDecoderExtensions(QVX_DecoderRole role, std::vector<std::string>& out_exts) const override {
         registry_.CollectDynamicDecoderExtensions(role, out_exts);

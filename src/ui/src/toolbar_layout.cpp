@@ -41,6 +41,12 @@ std::string_view ResolveToolbarTooltip(Language lang,
     if (k == "view.fit")               return GetString(lang, StringId::Context_FitWindow);
     if (k == "view.gallery")           return GetString(lang, StringId::Toolbar_Tooltip_Gallery);
     if (k == "view.info")              return GetString(lang, StringId::Toolbar_Tooltip_Info);
+    if (k == "tools.ocr")              return GetString(lang, StringId::Toolbar_Tooltip_Ocr);
+    if (k == "ocr.copy")               return GetString(lang, StringId::Toolbar_Tooltip_OcrCopy);
+    if (k == "ocr.select_all")         return GetString(lang, StringId::Toolbar_Tooltip_OcrSelectAll);
+    if (k == "ocr.fallback")           return GetString(lang, StringId::Toolbar_Tooltip_OcrFallback);
+    if (k == "ocr.exit")               return GetString(lang, StringId::Toolbar_Tooltip_OcrExit);
+    if (k == "compare.exit")           return GetString(lang, StringId::Toolbar_Tooltip_CompareExit);
     if (k == "view.minimap")           return GetString(lang, StringId::Settings_Label_ShowNavigator);
     if (k == "toolbar.pin")            return GetString(lang, pinned ? StringId::Toolbar_Tooltip_Unpin : StringId::Toolbar_Tooltip_Pin);
     if (k == "anim.toggle_play")       return GetString(lang, anim_playing ? StringId::Toolbar_Tooltip_AnimPause : StringId::Toolbar_Tooltip_AnimPlay);
@@ -63,6 +69,7 @@ void ToolbarLayoutConfig::InitDefaults() {
         {"core.view.fit",               "view.fit",               "", "", true, false, 85,  false},
         {"core.view.gallery",           "view.gallery",           "", "", true, false, 45,  false},
         {"core.view.info",              "view.info",              "", "", true, false, 55,  false},
+        {"core.tools.ocr",              "tool.ocr",               "", "", true, false, 50,  false},
         {"core.view.minimap",           "view.minimap",           "", "", true, false, 40,  false},
         {"core.toolbar.pin",            "view.pin",               "", "", true, true,  95,  false},
     };
@@ -75,8 +82,22 @@ void ToolbarLayoutConfig::InitDefaults() {
         {"core.nav.next",         "nav.next",        "",     "", true, false, 60,  false},
         {"core.toolbar.pin",      "view.pin",        "",     "", true, true,  95,  false},
     };
+    ocr_defaults_ = {
+        {"core.ocr.copy",       "tool.copy_text",  "", "", true, false, 90,  false},
+        {"core.ocr.select_all", "tool.select_all", "", "", true, false, 85,  false},
+        {"core.ocr.fallback",   "tool.ocr",        "", "", true, false, 75,  false},
+        {"core.ocr.exit",       "ui.exit",         "", "", true, true,  100, false},
+        {"core.toolbar.pin",    "view.pin",        "", "", true, true,  95,  false},
+    };
+    compare_defaults_ = {
+        {"core.view.info",      "view.info",       "", "", true, false, 70,  false},
+        {"core.compare.exit",   "ui.exit",         "", "", true, true,  100, false},
+        {"core.toolbar.pin",    "view.pin",        "", "", true, true,  95,  false},
+    };
     standard_items_ = standard_defaults_;
     animated_items_ = animated_defaults_;
+    ocr_items_ = ocr_defaults_;
+    compare_items_ = compare_defaults_;
     last_cmd_bus_ = nullptr;
     last_cmd_bus_revision_ = 0u;
 }
@@ -153,16 +174,28 @@ void ToolbarLayoutConfig::ApplyOrderedListToMode(const std::vector<ToolbarItemCo
 void ToolbarLayoutConfig::ApplyConfigLayout(const qv::core::ToolbarLayoutConfig& cfg_layouts) {
     ApplyOrderedListToMode(standard_defaults_, plugin_standard_items_, cfg_layouts.modes[0], standard_items_);
     ApplyOrderedListToMode(animated_defaults_, plugin_animated_items_, cfg_layouts.modes[1], animated_items_);
+    ApplyOrderedListToMode(compare_defaults_,  plugin_compare_items_,  cfg_layouts.modes[2], compare_items_);
+    ApplyOrderedListToMode(ocr_defaults_,      plugin_ocr_items_,      cfg_layouts.modes[7], ocr_items_);
     last_cmd_bus_ = nullptr;
     last_cmd_bus_revision_ = 0u;
 }
 
 const std::vector<ToolbarItemConfig>& ToolbarLayoutConfig::Items(ToolbarMode mode) const noexcept {
-    return (mode == ToolbarMode::Animated) ? animated_items_ : standard_items_;
+    switch (mode) {
+        case ToolbarMode::Animated: return animated_items_;
+        case ToolbarMode::Ocr:      return ocr_items_;
+        case ToolbarMode::Compare:  return compare_items_;
+        default:                    return standard_items_;
+    }
 }
 
 std::vector<ToolbarItemConfig>& ToolbarLayoutConfig::MutableItems(ToolbarMode mode) noexcept {
-    return (mode == ToolbarMode::Animated) ? animated_items_ : standard_items_;
+    switch (mode) {
+        case ToolbarMode::Animated: return animated_items_;
+        case ToolbarMode::Ocr:      return ocr_items_;
+        case ToolbarMode::Compare:  return compare_items_;
+        default:                    return standard_items_;
+    }
 }
 
 bool ToolbarLayoutConfig::SetItemVisible(ToolbarMode mode, std::string_view command_key, bool visible) noexcept {
@@ -186,6 +219,19 @@ bool ToolbarLayoutConfig::MoveItem(ToolbarMode mode, size_t from_index, size_t t
     return true;
 }
 
+void ToolbarLayoutConfig::ClearPluginItems() noexcept {
+    plugin_standard_items_.clear();
+    plugin_animated_items_.clear();
+    plugin_ocr_items_.clear();
+    plugin_compare_items_.clear();
+    standard_items_ = standard_defaults_;
+    animated_items_ = animated_defaults_;
+    ocr_items_ = ocr_defaults_;
+    compare_items_ = compare_defaults_;
+    last_cmd_bus_ = nullptr;
+    last_cmd_bus_revision_ = 0u;
+}
+
 bool ToolbarLayoutConfig::AppendItem(ToolbarMode mode, ToolbarItemConfig item) {
     if (item.command_key.empty()) return false;
     auto& items = MutableItems(mode);
@@ -193,7 +239,10 @@ bool ToolbarLayoutConfig::AppendItem(ToolbarMode mode, ToolbarItemConfig item) {
         if (CommandKeysMatch(existing.command_key, item.command_key)) return false;
     }
     item.cached_cmd_id = qv::core::kInvalidCommandId;
-    auto& plugins = (mode == ToolbarMode::Animated) ? plugin_animated_items_ : plugin_standard_items_;
+    auto& plugins = (mode == ToolbarMode::Animated) ? plugin_animated_items_
+                  : (mode == ToolbarMode::Ocr)      ? plugin_ocr_items_
+                  : (mode == ToolbarMode::Compare)  ? plugin_compare_items_
+                                                    : plugin_standard_items_;
     plugins.push_back(item);
     items.push_back(std::move(item));
     last_cmd_bus_ = nullptr;
@@ -202,10 +251,13 @@ bool ToolbarLayoutConfig::AppendItem(ToolbarMode mode, ToolbarItemConfig item) {
 }
 
 void ToolbarLayoutConfig::SyncCommandIds(const qv::core::CommandBus* cmd_bus) const noexcept {
+    auto clear_ids = [](const std::vector<ToolbarItemConfig>& v) noexcept {
+        for (const auto& it : v) it.cached_cmd_id = qv::core::kInvalidCommandId;
+    };
     if (!cmd_bus) {
         if (last_cmd_bus_ != nullptr || last_cmd_bus_revision_ != 0u) {
-            for (const auto& it : standard_items_) it.cached_cmd_id = qv::core::kInvalidCommandId;
-            for (const auto& it : animated_items_) it.cached_cmd_id = qv::core::kInvalidCommandId;
+            clear_ids(standard_items_); clear_ids(animated_items_);
+            clear_ids(ocr_items_); clear_ids(compare_items_);
             last_cmd_bus_ = nullptr;
             last_cmd_bus_revision_ = 0u;
         }
@@ -213,12 +265,13 @@ void ToolbarLayoutConfig::SyncCommandIds(const qv::core::CommandBus* cmd_bus) co
     }
     const uint64_t rev = cmd_bus->Revision();
     if (cmd_bus == last_cmd_bus_ && rev == last_cmd_bus_revision_) return;
-    for (const auto& it : standard_items_) {
-        it.cached_cmd_id = it.is_separator ? qv::core::kInvalidCommandId : cmd_bus->ResolveId(it.command_key);
-    }
-    for (const auto& it : animated_items_) {
-        it.cached_cmd_id = it.is_separator ? qv::core::kInvalidCommandId : cmd_bus->ResolveId(it.command_key);
-    }
+    auto sync_vec = [&](const std::vector<ToolbarItemConfig>& v) noexcept {
+        for (const auto& it : v) {
+            it.cached_cmd_id = it.is_separator ? qv::core::kInvalidCommandId : cmd_bus->ResolveId(it.command_key);
+        }
+    };
+    sync_vec(standard_items_); sync_vec(animated_items_);
+    sync_vec(ocr_items_); sync_vec(compare_items_);
     last_cmd_bus_ = cmd_bus;
     last_cmd_bus_revision_ = rev;
 }

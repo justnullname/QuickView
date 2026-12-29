@@ -9489,6 +9489,106 @@
       "de": "Neu scannen",
       "es": "Reescanear",
       "fr": "Réanalyser"
+    },
+    "OSD_SrMissingModel": {
+      "en": "AI Super-Resolution model weights missing",
+      "zh_cn": "缺少所选超分模型的权重文件",
+      "zh_tw": "缺少所選超解析模型的權重檔案",
+      "ja": "選択した超解像モデルの重みファイルがありません",
+      "ru": "Отсутствуют веса выбранной модели SR",
+      "de": "Modellgewichte für KI-Super-Resolution fehlen",
+      "es": "Faltan los pesos del modelo de superresolución",
+      "fr": "Poids du modèle de super-résolution manquants"
+    },
+    "Toolbar_Tooltip_OcrFallback": {
+      "en": "Visual OCR Fallback",
+      "zh_cn": "视觉 OCR 回退识别",
+      "zh_tw": "視覺 OCR 回退辨識",
+      "ja": "視覚 OCR フォールバック",
+      "ru": "Визуальный OCR (резервный)",
+      "de": "Visuelles OCR (Fallback)",
+      "es": "OCR visual alternativo",
+      "fr": "OCR visuel de secours"
+    },
+    "Toolbar_Tooltip_OcrExit": {
+      "en": "Exit OCR Mode",
+      "zh_cn": "退出 OCR 模式",
+      "zh_tw": "退出 OCR 模式",
+      "ja": "OCR モードを終了",
+      "ru": "Выйти из режима OCR",
+      "de": "OCR-Modus beenden",
+      "es": "Salir del modo OCR",
+      "fr": "Quitter le mode OCR"
+    },
+    "Settings_Label_PluginNotInstalled": {
+      "en": "Not installed",
+      "zh_cn": "未安装",
+      "zh_tw": "未安裝",
+      "ja": "未インストール",
+      "ru": "Не установлено",
+      "de": "Nicht installiert",
+      "es": "No instalado",
+      "fr": "Non installé"
+    },
+    "OSD_SrSkippedLimit": {
+      "en": "SR skipped (image size limit)",
+      "zh_cn": "已跳过超分（超出尺寸上限）",
+      "zh_tw": "已略過超解析（超出尺寸上限）",
+      "ja": "超解像をスキップ（サイズ上限超過）",
+      "ru": "SR пропущено (лимит размера)",
+      "de": "SR übersprungen (Größenlimit)",
+      "es": "SR omitido (límite de tamaño)",
+      "fr": "SR ignoré (limite de taille)"
+    },
+    "OSD_OcrReady": {
+      "en": "OCR ready",
+      "zh_cn": "文字识别就绪",
+      "zh_tw": "文字辨識就緒",
+      "ja": "OCR 完了",
+      "ru": "OCR готово",
+      "de": "OCR bereit",
+      "es": "OCR listo",
+      "fr": "OCR prêt"
+    },
+    "OSD_OcrNoText": {
+      "en": "No text found",
+      "zh_cn": "未识别到文字",
+      "zh_tw": "未辨識到文字",
+      "ja": "テキストが見つかりません",
+      "ru": "Текст не найден",
+      "de": "Kein Text gefunden",
+      "es": "No se encontró texto",
+      "fr": "Aucun texte trouvé"
+    },
+    "OSD_OcrUnsafeUrlCopied": {
+      "en": "Copied (unsafe URL blocked)",
+      "zh_cn": "已复制（已拦截不安全链接）",
+      "zh_tw": "已複製（已攔截不安全連結）",
+      "ja": "コピーしました（危険な URL をブロック）",
+      "ru": "Скопировано (небезопасный URL)",
+      "de": "Kopiert (unsichere URL blockiert)",
+      "es": "Copiado (URL insegura bloqueada)",
+      "fr": "Copié (URL non sûre bloquée)"
+    },
+    "Dialog_Filter_AllSupported": {
+      "en": "All Supported Files",
+      "zh_cn": "所有支持的文件",
+      "zh_tw": "所有支援的檔案",
+      "ja": "サポートされるすべてのファイル",
+      "ru": "Все поддерживаемые файлы",
+      "de": "Alle unterstützten Dateien",
+      "es": "Todos los archivos compatibles",
+      "fr": "Tous les fichiers pris en charge"
+    },
+    "Dialog_Filter_AllFiles": {
+      "en": "All Files",
+      "zh_cn": "所有文件",
+      "zh_tw": "所有檔案",
+      "ja": "すべてのファイル",
+      "ru": "Все файлы",
+      "de": "Alle Dateien",
+      "es": "Todos los archivos",
+      "fr": "Tous les fichiers"
     }
   }
 }

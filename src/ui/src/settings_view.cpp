@@ -170,6 +170,7 @@ bool SettingsView::ComputeLayout(float vp_w, float vp_h, float dpi,
                          std::max(40.0f, right_pane.h - pad_y * 2.0f - sub_top_off)};
 
     rows_.clear();
+    RefreshExtBindableCommands(cfg);
     const auto schema = GetSettingsSchema();
 
     const float ctrl_w = std::min(DpToPx(244.0f, s), std::max(DpToPx(140.0f, s), content_rect_.w * 0.48f));
@@ -238,6 +239,10 @@ bool SettingsView::ComputeLayout(float vp_w, float vp_h, float dpi,
         }
         rows_.push_back(lr);
         y_cur += rh;
+    }
+
+    if (searching || (active_section_ == SettingsSection::Controls && controls_subtab_ == 2)) {
+        AppendExtHotkeyLayoutRows(searching, query, s, y_cur);
     }
 
     content_total_h_px_ = (y_cur + DpToPx(8.0f, s) + scroll_y_px_) - content_rect_.y;
@@ -352,6 +357,12 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
     const uint32_t recessed = RecessedFill(tok);
     const auto schema = GetSettingsSchema();
     for (auto& lr : rows_) {
+        if (lr.schema_idx >= static_cast<int32_t>(schema.size())) {
+            if (lr.row_rect.y >= content_rect_.y - 1.0f && lr.row_rect.Bottom() <= content_rect_.Bottom() + 1.0f) {
+                EmitExtHotkeyRow(b, tok, lr, cfg);
+            }
+            continue;
+        }
         const auto& d = schema[static_cast<size_t>(lr.schema_idx)];
         if (d.kind == SettingControlKind::PluginList) {
             if (lr.row_rect.Bottom() >= content_rect_.y - 1.0f && lr.row_rect.y <= content_rect_.Bottom() + 1.0f) EmitPluginList(b, tok, lr.row_rect, cfg);

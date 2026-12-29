@@ -4,6 +4,7 @@
 #include "qv_core/theme_system.h"
 #include "qv_core/types.h"
 #include "qv_rhi/sdf_ui.h"
+#include "qv_ui/canvas_overlay.h"
 #include "qv_ui/debug_hud.h"
 #include "qv_ui/gallery_view.h"
 #include "qv_ui/gesture_wheel_view.h"
@@ -92,6 +93,9 @@ public:
 
     WindowControlsView& WindowControls() noexcept { return win_controls_; }
     const WindowControlsView& WindowControls() const noexcept { return win_controls_; }
+
+    CanvasOverlayView& Overlay() noexcept { return overlay_; }
+    const CanvasOverlayView& Overlay() const noexcept { return overlay_; }
 
     void OpenConfirmDialog(const ConfirmDialogView::OpenDesc& desc, uint64_t now_ms,
                            qv::core::InputArbiter* arbiter);
@@ -195,6 +199,8 @@ private:
     ConfirmDialogView  confirm_dialog_{};
     SettingsView       settings_{};
     WindowControlsView win_controls_{};
+    CanvasOverlayView  overlay_{};
+    uint64_t           overlay_now_ms_ = 0u;
     bool              exclusive_overlay_open_ = false;
     bool              prev_grid_hovered_ = false;
 };

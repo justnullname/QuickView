@@ -99,7 +99,8 @@ typedef enum QVX_ParamType {
     QVX_PARAM_TYPE_INT    = 2, // Integer slider / stepper
     QVX_PARAM_TYPE_FLOAT  = 3, // Floating-point slider
     QVX_PARAM_TYPE_ENUM   = 4, // Single-selection dropdown
-    QVX_PARAM_TYPE_STRING = 5  // UTF-8 text input
+    QVX_PARAM_TYPE_STRING = 5, // UTF-8 text input
+    QVX_PARAM_TYPE_ACTION = 6  // Trigger pill button invoking execute_command(param_id, "{}")
 } QVX_ParamType;
 
 // Option item for QVX_PARAM_TYPE_ENUM
@@ -146,7 +147,12 @@ typedef struct QVX_ParamDesc {
             uint32_t    max_len;
         } string_param;
     };
+
+    // --- Incremental v3.3 tail field (check struct_size >= sizeof(QVX_ParamDesc)) ---
+    const char*   visible_if; // Optional simple condition e.g. "auto_trigger=1", "flag!=0" (NULL = visible)
 } QVX_ParamDesc;
+
+#define QVX_PARAM_DESC_V3_0_SIZE offsetof(QVX_ParamDesc, visible_if)
 
 // Universal Downloadable Asset Descriptor (Model weights, OCR dicts, font packs)
 typedef struct QVX_AssetDesc {

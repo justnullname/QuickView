@@ -237,7 +237,7 @@ int32_t SettingsView::CountGestureDropdownOptions(const qv::core::AppConfig& cfg
         return static_cast<int32_t>(CollectCompatMods(r, open_gesture_col_, mods));
     }
     if (open_gesture_col_ == 2) return static_cast<int32_t>(std::size(kTriggerOrder));
-    if (open_gesture_col_ == 3) return static_cast<int32_t>(ActionListForTrigger(r.trigger).size());
+    if (open_gesture_col_ == 3) return MouseActionOptionCountEx(r.trigger);
     return 0;
 }
 
@@ -399,7 +399,8 @@ void SettingsView::EmitMouseGestureList(qv::rhi::ISdfUiBatcher& b, const UiToken
                       DpToPx(16.0f, s), body_px, is_conflict ? tok.danger : tok.fg_muted, tok.locale_bcp47, false);
 
         cr.cells[3] = Rect{act_x, cy, act_w, ch};
-        draw_dd_pill(cr.cells[3], MouseActionLabel(lang, r.action_id),
+        const std::string_view mlbl = FindExtCommandLabel(r.action_id);
+        draw_dd_pill(cr.cells[3], mlbl.empty() ? MouseActionLabel(lang, r.action_id) : mlbl,
                      open_gesture_rule_ == ri && open_gesture_col_ == 3,
                      hover_gesture_rule_ == ri && hover_gesture_col_ == 3,
                      r.action_id.empty() ? tok.fg_muted : tok.fg_normal);
@@ -433,8 +434,11 @@ void SettingsView::EmitGestureDropdownPopup(qv::rhi::ISdfUiBatcher& b, const UiT
 
     const float pad = DpToPx(4.0f, s), item_h = DpToPx(26.0f, s), font_px = tok.font_body_dip * s;
     const int32_t opt_cnt = CountGestureDropdownOptions(cfg);
-    const int32_t cur_val = (open_gesture_col_ == 5)
-                                ? -1 : CurrentGestureOptionIndex(cfg, open_gesture_preset_dd_, open_gesture_rule_, open_gesture_col_);
+    int32_t cur_val = (open_gesture_col_ == 5) ? -1 : CurrentGestureOptionIndex(cfg, open_gesture_preset_dd_, open_gesture_rule_, open_gesture_col_);
+    if (!open_gesture_preset_dd_ && open_gesture_col_ == 3 && open_gesture_rule_ >= 0 && static_cast<size_t>(open_gesture_rule_) < cfg.mouse_gestures.size()) {
+        const auto& gr = cfg.mouse_gestures[static_cast<size_t>(open_gesture_rule_)];
+        for (int32_t i = 0; i < opt_cnt; ++i) if (MouseActionOptionKeyAt(gr.trigger, i) == gr.action_id) { cur_val = i; break; }
+    }
     const int32_t max_vis = static_cast<int32_t>(std::max(1.0f, std::floor((pop.h - pad * 2.0f) / item_h)));
     const int32_t max_off = std::max(0, opt_cnt - max_vis);
     dropdown_scroll_off_ = std::clamp(dropdown_scroll_off_, 0, max_off);
@@ -445,8 +449,14 @@ void SettingsView::EmitGestureDropdownPopup(qv::rhi::ISdfUiBatcher& b, const UiT
         const bool sel = (oi == cur_val), hov = (oi == hover_dropdown_opt_);
         if (sel) PushFlatPill(b, ir, DpToPx(6.0f, s), tok.accent);
         else if (hov) PushFlatPill(b, ir, DpToPx(6.0f, s), tok.bg_hover);
-        b.PushTextRun(GestureOptionLabel(tok.resolved_language, cfg, open_gesture_preset_dd_,
-                                         open_gesture_rule_, open_gesture_col_, oi),
+        const std::string_view ext_lbl = (open_gesture_col_ == 3 && !open_gesture_preset_dd_ && open_gesture_rule_ >= 0 &&
+            static_cast<size_t>(open_gesture_rule_) < cfg.mouse_gestures.size())
+            ? FindExtCommandLabel(MouseActionOptionKeyAt(cfg.mouse_gestures[static_cast<size_t>(open_gesture_rule_)].trigger, oi))
+            : std::string_view{};
+        const std::string_view opt_lbl = ext_lbl.empty()
+            ? GestureOptionLabel(tok.resolved_language, cfg, open_gesture_preset_dd_, open_gesture_rule_, open_gesture_col_, oi)
+            : ext_lbl;
+        b.PushTextRun(opt_lbl,
                       ir.x + DpToPx(10.0f, s), ir.CenterY() - font_px * 0.65f,
                       ir.w - DpToPx(16.0f, s), font_px, sel ? tok.accent_fg : tok.fg_normal,
                       tok.locale_bcp47, sel);
@@ -463,14 +473,11 @@ bool SettingsView::HandleGestureDropdownPointerMove(float x, float y, float dpi,
                                                     const qv::core::AppConfig& cfg,
                                                     SettingsActionResult& out) noexcept {
     if (!open_gesture_preset_dd_ && open_gesture_col_ < 0) return false;
-    const Rect pop = ComputeGestureDropdownRect(dpi, cfg);
-    int32_t new_opt = -1;
+    const Rect pop = ComputeGestureDropdownRect(dpi, cfg); int32_t new_opt = -1;
     if (pop.Contains(x, y)) {
         const float pad = DpToPx(4.0f, dpi), item_h = DpToPx(26.0f, dpi);
-        const int32_t opt_cnt = CountGestureDropdownOptions(cfg);
-        const int32_t max_vis = static_cast<int32_t>(std::max(1.0f, std::floor((pop.h - pad * 2.0f) / item_h)));
-        const int32_t off = std::clamp(dropdown_scroll_off_, 0, std::max(0, opt_cnt - max_vis));
-        const int32_t rel = static_cast<int32_t>((y - pop.y - pad) / item_h);
+        const int32_t opt_cnt = CountGestureDropdownOptions(cfg), max_vis = static_cast<int32_t>(std::max(1.0f, std::floor((pop.h - pad * 2.0f) / item_h)));
+        const int32_t off = std::clamp(dropdown_scroll_off_, 0, std::max(0, opt_cnt - max_vis)), rel = static_cast<int32_t>((y - pop.y - pad) / item_h);
         if (rel >= 0 && rel < max_vis && (off + rel) < opt_cnt) new_opt = off + rel;
     }
     if (new_opt != hover_dropdown_opt_) { hover_dropdown_opt_ = new_opt; out.needs_redraw = true; }
@@ -484,21 +491,16 @@ bool SettingsView::HandleGestureDropdownPointerDown(float x, float y, float dpi,
     const Rect pop = ComputeGestureDropdownRect(dpi, cfg);
     if (pop.Contains(x, y)) {
         const float pad = DpToPx(4.0f, dpi), item_h = DpToPx(26.0f, dpi);
-        const int32_t opt_cnt = CountGestureDropdownOptions(cfg);
-        const int32_t max_vis = static_cast<int32_t>(std::max(1.0f, std::floor((pop.h - pad * 2.0f) / item_h)));
-        const int32_t off = std::clamp(dropdown_scroll_off_, 0, std::max(0, opt_cnt - max_vis));
-        const int32_t rel = static_cast<int32_t>((y - pop.y - pad) / item_h);
+        const int32_t opt_cnt = CountGestureDropdownOptions(cfg), max_vis = static_cast<int32_t>(std::max(1.0f, std::floor((pop.h - pad * 2.0f) / item_h)));
+        const int32_t off = std::clamp(dropdown_scroll_off_, 0, std::max(0, opt_cnt - max_vis)), rel = static_cast<int32_t>((y - pop.y - pad) / item_h);
         if (rel >= 0 && rel < max_vis && (off + rel) < opt_cnt) {
-            ApplyGestureOptionPick(cfg, open_gesture_preset_dd_, open_gesture_rule_, open_gesture_col_, off + rel);
-            out.config_changed = true;
-            out.dirty_domain_mask |= qv::core::kDomControls;
+            if (!open_gesture_preset_dd_ && open_gesture_col_ == 3 && open_gesture_rule_ >= 0 && static_cast<size_t>(open_gesture_rule_) < cfg.mouse_gestures.size()) {
+                auto& gr = cfg.mouse_gestures[static_cast<size_t>(open_gesture_rule_)]; gr.action_id.assign(MouseActionOptionKeyAt(gr.trigger, off + rel));
+            } else ApplyGestureOptionPick(cfg, open_gesture_preset_dd_, open_gesture_rule_, open_gesture_col_, off + rel);
+            out.config_changed = true; out.dirty_domain_mask |= qv::core::kDomControls;
         }
     }
-    ClearGesturePopupState();
-    hover_dropdown_opt_ = -1;
-    dropdown_scroll_off_ = 0;
-    out.needs_redraw = true;
-    return true;
+    ClearGesturePopupState(); hover_dropdown_opt_ = -1; dropdown_scroll_off_ = 0; out.needs_redraw = true; return true;
 }
 
 bool SettingsView::HandleGestureDropdownKeyDown(uint32_t vk, qv::core::AppConfig& cfg,
@@ -516,7 +518,9 @@ bool SettingsView::HandleGestureDropdownKeyDown(uint32_t vk, qv::core::AppConfig
         EnsureDropdownItemVisible(hover_dropdown_opt_, cnt, ComputeGestureDropdownRect(last_dpi_, cfg).h, last_dpi_);
         out.needs_redraw = true;
     } else if (vk == kVkReturn && hover_dropdown_opt_ >= 0 && hover_dropdown_opt_ < cnt) {
-        ApplyGestureOptionPick(cfg, open_gesture_preset_dd_, open_gesture_rule_, open_gesture_col_, hover_dropdown_opt_);
+        if (!open_gesture_preset_dd_ && open_gesture_col_ == 3 && open_gesture_rule_ >= 0 && static_cast<size_t>(open_gesture_rule_) < cfg.mouse_gestures.size()) {
+            auto& gr = cfg.mouse_gestures[static_cast<size_t>(open_gesture_rule_)]; gr.action_id.assign(MouseActionOptionKeyAt(gr.trigger, hover_dropdown_opt_));
+        } else ApplyGestureOptionPick(cfg, open_gesture_preset_dd_, open_gesture_rule_, open_gesture_col_, hover_dropdown_opt_);
         ClearGesturePopupState(); hover_dropdown_opt_ = -1; dropdown_scroll_off_ = 0;
         out.config_changed = true; out.dirty_domain_mask |= qv::core::kDomControls; out.needs_redraw = true;
     }
@@ -530,19 +534,14 @@ void SettingsView::HandleMouseGestureListHover(float x, float y, float dpi, cons
     if (bar.preset_dd.Contains(x, y)) nb = 0;
     else if (bar.reset_btn.Contains(x, y)) nb = 1;
     else if (bar.add_btn.Contains(x, y)) nb = 2;
-    else {
-        for (const auto& cr : gesture_row_cache_) {
-            if (!cr.row_rect.Contains(x, y)) continue;
-            nr = cr.rule_idx;
-            for (int32_t c = 0; c < 6; ++c) {
-                if (!cr.cells[c].Empty() && cr.cells[c].Contains(x, y)) { nc = c; break; }
-            }
-            break;
-        }
+    else for (const auto& cr : gesture_row_cache_) {
+        if (!cr.row_rect.Contains(x, y)) continue;
+        nr = cr.rule_idx;
+        for (int32_t c = 0; c < 6; ++c) if (!cr.cells[c].Empty() && cr.cells[c].Contains(x, y)) { nc = c; break; }
+        break;
     }
     if (nb != hover_gesture_bar_btn_ || nr != hover_gesture_rule_ || nc != hover_gesture_col_) {
-        hover_gesture_bar_btn_ = nb; hover_gesture_rule_ = nr; hover_gesture_col_ = nc;
-        changed = true;
+        hover_gesture_bar_btn_ = nb; hover_gesture_rule_ = nr; hover_gesture_col_ = nc; changed = true;
     }
 }
 
@@ -554,19 +553,15 @@ void SettingsView::HandleMouseGestureListClick(float x, float y, float dpi, cons
         open_dropdown_idx_ = -1; open_wheel_slot_ = -1; gesture_anchor_rect_ = bar.preset_dd;
         hover_dropdown_opt_ = CurrentGestureOptionIndex(cfg, true, -1, -1);
         InitDropdownScroll(hover_dropdown_opt_, 3, ComputeGestureDropdownRect(dpi, cfg).h, dpi);
-        out.needs_redraw = true;
-        return;
+        out.needs_redraw = true; return;
     }
     if (bar.reset_btn.Contains(x, y)) {
         qv::core::PopulateMouseGesturePreset(qv::core::MouseGesturePreset::Default, cfg.mouse_gestures);
-        scroll_y_px_ = 0.0f;
-        out.config_changed = true; out.dirty_domain_mask |= qv::core::kDomControls; out.needs_redraw = true;
-        return;
+        scroll_y_px_ = 0.0f; out.config_changed = true; out.dirty_domain_mask |= qv::core::kDomControls; out.needs_redraw = true; return;
     }
     if (bar.add_btn.Contains(x, y)) {
         if (qv::core::AddUnusedMouseGestureRule(cfg.mouse_gestures)) {
-            const float total_h = ComputeMouseGestureListHeight(dpi, cfg) + DpToPx(12.0f, dpi);
-            scroll_y_px_ = std::max(0.0f, total_h - content_rect_.h);
+            scroll_y_px_ = std::max(0.0f, ComputeMouseGestureListHeight(dpi, cfg) + DpToPx(12.0f, dpi) - content_rect_.h);
             out.config_changed = true; out.dirty_domain_mask |= qv::core::kDomControls; out.needs_redraw = true;
         }
         return;
@@ -576,17 +571,16 @@ void SettingsView::HandleMouseGestureListClick(float x, float y, float dpi, cons
         if (cr.rule_idx < 0 || static_cast<size_t>(cr.rule_idx) >= cfg.mouse_gestures.size()) return;
         for (int32_t c = 0; c < 6; ++c) {
             if (cr.cells[c].Empty() || !cr.cells[c].Contains(x, y)) continue;
-            if (c == 4) {
-                cfg.mouse_gestures.erase(cfg.mouse_gestures.begin() + static_cast<ptrdiff_t>(cr.rule_idx));
-                out.config_changed = true; out.dirty_domain_mask |= qv::core::kDomControls; out.needs_redraw = true;
-            } else {
-                open_gesture_preset_dd_ = false; open_gesture_rule_ = cr.rule_idx;
-                open_gesture_col_ = c; open_dropdown_idx_ = -1; open_wheel_slot_ = -1;
-                gesture_anchor_rect_ = cr.cells[c];
+            if (c == 4) { cfg.mouse_gestures.erase(cfg.mouse_gestures.begin() + static_cast<ptrdiff_t>(cr.rule_idx)); out.config_changed = true; out.dirty_domain_mask |= qv::core::kDomControls; out.needs_redraw = true; }
+            else {
+                open_gesture_preset_dd_ = false; open_gesture_rule_ = cr.rule_idx; open_gesture_col_ = c; open_dropdown_idx_ = -1; open_wheel_slot_ = -1; gesture_anchor_rect_ = cr.cells[c];
                 hover_dropdown_opt_ = (c == 5) ? 0 : CurrentGestureOptionIndex(cfg, false, cr.rule_idx, c);
-                InitDropdownScroll(hover_dropdown_opt_, CountGestureDropdownOptions(cfg),
-                                   ComputeGestureDropdownRect(dpi, cfg).h, dpi);
-                out.needs_redraw = true;
+                if (c == 3) {
+                    const auto& gr = cfg.mouse_gestures[static_cast<size_t>(cr.rule_idx)];
+                    const int32_t cnt = MouseActionOptionCountEx(gr.trigger);
+                    for (int32_t i = 0; i < cnt; ++i) if (MouseActionOptionKeyAt(gr.trigger, i) == gr.action_id) { hover_dropdown_opt_ = i; break; }
+                }
+                InitDropdownScroll(hover_dropdown_opt_, CountGestureDropdownOptions(cfg), ComputeGestureDropdownRect(dpi, cfg).h, dpi); out.needs_redraw = true;
             }
             return;
         }

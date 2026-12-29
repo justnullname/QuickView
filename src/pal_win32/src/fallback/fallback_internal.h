@@ -15,6 +15,10 @@ bool RasterizeMetafile(qv::core::IByteSource& src, uint32_t max_edge,
 bool RasterizeWic(qv::core::IByteSource& src, uint32_t target_max_edge,
                   qv::core::PixelFrame& out_frame,
                   const bool* cancel_flag = nullptr);
+bool RecognizeOcrWinRt(const qv::core::PixelFrame& bgra,
+                       std::string_view lang_hint,
+                       const bool* cancel_flag,
+                       qv::core::OcrDocument& out_doc);
 void ShutdownWicWorker() noexcept;
 
 std::unique_ptr<IFallbackRasterizer> CreateWin32FallbackRasterizer();

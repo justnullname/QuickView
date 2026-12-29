@@ -4,8 +4,8 @@
 
 ## 1. Workspace Boundaries (Hard Red Line)
 - **Allowed write roots**: `src/`, `tools/v7_gates/`, `docs/v7_plan/`, `bench/`, `tests/fixtures/` (total fixtures `< 8 MiB`, NEVER commit large/giant images).
-- **Strictly read-only**: `QuickView/` (legacy v6 reference only — NEVER modify, NEVER `#include` from `src/`) and `plugins/` (unless explicitly instructed).
-- **SSOT**: Before any task, verify on-disk `docs/v7_plan/01~04.md`, `docs/v6_audit/01~06.md`, and current `src/` headers. Never guess interfaces from chat summaries.
+- **Strictly read-only**: `QuickView/` (legacy v6 reference only — NEVER modify, NEVER `#include` from `src/`). Under `plugins/`, official v7 companion plugins may be evolved alongside `src/` to adopt QVX v3.3 `contributes` and self-describing parameters when explicitly scoped by the active M4 step.
+- **SSOT**: Before any task, verify on-disk `docs/v7_plan/01~06.md` (especially `06_m4_plugin_alignment_plan.md` for M4), `docs/v6_audit/01~06.md`, and current `src/` headers. Never guess interfaces from chat summaries.
 - **Git discipline**: Never run `git commit` unless explicitly ordered by the user.
 
 ## 2. Strict 5-Layer Physical DAG
@@ -63,6 +63,12 @@ Layer 1: qv_core (Pure C++23)       -> ZERO external / OS dependencies
    - **Config & Command Backbone**: Pure `config.json` (`qv_yyjson`, `schema_version = 1`, no `QuickView.ini` migration), new `glass.*` optical fields (no legacy `GeekGlass` keys), and canonical string command IDs (`core.*` / `ext.<plugin_id>.*`) mapped to dense generational slots in `CommandBus`.
    - **UI Parity & Localization**: Align existing core panels (Toolbar/OSD, InfoPanel, Minimap, Gallery/Filmstrip) to v6 interaction fidelity before expanding new panels; follow v6's established multi-page/document behavior unless a concrete bug or clear improvement warrants change. Keep **InfoPanel left-column attribute labels as compact v6 English abbreviations** (8-language i18n applies to outer prompts, copy OSDs, and tooltips); maintain i18n blobs strictly via deterministic Python scripts. Reorganize Settings into **7 mental-model sections** with declarative `SettingControlDesc[]` and 8-language live search.
    - **Clean-Evolution Plugin ABI**: Do not carry legacy QVX v3.0 binary-compatibility constraints if they restrict clean v7 capabilities; evolve the ABI cleanly and prompt/update outdated plugins when detected. Keep heavy extensions (video preview, indexed gallery/map, external CLI/MCP bridge `qv_mcp.exe`) strictly decoupled outside the main executable.
+
+## 4C. Plugin Microkernel & Unified FormatRegistry Iron Laws (M4+)
+1. **Zero Host Plugin Hardcoding**: `src/` MUST NEVER guess plugin identity by ID/path substrings, hardcode plugin-specific context menu/toolbar/hotkey entries, or hardcode plugin-specific settings rows (`HostSr*` / `HostOcr*`). Official plugins declare commands, 24×24 SVG icons, toolbar/menu slots, suggested hotkeys (anti-hijack), info rows, and parameters via `manifest.json` `contributes` + QVX v3.3 generic reflection.
+2. **Latency-Sensitive Formula & Zero Cold-Start Tax**: `IsLatencySensitive(p, ext) := Has(DECODER) && priority == OVERRIDE && enabled && TakeoverOn(p, ext)`. Fast built-in formats not in the persisted `active_override_exts` snapshot execute **0 plugin scans / 0 `LoadLibrary` / 0.00 ms overhead** before Frame 0. Non-blocking feature plugins (SR/OCR/Indexer/tools) NEVER load until triggered and release weights/VRAM after 30–60s idle (or exit via `--*-worker` 2048 MiB Job Object).
+3. **Single-Source `FormatRegistry`**: All extension checks, file-open dialog filters, folder/archive filtering, heavy-lane routing, and file associations MUST route through `qv_core::FormatRegistry` (combining compile-time `supported_extensions.h` categories + runtime plugin-declared `ROLE_IMAGE`/`ROLE_DOCUMENT` extensions). Scattered hardcoded extension lists in `src/app/` or `src/pal_win32/` are strictly banned.
+4. **Pure Neural Super-Resolution**: Neural SR MUST NEVER silently downgrade to spatial scaling algorithms (AMD FSR 1.0 belongs exclusively in `Image -> Scaling`); on missing weights or error, report clear localized OSD and leave image/scaling untouched.
 
 ## 5. Daily Build, ASan, Gate & Golden Ruler Commands
 

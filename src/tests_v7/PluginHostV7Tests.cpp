@@ -1,6 +1,8 @@
 #include "qv_core/command_bus.h"
 #include "qv_core/config_store.h"
+#include "qv_core/format_registry.h"
 #include "qv_core/hotkey_table.h"
+#include "qv_core/mouse_gesture_table.h"
 #include "qv_core/plugin_host.h"
 #include "qv_pal/platform.h"
 #include "qv_ui/icon_library.h"
@@ -411,7 +413,7 @@ TEST(PluginHostV7Tests, ConfigStorePluginParamsAndSettingsReflection) {
     EXPECT_EQ(spy.load_calls.load(), 0); // Strictly lazy until expand!
     ASSERT_TRUE(view.ExpandPluginCardForTest("com.quickview.mock.contributes"));
     EXPECT_EQ(spy.load_calls.load(), 1);
-    EXPECT_EQ(view.ReflectedParamCount("com.quickview.mock.contributes"), 5u);
+    EXPECT_EQ(view.ReflectedParamCount("com.quickview.mock.contributes"), 7u);
 
     view.Open(qv::ui::SettingsSection::Plugins);
     qv::ui::UiTokens tok{};
@@ -441,8 +443,8 @@ TEST(PluginHostV7Tests, ConfigStorePluginParamsAndSettingsReflection) {
     EXPECT_EQ(click_scan.action_id, qv::ui::SettingsActionId::RescanPlugins);
 
     // Clicking Auto-Update toggle row AFTER PluginList in Settings must NOT be swallowed!
-    // PluginList height: 34dp bar + 8dp gap + 58dp card hdr + 2*24dp groups + 5*38dp params + 12dp pad = 350dp.
-    const float auto_upd_y = panel.y + qv::ui::SettingsView::kTopBarDp + 10.0f + 4.0f + 350.0f +
+    // PluginList height: 34dp bar + 8dp gap + 58dp card hdr + 2*24dp groups + 7*38dp params + 12dp pad = 426dp.
+    const float auto_upd_y = panel.y + qv::ui::SettingsView::kTopBarDp + 10.0f + 4.0f + 426.0f +
                              qv::ui::SettingsView::kRowHeightDp * 0.5f;
     const float auto_upd_x = panel.Right() - 22.0f - 10.0f - 8.0f - 21.0f;
     const bool prev_au = loaded.Config().auto_update_plugins;
@@ -648,5 +650,151 @@ TEST(PluginHostV7Tests, RealPluginDecoderHeicNv12P010AndMuPdfSmoke) {
         EXPECT_EQ(roi.width, 256u);
         roi.Release();
     }
+    host->ShutdownAllSafe();
+}
+
+TEST(PluginHostV7Tests, FormatRegistryLatencyFormulaAndPortableIsolation) {
+    TempPluginEnv env("fmtreg");
+    fs::create_directories(env.app_plugins / "mock");
+    fs::copy_file(QV_MOCK_QVX_PATH, env.app_plugins / "mock" / "mock.qvx", fs::copy_options::overwrite_existing);
+    WriteTextFile(env.app_plugins / "mock" / "manifest.json",
+                  "{\n"
+                  "  \"schema_version\": 3,\n"
+                  "  \"abi_version\": \"3.3.0\",\n"
+                  "  \"id\": \"com.quickview.mock.ovr\",\n"
+                  "  \"version\": \"1.0.0\",\n"
+                  "  \"entry\": \"mock.qvx\",\n"
+                  "  \"arch\": \"x64\",\n"
+                  "  \"interfaces\": [\"decoder\"],\n"
+                  "  \"decoder\": { \"role\": \"document\", \"priority\": \"override\", \"extensions\": [\".jpg\", \".heic\", \".epub\"] }\n"
+                  "}\n");
+
+    auto loader = qv::pal::CreateWin32PluginLoader();
+    auto wfs = qv::pal::CreateWin32FileSystem();
+    qv::core::ConfigStore cfg;
+    auto host = qv::core::CreatePluginHost(loader.get(), wfs.get(), &cfg);
+    ASSERT_TRUE(host->ScanManifestsStatic({{env.app_plugins.string(), false, true, false}}, env.data_root.string(), "en-US"));
+
+    qv::core::FormatRegistry reg;
+    EXPECT_TRUE(reg.SyncAndPersistOverrides(*host, cfg));
+    EXPECT_FALSE(reg.IsPluginOverrideActive(".jpg"));
+    EXPECT_TRUE(reg.IsPluginOverrideActive(".heic"));
+    EXPECT_TRUE(reg.IsPluginOverrideActive(".epub"));
+    EXPECT_FALSE(qv::core::FormatRegistry::NeedsPreFrame0Plugin(".jpg", cfg.Config()));
+    EXPECT_TRUE(qv::core::FormatRegistry::NeedsPreFrame0Plugin(".heic", cfg.Config()));
+    EXPECT_TRUE(qv::core::FormatRegistry::NeedsPreFrame0Plugin(".epub", cfg.Config()));
+    EXPECT_TRUE(reg.IsDocument(".epub"));
+
+    const std::string full_json = cfg.SerializeToJsonUtf8();
+    EXPECT_NE(full_json.find("active_override_exts"), std::string::npos);
+    const std::string port_json = cfg.ExportPortableJsonUtf8();
+    EXPECT_EQ(port_json.find("active_override_exts"), std::string::npos);
+
+    cfg.Config().SetPluginParamNumber("com.quickview.mock.ovr", "takeover_jpg", 1.0f);
+    EXPECT_TRUE(reg.SyncAndPersistOverrides(*host, cfg));
+    EXPECT_TRUE(reg.IsPluginOverrideActive(".jpg"));
+    EXPECT_TRUE(qv::core::FormatRegistry::NeedsPreFrame0Plugin(".jpg", cfg.Config()));
+
+    cfg.Config().FindOrAddPluginConfig("com.quickview.mock.ovr").enabled = false;
+    EXPECT_TRUE(reg.SyncAndPersistOverrides(*host, cfg));
+    EXPECT_FALSE(reg.IsPluginOverrideActive(".jpg"));
+    EXPECT_FALSE(reg.IsPluginOverrideActive(".heic"));
+    EXPECT_FALSE(reg.IsPluginOverrideActive(".epub"));
+    EXPECT_FALSE(reg.IsDocument(".epub"));
+
+    cfg.Config().FindOrAddPluginConfig("com.quickview.mock.ovr").enabled = true;
+    reg.SyncFromPluginHost(*host, cfg);
+    std::vector<qv::core::OpenFilterGroup> groups;
+    reg.BuildOpenDialogFilterGroups({}, "All Supported", groups);
+    ASSERT_GE(groups.size(), 7u);
+    EXPECT_EQ(std::count(groups[0].extensions.begin(), groups[0].extensions.end(), ".epub"), 1);
+    EXPECT_EQ(std::count(groups[6].extensions.begin(), groups[6].extensions.end(), ".epub"), 1);
+
+    host->ShutdownAllSafe();
+}
+
+TEST(PluginHostV7Tests, ContributesFullWiringEditorsToolbarAndVisibleIf) {
+    TempPluginEnv env("fullwire");
+    fs::create_directories(env.app_plugins / "mock");
+    fs::copy_file(QV_MOCK_QVX_PATH, env.app_plugins / "mock" / "mock.qvx", fs::copy_options::overwrite_existing);
+    WriteTextFile(env.app_plugins / "mock" / "manifest.json",
+                  "{\n"
+                  "  \"schema_version\": 3,\n"
+                  "  \"abi_version\": \"3.3.0\",\n"
+                  "  \"id\": \"com.quickview.mock.contributes\",\n"
+                  "  \"version\": \"1.2.3\",\n"
+                  "  \"entry\": \"mock.qvx\",\n"
+                  "  \"arch\": \"x64\",\n"
+                  "  \"interfaces\": [\"decoder\", \"image_processor\"],\n"
+                  "  \"image_processor\": { \"kind\": \"upscaler\" },\n"
+                  "  \"contributes\": {\n"
+                  "    \"commands\": [{\n"
+                  "      \"id\": \"run\", \"title\": \"Run Mock\", \"when\": \"has_image\", \"bindable\": true\n"
+                  "    }],\n"
+                  "    \"toolbar\": [\n"
+                  "      { \"command\": \"run\", \"mode\": \"compare\", \"order\": 10 },\n"
+                  "      { \"command\": \"run\", \"mode\": \"ocr\", \"order\": 20 }\n"
+                  "    ],\n"
+                  "    \"menus\": [{ \"command\": \"run\", \"group\": \"tools\", \"order\": 10 }]\n"
+                  "  }\n"
+                  "}\n");
+
+    auto loader = qv::pal::CreateWin32PluginLoader();
+    auto wfs = qv::pal::CreateWin32FileSystem();
+    qv::core::ConfigStore cfg;
+    auto host = qv::core::CreatePluginHost(loader.get(), wfs.get(), &cfg);
+    ASSERT_TRUE(host->ScanManifestsStatic({{env.app_plugins.string(), false, true, false}}, env.data_root.string(), "en-US"));
+
+    ASSERT_NE(host->FindPlugin("com.quickview.mock.contributes"), nullptr);
+    EXPECT_EQ(host->FindPlugin("com.quickview.mock.contributes")->processor_kind, "upscaler");
+    ASSERT_TRUE(host->ScanManifestsStatic({{env.app_plugins.string(), false, true, false}}, env.data_root.string(), "en-US"));
+    EXPECT_TRUE(host->LastScanUsedCache());
+    EXPECT_EQ(host->FindPlugin("com.quickview.mock.contributes")->processor_kind, "upscaler");
+
+    qv::ui::ToolbarLayoutConfig tb;
+    const auto st1 = qv::app::ApplyPluginContributesToUi(*host, tb, cfg);
+    EXPECT_EQ(st1.toolbar_added, 2u);
+    auto has_cmd = [](const std::vector<qv::ui::ToolbarItemConfig>& v, std::string_view key) {
+        for (const auto& it : v) if (it.command_key == key) return true;
+        return false;
+    };
+    EXPECT_TRUE(has_cmd(tb.Items(qv::ui::ToolbarMode::Compare), "ext.com.quickview.mock.contributes.run"));
+    EXPECT_TRUE(has_cmd(tb.Items(qv::ui::ToolbarMode::Ocr), "ext.com.quickview.mock.contributes.run"));
+
+    qv::ui::SettingsView sv;
+    sv.SetPluginHost(host.get());
+    sv.RefreshExtBindableCommands(cfg.Config());
+    EXPECT_EQ(sv.ExtBindableCommandCount(), 1u);
+    EXPECT_EQ(sv.WheelOptionKeyAt(sv.TotalWheelOptionCount() - 1), "ext.com.quickview.mock.contributes.run");
+    EXPECT_EQ(sv.MouseActionOptionKeyAt(static_cast<uint8_t>(qv::core::MouseTrig::MiddleClick),
+                                        sv.MouseActionOptionCountEx(static_cast<uint8_t>(qv::core::MouseTrig::MiddleClick)) - 1),
+              "ext.com.quickview.mock.contributes.run");
+
+    cfg.Config().FindOrAddPluginConfig("com.quickview.mock.contributes").enabled = false;
+    const auto st2 = qv::app::ApplyPluginContributesToUi(*host, tb, cfg);
+    EXPECT_EQ(st2.toolbar_added, 0u);
+    EXPECT_FALSE(has_cmd(tb.Items(qv::ui::ToolbarMode::Compare), "ext.com.quickview.mock.contributes.run"));
+    sv.RefreshExtBindableCommands(cfg.Config());
+    EXPECT_EQ(sv.ExtBindableCommandCount(), 0u);
+
+    cfg.Config().FindOrAddPluginConfig("com.quickview.mock.contributes").enabled = true;
+    std::vector<qv::core::PluginParamReflect> params;
+    ASSERT_TRUE(host->EnsurePluginLoaded("com.quickview.mock.contributes"));
+    ASSERT_TRUE(host->QueryPluginParams("com.quickview.mock.contributes", params));
+    ASSERT_EQ(params.size(), 7u);
+    EXPECT_EQ(params[5].visible_if, "mock_bool=1");
+    EXPECT_EQ(params[6].type, QVX_PARAM_TYPE_ACTION);
+    EXPECT_TRUE(qv::ui::SettingsView::IsPluginParamVisible(cfg.Config(), "com.quickview.mock.contributes", params, params[5], {}));
+    cfg.Config().SetPluginParamNumber("com.quickview.mock.contributes", "mock_bool", 0.0f);
+    EXPECT_FALSE(qv::ui::SettingsView::IsPluginParamVisible(cfg.Config(), "com.quickview.mock.contributes", params, params[5], {}));
+
+    std::string osd_seen;
+    qv::core::PluginHostCallbacks cb{};
+    cb.ctx = &osd_seen;
+    cb.on_osd = [](void* c, std::string_view t, uint32_t, float, bool) { *static_cast<std::string*>(c) = std::string(t); };
+    host->SetCallbacks(cb);
+    EXPECT_EQ(host->ExecuteContributedCommand("com.quickview.mock.contributes", "mock_action", "{}"), QVX_OK);
+    EXPECT_EQ(osd_seen, "mock_osd_ok");
+
     host->ShutdownAllSafe();
 }

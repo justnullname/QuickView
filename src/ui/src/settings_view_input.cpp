@@ -193,6 +193,12 @@ SettingsActionResult SettingsView::OnPointerMove(float x, float y, float vp_w, f
     const auto schema = GetSettingsSchema();
     if (content_rect_.Contains(x, y)) {
         for (const auto& lr : rows_) {
+            if (lr.schema_idx >= static_cast<int32_t>(schema.size())) {
+                if (lr.row_rect.y < content_rect_.y - 1.0f || lr.row_rect.Bottom() > content_rect_.Bottom() + 1.0f || !lr.row_rect.Contains(x, y)) continue;
+                h_row = lr.schema_idx; if (!lr.ctrl_rect.Empty() && lr.ctrl_rect.Contains(x, y)) h_ctrl = lr.schema_idx;
+                if (!lr.reset_rect.Empty() && lr.reset_rect.Contains(x, y)) h_rst = lr.schema_idx;
+                h_hk = HitTestHotkeyChip(lr.schema_idx, lr.ctrl_rect, x, y); break;
+            }
             const auto& d = schema[static_cast<size_t>(lr.schema_idx)];
             const bool is_tall = (d.kind == SettingControlKind::GestureWheelEditor ||
                                   d.kind == SettingControlKind::MouseGestureList ||
@@ -315,6 +321,11 @@ SettingsActionResult SettingsView::OnPointerDown(float x, float y, float vp_w, f
     if (!content_rect_.Contains(x, y)) return out;
     const auto schema = GetSettingsSchema();
     for (const auto& lr : rows_) {
+        if (lr.schema_idx >= static_cast<int32_t>(schema.size())) {
+            if (is_right_button || lr.row_rect.y < content_rect_.y - 1.0f || lr.row_rect.Bottom() > content_rect_.Bottom() + 1.0f || !lr.row_rect.Contains(x, y)) continue;
+            HandleExtHotkeyRowClick(x, y, lr, cfg, out);
+            return out;
+        }
         const auto& d = schema[static_cast<size_t>(lr.schema_idx)];
         if (d.kind == SettingControlKind::PluginList) {
             if (is_right_button || !lr.row_rect.Contains(x, y)) continue;

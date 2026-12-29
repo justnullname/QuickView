@@ -56,6 +56,7 @@ bool UiRoot::Update(uint64_t now_ms,
                     const ToolbarRuntimeState& tb_state,
                     const qv::core::CommandBus* cmd_bus,
                     const UiPanelsContext* panels) noexcept {
+    overlay_now_ms_ = now_ms;
     bool gal_tick = false;
     if (panels && panels->gallery) {
         gal_tick = gallery_.Update(now_ms, viewport_w_px, viewport_h_px, dpi_scale, *panels->gallery);
@@ -67,7 +68,7 @@ bool UiRoot::Update(uint64_t now_ms,
     const bool tb_anim = toolbar_.Update(now_ms, viewport_w_px, viewport_h_px, dpi_scale, st, cmd_bus);
     const bool settings_anim = settings_.Update(now_ms, dpi_scale, st.ui_animations_enabled);
     const bool osd_active = osd_.Update(now_ms);
-    return gal_tick || wc_tick || tb_anim || settings_anim || (osd_active && osd_.IsShowingTransient());
+    return gal_tick || wc_tick || tb_anim || settings_anim || (osd_active && osd_.IsShowingTransient()) || overlay_.ShouldShowScanStrip(now_ms);
 }
 
 UiPointerOutcome UiRoot::HandlePointerMove(float x_px, float y_px, uint64_t now_ms,
@@ -433,6 +434,9 @@ bool UiRoot::HasVisibleUi(const UiPanelsContext* panels, float dpi_scale) const 
     if (panels && panels->minimap && minimap_.IsVisible(*panels->minimap, dpi_scale)) {
         return true;
     }
+    if (overlay_.HasVisibleContent(overlay_now_ms_) || overlay_.IsOcrScanning()) {
+        return true;
+    }
     return false;
 }
 
@@ -453,6 +457,11 @@ void UiRoot::EmitWithTokens(qv::rhi::ISdfUiBatcher& batcher,
     if (exclusive_overlay_open_ || gallery_.IsFullGrid()) st.exclusive_overlay_open = true;
 
     const float top_inset = ComputeTopInsetPx(viewport_w_px, viewport_h_px, tokens.dpi_scale, panels);
+
+    // Z-order 0.5: Universal pure-SDF canvas vector overlay (ZERO extra glass blur passes).
+    if (!gallery_.IsFullGrid()) {
+        overlay_.Emit(batcher, tokens, viewport_w_px, viewport_h_px, overlay_now_ms_);
+    }
 
     // Z-order 1: Gallery / Filmstrip / Top Hotspot Icon
     if ((gallery_.IsVisible() || gallery_.IsTopHotspotVisualVisible()) && panels && panels->gallery) {

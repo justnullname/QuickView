@@ -25,10 +25,6 @@ struct PluginDecodeMeta {
     bool        budget_exceeded = false;
 };
 
-// Returns true ONLY for extensions handled by optional plugins (.heic/.heif/.hif/.pdf/.epub/.xps/.mobi/.fb2)
-// or unknown extensions, guaranteeing 0 plugin scans & 0 LoadLibrary before Frame 0 on fast built-in formats.
-bool IsPluginEligibleExtension(std::string_view ext_utf8) noexcept;
-
 // Lazily initializes services.plugin_host via plugins.cache (<0.05ms, 0 LoadLibrary) when needed.
 void EnsurePluginHostHydratedForExtension(AppServices& services, std::string_view ext_utf8) noexcept;
 

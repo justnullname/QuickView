@@ -1,6 +1,7 @@
 #include "viewer_plugin_decoder.h"
 #include "viewer_session.h"
 #include "qv_codecs/color_math.h"
+#include "qv_core/format_registry.h"
 #include "qv_core/str_util.h"
 #include "qv_core/supported_extensions.h"
 #include "qv_pal/platform.h"
@@ -18,22 +19,6 @@ std::string_view ExtOfPathLocal(std::string_view p) noexcept {
     const size_t dot = p.find_last_of('.');
     if (dot == std::string_view::npos || (slash != std::string_view::npos && dot < slash)) return {};
     return p.substr(dot);
-}
-
-bool IsBuiltInFastExt(std::string_view ext) noexcept {
-    static constexpr std::string_view kFastExts[] = {
-        ".png", ".apng", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".gif", ".bmp",
-        ".ico", ".cur", ".ani", ".jxl", ".avif", ".avifs", ".svg", ".svgz",
-        ".tga", ".dds", ".psd", ".psb", ".tif", ".tiff", ".exr", ".hdr",
-        ".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".raf", ".pef", ".srw",
-        ".qoi", ".pnm", ".pgm", ".ppm", ".pbm", ".pcx", ".xbm", ".xpm", ".wbmp",
-        ".j2k", ".jp2", ".jxr", ".wdp", ".hdp", ".wmf", ".emf", ".wmz", ".emz",
-        ".zip", ".cbz", ".rar", ".cbr", ".7z", ".cb7"
-    };
-    for (const auto e : kFastExts) {
-        if (qv::core::EqualsIgnoreCaseAscii(ext, e)) return true;
-    }
-    return false;
 }
 
 qv::core::PixelFormat MapQvxPixFmt(QVX_PixelFormat fmt) noexcept {
@@ -92,26 +77,8 @@ std::mutex g_hydrate_mtx;
 
 } // namespace
 
-bool IsPluginEligibleExtension(std::string_view ext_utf8) noexcept {
-    if (ext_utf8.empty()) return false;
-    if (qv::core::EqualsIgnoreCaseAscii(ext_utf8, ".heic") ||
-        qv::core::EqualsIgnoreCaseAscii(ext_utf8, ".heif") ||
-        qv::core::EqualsIgnoreCaseAscii(ext_utf8, ".hif") ||
-        qv::core::EqualsIgnoreCaseAscii(ext_utf8, ".pdf") ||
-        qv::core::EqualsIgnoreCaseAscii(ext_utf8, ".ai") ||
-        qv::core::EqualsIgnoreCaseAscii(ext_utf8, ".epub") ||
-        qv::core::EqualsIgnoreCaseAscii(ext_utf8, ".xps") ||
-        qv::core::EqualsIgnoreCaseAscii(ext_utf8, ".oxps") ||
-        qv::core::EqualsIgnoreCaseAscii(ext_utf8, ".mobi") ||
-        qv::core::EqualsIgnoreCaseAscii(ext_utf8, ".fb2")) {
-        return true;
-    }
-    if (IsBuiltInFastExt(ext_utf8)) return false;
-    return !qv::core::IsSupportedExtension(ext_utf8);
-}
-
 void EnsurePluginHostHydratedForExtension(AppServices& services, std::string_view ext_utf8) noexcept {
-    if (!IsPluginEligibleExtension(ext_utf8)) return;
+    if (!qv::core::FormatRegistry::NeedsPreFrame0Plugin(ext_utf8, services.config_store.Config())) return;
     if (!services.platform || !services.file_system) return;
     std::lock_guard<std::mutex> lk(g_hydrate_mtx);
     if (services.plugin_host) return;
@@ -133,6 +100,8 @@ void EnsurePluginHostHydratedForExtension(AppServices& services, std::string_vie
                                       ? qv::pal::DetectSystemLocaleBcp47()
                                       : std::string_view(cfg_lang);
     (void)host->ScanManifestsStatic(roots, data_root, lang);
+    // Worker thread MUST NOT mutate ConfigStore; UI thread persists overrides in ViewerPluginBridge::BindToSession.
+    services.format_registry.SyncFromPluginHost(*host, services.config_store);
     services.plugin_host = std::move(host);
 }
 

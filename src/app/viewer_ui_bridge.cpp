@@ -182,7 +182,7 @@ void ViewerUiBridge::RefreshSystemTheme() noexcept {
 }
 
 void ViewerUiBridge::DetachFromRhi() noexcept {
-    if (plugin_bridge_ && providers_.services) plugin_bridge_->DetachCallbacks(providers_.services->plugin_host.get());
+    if (plugin_bridge_ && providers_.services) { plugin_bridge_->SrBridge().Detach(providers_.services->rhi.get()); plugin_bridge_->DetachCallbacks(providers_.services->plugin_host.get()); }
     SyncUiAnimTimer(false);
     UnregisterBinding(this);
     ui_gpu_resources_bound_ = false;
@@ -240,9 +240,8 @@ void ViewerUiBridge::OnImeCompositionThunk(void* ctx, std::string_view c, uint32
 void ViewerUiBridge::OnTimerThunk(void* ctx, uint32_t id) { if (auto* s = FindBridge(ctx)) s->HandleTimer(id); }
 void ViewerUiBridge::OnAppMessageThunk(void* ctx, uint32_t msg, uint64_t wp, int64_t lp) {
     auto* s = FindBridge(ctx); if (!s) return; auto* sess = static_cast<ViewerSession*>(ctx);
-    if (msg == ViewerPluginBridge::kMsgPluginOsd && s->plugin_bridge_) { s->plugin_bridge_->HandlePendingOsdMessage(*s); return; }
+    if (s->plugin_bridge_ && sess && s->plugin_bridge_->HandleAppMessage(*sess, *s, msg, wp, lp)) return;
     if (msg == ViewerGalleryBridge::kMsgMetadataReady) { if (s->gallery_bridge_ && s->gallery_bridge_->OnMetadataReadyMessage(wp) && s->providers_.request_redraw) s->providers_.request_redraw(s->providers_.redraw_ctx); return; }
-    if (msg == ViewerBookMode::kMsgBookRoiReady && s->plugin_bridge_ && sess) { (void)s->plugin_bridge_->BookMode().OnBookRoiReadyMessage(*sess, wp); return; }
     if (msg == ViewerSession::kMsgDecodeReady && s->plugin_bridge_ && sess) { s->plugin_bridge_->SyncBookModeFromDecodeReady(*sess, s->orig_on_app_message_, s->orig_cb_ctx_, msg, wp, lp); return; }
     if (s->orig_on_app_message_) s->orig_on_app_message_(s->orig_cb_ctx_, msg, wp, lp);
 }
@@ -298,7 +297,7 @@ void ViewerUiBridge::HandleTimer(uint32_t timer_id) noexcept {
         }
         return;
     }
-    if (timer_id == ViewerSession::kTimerSvgRoi) { if (auto* s = static_cast<ViewerSession*>(orig_cb_ctx_); s && plugin_bridge_ && plugin_bridge_->BookMode().RunVectorRoiTimer(*s)) return; }
+    if (auto* s = static_cast<ViewerSession*>(orig_cb_ctx_); s && plugin_bridge_ && plugin_bridge_->HandleTimer(*s, *this, timer_id)) return;
     if (orig_on_timer_) orig_on_timer_(orig_cb_ctx_, timer_id);
 }
 
@@ -316,6 +315,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
 
     if (settings_bridge_ && settings_bridge_->HandleInput(*session, *this, ev, now_ms)) return;
     if (modal_bridge_ && modal_bridge_->HandleInput(*session, *this, ev, now_ms)) return;
+    if (ev.type == qv::core::InputEventType::KeyDown && plugin_bridge_ && plugin_bridge_->HandleKeyInput(*session, *this, ev, now_ms)) return;
     if (ev.type == qv::core::InputEventType::KeyDown || ev.type == qv::core::InputEventType::KeyUp || ev.type == qv::core::InputEventType::ImeStart || ev.type == qv::core::InputEventType::ImeEnd) {
         if (input_router_) input_router_->HandleInput(*session, *this, ev, now_ms);
         return;
@@ -388,6 +388,7 @@ void ViewerUiBridge::HandleInput(const qv::core::InputEvent& ev) noexcept {
         }
     }
 
+    if (plugin_bridge_ && plugin_bridge_->HandlePointerInput(*session, *this, ev, now_ms)) return;
     if (input_router_) {
         input_router_->HandleInput(*session, *this, ev, now_ms);
     }
@@ -511,6 +512,7 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
     qv::ui::ToolbarRuntimeState tb_state{};
     const qv::core::CommandBus* cmd_bus = nullptr;
     if (session) {
+        if (plugin_bridge_) plugin_bridge_->SyncOverlayTransform(*session, *this);
         tb_state = ViewerToolbarCommands::BuildRuntimeState(*session, *this);
         cmd_bus = session->cmd_bus_.get();
     } else {

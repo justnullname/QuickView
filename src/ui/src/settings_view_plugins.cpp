@@ -131,28 +131,17 @@ std::string_view InterfaceBadge(uint32_t mask) noexcept {
     return "Plugin";
 }
 
-bool MatchesPresetFilter(std::string_view filter_csv, std::string_view active_preset) noexcept {
-    if (filter_csv.empty()) return true;
-    if (active_preset.empty()) return false;
-    size_t pos = 0u;
-    while (pos < filter_csv.size()) {
-        const size_t comma = filter_csv.find(',', pos);
-        std::string_view tok = (comma == std::string_view::npos)
-                                   ? filter_csv.substr(pos)
-                                   : filter_csv.substr(pos, comma - pos);
-        while (!tok.empty() && tok.front() == ' ') tok.remove_prefix(1u);
-        while (!tok.empty() && tok.back() == ' ') tok.remove_suffix(1u);
-        if (tok == active_preset) return true;
-        if (comma == std::string_view::npos) break;
-        pos = comma + 1u;
-    }
-    return false;
-}
-
 std::string FindActivePresetValue(const qv::core::AppConfig& cfg,
                                   const std::string& plugin_id,
                                   const std::vector<qv::core::PluginParamReflect>& params) {
+    if (const auto* pc = cfg.FindPluginConfig(plugin_id); pc && !pc->active_preset.empty()) {
+        return pc->active_preset;
+    }
     for (const auto& pr : params) {
+        if (pr.binding == qv::core::PluginParamBinding::ActivePreset && !pr.enum_keys.empty()) {
+            const int32_t idx = std::clamp<int32_t>(pr.enum_default, 0, static_cast<int32_t>(pr.enum_keys.size()) - 1);
+            return pr.enum_keys[static_cast<size_t>(idx)];
+        }
         if (pr.id != "preset") continue;
         if (pr.type == QVX_PARAM_TYPE_STRING) {
             std::string val = pr.str_default;
@@ -166,6 +155,16 @@ std::string FindActivePresetValue(const qv::core::AppConfig& cfg,
         }
     }
     return {};
+}
+
+void FormatSliderValueWithUnit(const qv::core::PluginParamReflect& pr, float val, char buf[32]) noexcept {
+    const bool is_i = (pr.type == QVX_PARAM_TYPE_INT);
+    const char* unit = "";
+    if (pr.format_str.find("px") != std::string::npos) unit = " px";
+    else if (pr.format_str.find("ms") != std::string::npos) unit = " ms";
+    else if (pr.format_str.find("%%") != std::string::npos) unit = "%";
+    if (is_i) std::snprintf(buf, 32u, "%.0f%s", static_cast<double>(val), unit);
+    else std::snprintf(buf, 32u, "%.2f%s", static_cast<double>(val), unit);
 }
 
 } // namespace
@@ -198,10 +197,11 @@ bool SettingsView::IsPluginExpanded(std::string_view plugin_id) const noexcept {
 
 bool SettingsView::ExpandPluginCardForTest(std::string_view plugin_id) noexcept {
     if (!plugin_host_) return false;
+    const Language lang = (last_placeholder_lang_ != Language::Auto) ? last_placeholder_lang_ : Language::EnUs;
     for (auto& c : plugin_cards_) {
         if (c.plugin_id != plugin_id) continue;
         if (!plugin_host_->EnsurePluginLoaded(c.plugin_id)) return false;
-        (void)plugin_host_->QueryPluginParams(c.plugin_id, c.params);
+        PopulatePluginCardParams(c, lang);
         c.expanded = true;
         return true;
     }
@@ -280,7 +280,7 @@ float SettingsView::ComputePluginListHeight(float dpi_scale, const qv::core::App
             std::string last_grp;
             float bh = 0.0f;
             for (const auto& pr : cs.params) {
-                if (!MatchesPresetFilter(pr.visible_for_preset, preset_val)) continue;
+                if (!IsPluginParamVisible(cfg, cs.plugin_id, cs.params, pr, preset_val)) continue;
                 if (!pr.group_utf8.empty() && pr.group_utf8 != last_grp) {
                     last_grp = pr.group_utf8;
                     bh += DpToPx(kGroupHdrDp, s);
@@ -361,7 +361,7 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
         if (cs.expanded && !cs.params.empty()) {
             std::string last_grp;
             for (const auto& pr : cs.params) {
-                if (!MatchesPresetFilter(pr.visible_for_preset, preset_val)) continue;
+                if (!IsPluginParamVisible(cfg, cs.plugin_id, cs.params, pr, preset_val)) continue;
                 if (!pr.group_utf8.empty() && pr.group_utf8 != last_grp) {
                     last_grp = pr.group_utf8;
                     body_h += DpToPx(kGroupHdrDp, s);
@@ -382,11 +382,14 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
             }
         }
 
-        // Row 1 (Title + aligned chevron + right badges) — strictly guarded inside vertical content_rect_!
+        // Row 1 (Title + aligned chevron + right badges + enable toggle) — strictly guarded inside vertical content_rect_!
         const float title_y = cs.header_rect.y + DpToPx(11.0f, s);
         const float title_cy = title_y + body_px * 0.60f;
         const float ph = DpToPx(20.0f, s), py = title_cy - ph * 0.5f;
+        const float tog_w = DpToPx(36.0f, s), tog_h = DpToPx(20.0f, s);
         float rx = cs.header_rect.Right() - DpToPx(12.0f, s);
+        cs.enable_rect = Rect{rx - tog_w, title_cy - tog_h * 0.5f, tog_w, tog_h};
+        rx = cs.enable_rect.x - DpToPx(8.0f, s);
         const std::string_view badge = d.incompatible_abi ? std::string_view("ABI!") : InterfaceBadge(d.interfaces_mask);
         const float bw_px = b.MeasureTextWidthPx(badge, cap_px, tok.locale_bcp47, false) + DpToPx(14.0f, s);
         const Rect br{rx - bw_px, py, bw_px, ph};
@@ -415,6 +418,11 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
             PushPlRect(b, vr, ph * 0.5f, recessed, tok.border_subtle, bw1, &content_rect_);
             b.PushTextRun(ver_lbl, vr.x + DpToPx(6.0f, s), vr.CenterY() - cap_px * 0.65f, vw_px, cap_px,
                           tok.fg_muted, tok.locale_bcp47, false);
+            const auto* pc = cfg.FindPluginConfig(cs.plugin_id);
+            widgets::ToggleOpts eno{};
+            eno.checked = !pc || pc->enabled;
+            eno.hovered = (hover_pl_card_ == static_cast<int32_t>(ci) && hover_pl_param_ == -2);
+            widgets::DrawToggle(b, tok, cs.enable_rect, eno);
         }
 
         // Row 2 (Description) — collapsed: 1-line ellipsis; expanded: full wrapped multi-line (up to 4 lines)!
@@ -436,7 +444,7 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
             std::string last_grp;
             for (size_t pi = 0; pi < cs.params.size(); ++pi) {
                 const auto& pr = cs.params[pi];
-                if (!MatchesPresetFilter(pr.visible_for_preset, preset_val)) continue;
+                if (!IsPluginParamVisible(cfg, cs.plugin_id, cs.params, pr, preset_val)) continue;
                 if (!pr.group_utf8.empty() && pr.group_utf8 != last_grp) {
                     last_grp = pr.group_utf8;
                     if (y >= content_rect_.y && y + DpToPx(kGroupHdrDp, s) <= content_rect_.Bottom()) {
@@ -458,8 +466,7 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
                     const bool phov = (hover_pl_card_ == static_cast<int32_t>(ci) && hover_pl_param_ == static_cast<int32_t>(pi));
                     switch (pr.type) {
                         case QVX_PARAM_TYPE_BOOL: {
-                            float val = pr.bool_default ? 1.0f : 0.0f;
-                            (void)cfg.GetPluginParamNumber(cs.plugin_id, pr.id, val);
+                            const float val = ReadPluginParamNum(cfg, cs.plugin_id, pr);
                             widgets::ToggleOpts to{};
                             to.checked = (val >= 0.5f);
                             to.hovered = phov;
@@ -471,11 +478,9 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
                             const bool is_i = (pr.type == QVX_PARAM_TYPE_INT);
                             const float mn = is_i ? static_cast<float>(pr.int_min) : pr.float_min;
                             const float mx = is_i ? static_cast<float>(pr.int_max) : pr.float_max;
-                            float val = is_i ? static_cast<float>(pr.int_default) : pr.float_default;
-                            (void)cfg.GetPluginParamNumber(cs.plugin_id, pr.id, val);
+                            const float val = ReadPluginParamNum(cfg, cs.plugin_id, pr);
                             char vb[32]{};
-                            if (is_i) std::snprintf(vb, sizeof(vb), "%.0f", static_cast<double>(val));
-                            else std::snprintf(vb, sizeof(vb), "%.2f", static_cast<double>(val));
+                            FormatSliderValueWithUnit(pr, val, vb);
                             widgets::PillSliderOpts ps{};
                             ps.value_01 = std::clamp((val - mn) / std::max(0.0001f, mx - mn), 0.0f, 1.0f);
                             ps.value_text = vb;
@@ -484,8 +489,7 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
                             break;
                         }
                         case QVX_PARAM_TYPE_ENUM: {
-                            float val = static_cast<float>(pr.enum_default);
-                            (void)cfg.GetPluginParamNumber(cs.plugin_id, pr.id, val);
+                            const float val = ReadPluginParamNum(cfg, cs.plugin_id, pr);
                             const int32_t iv = static_cast<int32_t>(std::lround(val));
                             std::string_view cur_lbl = "\xE2\x80\x94";
                             for (const auto& op : pr.enum_options) if (op.value == iv) { cur_lbl = op.label_utf8; break; }
@@ -510,6 +514,15 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
                                 b.PushTextRun(disp, cr.x + DpToPx(10.0f, s), cr.CenterY() - body_px * 0.65f, sm, body_px,
                                               sv.empty() ? tok.fg_muted : tok.fg_normal, tok.locale_bcp47, false);
                             }
+                            break;
+                        }
+                        case QVX_PARAM_TYPE_ACTION: {
+                            widgets::ButtonOpts abo{};
+                            abo.variant = widgets::ButtonVariant::Secondary;
+                            abo.pill_shape = true;
+                            abo.label = pr.label_utf8;
+                            abo.hovered = phov;
+                            widgets::DrawButton(b, tok, cr, abo);
                             break;
                         }
                         default: break;
@@ -548,8 +561,7 @@ void SettingsView::EmitPluginDropdownPopup(qv::rhi::ISdfUiBatcher& b, const UiTo
     pp.shadow_alpha = tok.is_dark ? 0.38f : 0.18f;
     b.PushPrimitive(pp);
 
-    float cur_v = static_cast<float>(pr.enum_default);
-    (void)cfg.GetPluginParamNumber(cs.plugin_id, pr.id, cur_v);
+    const float cur_v = ReadPluginParamNum(cfg, cs.plugin_id, pr);
     const int32_t iv = static_cast<int32_t>(std::lround(cur_v));
     const float font_px = tok.font_body_dip * s;
     const int32_t max_vis = static_cast<int32_t>(std::max(1.0f, std::floor((pop.h - pad * 2.0f) / item_h)));

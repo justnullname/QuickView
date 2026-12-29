@@ -135,6 +135,9 @@ public:
     bool Release(RhiTextureHandle handle) noexcept;
     void ReleaseAll() noexcept;
 
+    RhiTextureHandle InsertEntry(TextureEntry&& entry);
+    qv::core::MemoryBudgetGovernor* Governor() const noexcept { return governor_; }
+
 private:
     struct Slot {
         TextureEntry entry{};
@@ -145,8 +148,6 @@ private:
     static constexpr RhiTextureHandle MakeHandle(uint32_t index, uint32_t generation) noexcept {
         return (static_cast<uint64_t>(generation) << 32u) | static_cast<uint64_t>(index);
     }
-
-    RhiTextureHandle InsertEntry(TextureEntry&& entry);
 
     qv::core::MemoryBudgetGovernor* governor_ = nullptr;
     std::vector<Slot>               slots_;
@@ -717,5 +718,14 @@ private:
     ComRef<ID3D11ShaderResourceView> quad_srv_;
     uint32_t                         quad_cap_ = 0u;
 };
+
+RhiTextureHandle RunGpuImageProcessorImpl(std::unique_lock<std::mutex>& rhi_lock,
+                                          ID3D11Device* device, ID3D11DeviceContext* ctx, TexturePool& tex_pool,
+                                          UberCanvasPass& canvas_pass, RhiTextureHandle in_tex, uint32_t out_w,
+                                          uint32_t out_h, bool hdr_fp16, IRhiDevice::GpuProcessInvokeFn invoke_fn,
+                                          void* user_ctx) noexcept;
+bool ReadbackTextureToBgra8Impl(ID3D11Device* device, ID3D11DeviceContext* ctx, TexturePool& tex_pool,
+                                UberCanvasPass& canvas_pass, RhiTextureHandle tex, uint32_t max_edge,
+                                qv::core::PixelFrame& out_bgra) noexcept;
 
 } // namespace qv::rhi::detail

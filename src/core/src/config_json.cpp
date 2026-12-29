@@ -118,6 +118,30 @@ bool ReadWindowGeometry(yyjson_val* root, WindowGeometry& out) noexcept {
     return true;
 }
 
+void WriteActiveOverrideExts(yyjson_mut_doc* doc, yyjson_mut_val* local_obj,
+                             const std::vector<std::string>& exts) noexcept {
+    yyjson_mut_val* arr = yyjson_mut_arr(doc);
+    for (const auto& e : exts) {
+        if (!e.empty()) yyjson_mut_arr_add_strn(doc, arr, e.data(), e.size());
+    }
+    yyjson_mut_obj_add_val(doc, local_obj, "active_override_exts", arr);
+}
+
+void ReadActiveOverrideExts(yyjson_val* root, std::vector<std::string>& out) noexcept {
+    yyjson_val* local = yyjson_obj_get(root, "local");
+    if (!yyjson_is_obj(local)) return;
+    yyjson_val* arr = yyjson_obj_get(local, "active_override_exts");
+    if (!yyjson_is_arr(arr)) return;
+    out.clear();
+    size_t idx = 0, max = 0;
+    yyjson_val* item = nullptr;
+    yyjson_arr_foreach(arr, idx, max, item) {
+        if (!yyjson_is_str(item) || out.size() >= 256u) continue;
+        std::string_view sv(yyjson_get_str(item), yyjson_get_len(item));
+        if (!sv.empty()) out.emplace_back(sv);
+    }
+}
+
 yyjson_mut_val* WriteOrderedList(yyjson_mut_doc* doc, const OrderedCommandList& list) noexcept {
     yyjson_mut_val* obj = yyjson_mut_obj(doc);
     yyjson_mut_val* ord = yyjson_mut_arr(doc);
@@ -234,6 +258,9 @@ void WriteStructuredPortable(yyjson_mut_doc* doc, yyjson_mut_val* root, const Ap
             if (pc.plugin_id.empty()) continue;
             yyjson_mut_val* entry = yyjson_mut_obj(doc);
             yyjson_mut_obj_add_bool(doc, entry, "enabled", pc.enabled);
+            if (!pc.active_preset.empty()) {
+                yyjson_mut_obj_add_strn(doc, entry, "preset", pc.active_preset.data(), pc.active_preset.size());
+            }
             if (!pc.params.empty()) {
                 yyjson_mut_val* prm = yyjson_mut_obj(doc);
                 for (const auto& pr : pc.params) {
@@ -333,6 +360,7 @@ void ReadStructuredPortable(yyjson_val* root, AppConfig& cfg) noexcept {
             PluginConfigEntry pc{};
             pc.plugin_id.assign(yyjson_get_str(pk), yyjson_get_len(pk));
             if (yyjson_val* en = yyjson_obj_get(pv, "enabled"); yyjson_is_bool(en)) pc.enabled = yyjson_get_bool(en);
+            if (yyjson_val* ps = yyjson_obj_get(pv, "preset"); yyjson_is_str(ps)) pc.active_preset.assign(yyjson_get_str(ps), yyjson_get_len(ps));
             if (yyjson_val* prm = yyjson_obj_get(pv, "params"); yyjson_is_obj(prm)) {
                 size_t kidx = 0, kmax = 0;
                 yyjson_val *kk = nullptr, *kv = nullptr;
@@ -392,7 +420,9 @@ std::string SerializeJsonImpl(const AppConfig& cfg, bool include_local) {
 #undef QV_CFG_STR
 
     if (include_local) {
-        WriteWindowGeometry(doc, EnsureGroupObj(doc, root, "local"), cfg.window_geometry);
+        yyjson_mut_val* local_obj = EnsureGroupObj(doc, root, "local");
+        WriteWindowGeometry(doc, local_obj, cfg.window_geometry);
+        WriteActiveOverrideExts(doc, local_obj, cfg.active_override_exts);
     }
     WriteStructuredPortable(doc, root, cfg);
 
@@ -437,6 +467,7 @@ bool DeserializeJsonImpl(std::span<const uint8_t> raw_bytes, bool allow_local, A
 
     if (allow_local) {
         (void)ReadWindowGeometry(root, cfg.window_geometry);
+        ReadActiveOverrideExts(root, cfg.active_override_exts);
     }
     ReadStructuredPortable(root, cfg);
     yyjson_doc_free(doc);

@@ -1,6 +1,7 @@
 #include "qv_ui/settings_view.h"
 #include "qv_core/plugin_host.h"
 #include "qv_ui/widgets.h"
+#include "qvx_processor.h"
 #include <algorithm>
 #include <cmath>
 
@@ -25,7 +26,181 @@ Rect ComputeEnumPopupRect(const Rect& panel_rect, const Rect& anchor,
     return Rect{anchor.x, py, std::max(anchor.w, DpToPx(160.0f, s)), pop_h};
 }
 
+bool MatchesPresetCsv(std::string_view filter_csv, std::string_view active_preset) noexcept {
+    if (filter_csv.empty()) return true;
+    if (active_preset.empty()) return false;
+    size_t pos = 0u;
+    while (pos < filter_csv.size()) {
+        const size_t comma = filter_csv.find(',', pos);
+        std::string_view tok = (comma == std::string_view::npos)
+                                   ? filter_csv.substr(pos)
+                                   : filter_csv.substr(pos, comma - pos);
+        while (!tok.empty() && tok.front() == ' ') tok.remove_prefix(1u);
+        while (!tok.empty() && tok.back() == ' ') tok.remove_suffix(1u);
+        if (tok == active_preset) return true;
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1u;
+    }
+    return false;
+}
+
 } // namespace
+
+void SettingsView::PopulatePluginCardParams(PluginCardState& cs, Language lang) noexcept {
+    cs.params.clear();
+    if (!plugin_host_) return;
+
+    std::vector<qv::core::PluginPresetReflect> presets;
+    qv::core::PluginSlotCaps caps{};
+    (void)plugin_host_->QueryPluginPresets(cs.plugin_id, presets, &caps);
+
+    std::vector<qv::core::PluginParamReflect> native;
+    (void)plugin_host_->QueryPluginParams(cs.plugin_id, native);
+
+    bool added_host_rows = false;
+    // Universal Model / Preset selector for ANY Processor / Analyzer / Indexer plugin.
+    if (!presets.empty()) {
+        qv::core::PluginParamReflect pr{};
+        pr.id = "__active_preset";
+        pr.label_utf8 = std::string(GetString(lang, StringId::Settings_Label_SrModel));
+        pr.type = QVX_PARAM_TYPE_ENUM;
+        pr.binding = qv::core::PluginParamBinding::ActivePreset;
+        pr.enum_default = 0;
+        const std::string_view not_inst = GetString(lang, StringId::Settings_Label_PluginNotInstalled);
+        for (size_t i = 0u; i < presets.size(); ++i) {
+            std::string lbl = presets[i].display_name_utf8;
+            if (!presets[i].is_installed && !not_inst.empty()) {
+                lbl += " (";
+                lbl.append(not_inst);
+                lbl += ")";
+            }
+            pr.enum_options.push_back({static_cast<int32_t>(i), std::move(lbl)});
+            pr.enum_keys.push_back(presets[i].preset_id);
+        }
+        cs.params.push_back(std::move(pr));
+        added_host_rows = true;
+    }
+
+    // Native QVX_ParamDesc reflected parameters (BOOL/INT/FLOAT/ENUM/STRING/ACTION + visible_if).
+    const std::string param_grp(GetString(lang, StringId::Settings_Header_PluginParams));
+    for (auto& pr : native) {
+        if (added_host_rows && pr.group_utf8.empty()) pr.group_utf8 = param_grp;
+        cs.params.push_back(std::move(pr));
+    }
+}
+
+namespace {
+
+bool EvalSingleVisibleIfClause(const qv::core::AppConfig& cfg,
+                               std::string_view plugin_id,
+                               const std::vector<qv::core::PluginParamReflect>& all_params,
+                               std::string_view clause) noexcept {
+    while (!clause.empty() && clause.front() == ' ') clause.remove_prefix(1u);
+    while (!clause.empty() && clause.back() == ' ') clause.remove_suffix(1u);
+    if (clause.empty()) return true;
+    bool negate = false;
+    size_t op = clause.find("!=");
+    size_t op_len = 2u;
+    if (op != std::string_view::npos) {
+        negate = true;
+    } else {
+        op = clause.find('=');
+        op_len = 1u;
+    }
+    if (op == std::string_view::npos) return true;
+    std::string_view key = clause.substr(0u, op);
+    std::string_view rhs = clause.substr(op + op_len);
+    while (!key.empty() && key.back() == ' ') key.remove_suffix(1u);
+    while (!rhs.empty() && rhs.front() == ' ') rhs.remove_prefix(1u);
+
+    const qv::core::PluginParamReflect* target = nullptr;
+    for (const auto& p : all_params) if (p.id == key) { target = &p; break; }
+    if (!target) return true;
+
+    bool eq = false;
+    if (target->type == QVX_PARAM_TYPE_STRING) {
+        std::string cur = target->str_default;
+        (void)cfg.GetPluginParamString(plugin_id, key, cur);
+        eq = (cur == rhs);
+    } else {
+        float def_v = (target->type == QVX_PARAM_TYPE_BOOL) ? (target->bool_default ? 1.0f : 0.0f)
+                    : (target->type == QVX_PARAM_TYPE_INT)  ? static_cast<float>(target->int_default)
+                    : (target->type == QVX_PARAM_TYPE_ENUM) ? static_cast<float>(target->enum_default)
+                                                            : target->float_default;
+        float cur = def_v;
+        (void)cfg.GetPluginParamNumber(plugin_id, key, cur);
+        const int32_t cur_i = static_cast<int32_t>(std::lround(cur));
+        int32_t rhs_i = 0;
+        if (rhs == "true") rhs_i = 1;
+        else if (rhs == "false") rhs_i = 0;
+        else {
+            bool neg_n = false;
+            size_t p = 0u;
+            if (!rhs.empty() && rhs[0] == '-') { neg_n = true; p = 1u; }
+            for (; p < rhs.size() && rhs[p] >= '0' && rhs[p] <= '9'; ++p) rhs_i = rhs_i * 10 + (rhs[p] - '0');
+            if (neg_n) rhs_i = -rhs_i;
+        }
+        eq = (cur_i == rhs_i);
+    }
+    return negate ? !eq : eq;
+}
+
+} // namespace
+
+bool SettingsView::IsPluginParamVisible(const qv::core::AppConfig& cfg,
+                                        std::string_view plugin_id,
+                                        const std::vector<qv::core::PluginParamReflect>& all_params,
+                                        const qv::core::PluginParamReflect& pr,
+                                        std::string_view active_preset) noexcept {
+    if (!MatchesPresetCsv(pr.visible_for_preset, active_preset)) return false;
+    if (pr.visible_if.empty()) return true;
+    size_t pos = 0u;
+    while (pos < pr.visible_if.size()) {
+        const size_t amp = pr.visible_if.find("&&", pos);
+        const std::string_view part = (amp == std::string_view::npos)
+                                          ? std::string_view(pr.visible_if).substr(pos)
+                                          : std::string_view(pr.visible_if).substr(pos, amp - pos);
+        if (!EvalSingleVisibleIfClause(cfg, plugin_id, all_params, part)) return false;
+        if (amp == std::string_view::npos) break;
+        pos = amp + 2u;
+    }
+    return true;
+}
+
+float SettingsView::ReadPluginParamNum(const qv::core::AppConfig& cfg,
+                                       std::string_view plugin_id,
+                                       const qv::core::PluginParamReflect& pr) noexcept {
+    if (pr.binding == qv::core::PluginParamBinding::ActivePreset) {
+        if (const auto* pc = cfg.FindPluginConfig(plugin_id); pc && !pc->active_preset.empty()) {
+            for (size_t i = 0u; i < pr.enum_keys.size(); ++i) {
+                if (pr.enum_keys[i] == pc->active_preset) return static_cast<float>(i);
+            }
+        }
+        return static_cast<float>(pr.enum_default);
+    }
+    float val = (pr.type == QVX_PARAM_TYPE_BOOL) ? (pr.bool_default ? 1.0f : 0.0f)
+              : (pr.type == QVX_PARAM_TYPE_INT)  ? static_cast<float>(pr.int_default)
+              : (pr.type == QVX_PARAM_TYPE_ENUM) ? static_cast<float>(pr.enum_default)
+                                                 : pr.float_default;
+    (void)cfg.GetPluginParamNumber(plugin_id, pr.id, val);
+    return val;
+}
+
+void SettingsView::WritePluginParamNum(qv::core::AppConfig& cfg,
+                                       qv::core::IPluginHost* host,
+                                       std::string_view plugin_id,
+                                       const qv::core::PluginParamReflect& pr,
+                                       float val) noexcept {
+    if (pr.binding == qv::core::PluginParamBinding::ActivePreset) {
+        const int32_t idx = static_cast<int32_t>(std::lround(val));
+        if (idx >= 0 && static_cast<size_t>(idx) < pr.enum_keys.size()) {
+            cfg.FindOrAddPluginConfig(plugin_id).active_preset = pr.enum_keys[static_cast<size_t>(idx)];
+        }
+        return;
+    }
+    cfg.SetPluginParamNumber(plugin_id, pr.id, val);
+    if (host) (void)host->ApplyPluginParamNumber(plugin_id, pr.id, val);
+}
 
 bool SettingsView::HandlePluginListMove(float x, float y, float, const Rect&,
                                         const qv::core::AppConfig&, SettingsActionResult& out) noexcept {
@@ -35,6 +210,7 @@ bool SettingsView::HandlePluginListMove(float x, float y, float, const Rect&,
     else {
         for (size_t ci = 0; ci < plugin_cards_.size(); ++ci) {
             const auto& cs = plugin_cards_[ci];
+            if (cs.enable_rect.Contains(x, y)) { hc = static_cast<int32_t>(ci); hp = -2; break; }
             if (cs.header_rect.Contains(x, y)) { hc = static_cast<int32_t>(ci); break; }
             if (cs.expanded) {
                 for (size_t pi = 0; pi < cs.ctrl_rects.size(); ++pi) {
@@ -61,8 +237,7 @@ bool SettingsView::HandlePluginSliderDrag(float x, qv::core::AppConfig& cfg, Set
     const float raw = mn + widgets::SliderValueFromX(drag_pl_rect_, x) * (mx - mn);
     float val = std::clamp(mn + std::round((raw - mn) / st) * st, mn, mx);
     if (is_i) val = std::round(val);
-    cfg.SetPluginParamNumber(cs.plugin_id, pr.id, val);
-    if (plugin_host_) (void)plugin_host_->ApplyPluginParamNumber(cs.plugin_id, pr.id, val);
+    WritePluginParamNum(cfg, plugin_host_, cs.plugin_id, pr, val);
     out.config_changed = true; out.dirty_domain_mask |= qv::core::kDomPlugins; out.needs_redraw = true;
     return true;
 }
@@ -82,10 +257,19 @@ bool SettingsView::HandlePluginListClick(float x, float y, float, const Rect&,
     if (!plugin_host_) return false;
     for (size_t ci = 0; ci < plugin_cards_.size(); ++ci) {
         auto& cs = plugin_cards_[ci];
+        if (cs.enable_rect.Contains(x, y)) {
+            auto& entry = cfg.FindOrAddPluginConfig(cs.plugin_id);
+            entry.enabled = !entry.enabled;
+            out.config_changed = true;
+            out.dirty_domain_mask |= qv::core::kDomPlugins;
+            out.needs_redraw = true;
+            return true;
+        }
         if (cs.header_rect.Contains(x, y)) {
             if (!cs.expanded) {
                 (void)plugin_host_->EnsurePluginLoaded(cs.plugin_id);
-                (void)plugin_host_->QueryPluginParams(cs.plugin_id, cs.params);
+                const Language lang = (last_placeholder_lang_ != Language::Auto) ? last_placeholder_lang_ : Language::EnUs;
+                PopulatePluginCardParams(cs, lang);
                 cs.expanded = true;
             } else {
                 cs.expanded = false;
@@ -99,11 +283,8 @@ bool SettingsView::HandlePluginListClick(float x, float y, float, const Rect&,
             if (!cs.ctrl_rects[pi].Contains(x, y)) continue;
             const auto& pr = cs.params[pi];
             if (pr.type == QVX_PARAM_TYPE_BOOL) {
-                float val = pr.bool_default ? 1.0f : 0.0f;
-                (void)cfg.GetPluginParamNumber(cs.plugin_id, pr.id, val);
-                const float nv = (val >= 0.5f) ? 0.0f : 1.0f;
-                cfg.SetPluginParamNumber(cs.plugin_id, pr.id, nv);
-                (void)plugin_host_->ApplyPluginParamNumber(cs.plugin_id, pr.id, nv);
+                const float val = ReadPluginParamNum(cfg, cs.plugin_id, pr);
+                WritePluginParamNum(cfg, plugin_host_, cs.plugin_id, pr, (val >= 0.5f) ? 0.0f : 1.0f);
                 out.config_changed = true; out.dirty_domain_mask |= qv::core::kDomPlugins; out.needs_redraw = true;
             } else if (pr.type == QVX_PARAM_TYPE_INT || pr.type == QVX_PARAM_TYPE_FLOAT) {
                 drag_pl_card_ = static_cast<int32_t>(ci); drag_pl_param_ = static_cast<int32_t>(pi);
@@ -112,6 +293,11 @@ bool SettingsView::HandlePluginListClick(float x, float y, float, const Rect&,
             } else if (pr.type == QVX_PARAM_TYPE_ENUM) {
                 open_pl_enum_card_ = static_cast<int32_t>(ci); open_pl_enum_param_ = static_cast<int32_t>(pi);
                 pl_enum_anchor_ = cs.ctrl_rects[pi]; dropdown_scroll_off_ = 0; hover_dropdown_opt_ = 0;
+                out.needs_redraw = true;
+            } else if (pr.type == QVX_PARAM_TYPE_ACTION) {
+                if (plugin_host_ && plugin_host_->ExecuteContributedCommand(cs.plugin_id, pr.id, "{}") == QVX_E_NOTIMPL) {
+                    (void)plugin_host_->ApplyPluginParamNumber(cs.plugin_id, pr.id, 1.0f);
+                }
                 out.needs_redraw = true;
             } else if (pr.type == QVX_PARAM_TYPE_STRING) {
                 std::string sv = pr.str_default;
@@ -159,8 +345,7 @@ bool SettingsView::HandlePluginPopupDown(float x, float y, float dpi, qv::core::
         const int32_t rel = static_cast<int32_t>((y - pop.y - pad) / item_h), pick = dropdown_scroll_off_ + rel;
         if (rel >= 0 && rel < max_vis && pick >= 0 && pick < static_cast<int32_t>(pr.enum_options.size())) {
             const float nv = static_cast<float>(pr.enum_options[static_cast<size_t>(pick)].value);
-            cfg.SetPluginParamNumber(cs.plugin_id, pr.id, nv);
-            if (plugin_host_) (void)plugin_host_->ApplyPluginParamNumber(cs.plugin_id, pr.id, nv);
+            WritePluginParamNum(cfg, plugin_host_, cs.plugin_id, pr, nv);
             out.config_changed = true; out.dirty_domain_mask |= qv::core::kDomPlugins;
         }
     }
@@ -186,8 +371,7 @@ bool SettingsView::HandlePluginPopupKeyDown(uint32_t vk, qv::core::AppConfig& cf
     }
     else if (vk == kVkReturn && hover_dropdown_opt_ >= 0 && hover_dropdown_opt_ < cnt) {
         const float nv = static_cast<float>(pr.enum_options[static_cast<size_t>(hover_dropdown_opt_)].value);
-        cfg.SetPluginParamNumber(cs.plugin_id, pr.id, nv);
-        if (plugin_host_) (void)plugin_host_->ApplyPluginParamNumber(cs.plugin_id, pr.id, nv);
+        WritePluginParamNum(cfg, plugin_host_, cs.plugin_id, pr, nv);
         open_pl_enum_card_ = -1; open_pl_enum_param_ = -1;
         out.config_changed = true; out.dirty_domain_mask |= qv::core::kDomPlugins; out.needs_redraw = true;
     }
@@ -198,10 +382,10 @@ bool SettingsView::HandlePluginListKeyDown(uint32_t vk, uint8_t mods, qv::core::
                                            SettingsActionResult& out) noexcept {
     if (edit_pl_card_ < 0 || !plugin_str_field_.IsFocused()) return false;
     const auto kr = plugin_str_field_.OnKeyDown(vk, mods);
-    if (kr.submitted) (void)CommitPluginStringEdit(cfg, out);
-    else if (kr.cancelled) { CancelPluginStringEdit(); out.focus_changed = out.needs_redraw = true; }
-    else if (kr.needs_redraw) out.needs_redraw = true;
-    return true;
+    if (kr.submitted) return CommitPluginStringEdit(cfg, out);
+    if (kr.cancelled) { CancelPluginStringEdit(); out.focus_changed = true; out.needs_redraw = true; return true; }
+    if (kr.needs_redraw) out.needs_redraw = true;
+    return kr.consumed;
 }
 
 bool SettingsView::HandlePluginDropdownWheel(float delta_y, float dpi, SettingsActionResult& out) noexcept {

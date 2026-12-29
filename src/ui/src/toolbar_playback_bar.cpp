@@ -17,13 +17,16 @@ void ToolbarView::ComputePlaybackBarLayout(float viewport_w_px,
     out_frame_pill_rect = Rect{};
     out_speed_capsule_rect = Rect{};
 
-    if (state.mode != ToolbarMode::Animated || capsule_rect.Empty()) return;
+    const bool has_anim = (state.mode == ToolbarMode::Animated);
+    const bool has_doc_scrub = (state.mode == ToolbarMode::Standard && state.doc_page_count > 1u);
+    if ((!has_anim && !has_doc_scrub) || capsule_rect.Empty()) return;
 
     const float s = std::clamp(dpi_scale, 0.75f, 4.0f);
 
     // v6 blueprint: progress bar sits flush on top edge of capsule (inset 20dp left/right),
-    // with frame counter pill (20dp tall) centered 6dp above the bar.
-    if (state.anim_frame_count > 1u) {
+    // with frame/page counter pill (20dp tall) centered 6dp above the bar.
+    const uint32_t total_steps = has_anim ? state.anim_frame_count : state.doc_page_count;
+    if (total_steps > 1u) {
         const float inset_x = std::min(DpToPx(20.0f, s), capsule_rect.w * 0.18f);
         const float scrub_w = std::max(DpToPx(48.0f, s), capsule_rect.w - inset_x * 2.0f);
         const float scrub_hit_h = DpToPx(12.0f, s);
@@ -46,7 +49,7 @@ void ToolbarView::ComputePlaybackBarLayout(float viewport_w_px,
         };
     }
 
-    if (speed_popup_open_) {
+    if (has_anim && speed_popup_open_) {
         const float sp_item_w = DpToPx(42.0f, s);
         const float sp_w = sp_item_w * 6.0f + DpToPx(12.0f, s);
         const float sp_h = capsule_rect.h;
@@ -72,10 +75,12 @@ void ToolbarView::ComputePlaybackBarLayout(float viewport_w_px,
 void ToolbarView::EmitPlaybackBar(qv::rhi::ISdfUiBatcher& batcher,
                                   const UiTokens& tokens,
                                   const ToolbarRuntimeState& state) noexcept {
-    if (state.mode != ToolbarMode::Animated) return;
+    const bool has_anim = (state.mode == ToolbarMode::Animated);
+    const bool has_doc_scrub = (state.mode == ToolbarMode::Standard && state.doc_page_count > 1u);
+    if (!has_anim && !has_doc_scrub) return;
     const float s = tokens.dpi_scale;
 
-    if (speed_popup_open_ && !speed_capsule_rect_.Empty()) {
+    if (has_anim && speed_popup_open_ && !speed_capsule_rect_.Empty()) {
         const Rect inner = Inset(speed_capsule_rect_, DpToPx(4.0f, s));
         (void)SplitRow(inner, 6u, DpToPx(2.0f, s), std::span<Rect>(speed_item_rects_));
         for (int32_t i = 0; i < 6; ++i) {
@@ -92,23 +97,31 @@ void ToolbarView::EmitPlaybackBar(qv::rhi::ISdfUiBatcher& batcher,
         }
     }
 
-    if (!scrub_rect_.Empty() && state.anim_frame_count > 1u) {
-        const float ratio = static_cast<float>(state.anim_frame_index) /
-                            static_cast<float>(state.anim_frame_count - 1u);
+    const uint32_t cur_step = has_anim ? state.anim_frame_index : state.doc_page_index;
+    const uint32_t total_steps = has_anim ? state.anim_frame_count : state.doc_page_count;
+    if (!scrub_rect_.Empty() && total_steps > 1u) {
+        const float ratio = static_cast<float>(std::min(cur_step, total_steps - 1u)) /
+                            static_cast<float>(total_steps - 1u);
         widgets::SliderOpts so{
             widgets::SliderVariant::ScrubBar,
             ratio,
             scrub_hovered_,
             scrub_dragging_,
-            !state.anim_playing,
+            has_anim ? !state.anim_playing : false,
             opacity_
         };
         widgets::DrawSlider(batcher, tokens, scrub_rect_, so);
 
         char fbuf[24]{};
-        std::snprintf(fbuf, sizeof(fbuf), "%u / %u",
-                      static_cast<unsigned>(state.anim_frame_index + 1u),
-                      static_cast<unsigned>(state.anim_frame_count));
+        if (has_anim) {
+            std::snprintf(fbuf, sizeof(fbuf), "%u / %u",
+                          static_cast<unsigned>(cur_step + 1u),
+                          static_cast<unsigned>(total_steps));
+        } else {
+            std::snprintf(fbuf, sizeof(fbuf), "P%u / %u",
+                          static_cast<unsigned>(cur_step + 1u),
+                          static_cast<unsigned>(total_steps));
+        }
         const float font_px = tokens.font_caption_dip * s;
         const float pad_x = DpToPx(8.0f, s);
         const float measured_w = batcher.MeasureTextWidthPx(fbuf, font_px, "mono", true);
@@ -123,7 +136,7 @@ void ToolbarView::EmitPlaybackBar(qv::rhi::ISdfUiBatcher& batcher,
 
         widgets::DrawSurface(batcher, tokens, SurfaceVariant::ClearCapsule, pill,
                              pill.h * 0.5f, opacity_);
-        const uint32_t text_col = !state.anim_playing ? tokens.warning : tokens.fg_normal;
+        const uint32_t text_col = (has_anim && !state.anim_playing) ? tokens.warning : tokens.fg_normal;
         const float tx = std::max(pill.x + pad_x, pill.CenterX() - measured_w * 0.5f);
         const float ty = pill.y + std::floor((pill.h - font_px * 1.25f) * 0.5f + 0.5f);
         batcher.PushTextRun(fbuf, tx, ty, std::max(8.0f, pill.w - pad_x * 2.0f),

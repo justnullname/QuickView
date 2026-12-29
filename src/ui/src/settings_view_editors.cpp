@@ -117,14 +117,6 @@ void WriteWheelAction(qv::core::AppConfig& cfg, int32_t slot, std::string_view k
     }
 }
 
-int32_t FindGestureOptIndex(std::string_view key) noexcept {
-    const auto opts = GetGestureCommandOptions();
-    for (size_t i = 0; i < opts.size(); ++i) {
-        if (opts[i].value_key == key) return static_cast<int32_t>(i);
-    }
-    return 0;
-}
-
 } // namespace
 
 int32_t SettingsView::HitTestWheelSector(float x, float y) const noexcept {
@@ -146,10 +138,10 @@ int32_t SettingsView::HitTestWheelSector(float x, float y) const noexcept {
 
 Rect SettingsView::ComputeWheelDropdownRect(float dpi) const noexcept {
     if (open_wheel_slot_ < 0 || wheel_sector_count_ == 0u) return {};
-    const auto opts = GetGestureCommandOptions();
+    const int32_t opt_cnt = TotalWheelOptionCount();
     const float s = (dpi > 0.25f) ? dpi : 1.0f;
     const float item_h = DpToPx(26.0f, s), pad = DpToPx(4.0f, s), max_h = DpToPx(260.0f, s);
-    const float pop_h = std::min(max_h, static_cast<float>(opts.size()) * item_h + pad * 2.0f);
+    const float pop_h = std::min(max_h, static_cast<float>(opt_cnt) * item_h + pad * 2.0f);
     const float pop_w = DpToPx(196.0f, s);
     const float n = static_cast<float>(wheel_sector_count_);
     const float ca = -kPi * 0.5f + static_cast<float>(open_wheel_slot_) * (kTwoPi / n);
@@ -231,8 +223,10 @@ void SettingsView::EmitGestureWheelEditor(qv::rhi::ISdfUiBatcher& b, const UiTok
         if (sy - total_h * 0.5f < content_rect_.y || sy + total_h * 0.5f > content_rect_.Bottom()) continue;
         const bool is_hl = (static_cast<int32_t>(i) == hl);
         const std::string_view act = ReadWheelAction(cfg, static_cast<int32_t>(i));
-        const std::string_view lbl = ResolveGestureActionLabel(lang, act);
-        const std::string_view ic = ResolveGestureActionIcon(act);
+        std::string_view lbl = ResolveGestureActionLabel(lang, act);
+        if (lbl.empty()) lbl = FindExtCommandLabel(act);
+        std::string_view ic = ResolveGestureActionIcon(act);
+        if (ic.empty()) ic = FindExtCommandIcon(act);
         if (lbl.empty()) {
             constexpr std::string_view kDash = "\xE2\x80\x94";
             const float dw = b.MeasureTextWidthPx(kDash, font_px, tok.locale_bcp47, false);
@@ -259,9 +253,9 @@ void SettingsView::EmitGestureWheelEditor(qv::rhi::ISdfUiBatcher& b, const UiTok
         if (hl >= 0 && static_cast<uint32_t>(hl) < n) {
             const std::string_view dir = ResolveGestureDirectionShortLabel(hl, n);
             const std::string_view act = ReadWheelAction(cfg, hl);
-            const std::string_view act_lbl = act.empty()
-                                                 ? GetString(lang, StringId::Settings_Option_Unbound)
-                                                 : ResolveGestureActionLabel(lang, act);
+            std::string_view found = ResolveGestureActionLabel(lang, act);
+            if (found.empty()) found = FindExtCommandLabel(act);
+            const std::string_view act_lbl = act.empty() ? GetString(lang, StringId::Settings_Option_Unbound) : (found.empty() ? act : found);
             char pbuf[128]{};
             size_t len = 0u;
             const auto append = [&](std::string_view v) noexcept {
@@ -404,7 +398,6 @@ int32_t SettingsView::HitTestHotkeyChip(int32_t schema_idx, const Rect& ctrl_rec
 void SettingsView::EmitWheelDropdownPopup(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
                                           const qv::core::AppConfig& cfg) noexcept {
     if (open_wheel_slot_ < 0) return;
-    const auto opts = GetGestureCommandOptions();
     const Rect pop = ComputeWheelDropdownRect(tok.dpi_scale);
     if (pop.Empty()) return;
     const float s = tok.dpi_scale, bw1 = std::max(1.0f, DpToPx(1.0f, s));
@@ -420,8 +413,8 @@ void SettingsView::EmitWheelDropdownPopup(qv::rhi::ISdfUiBatcher& b, const UiTok
     b.PushPrimitive(pp);
 
     const float pad = DpToPx(4.0f, s), item_h = DpToPx(26.0f, s), font_px = tok.font_body_dip * s;
-    const int32_t cur_val = FindGestureOptIndex(ReadWheelAction(cfg, open_wheel_slot_));
-    const int32_t opt_cnt = static_cast<int32_t>(opts.size());
+    const int32_t cur_val = FindWheelOptionIndexEx(ReadWheelAction(cfg, open_wheel_slot_));
+    const int32_t opt_cnt = TotalWheelOptionCount();
     const int32_t max_vis = static_cast<int32_t>(std::max(1.0f, std::floor((pop.h - pad * 2.0f) / item_h)));
     const int32_t max_off = std::max(0, opt_cnt - max_vis);
     dropdown_scroll_off_ = std::clamp(dropdown_scroll_off_, 0, max_off);
@@ -432,7 +425,7 @@ void SettingsView::EmitWheelDropdownPopup(qv::rhi::ISdfUiBatcher& b, const UiTok
         const bool sel = (oi == cur_val), hov = (oi == hover_dropdown_opt_);
         if (sel) PushClippedRect(b, ir, DpToPx(6.0f, s), tok.accent);
         else if (hov) PushClippedRect(b, ir, DpToPx(6.0f, s), tok.bg_hover);
-        b.PushTextRun(ResolveOptionLabel(tok.resolved_language, opts[static_cast<size_t>(oi)]),
+        b.PushTextRun(WheelOptionLabelAt(tok.resolved_language, oi),
                       ir.x + DpToPx(10.0f, s), ir.CenterY() - font_px * 0.65f,
                       ir.w - DpToPx(20.0f, s), font_px, sel ? tok.accent_fg : tok.fg_normal,
                       tok.locale_bcp47, sel);
@@ -453,9 +446,8 @@ bool SettingsView::HandleWheelDropdownPointerMove(float x, float y, float dpi,
     const Rect pop = ComputeWheelDropdownRect(dpi);
     int32_t new_opt = -1;
     if (pop.Contains(x, y)) {
-        const auto opts = GetGestureCommandOptions();
         const float pad = DpToPx(4.0f, dpi), item_h = DpToPx(26.0f, dpi);
-        const int32_t opt_cnt = static_cast<int32_t>(opts.size());
+        const int32_t opt_cnt = TotalWheelOptionCount();
         const int32_t max_vis = static_cast<int32_t>(std::max(1.0f, std::floor((pop.h - pad * 2.0f) / item_h)));
         const int32_t scroll_off = std::clamp(dropdown_scroll_off_, 0, std::max(0, opt_cnt - max_vis));
         const int32_t rel = static_cast<int32_t>((y - pop.y - pad) / item_h);
@@ -471,15 +463,14 @@ bool SettingsView::HandleWheelDropdownPointerDown(float x, float y, float dpi,
     if (open_wheel_slot_ < 0) return false;
     const Rect pop = ComputeWheelDropdownRect(dpi);
     if (pop.Contains(x, y)) {
-        const auto opts = GetGestureCommandOptions();
         const float pad = DpToPx(4.0f, dpi), item_h = DpToPx(26.0f, dpi);
-        const int32_t opt_cnt = static_cast<int32_t>(opts.size());
+        const int32_t opt_cnt = TotalWheelOptionCount();
         const int32_t max_vis = static_cast<int32_t>(std::max(1.0f, std::floor((pop.h - pad * 2.0f) / item_h)));
         const int32_t scroll_off = std::clamp(dropdown_scroll_off_, 0, std::max(0, opt_cnt - max_vis));
         const int32_t rel = static_cast<int32_t>((y - pop.y - pad) / item_h);
         const int32_t pick = scroll_off + rel;
         if (rel >= 0 && rel < max_vis && pick >= 0 && pick < opt_cnt) {
-            WriteWheelAction(cfg, open_wheel_slot_, opts[static_cast<size_t>(pick)].value_key);
+            WriteWheelAction(cfg, open_wheel_slot_, WheelOptionKeyAt(pick));
             out.config_changed = true;
             out.dirty_domain_mask |= qv::core::kDomControls;
         }
@@ -505,9 +496,8 @@ void SettingsView::HandleWheelEditorClick(float x, float y, bool is_right,
     } else {
         open_wheel_slot_ = sec;
         open_dropdown_idx_ = -1;
-        hover_dropdown_opt_ = FindGestureOptIndex(ReadWheelAction(cfg, sec));
-        const auto opts = GetGestureCommandOptions();
-        InitDropdownScroll(hover_dropdown_opt_, static_cast<int32_t>(opts.size()),
+        hover_dropdown_opt_ = FindWheelOptionIndexEx(ReadWheelAction(cfg, sec));
+        InitDropdownScroll(hover_dropdown_opt_, TotalWheelOptionCount(),
                            ComputeWheelDropdownRect(last_dpi_).h, last_dpi_);
         out.needs_redraw = true;
     }
@@ -518,7 +508,10 @@ bool SettingsView::HandleHotkeyBindKeyDown(uint32_t vk, uint8_t mods,
                                             SettingsActionResult& out) noexcept {
     if (capturing_hotkey_schema_ < 0) return false;
     const auto schema = GetSettingsSchema();
-    if (static_cast<size_t>(capturing_hotkey_schema_) >= schema.size()) {
+    const bool is_ext = (capturing_hotkey_schema_ >= static_cast<int32_t>(schema.size()));
+    const std::string_view action_id = is_ext ? ResolveExtHotkeyActionId(capturing_hotkey_schema_)
+                                              : schema[static_cast<size_t>(capturing_hotkey_schema_)].unit_suffix;
+    if (action_id.empty()) {
         capturing_hotkey_schema_ = -1;
         return true;
     }
@@ -530,18 +523,18 @@ bool SettingsView::HandleHotkeyBindKeyDown(uint32_t vk, uint8_t mods,
     if (qv::core::IsModifierOnlyVk(static_cast<uint16_t>(vk))) {
         return true;
     }
-    const auto& d = schema[static_cast<size_t>(capturing_hotkey_schema_)];
+    const uint32_t dmask = is_ext ? qv::core::kDomControls : schema[static_cast<size_t>(capturing_hotkey_schema_)].domain_mask;
     const uint8_t hk_mods = static_cast<uint8_t>(mods & qv::core::kHkModMask);
     const bool clear_key = (vk == kVkBack || vk == kVkDelete) && hk_mods == 0u;
     const auto res = clear_key
-                         ? qv::core::SetHotkeyBinding(cfg.hotkey_rules, d.unit_suffix, 0u, 0u)
-                         : qv::core::AddHotkeyBinding(cfg.hotkey_rules, d.unit_suffix,
+                         ? qv::core::SetHotkeyBinding(cfg.hotkey_rules, action_id, 0u, 0u)
+                         : qv::core::AddHotkeyBinding(cfg.hotkey_rules, action_id,
                                                       static_cast<uint16_t>(vk), hk_mods);
     conflict_schema_ = res.cleared_conflict ? capturing_hotkey_schema_ : -1;
     capturing_hotkey_schema_ = -1;
     if (res.changed) {
         out.config_changed = true;
-        out.dirty_domain_mask |= d.domain_mask;
+        out.dirty_domain_mask |= dmask;
     }
     out.needs_redraw = true;
     return true;
@@ -550,8 +543,7 @@ bool SettingsView::HandleHotkeyBindKeyDown(uint32_t vk, uint8_t mods,
 bool SettingsView::HandleWheelDropdownKeyDown(uint32_t vk, qv::core::AppConfig& cfg,
                                               SettingsActionResult& out) noexcept {
     if (open_wheel_slot_ < 0) return false;
-    const auto opts = GetGestureCommandOptions();
-    const int32_t cnt = static_cast<int32_t>(opts.size());
+    const int32_t cnt = TotalWheelOptionCount();
     if (vk == kVkEscape) { open_wheel_slot_ = -1; hover_dropdown_opt_ = -1; dropdown_scroll_off_ = 0; out.needs_redraw = true; }
     else if (vk == kVkUp && cnt > 0) {
         hover_dropdown_opt_ = std::max(0, hover_dropdown_opt_ - 1);
@@ -562,7 +554,7 @@ bool SettingsView::HandleWheelDropdownKeyDown(uint32_t vk, qv::core::AppConfig& 
         EnsureDropdownItemVisible(hover_dropdown_opt_, cnt, ComputeWheelDropdownRect(last_dpi_).h, last_dpi_);
         out.needs_redraw = true;
     } else if (vk == kVkReturn && hover_dropdown_opt_ >= 0 && hover_dropdown_opt_ < cnt) {
-        WriteWheelAction(cfg, open_wheel_slot_, opts[static_cast<size_t>(hover_dropdown_opt_)].value_key);
+        WriteWheelAction(cfg, open_wheel_slot_, WheelOptionKeyAt(hover_dropdown_opt_));
         open_wheel_slot_ = -1;
         hover_dropdown_opt_ = -1;
         dropdown_scroll_off_ = 0;

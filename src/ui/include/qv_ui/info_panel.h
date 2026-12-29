@@ -57,6 +57,7 @@ struct InfoPanelData {
     std::string color_profile_utf8;   // e.g. "sRGB IEC61966-2.1 [ICC]" or "sRGB (Untagged)"
     std::string hdr_summary_utf8;     // Non-empty only for HDR content / active HDR output
     std::string format_details_utf8;  // e.g. "JPEG 4:4:4 Q~93" or "PNG 8-bit RGBA"
+    std::string sr_badge_utf8;        // Non-empty when AI SR or FSR 1.0 fallback is active (e.g. "★2x")
     std::string gps_utf8;             // Formatted coordinates + optional altitude
     std::string gps_copy_utf8;        // Clean decimal coordinate string for clipboard
     std::string raw_status_utf8;      // Optional RAW / paired RAW status

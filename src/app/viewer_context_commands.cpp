@@ -77,8 +77,22 @@ void ViewerContextMenu::RegisterCommands(ViewerSession& session, ViewerUiBridge&
         [](void* c, const qv::core::CommandContext&) {
             auto* b = static_cast<ToolbarCmdBindCtx*>(c);
             if (!b->session || !b->session->window_) return false;
+            const auto lang = b->ui ? b->ui->ActiveLanguage() : qv::ui::Language::EnUs;
+            const std::string_view cat_labels[6] = {
+                qv::ui::GetString(lang, qv::ui::StringId::Settings_Label_FileAssocCatStandard),
+                qv::ui::GetString(lang, qv::ui::StringId::Settings_Label_FileAssocCatModern),
+                qv::ui::GetString(lang, qv::ui::StringId::Settings_Label_FileAssocCatPro),
+                qv::ui::GetString(lang, qv::ui::StringId::Settings_Label_FileAssocCatRaw),
+                qv::ui::GetString(lang, qv::ui::StringId::Settings_Label_FileAssocCatExtRaw),
+                qv::ui::GetString(lang, qv::ui::StringId::Settings_Label_FileAssocCatArchive),
+            };
+            std::vector<qv::core::OpenFilterGroup> groups;
+            b->session->services_.format_registry.BuildOpenDialogFilterGroups(
+                cat_labels, qv::ui::GetString(lang, qv::ui::StringId::Dialog_Filter_AllSupported), groups);
             std::string path_utf8;
-            if (!qv::pal::ShowOpenImageFileDialogUtf8(b->session->window_->NativeHandle(), path_utf8)) {
+            if (!qv::pal::ShowOpenImageFileDialogUtf8(
+                    b->session->window_->NativeHandle(), path_utf8, groups,
+                    qv::ui::GetString(lang, qv::ui::StringId::Dialog_Filter_AllFiles))) {
                 return false;
             }
             b->session->OpenPathInSession(path_utf8, true);

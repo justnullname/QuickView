@@ -3,8 +3,10 @@
 #include "viewer_media_bridge.h"
 #include "viewer_plugin_decoder.h"
 #include "qv_codecs/preview_extractor.h"
+#include "qv_core/format_registry.h"
 #include "qv_core/plugin_host.h"
 #include "qv_core/str_util.h"
+#include "qv_core/supported_extensions.h"
 #include <windows.h>
 #include <psapi.h>
 #include <algorithm>
@@ -237,8 +239,7 @@ int RunHeadlessDecodeBenchmark(const BenchContext& ctx, qv::pal::IPlatform& plat
         }
     };
     std::unique_ptr<qv::core::IByteSource> src;
-    if (qv::core::EqualsIgnoreCaseAscii(ext, ".cbz") || qv::core::EqualsIgnoreCaseAscii(ext, ".zip") ||
-        qv::core::EqualsIgnoreCaseAscii(ext, ".cbr") || qv::core::EqualsIgnoreCaseAscii(ext, ".rar")) {
+    if (qv::core::IsArchiveExtension(ext)) {
         if (ViewerMediaBridge::TryOpenArchiveFirstImage(ctx.input_path_utf8, platform, archive_img_bytes, archive_img_ext)) {
             src = std::make_unique<MemSrc>(archive_img_bytes);
             effective_ext = archive_img_ext;
@@ -258,7 +259,7 @@ int RunHeadlessDecodeBenchmark(const BenchContext& ctx, qv::pal::IPlatform& plat
             (void)bench_cfg.LoadFromJsonBytes(cbytes);
         }
     }
-    if (IsPluginEligibleExtension(effective_ext) && bench_fs) {
+    if (qv::core::FormatRegistry::NeedsPreFrame0Plugin(effective_ext, bench_cfg.Config()) && bench_fs) {
         plugin_loader = qv::pal::CreateWin32PluginLoader();
         if (plugin_loader) {
             plugin_host = qv::core::CreatePluginHost(plugin_loader.get(), bench_fs.get(), &bench_cfg);

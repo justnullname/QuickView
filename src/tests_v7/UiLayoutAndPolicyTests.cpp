@@ -35,7 +35,7 @@ TEST(UiLayoutAndPolicyTests, NarrowWindowCullsNonRequiredRightToLeftThenHidesWho
     qv::ui::Rect cap{}, scrub{}, fpill{}, spcap{};
     std::vector<qv::ui::ToolbarResolvedSlot> wide_slots;
     ASSERT_TRUE(tb.ComputeLayout(1280.0f, 800.0f, 1.0f, st, nullptr, cap, scrub, fpill, spcap, wide_slots));
-    EXPECT_EQ(wide_slots.size(), 11u);
+    EXPECT_EQ(wide_slots.size(), 12u);
 
     // Narrow to 300px: non-required items culled, required items (nav.prev, nav.next, toolbar.pin) stay.
     std::vector<qv::ui::ToolbarResolvedSlot> mid_slots;

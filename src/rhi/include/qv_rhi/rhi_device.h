@@ -223,6 +223,24 @@ public:
     virtual bool GetDebugTileBordersOverride() const noexcept = 0;
     virtual void InvalidateBlurSnapshot() noexcept = 0;
     virtual GpuFrameTimings GetLastGpuFrameTimings() const noexcept = 0;
+    // M4-C1: Pure-pointer GPU processor interop (ZERO <d3d11.h> leak), BGRA8 readback & compose override.
+    using GpuProcessInvokeFn = bool (*)(void* ctx, void* d3d11_device, void* in_d3d11_tex, void* out_d3d11_tex);
+    virtual void* NativeD3D11Device() const noexcept { return nullptr; }
+    virtual RhiTextureHandle RunGpuImageProcessor(RhiTextureHandle in_tex, uint32_t out_w, uint32_t out_h,
+                                                  bool hdr_fp16, GpuProcessInvokeFn invoke_fn, void* ctx) {
+        (void)in_tex; (void)out_w; (void)out_h; (void)hdr_fp16; (void)invoke_fn; (void)ctx;
+        return kInvalidTexture;
+    }
+    virtual bool ReadbackTextureToBgra8(RhiTextureHandle tex, uint32_t max_edge,
+                                        qv::core::PixelFrame& out_bgra) {
+        (void)tex; (void)max_edge; (void)out_bgra;
+        return false;
+    }
+    virtual void SetCanvasComposeOverride(RhiTextureHandle secondary_tex, float split_ratio,
+                                          int32_t filter_mode_override) noexcept {
+        (void)secondary_tex; (void)split_ratio; (void)filter_mode_override;
+    }
+
     virtual ISdfUiBatcher* UiBatcher() noexcept = 0;
 };
 

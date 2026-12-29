@@ -26,7 +26,7 @@ const QVX_ParamOption kEnumOpts[2] = {
     {1, "Quality"},
 };
 
-QVX_ParamDesc g_params[5] = {};
+QVX_ParamDesc g_params[7] = {};
 
 void InitParams() noexcept {
     g_params[0] = {};
@@ -68,6 +68,22 @@ void InitParams() noexcept {
     g_params[4].group = "Tuning";
     g_params[4].type = QVX_PARAM_TYPE_STRING;
     g_params[4].string_param = {"hello", 64u};
+
+    g_params[5] = {};
+    g_params[5].struct_size = sizeof(QVX_ParamDesc);
+    g_params[5].id = "mock_cond_int";
+    g_params[5].label = "Conditional Int";
+    g_params[5].group = "Tuning";
+    g_params[5].type = QVX_PARAM_TYPE_INT;
+    g_params[5].int_param = {0, 64, 4, 16, "%d"};
+    g_params[5].visible_if = "mock_bool=1";
+
+    g_params[6] = {};
+    g_params[6].struct_size = sizeof(QVX_ParamDesc);
+    g_params[6].id = "mock_action";
+    g_params[6].label = "Run Action";
+    g_params[6].group = "Tuning";
+    g_params[6].type = QVX_PARAM_TYPE_ACTION;
 }
 
 struct MockDoc { int id = 0; };
@@ -142,8 +158,8 @@ const void* GetInterface(uint32_t iface_id, uint32_t iface_ver) {
 }
 
 int32_t SetLanguage(const char*) { return QVX_OK; }
-uint32_t GetParamCount() { return 5u; }
-const QVX_ParamDesc* GetParamDesc(uint32_t idx) { return (idx < 5u) ? &g_params[idx] : nullptr; }
+uint32_t GetParamCount() { return 7u; }
+const QVX_ParamDesc* GetParamDesc(uint32_t idx) { return (idx < 7u) ? &g_params[idx] : nullptr; }
 
 int32_t SetParamNumber(const char* param_id, float value) {
     if (!param_id) return QVX_E_INVALIDARG;

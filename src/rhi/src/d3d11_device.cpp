@@ -226,13 +226,12 @@ public:
         if (debug_tile_borders_override_) {
             eff.flags |= UBER_FLAG_DEBUG_TILE_BORDERS;
         }
-        const uint64_t sig = detail::RhiWindowStateTable::ComputeCanvasSignature(
-            primary_tex, secondary_tex, lut3d_tex, tile_view, eff);
+        RhiTextureHandle eff_sec = (secondary_tex == kInvalidTexture && canvas_ov_sec_ != kInvalidTexture && canvas_ov_split_ >= 0.0f) ? canvas_ov_sec_ : secondary_tex;
+        if (eff_sec != secondary_tex) eff.split_ratio = canvas_ov_split_;
+        if (canvas_ov_filt_ >= 0 && eff.zoom_scale > 1.001f) eff.filter_mode = static_cast<uint32_t>(canvas_ov_filt_);
+        const uint64_t sig = detail::RhiWindowStateTable::ComputeCanvasSignature(primary_tex, eff_sec, lut3d_tex, tile_view, eff);
         window_state_.OnDrawCanvas(active_frame_hwnd_, sig);
-        const auto* primary = tex_pool_.Find(primary_tex);
-        const auto* secondary = tex_pool_.Find(secondary_tex);
-        const auto* lut3d = tex_pool_.Find(lut3d_tex);
-        canvas_pass_.Draw(context_.Get(), primary, secondary, lut3d, tile_view, &tile_atlas_, eff);
+        canvas_pass_.Draw(context_.Get(), tex_pool_.Find(primary_tex), tex_pool_.Find(eff_sec), tex_pool_.Find(lut3d_tex), tile_view, &tile_atlas_, eff);
     }
 
     void EndFrameAndPresent(void* native_hwnd, bool vsync) override {
@@ -378,6 +377,10 @@ public:
     GpuFrameTimings GetLastGpuFrameTimings() const noexcept override {
         std::lock_guard<std::mutex> lk(mtx_); return last_gpu_timings_;
     }
+    void* NativeD3D11Device() const noexcept override { std::lock_guard<std::mutex> lk(mtx_); return device_.Get(); }
+    RhiTextureHandle RunGpuImageProcessor(RhiTextureHandle in_tex, uint32_t out_w, uint32_t out_h, bool hdr_fp16, GpuProcessInvokeFn fn, void* ctx) override { if (!IsGpuReady()) return kInvalidTexture; std::unique_lock<std::mutex> lk(mtx_); FlushPendingReleasesLocked(); return detail::RunGpuImageProcessorImpl(lk, device_.Get(), context_.Get(), tex_pool_, canvas_pass_, in_tex, out_w, out_h, hdr_fp16, fn, ctx); }
+    bool ReadbackTextureToBgra8(RhiTextureHandle tex, uint32_t max_edge, qv::core::PixelFrame& out_bgra) override { if (!IsGpuReady()) return false; std::lock_guard<std::mutex> lk(mtx_); return detail::ReadbackTextureToBgra8Impl(device_.Get(), context_.Get(), tex_pool_, canvas_pass_, tex, max_edge, out_bgra); }
+    void SetCanvasComposeOverride(RhiTextureHandle sec, float split, int32_t filt) noexcept override { std::lock_guard<std::mutex> lk(mtx_); canvas_ov_sec_ = sec; canvas_ov_split_ = split; canvas_ov_filt_ = filt; window_state_.BumpAllCanvasEpochs(); }
     ISdfUiBatcher* UiBatcher() noexcept override { return &ui_batcher_; }
 
 private:
@@ -578,6 +581,9 @@ private:
     HWND                                 active_frame_hwnd_ = nullptr;
     bool                                 pending_release_flush_ = false;
     bool                                 debug_tile_borders_override_ = false;
+    RhiTextureHandle                     canvas_ov_sec_ = kInvalidTexture;
+    float                                canvas_ov_split_ = -1.0f;
+    int32_t                              canvas_ov_filt_ = -1;
     GpuFrameTimings                      last_gpu_timings_{};
 };
 

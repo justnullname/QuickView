@@ -67,6 +67,11 @@ public:
     virtual void SetConfig(const NavigatorConfig& cfg) = 0;
     virtual const NavigatorConfig& GetConfig() const noexcept = 0;
     virtual void SetExtraImageExtensions(std::span<const std::string> exts_lower) { (void)exts_lower; }
+    virtual void SetDynamicExtensions(std::span<const std::string> extra_image_exts,
+                                      std::span<const std::string> extra_doc_exts) {
+        SetExtraImageExtensions(extra_image_exts);
+        (void)extra_doc_exts;
+    }
 
     // Cold-start single-file seed state (zero directory enumeration; audit #2).
     virtual bool SeedSingleFile(std::string_view file_path_utf8) = 0;

@@ -3,6 +3,7 @@
 #include "qv_core/file_navigator.h"
 #include "qv_core/input_arbiter.h"
 #include "qv_core/memory_governor.h"
+#include "qv_core/ocr_service.h"
 #include "qv_core/pixel_frame.h"
 #include "qv_core/theme_system.h"
 #include "qv_core/types.h"
@@ -14,7 +15,7 @@
 #include <string_view>
 #include <vector>
 
-namespace qv::core { class IPluginLoader; }
+namespace qv::core { class IPluginLoader; struct OpenFilterGroup; }
 
 namespace qv::pal {
 
@@ -109,6 +110,13 @@ public:
     virtual bool RasterizeWicFallback(qv::core::IByteSource& src, uint32_t target_max_edge,
                                       qv::core::PixelFrame& out_frame,
                                       const bool* cancel_flag = nullptr) = 0;
+    virtual bool RecognizeOcrFallback(const qv::core::PixelFrame& bgra,
+                                      std::string_view lang_hint,
+                                      const bool* cancel_flag,
+                                      qv::core::OcrDocument& out_doc) {
+        (void)bgra; (void)lang_hint; (void)cancel_flag; out_doc.Clear();
+        return false;
+    }
 };
 
 class IFileWatcher {
@@ -303,7 +311,9 @@ void MinimizeWindowHwnd(void* native_hwnd) noexcept;
 void ToggleMaximizeRestoreHwnd(void* native_hwnd) noexcept;
 bool QueryMonitorWorkAreaAtPointPx(int32_t screen_x, int32_t screen_y,
                                    int32_t out_rect[4], float* out_dpi_scale = nullptr) noexcept;
-bool ShowOpenImageFileDialogUtf8(void* owner_hwnd, std::string& out_path_utf8) noexcept;
+bool ShowOpenImageFileDialogUtf8(void* owner_hwnd, std::string& out_path_utf8,
+                                 std::span<const qv::core::OpenFilterGroup> filter_groups = {},
+                                 std::string_view all_files_label_utf8 = {}) noexcept;
 bool ShowSaveJsonFileDialogUtf8(void* owner_hwnd, std::string_view default_name_utf8, std::string& out_path_utf8) noexcept;
 bool ShowOpenJsonFileDialogUtf8(void* owner_hwnd, std::string& out_path_utf8) noexcept;
 bool ShowFileInExplorerUtf8(std::string_view file_path_utf8) noexcept;

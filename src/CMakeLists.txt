@@ -162,6 +162,7 @@ add_library(qv_core STATIC
     core/src/command_bus.cpp
     core/src/plugin_registry.cpp
     core/src/plugin_registry_cache.cpp
+    core/src/ocr_service.cpp
     core/src/plugin_host.cpp
     core/src/memory_governor.cpp
     core/src/job_scheduler.cpp
@@ -169,6 +170,7 @@ add_library(qv_core STATIC
     core/src/viewport_physics.cpp
     core/src/frame_cache.cpp
     core/src/file_navigator.cpp
+    core/src/format_registry.cpp
     core/src/raw_pairing.cpp
     core/src/mip_pyramid.cpp
     core/src/tile_scheduler.cpp
@@ -396,6 +398,7 @@ add_custom_target(qv_rhi_shaders DEPENDS
 
 add_library(qv_rhi STATIC
     rhi/src/d3d11_device.cpp
+    rhi/src/rhi_processor_interop.cpp
     rhi/src/rhi_window_state.cpp
     rhi/src/dcomp_frame0_gdi.cpp
     rhi/src/dcomp_presenter.cpp
@@ -444,6 +447,7 @@ add_library(qv_ui STATIC
     ui/src/toolbar_playback_bar.cpp
     ui/src/hud_osd.cpp
     ui/src/debug_hud.cpp
+    ui/src/canvas_overlay.cpp
     ui/src/info_panel.cpp
     ui/src/info_rows_builder.cpp
     ui/src/info_lite_builder.cpp
@@ -464,6 +468,7 @@ add_library(qv_ui STATIC
     ui/src/settings_schema_more.cpp
     ui/src/settings_view.cpp
     ui/src/settings_view_editors.cpp
+    ui/src/settings_view_ext_actions.cpp
     ui/src/settings_view_gestures.cpp
     ui/src/settings_view_popup.cpp
     ui/src/settings_view_input.cpp
@@ -502,6 +507,7 @@ add_library(qv_pal_win32 STATIC
     pal_win32/src/webview_svg_host.cpp
     pal_win32/src/webview_svg_policy.cpp
     pal_win32/src/fallback/winrt_pdf_fallback.cpp
+    pal_win32/src/fallback/winrt_ocr_fallback.cpp
     pal_win32/src/fallback/metafile_gdiplus.cpp
     pal_win32/src/fallback/wic_fallback.cpp
 )
@@ -551,6 +557,8 @@ add_executable(QuickView7 WIN32
     app/viewer_plugin_bridge.cpp
     app/viewer_plugin_decoder.cpp
     app/viewer_book_mode.cpp
+    app/viewer_sr_bridge.cpp
+    app/viewer_ocr_bridge.cpp
     app/viewer_ui_bridge.cpp
     app/bench_hooks.cpp
     app/res/QuickView7.rc
@@ -635,6 +643,7 @@ if(TARGET GTest::gtest_main)
         tests_v7/SettingsViewTests.cpp
         tests_v7/ThumbCacheAndPrimarySwapTests.cpp
         tests_v7/PluginHostV7Tests.cpp
+        tests_v7/AiAndOcrPluginsTests.cpp
         app/viewer_session.cpp
         app/viewer_session_jobs.cpp
         app/viewer_session_input.cpp
@@ -660,6 +669,8 @@ if(TARGET GTest::gtest_main)
         app/viewer_plugin_bridge.cpp
         app/viewer_plugin_decoder.cpp
         app/viewer_book_mode.cpp
+        app/viewer_sr_bridge.cpp
+        app/viewer_ocr_bridge.cpp
         app/viewer_ui_bridge.cpp
         app/bench_hooks.cpp
     )
@@ -689,6 +700,8 @@ if(TARGET GTest::gtest_main)
         app/viewer_plugin_bridge.cpp
         app/viewer_plugin_decoder.cpp
         app/viewer_book_mode.cpp
+        app/viewer_sr_bridge.cpp
+        app/viewer_ocr_bridge.cpp
         app/viewer_ui_bridge.cpp
         app/bench_hooks.cpp
         PROPERTIES COMPILE_DEFINITIONS "UNICODE;_UNICODE;WIN32_LEAN_AND_MEAN;NOMINMAX"
@@ -757,6 +770,14 @@ endif()
 
 if(ENABLE_LTO AND (MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
     set_source_files_properties(
+        core/src/format_registry.cpp
+        ui/src/settings_view_ext_actions.cpp
+        core/src/ocr_service.cpp
+        rhi/src/rhi_processor_interop.cpp
+        pal_win32/src/fallback/winrt_ocr_fallback.cpp
+        ui/src/canvas_overlay.cpp
+        app/viewer_sr_bridge.cpp
+        app/viewer_ocr_bridge.cpp
         core/src/plugin_registry.cpp
         core/src/plugin_registry_cache.cpp
         core/src/plugin_host.cpp

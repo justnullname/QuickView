@@ -297,7 +297,7 @@ void InfoPanel::BuildRows(const InfoPanelData& data,
         } else if (tok == "Program") {
             if (!data.software_utf8.empty()) push_row("info.program", "Program", data.software_utf8);
         } else if (tok == "Format") {
-            if (!data.format_details_utf8.empty()) push_row("info.format", "Format", data.format_details_utf8);
+            if (!data.format_details_utf8.empty()) push_row("info.format", "Format", data.format_details_utf8, data.sr_badge_utf8);
         } else if (tok == "Sharp" || tok == "Ent" || tok == "BPP") {
             AppendScientificRow(tok, data, value_max_w_px, font_size_px, batcher, s, first_row);
         }

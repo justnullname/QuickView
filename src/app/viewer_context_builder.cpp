@@ -225,26 +225,66 @@ void ViewerContextMenu::BuildMenuModel(const ViewerSession& session,
     ContextMenuItem act_settings = make_action("core.sys.settings", "ui.settings", StringId::Context_Settings, hint_of("core.sys.settings", hb));
     ContextMenuItem act_exit     = make_action("core.sys.exit",     "ui.exit",     StringId::Context_Exit,     hint_of("core.sys.exit", hb));
 
-    // Zero-bloat plugin socket: collect eligible ext.* commands ONLY when registered.
-    std::vector<ContextMenuItem> ext_items;
-    if (bus) {
-        for (const auto& cmd : bus->AllCommands()) {
-            if (!cmd.key.starts_with(qv::core::kExtCommandPrefix)) continue;
-            if ((mask & cmd.required_mask) != cmd.required_mask) continue;
-            if ((mask & cmd.forbidden_mask) != 0u) continue;
-            ContextMenuItem pit{};
-            pit.type = ContextMenuItemType::Action;
-            pit.command_key = std::string(cmd.key);
-            pit.icon_id = std::string(cmd.icon_id);
-            pit.label = !cmd.title_i18n_key.empty() ? std::string(cmd.title_i18n_key) : std::string(cmd.key);
-            pit.enabled = true;
-            ext_items.push_back(std::move(pit));
+    // Zero-bloat plugin socket: collect contributed menus strictly from ENABLED plugins, grouped & ordered.
+    struct RankedMenuItem { int32_t order; ContextMenuItem item; };
+    std::vector<RankedMenuItem> ext_top_r, ext_file_r, ext_transform_r, ext_tools_r;
+    bool has_plugin_ocr_menu = false;
+    if (const auto* host = session.services_.plugin_host.get()) {
+        for (const auto& p : host->Plugins()) {
+            if (p.incompatible_abi) continue;
+            if (cfg) {
+                if (const auto* pc = cfg->FindPluginConfig(p.id); pc && !pc->enabled) continue;
+            }
+            for (const auto& mi : p.menu_items) {
+                const qv::core::ContributedCommand* cmd = nullptr;
+                for (const auto& c : p.commands) if (c.id == mi.command_id) { cmd = &c; break; }
+                if (!cmd) continue;
+                if ((mask & cmd->required_mask) != cmd->required_mask) continue;
+                if ((mask & cmd->forbidden_mask) != 0u) continue;
+                if (bus && !IsCmdEnabled(bus, cmd->id, mask)) continue;
+                if (cmd->id == "core.tools.ocr" || p.analyzer_kind == "ocr") has_plugin_ocr_menu = true;
+                ContextMenuItem pit{};
+                pit.type = ContextMenuItemType::Action;
+                pit.command_key = cmd->id;
+                pit.icon_id = cmd->icon_id;
+                pit.label = !cmd->title_utf8.empty() ? cmd->title_utf8 : cmd->id;
+                pit.shortcut = std::string(hint_of(cmd->id, hb));
+                pit.enabled = true;
+                if (mi.group == "top_bar")        ext_top_r.push_back({mi.order, std::move(pit)});
+                else if (mi.group == "file")      ext_file_r.push_back({mi.order, std::move(pit)});
+                else if (mi.group == "transform") ext_transform_r.push_back({mi.order, std::move(pit)});
+                else                              ext_tools_r.push_back({mi.order, std::move(pit)});
+            }
         }
     }
+    auto sort_take = [](std::vector<RankedMenuItem>& src, std::vector<ContextMenuItem>& dst) {
+        std::sort(src.begin(), src.end(), [](const auto& a, const auto& b) { return a.order < b.order; });
+        for (auto& r : src) dst.push_back(std::move(r.item));
+    };
+    std::vector<ContextMenuItem> ext_top_items, ext_file_items, ext_items;
+    sort_take(ext_top_r, ext_top_items);
+    sort_take(ext_file_r, ext_file_items);
+    sort_take(ext_transform_r, sub_transform.children);
+    // Keep built-in OCR ONLY as 0-plugin fallback when no enabled OCR plugin contributes a menu item.
+    if (!has_plugin_ocr_menu && bus) {
+        const auto id = bus->ResolveId("core.tools.ocr");
+        if (id != qv::core::kInvalidCommandId && bus->IsEnabled(id, mask)) {
+            ContextMenuItem tit{};
+            tit.type = ContextMenuItemType::Action;
+            tit.command_key = "core.tools.ocr";
+            tit.icon_id = "tool.ocr";
+            tit.label = StrOf(lang, StringId::Context_OcrText);
+            tit.shortcut = std::string(hint_of("core.tools.ocr", hb));
+            tit.enabled = true;
+            ext_items.push_back(std::move(tit));
+        }
+    }
+    sort_take(ext_tools_r, ext_items);
 
     if (layout && !layout->order.empty()) {
         std::vector<ContextMenuItem> pool;
-        pool.reserve(16u + ext_items.size());
+        pool.reserve(16u + ext_top_items.size() + ext_file_items.size() + ext_items.size());
+        for (auto& pit : ext_top_items) pool.push_back(std::move(pit));
         pool.push_back(std::move(act_open));
         pool.push_back(std::move(act_copy_path));
         pool.push_back(std::move(act_edit));
@@ -252,6 +292,7 @@ void ViewerContextMenu::BuildMenuModel(const ViewerSession& session,
         pool.push_back(std::move(act_open_with));
         pool.push_back(std::move(act_explorer));
         pool.push_back(std::move(act_open_folder));
+        for (auto& pit : ext_file_items) pool.push_back(std::move(pit));
         pool.push_back(std::move(sub_transform));
         pool.push_back(std::move(sub_view));
         pool.push_back(std::move(sub_theme));
@@ -271,9 +312,14 @@ void ViewerContextMenu::BuildMenuModel(const ViewerSession& session,
                 out_top.push_back(ItemToTopTile(top_defaults[i]));
             }
         }
+        for (auto& pit : ext_top_items) {
+            if (out_top.size() < top_count) out_top.push_back(ItemToTopTile(pit));
+            else out_items.push_back(std::move(pit));
+        }
         out_items.push_back(std::move(act_open_with));
         out_items.push_back(std::move(act_explorer));
         out_items.push_back(std::move(act_open_folder));
+        for (auto& pit : ext_file_items) out_items.push_back(std::move(pit));
         out_items.push_back(make_sep());
         out_items.push_back(std::move(sub_transform));
         out_items.push_back(std::move(sub_view));

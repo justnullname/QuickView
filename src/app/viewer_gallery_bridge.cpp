@@ -213,6 +213,12 @@ void ViewerGalleryBridge::ToggleMinimapCommand(ViewerSession& session, ViewerUiB
 void ViewerGalleryBridge::ApplyUiOutcome(ViewerSession& session, ViewerUiBridge& ui_bridge,
                                          const qv::ui::UiPointerOutcome& out, uint64_t now_ms) noexcept {
     ui_bridge.FlushPanelWritebacks(&out);
+    if (out.scrub_changed && ui_bridge.PluginBridge() && ui_bridge.PluginBridge()->BookMode().IsMultiPage()) {
+        const uint32_t total = ui_bridge.PluginBridge()->BookMode().PageCount();
+        const uint32_t target = static_cast<uint32_t>(std::lround(
+            std::clamp(out.scrub_ratio_01, 0.0f, 1.0f) * static_cast<float>(total - 1u)));
+        (void)ui_bridge.PluginBridge()->BookMode().TryJumpToPage(session, ui_bridge, target);
+    }
     if (out.pan_changed) {
         session.view_.pan_x = out.new_pan_x_px;
         session.view_.pan_y = out.new_pan_y_px;
@@ -367,6 +373,11 @@ void ViewerGalleryBridge::UpdateInfoPanelData(ViewerSession& session, ViewerUiBr
         info_data_.page_total = 1u;
     }
 
+    if (ui_bridge.PluginBridge()) {
+        info_data_.sr_badge_utf8 = ui_bridge.PluginBridge()->SrBridge().BadgeUtf8();
+    } else {
+        info_data_.sr_badge_utf8.clear();
+    }
     info_data_.format_details_utf8 = (has_ready_meta && !ready_meta.format_details_utf8.empty())
                                          ? ready_meta.format_details_utf8
                                          : BuildFormatDetailsUtf8({}, active_codec_name_,

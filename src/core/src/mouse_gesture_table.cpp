@@ -271,7 +271,7 @@ bool IsMouseActionCompatibleWithTrigger(std::string_view action_id, uint8_t trig
     if (action_id.empty()) return true;
     if (IsMouseDragTrigger(trigger)) return ContainsAction(kDragActions, action_id);
     if (IsMouseWheelTrigger(trigger)) return ContainsAction(kWheelActions, action_id);
-    return ContainsAction(kClickActions, action_id);
+    return action_id.starts_with("ext.") || ContainsAction(kClickActions, action_id);
 }
 
 std::span<const std::string_view> DragMouseActionIds() noexcept { return kDragActions; }
