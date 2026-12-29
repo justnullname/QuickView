@@ -10977,6 +10977,8 @@ bool ScreenToImageSpace(HWND hwnd, int screenX, int screenY, float& imgX, float&
 }
 
 static inline bool IsInTopHotspot(POINT pt, float winW, float winH) {
+    // The hidden filmstrip trigger must yield to the top crop handle.
+    if (g_cropState.IsActive) return false;
     if (winW < 300.0f * g_uiScale || winH < 200.0f * g_uiScale) return false;
     const float halfW = 15.0f * g_uiScale;
     const float maxY = 32.0f * g_uiScale;
