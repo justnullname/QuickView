@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "LocalizedText.h"
 #include "AiActionManager.h"
 #include "yyjson.h"
 #include <wincrypt.h>
@@ -1011,22 +1012,47 @@ void AiActionManager::ShowAiErrorDialog(HWND hwndParent, const ExecutionResult& 
     tc.cbSize = sizeof(tc);
     tc.hwndParent = hwndParent ? hwndParent : GetActiveWindow();
     tc.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT | TDF_EXPAND_FOOTER_AREA;
-    tc.pszWindowTitle = L"QuickView - AI Action Failure";
+    tc.pszWindowTitle = AppStrings::ZhCN(L"QuickView - AI Action Failure", L"QuickView - AI 动作失败");
     tc.pszMainIcon = TD_ERROR_ICON;
 
-    std::wstring mainTitle = result.mainTitle.empty() ? L"AI Action Execution Failed" : result.mainTitle;
+    std::wstring mainTitle = result.mainTitle.empty() ? AppStrings::ZhCN(L"AI Action Execution Failed", L"AI 动作执行失败") : result.mainTitle;
+    std::wstring advice = result.actionAdvice;
+    // Keep diagnostic strings and the raw response intact for logging and copying.
+    if (AppStrings::IsZhCN() && result.httpStatusCode >= 400 && !result.mainTitle.empty()) {
+        const wchar_t* title = L"AI 请求失败";
+        switch (result.httpStatusCode) {
+        case 400:
+            if (result.mainTitle.starts_with(L"Gemini")) {
+                title = L"Gemini 兼容接口错误";
+                advice = L"Gemini 的 /chat/completions 接口无法返回原始图像数据。请在设置中选择 Google Gemini 原生 REST 协议。";
+            } else {
+                title = L"请求无效";
+                advice = L"请检查请求参数、提示词语法和图像尺寸。";
+            }
+            break;
+        case 401: title = L"API 密钥无效或已过期"; advice = L"请在模型设置中检查并更新 API 密钥。"; break;
+        case 403: title = L"拒绝访问"; advice = L"当前帐户或密钥没有调用此模型的权限。"; break;
+        case 404: title = L"找不到模型或接口"; advice = L"请检查接口地址、路径和模型标识。"; break;
+        case 413: title = L"请求内容过大"; advice = L"请将最大输入分辨率降至 1024 或 2048 像素。"; break;
+        case 429: title = L"请求过于频繁或额度已用尽"; advice = L"请检查 API 帐户余额和用量，或稍后重试。"; break;
+        case 500: title = L"服务器内部错误"; advice = L"AI 服务遇到内部异常。"; break;
+        case 503: title = L"服务暂不可用"; advice = L"AI 服务器负载过高或正在维护。"; break;
+        default: advice = L"请检查网络连接、代理和防火墙设置。"; break;
+        }
+        mainTitle = std::wstring(title) + L" (HTTP " + std::to_wstring(result.httpStatusCode) + L")";
+    }
     tc.pszMainInstruction = mainTitle.c_str();
 
     std::wstring content;
     if (!result.detailMessage.empty()) {
-        content = L"Error Details:\n" + result.detailMessage;
+        content = AppStrings::ZhCN(L"Error Details:\n", L"错误详情：\n") + result.detailMessage;
     }
-    if (!result.actionAdvice.empty()) {
+    if (!advice.empty()) {
         if (!content.empty()) content += L"\n\n";
-        content += result.actionAdvice;
+        content += advice;
     }
     if (content.empty()) {
-        content = result.errorMessage.empty() ? L"An unexpected error occurred during AI execution." : result.errorMessage;
+        content = result.errorMessage.empty() ? AppStrings::ZhCN(L"An unexpected error occurred during AI execution.", L"执行 AI 动作时发生意外错误。") : result.errorMessage;
     }
     tc.pszContent = content.c_str();
 
@@ -1035,15 +1061,16 @@ void AiActionManager::ShowAiErrorDialog(HWND hwndParent, const ExecutionResult& 
         std::string rawTrunc = result.rawResponseBody;
         if (rawTrunc.size() > 4096) {
             rawTrunc.resize(4096);
-            rawTrunc += "\n... [Server response truncated, 4096 bytes shown]";
+            rawTrunc += AppStrings::IsZhCN() ? "\n… [服务器响应已截断，仅显示前 4096 字节]"
+                                           : "\n... [Server response truncated, 4096 bytes shown]";
         }
         expandedInfo = Utf8ToWide(rawTrunc);
     } else {
-        expandedInfo = L"(No response body returned from server)";
+        expandedInfo = AppStrings::ZhCN(L"(No response body returned from server)", L"（服务器未返回响应内容）");
     }
     tc.pszExpandedInformation = expandedInfo.c_str();
-    tc.pszCollapsedControlText = L"Show Raw Server Response (Ctrl+C to copy all)";
-    tc.pszExpandedControlText = L"Hide Raw Server Response";
+    tc.pszCollapsedControlText = AppStrings::ZhCN(L"Show Raw Server Response (Ctrl+C to copy all)", L"显示服务器原始响应（Ctrl+C 复制全部）");
+    tc.pszExpandedControlText = AppStrings::ZhCN(L"Hide Raw Server Response", L"隐藏服务器原始响应");
     tc.dwCommonButtons = TDCBF_CLOSE_BUTTON;
 
     TaskDialogIndirect(&tc, nullptr, nullptr, nullptr);

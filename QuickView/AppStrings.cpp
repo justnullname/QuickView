@@ -1,5 +1,6 @@
 #include "pch.h"
-#include "AppStrings.h"
+#include "LocalizedText.h"
+#include <atomic>
 #include <windows.h> // For GetUserDefaultUILanguage
 #include "EditState.h"
 #include "Plugin/PluginHost.h"
@@ -8,7 +9,11 @@ extern AppConfig g_config;
 
 namespace AppStrings {
 
-static int g_activeLangIndex = 0;
+static std::atomic<int> g_activeLangIndex{0};
+
+Language ActiveLanguage() {
+    return static_cast<Language>(g_activeLangIndex.load(std::memory_order_relaxed) + 1);
+}
 
 static constexpr char kBlob_EN[] =
     /* CurrentLocale */ "en-us\0"
@@ -1043,7 +1048,7 @@ static constexpr char kBlob_CN[] =
     /* Settings_Status_Enabled */ "已启用\0"
     /* Settings_Header_PoweredBy */ "驱动技术\0"
     /* Settings_Text_Copyright */ "© 2025–%s Vivor Loong (GitHub: @justnullname)\0"
-    /* Settings_Text_License */ "Licensed under GNU GPL v3.0\0"
+    /* Settings_Text_License */ "依据 GNU GPL v3.0 许可发布\0"
     /* Settings_Tab_Visuals */ "界面\0"
     /* Settings_Tab_Controls */ "操作\0"
     /* Settings_ControlSub_Mouse */ "鼠标手势\0"
@@ -1180,7 +1185,7 @@ static constexpr char kBlob_CN[] =
     /* Settings_Tooltip_FsrSharpness */ "调节 AMD FSR 1.0 空间自适应超分辨率的边缘锐化强度。\0"
     /* Settings_Tab_Plugins */ "插件\0"
     /* Settings_Label_EnableSrPlugin */ "超分辨率增强\0"
-    /* Settings_Label_SrModel */ "AI Model\0"
+    /* Settings_Label_SrModel */ "AI 模型\0"
     /* Settings_Label_SrAutoTrigger */ "自动触发\0"
     /* Settings_Label_SrAutoTriggerMaxWidth */ "原图最大宽度\0"
     /* Settings_Tooltip_SrAutoTriggerMaxWidth */ "限制自动超分辨率的原始图片最大宽度（像素）。设为 0 为无限制。若宽或高仅有一个为 0，则仅使用非零值作为约束；均非 0 时两者皆须满足。\0"
@@ -6286,7 +6291,8 @@ static std::wstring CleanLabel(const wchar_t* label) {
 }
 
 static inline const wchar_t* PickLang(const wchar_t* const (&t)[8]) noexcept {
-    return t[g_activeLangIndex < 8 ? g_activeLangIndex : 0];
+    const int index = g_activeLangIndex.load(std::memory_order_relaxed);
+    return t[index < 8 ? index : 0];
 }
 
 std::wstring GetHotkeyActionName(HotkeyAction action) {

@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "LocalizedText.h"
 #include "LosslessTransform.h"
 #include "EditState.h"
 #include "StringUtils.h"
@@ -85,7 +86,7 @@ static bool WriteMemoryToFile(LPCWSTR filePath, unsigned char* buffer, unsigned 
                                   NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (hFile == INVALID_HANDLE_VALUE) {
         DWORD err = GetLastError();
-        errorDetail = L"Cannot create temp file (error " + std::to_wstring(err) + L")";
+        errorDetail = AppStrings::ZhCN(L"Cannot create temp file (error ", L"无法创建临时文件 (错误代码 ") + std::to_wstring(err) + L")";
         return false;
     }
     
@@ -102,7 +103,7 @@ static bool WriteMemoryToFile(LPCWSTR filePath, unsigned char* buffer, unsigned 
     
     if (!ok) {
         ::DeleteFileW(tempPath.c_str());
-        errorDetail = L"Failed to write temp file";
+        errorDetail = AppStrings::ZhCN(L"Failed to write temp file", L"无法写入临时文件");
         return false;
     }
     
@@ -123,13 +124,13 @@ static bool WriteMemoryToFile(LPCWSTR filePath, unsigned char* buffer, unsigned 
         
         switch (err) {
             case ERROR_ACCESS_DENIED:
-                errorDetail = L"Access denied - file may be in use or read-only";
+                errorDetail = AppStrings::ZhCN(L"Access denied - file may be in use or read-only", L"拒绝访问，文件可能正在使用或为只读");
                 break;
             case ERROR_SHARING_VIOLATION:
-                errorDetail = L"File is locked by another process";
+                errorDetail = AppStrings::ZhCN(L"File is locked by another process", L"文件已被其他进程锁定");
                 break;
             default:
-                errorDetail = L"Cannot replace file (error " + std::to_wstring(err) + L")";
+                errorDetail = AppStrings::ZhCN(L"Cannot replace file (error ", L"无法替换文件 (错误代码 ") + std::to_wstring(err) + L")";
                 break;
         }
         return false;
@@ -185,14 +186,14 @@ TransformResult CLosslessTransform::TransformJPEG(
     TransformType type) {
     
     if (!inputPath || !outputPath) {
-        return TransformResult::Error(L"Invalid file path");
+        return TransformResult::Error(AppStrings::ZhCN(L"Invalid file path", L"文件路径无效"));
     }
     
     // Read input file
     unsigned int inputSize;
     auto inputData = ReadFileToMemory(inputPath, inputSize);
     if (!inputData) {
-        return TransformResult::Error(L"Failed to read file");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to read file", L"无法读取文件"));
     }
     
     // Verify it's actually a JPEG by checking magic bytes
@@ -205,17 +206,17 @@ TransformResult CLosslessTransform::TransformJPEG(
         if (inputSize >= 4 && 
             inputData[0] == PNG_MAGIC[0] && 
             inputData[1] == PNG_MAGIC[1]) {
-            return TransformResult::Error(L"File is PNG (not JPEG) - using generic transform");
+            return TransformResult::Error(AppStrings::ZhCN(L"File is PNG (not JPEG) - using generic transform", L"文件为 PNG，使用通用变换"));
         }
         
-        return TransformResult::Error(L"Not a valid JPEG file");
+        return TransformResult::Error(AppStrings::ZhCN(L"Not a valid JPEG file", L"无效的 JPEG 文件"));
     }
     
     // Initialize TurboJPEG transformer with RAII
     auto tjDeleter = [](tjhandle h) { if (h) tj3Destroy(h); };
     std::unique_ptr<void, decltype(tjDeleter)> tjHandle(tj3Init(TJINIT_TRANSFORM), tjDeleter);
     if (!tjHandle) {
-        return TransformResult::Error(L"Failed to initialize JPEG transformer");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to initialize JPEG transformer", L"无法初始化 JPEG 变换器"));
     }
     
     // Set up transformation
@@ -274,7 +275,7 @@ TransformResult CLosslessTransform::TransformJPEG(
             transformResult = TransformResult::Error(writeError);
         }
     } else {
-        std::wstring errMsg = L"JPEG transformation failed";
+        std::wstring errMsg = AppStrings::ZhCN(L"JPEG transformation failed", L"JPEG 变换失败");
         const char* errStr = tj3GetErrorStr(tjHandle.get());
         if (errStr) {
             std::wstring wideErr = QuickView::Utf8ToWide(errStr);
@@ -290,23 +291,23 @@ TransformResult CLosslessTransform::TransformJPEG(
 
 TransformResult CLosslessTransform::TransformJPEG(LPCWSTR inputPath, LPCWSTR outputPath, const Transform2D& netTransform) {
     if (!inputPath || !outputPath) {
-        return TransformResult::Error(L"Invalid path parameters");
+        return TransformResult::Error(AppStrings::ZhCN(L"Invalid path parameters", L"路径参数无效"));
     }
     
     unsigned int inputSize = 0;
     std::unique_ptr<unsigned char[]> inputData = ReadFileToMemory(inputPath, inputSize);
     if (!inputData || inputSize == 0) {
-        return TransformResult::Error(L"Failed to read file");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to read file", L"无法读取文件"));
     }
     
     if (inputSize < 3 || inputData[0] != JPEG_MAGIC[0] || inputData[1] != JPEG_MAGIC[1] || inputData[2] != JPEG_MAGIC[2]) {
-        return TransformResult::Error(L"Not a valid JPEG file");
+        return TransformResult::Error(AppStrings::ZhCN(L"Not a valid JPEG file", L"无效的 JPEG 文件"));
     }
     
     auto tjDeleter = [](tjhandle h) { if (h) tj3Destroy(h); };
     std::unique_ptr<void, decltype(tjDeleter)> tjHandle(tj3Init(TJINIT_TRANSFORM), tjDeleter);
     if (!tjHandle) {
-        return TransformResult::Error(L"Failed to initialize JPEG transformer");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to initialize JPEG transformer", L"无法初始化 JPEG 变换器"));
     }
     
     tjtransform transform = {};
@@ -353,7 +354,7 @@ TransformResult CLosslessTransform::TransformJPEG(LPCWSTR inputPath, LPCWSTR out
             transformResult = TransformResult::Error(writeError);
         }
     } else {
-        std::wstring errMsg = L"Single-pass JPEG transformation failed";
+        std::wstring errMsg = AppStrings::ZhCN(L"Single-pass JPEG transformation failed", L"单次 JPEG 变换失败");
         const char* errStr = tj3GetErrorStr(tjHandle.get());
         if (errStr) {
             std::wstring wideErr = QuickView::Utf8ToWide(errStr);
@@ -392,7 +393,7 @@ TransformResult CLosslessTransform::TransformGeneric(
     hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                           IID_PPV_ARGS(&wicFactory));
     if (FAILED(hr)) {
-        return TransformResult::Error(L"Failed to create WIC factory");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to create WIC factory", L"无法创建 WIC 工厂"));
     }
     
     // Load image with cache on load to release file handle early
@@ -400,20 +401,20 @@ TransformResult CLosslessTransform::TransformGeneric(
     hr = wicFactory->CreateDecoderFromFilename(inputPath, nullptr, GENERIC_READ,
                                                 WICDecodeMetadataCacheOnLoad, &decoder);
     if (FAILED(hr)) {
-        return TransformResult::Error(L"Failed to load image");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to load image", L"无法加载图像"));
     }
     
     ComPtr<IWICBitmapFrameDecode> frame;
     hr = decoder->GetFrame(0, &frame);
     if (FAILED(hr)) {
-        return TransformResult::Error(L"Failed to get image frame");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to get image frame", L"无法获取图像帧"));
     }
     
     // Get original encoder CLSID before releasing decoder
     GUID containerFormat;
     hr = decoder->GetContainerFormat(&containerFormat);
     if (FAILED(hr)) {
-        return TransformResult::Error(L"Failed to get image format");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to get image format", L"无法获取图像格式"));
     }
     
     // Determine format name for message
@@ -426,7 +427,7 @@ TransformResult CLosslessTransform::TransformGeneric(
     ComPtr<IWICBitmap> cachedBitmap;
     hr = wicFactory->CreateBitmapFromSource(frame.Get(), WICBitmapCacheOnLoad, &cachedBitmap);
     if (FAILED(hr)) {
-        return TransformResult::Error(L"Failed to cache image in memory");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to cache image in memory", L"无法在内存中缓存图像"));
     }
     
     // Release decoder and frame to free file handle
@@ -448,12 +449,12 @@ TransformResult CLosslessTransform::TransformGeneric(
     ComPtr<IWICBitmapFlipRotator> rotator;
     hr = wicFactory->CreateBitmapFlipRotator(&rotator);
     if (FAILED(hr)) {
-        return TransformResult::Error(L"Failed to create rotator");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to create rotator", L"无法创建旋转器"));
     }
     
     hr = rotator->Initialize(cachedBitmap.Get(), wicTransform);
     if (FAILED(hr)) {
-        return TransformResult::Error(L"Failed to apply rotation");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to apply rotation", L"无法旋转图像"));
     }
     
     // For in-place transform, we need to use a temp file
@@ -467,7 +468,7 @@ TransformResult CLosslessTransform::TransformGeneric(
         hr = wicFactory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder);
         isLosslessFormat = true;  // PNG is lossless
         if (FAILED(hr)) {
-            return TransformResult::Error(L"Failed to create encoder");
+            return TransformResult::Error(AppStrings::ZhCN(L"Failed to create encoder", L"无法创建编码器"));
         }
     }
     
@@ -475,29 +476,29 @@ TransformResult CLosslessTransform::TransformGeneric(
     ComPtr<IWICStream> stream;
     hr = wicFactory->CreateStream(&stream);
     if (FAILED(hr)) {
-        return TransformResult::Error(L"Failed to create output stream");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to create output stream", L"无法创建输出流"));
     }
     
     hr = stream->InitializeFromFilename(tempPath.c_str(), GENERIC_WRITE);
     if (FAILED(hr)) {
-        return TransformResult::Error(L"Failed to open output file");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to open output file", L"无法打开输出文件"));
     }
     
     hr = encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache);
     if (FAILED(hr)) {
-        return TransformResult::Error(L"Failed to initialize encoder");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to initialize encoder", L"无法初始化编码器"));
     }
     
     // Create frame
     ComPtr<IWICBitmapFrameEncode> frameEncode;
     hr = encoder->CreateNewFrame(&frameEncode, nullptr);
     if (FAILED(hr)) {
-        return TransformResult::Error(L"Failed to create output frame");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to create output frame", L"无法创建输出帧"));
     }
     
     hr = frameEncode->Initialize(nullptr);
     if (FAILED(hr)) {
-        return TransformResult::Error(L"Failed to initialize output frame");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to initialize output frame", L"无法初始化输出帧"));
     }
     
     // Write rotated image
@@ -505,7 +506,7 @@ TransformResult CLosslessTransform::TransformGeneric(
     rotator->GetSize(&width, &height);
     hr = frameEncode->SetSize(width, height);
     if (FAILED(hr)) {
-        return TransformResult::Error(L"Failed to set output size");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to set output size", L"无法设置输出尺寸"));
     }
     
     // Get pixel format
@@ -516,19 +517,19 @@ TransformResult CLosslessTransform::TransformGeneric(
     hr = frameEncode->WriteSource(rotator.Get(), nullptr);
     if (FAILED(hr)) {
         ::DeleteFileW(tempPath.c_str());
-        return TransformResult::Error(L"Failed to write output image");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to write output image", L"无法写入输出图像"));
     }
     
     hr = frameEncode->Commit();
     if (FAILED(hr)) {
         ::DeleteFileW(tempPath.c_str());
-        return TransformResult::Error(L"Failed to commit output frame");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to commit output frame", L"无法提交输出帧"));
     }
     
     hr = encoder->Commit();
     if (FAILED(hr)) {
         ::DeleteFileW(tempPath.c_str());
-        return TransformResult::Error(L"Failed to commit output file");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to commit output file", L"无法提交输出文件"));
     }
     
     // Close the stream before moving
@@ -550,7 +551,7 @@ TransformResult CLosslessTransform::TransformGeneric(
     if (!::MoveFileExW(tempPath.c_str(), outputPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DWORD err = GetLastError();
         ::DeleteFileW(tempPath.c_str());
-        return TransformResult::Error(L"Failed to save file (error " + std::to_wstring(err) + L")");
+        return TransformResult::Error(AppStrings::ZhCN(L"Failed to save file (error ", L"无法保存文件 (错误代码 ") + std::to_wstring(err) + L")");
     }
     
     // Return appropriate quality based on format
@@ -563,12 +564,12 @@ TransformResult CLosslessTransform::TransformGeneric(
 
 const wchar_t* CLosslessTransform::GetTransformName(TransformType type) {
     switch (type) {
-        case TransformType::Rotate90CW:     return L"Rotate 90\x00B0 CW";
-        case TransformType::Rotate90CCW:    return L"Rotate 90\x00B0 CCW";
-        case TransformType::Rotate180:      return L"Rotate 180\x00B0";
-        case TransformType::FlipHorizontal: return L"Flip Horizontal";
-        case TransformType::FlipVertical:   return L"Flip Vertical";
-        default:                            return L"Unknown";
+        case TransformType::Rotate90CW:     return AppStrings::ZhCN(L"Rotate 90\x00B0 CW", L"顺时针旋转 90°");
+        case TransformType::Rotate90CCW:    return AppStrings::ZhCN(L"Rotate 90\x00B0 CCW", L"逆时针旋转 90°");
+        case TransformType::Rotate180:      return AppStrings::ZhCN(L"Rotate 180\x00B0", L"旋转 180°");
+        case TransformType::FlipHorizontal: return AppStrings::ZhCN(L"Flip Horizontal", L"水平翻转");
+        case TransformType::FlipVertical:   return AppStrings::ZhCN(L"Flip Vertical", L"垂直翻转");
+        default:                            return AppStrings::ZhCN(L"Unknown", L"未知");
     }
 }
 

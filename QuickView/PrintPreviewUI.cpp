@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "LocalizedText.h"
 #include "PrintPreviewUI.h"
 #include "PaneContext.h"
 #include "EditState.h"
@@ -712,7 +713,7 @@ void PrintPreviewUI::Render(ID2D1DeviceContext* ctx, float winW, float winH) {
 
     m_ui.rectCombo = D2D1::RectF(cx, cy, cx + panelWidth - 40, cy + 28);
     m_ui.btnProperties = D2D1::RectF(cx + panelWidth - 35, cy, cx + panelWidth, cy + 28);
-    DrawButton(ctx, m_ui.rectCombo, m_settings.printerName.empty() ? L"No Printer" : m_settings.printerName.c_str(), false);
+    DrawButton(ctx, m_ui.rectCombo, m_settings.printerName.empty() ? AppStrings::ZhCN(L"No Printer", L"无打印机") : m_settings.printerName.c_str(), false);
     DrawButton(ctx, m_ui.btnProperties, L"⚙", false);
     cy += 35;
 

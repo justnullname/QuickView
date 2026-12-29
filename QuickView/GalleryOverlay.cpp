@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "LocalizedText.h"
 #include "AppStrings.h"
 #include "GalleryOverlay.h"
 #include "RatingStore.h"
@@ -953,12 +954,12 @@ void GalleryOverlay::Render(ID2D1DeviceContext *pDC, const D2D1_SIZE_F &size,
             wchar_t statsBuf[128];
             if (info.isValid) {
                 if (info.isFailed) {
-                    swprintf_s(statsBuf, L"Failed to load");
+                    swprintf_s(statsBuf, AppStrings::ZhCN(L"Failed to load", L"加载失败"));
                 } else {
                     swprintf_s(statsBuf, L"%d x %d  •  %I64u KB", info.origWidth, info.origHeight, info.fileSize / 1024);
                 }
             } else {
-                swprintf_s(statsBuf, L"Loading...");
+                swprintf_s(statsBuf, AppStrings::ZhCN(L"Loading...", L"加载中…"));
             }
             // [RAW+JPEG Pairing] Flag the hidden RAW in the hover stats
             if (const FileNavigator::PairedRaw* pairedRaw = m_pNav->GetPairedRaw(imgId); pairedRaw && !info.isFailed) {
@@ -1291,7 +1292,8 @@ void GalleryOverlay::Render(ID2D1DeviceContext *pDC, const D2D1_SIZE_F &size,
             m_textFormatStats->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
             
             D2D1_RECT_F labelRect = D2D1::RectF(sliderLeft - 100.0f * scale, barCenterY - 8.0f * scale, sliderLeft - 8.0f * scale, barCenterY + 8.0f * scale);
-            pDC->DrawText(L"auto", 4, m_textFormatStats.Get(), labelRect, m_brushText.Get(),
+            const std::wstring_view autoLabel = AppStrings::ZhCN(L"auto", L"自动");
+            pDC->DrawText(autoLabel.data(), static_cast<UINT32>(autoLabel.size()), m_textFormatStats.Get(), labelRect, m_brushText.Get(),
                 D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 
             // Restore default leading alignment
