@@ -480,7 +480,7 @@ if(EXISTS "${NCNN_DIR}/include/ncnn")
         target_link_options(sr_ncnn_vulkan PRIVATE /DYNAMICBASE /NXCOMPAT)
     endif()
     target_include_directories(sr_ncnn_vulkan PRIVATE 
-        QuickView 
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/core/plugin/abi"
         "${NCNN_DIR}/include"
         "${NCNN_DIR}/include/ncnn"
     )

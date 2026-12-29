@@ -262,6 +262,9 @@ struct PluginHostCallbacks {
                    float progress_01, bool critical) = nullptr;
     int32_t (*get_context_json)(void* ctx, char* out_buf, uint32_t buf_bytes) = nullptr;
     void (*on_file_changed)(void* ctx, std::string_view file_path_utf8) = nullptr;
+    int32_t (*on_host_action)(void* ctx, std::string_view plugin_id,
+                              std::string_view action_utf8,
+                              std::string_view params_json_utf8) = nullptr;
 };
 
 // Pure helpers exposed for unit testing & registry reuse.

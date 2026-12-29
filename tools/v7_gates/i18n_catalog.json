@@ -4041,14 +4041,14 @@
       "fr": "Super-résolution IA"
     },
     "Settings_Label_SrModel": {
-      "en": "AI Model",
-      "zh_cn": "AI Model",
-      "zh_tw": "AI Model",
-      "ja": "AI Model",
-      "ru": "Модель ИИ",
-      "de": "AI Model",
-      "es": "AI Model",
-      "fr": "AI Model"
+      "en": "Model / Preset",
+      "zh_cn": "模型 / 预设",
+      "zh_tw": "模型 / 預設",
+      "ja": "モデル / プリセット",
+      "ru": "Модель / пресет",
+      "de": "Modell / Preset",
+      "es": "Modelo / Preajuste",
+      "fr": "Modèle / Préréglage"
     },
     "Settings_Label_SrAutoTrigger": {
       "en": "Auto Trigger",

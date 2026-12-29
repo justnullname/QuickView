@@ -73,6 +73,8 @@ private:
     struct OsdCbCtx {
         ViewerPluginBridge* self = nullptr;
         void*               win = nullptr;
+        ViewerSession*      session = nullptr;
+        ViewerUiBridge*     ui_bridge = nullptr;
     };
 
     bool                    bound_ = false;

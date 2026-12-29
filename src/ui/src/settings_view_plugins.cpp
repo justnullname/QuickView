@@ -158,11 +158,27 @@ std::string FindActivePresetValue(const qv::core::AppConfig& cfg,
 }
 
 void FormatSliderValueWithUnit(const qv::core::PluginParamReflect& pr, float val, char buf[32]) noexcept {
+    // Generic zero-value semantic format_str: "0=<Label>|<fmt>" (e.g. "0=自动|%d px", "0=Unlimited|%d px").
+    std::string_view fmt = pr.format_str;
+    if (fmt.starts_with("0=")) {
+        const size_t bar = fmt.find('|');
+        if (bar != std::string_view::npos) {
+            if (std::fabs(val) < 0.0005f) {
+                const std::string_view zlbl = fmt.substr(2u, bar - 2u);
+                const size_t n = std::min<size_t>(zlbl.size(), 31u);
+                std::memcpy(buf, zlbl.data(), n);
+                buf[n] = '\0';
+                return;
+            }
+            fmt = fmt.substr(bar + 1u);
+        }
+    }
     const bool is_i = (pr.type == QVX_PARAM_TYPE_INT);
     const char* unit = "";
-    if (pr.format_str.find("px") != std::string::npos) unit = " px";
-    else if (pr.format_str.find("ms") != std::string::npos) unit = " ms";
-    else if (pr.format_str.find("%%") != std::string::npos) unit = "%";
+    if (fmt.find("px") != std::string_view::npos) unit = " px";
+    else if (fmt.find("ms") != std::string_view::npos) unit = " ms";
+    else if (fmt.find("pt") != std::string_view::npos) unit = " pt";
+    else if (fmt.find("%%") != std::string_view::npos) unit = "%";
     if (is_i) std::snprintf(buf, 32u, "%.0f%s", static_cast<double>(val), unit);
     else std::snprintf(buf, 32u, "%.2f%s", static_cast<double>(val), unit);
 }
@@ -213,44 +229,6 @@ size_t SettingsView::ReflectedParamCount(std::string_view plugin_id) const noexc
         if (c.plugin_id == plugin_id) return c.params.size();
     }
     return 0u;
-}
-
-void SettingsView::ClearPluginPopupState() noexcept {
-    open_pl_enum_card_ = -1;
-    open_pl_enum_param_ = -1;
-    pl_enum_anchor_ = Rect{};
-    drag_pl_card_ = -1;
-    drag_pl_param_ = -1;
-    hover_pl_bar_btn_ = -1;
-    hover_pl_card_ = -1;
-    hover_pl_param_ = -1;
-}
-
-void SettingsView::CancelPluginStringEdit() noexcept {
-    edit_pl_card_ = -1;
-    edit_pl_param_ = -1;
-    plugin_str_field_.SetFocused(false);
-    plugin_str_field_.Clear();
-}
-
-bool SettingsView::CommitPluginStringEdit(qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept {
-    if (edit_pl_card_ < 0 || edit_pl_param_ < 0) return false;
-    if (static_cast<size_t>(edit_pl_card_) < plugin_cards_.size()) {
-        const auto& cs = plugin_cards_[static_cast<size_t>(edit_pl_card_)];
-        if (static_cast<size_t>(edit_pl_param_) < cs.params.size()) {
-            const auto& pr = cs.params[static_cast<size_t>(edit_pl_param_)];
-            cfg.SetPluginParamString(cs.plugin_id, pr.id, plugin_str_field_.Text());
-            if (plugin_host_) {
-                (void)plugin_host_->ApplyPluginParamString(cs.plugin_id, pr.id, plugin_str_field_.Text());
-            }
-            out.config_changed = true;
-            out.dirty_domain_mask |= qv::core::kDomPlugins;
-        }
-    }
-    CancelPluginStringEdit();
-    out.focus_changed = true;
-    out.needs_redraw = true;
-    return true;
 }
 
 float SettingsView::ComputePluginListHeight(float dpi_scale, const qv::core::AppConfig& cfg) const noexcept {
@@ -357,6 +335,8 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
         const float hdr_h = DpToPx(kCardHdrDp, s) + static_cast<float>(desc_line_cnt - 1u) * desc_step;
         cs.header_rect = Rect{row_rect.x, y, row_rect.w, hdr_h};
         cs.ctrl_rects.assign(cs.params.size(), Rect{});
+        cs.info_rects.assign(cs.params.size(), Rect{});
+        cs.reset_rects.assign(cs.params.size(), Rect{});
 
         const std::string preset_val = FindActivePresetValue(cfg, cs.plugin_id, cs.params);
         float body_h = 0.0f;
@@ -454,9 +434,12 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
                 if (!pr.group_utf8.empty() && pr.group_utf8 != last_grp) {
                     last_grp = pr.group_utf8;
                     if (y >= content_rect_.y && y + DpToPx(kGroupHdrDp, s) <= content_rect_.Bottom()) {
-                        const float gm = std::max(30.0f, row_rect.w - DpToPx(36.0f, s));
+                        const float bar_w = DpToPx(3.0f, s), bar_h_g = DpToPx(13.0f, s);
+                        PushPlRect(b, Rect{row_rect.x + DpToPx(16.0f, s), y + DpToPx(5.5f, s), bar_w, bar_h_g},
+                                   bar_w * 0.5f, tok.accent, 0u, 0.0f, &content_rect_);
+                        const float gm = std::max(30.0f, row_rect.w - DpToPx(44.0f, s));
                         b.PushTextRun(FitSingleLineUtf8(b, pr.group_utf8, gm, cap_px, tok.locale_bcp47, true, fit_buf),
-                                      row_rect.x + DpToPx(18.0f, s), y + DpToPx(5.0f, s), gm, cap_px, tok.accent, tok.locale_bcp47, true);
+                                      row_rect.x + DpToPx(24.0f, s), y + DpToPx(5.0f, s), gm, cap_px, tok.fg_normal, tok.locale_bcp47, true);
                     }
                     y += DpToPx(kGroupHdrDp, s);
                 }
@@ -465,10 +448,31 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
                 const Rect cr{row_rect.Right() - DpToPx(14.0f, s) - cw, y + (rh - ch) * 0.5f, cw, ch};
                 cs.ctrl_rects[pi] = cr;
                 if (y >= content_rect_.y && y + rh <= content_rect_.Bottom()) {
-                    const float lm = std::max(30.0f, cr.x - row_rect.x - DpToPx(26.0f, s));
-                    b.PushTextRun(FitSingleLineUtf8(b, pr.label_utf8, lm, body_px, tok.locale_bcp47, false, fit_buf),
-                                  row_rect.x + DpToPx(18.0f, s), y + (rh - body_px) * 0.5f - 1.0f,
-                                  lm, body_px, tok.fg_normal, tok.locale_bcp47, false);
+                    const bool modified = IsPluginParamModified(cfg, cs.plugin_id, pr);
+                    const float rd = DpToPx(22.0f, s);
+                    if (modified) {
+                        const Rect rr{cr.x - DpToPx(6.0f, s) - rd, y + (rh - rd) * 0.5f, rd, rd};
+                        cs.reset_rects[pi] = rr;
+                        const bool rhov = (hover_pl_reset_card_ == static_cast<int32_t>(ci) && hover_pl_reset_param_ == static_cast<int32_t>(pi));
+                        if (rhov) PushPlRect(b, rr, rd * 0.5f, tok.bg_hover, 0u, 0.0f, &content_rect_);
+                        const Rect ic = CenterIn(rr, DpToPx(12.0f, s), DpToPx(12.0f, s));
+                        (void)b.PushVectorIcon("transform.rotate_left", ic.x, ic.y, ic.w, rhov ? tok.accent : tok.fg_muted);
+                    }
+                    const float lbl_x = row_rect.x + DpToPx(18.0f, s);
+                    const float max_lbl_r = modified ? (cs.reset_rects[pi].x - DpToPx(6.0f, s)) : (cr.x - DpToPx(10.0f, s));
+                    const bool has_tip = !pr.tooltip_utf8.empty();
+                    const float info_box = DpToPx(18.0f, s), info_gap = DpToPx(4.0f, s);
+                    const float lm = std::max(30.0f, max_lbl_r - lbl_x - (has_tip ? (info_box + info_gap) : 0.0f));
+                    const std::string_view fitted = FitSingleLineUtf8(b, pr.label_utf8, lm, body_px, tok.locale_bcp47, false, fit_buf);
+                    b.PushTextRun(fitted, lbl_x, y + (rh - body_px) * 0.5f - 1.0f, lm, body_px, tok.fg_normal, tok.locale_bcp47, false);
+                    if (has_tip) {
+                        const float tw = std::min(lm, b.MeasureTextWidthPx(fitted, body_px, tok.locale_bcp47, false));
+                        const Rect ir{std::min(max_lbl_r - info_box, lbl_x + tw + info_gap), y + (rh - info_box) * 0.5f, info_box, info_box};
+                        cs.info_rects[pi] = ir;
+                        const Rect ic = CenterIn(ir, DpToPx(13.0f, s), DpToPx(13.0f, s));
+                        const bool ihov = (hover_pl_info_card_ == static_cast<int32_t>(ci) && hover_pl_info_param_ == static_cast<int32_t>(pi));
+                        (void)b.PushVectorIcon("view.info", ic.x, ic.y, ic.w, ihov ? tok.accent : ScaleColorAlpha(tok.fg_muted, 0.72f));
+                    }
                     const bool phov = (hover_pl_card_ == static_cast<int32_t>(ci) && hover_pl_param_ == static_cast<int32_t>(pi));
                     switch (pr.type) {
                         case QVX_PARAM_TYPE_BOOL: {
@@ -491,6 +495,7 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
                             ps.value_01 = std::clamp((val - mn) / std::max(0.0001f, mx - mn), 0.0f, 1.0f);
                             ps.value_text = vb;
                             ps.hovered = phov;
+                            ps.sub_hover = (phov && drag_pl_card_ < 0) ? hover_pl_slider_sub_ : 0;
                             widgets::DrawPillSlider(b, tok, cr, ps);
                             break;
                         }

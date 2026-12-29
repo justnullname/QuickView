@@ -325,6 +325,8 @@ private:
         Rect                                     header_rect{};
         Rect                                     enable_rect{};
         std::vector<Rect>                        ctrl_rects{};
+        std::vector<Rect>                        info_rects{};
+        std::vector<Rect>                        reset_rects{};
     };
     void PopulatePluginCardParams(PluginCardState& cs, Language lang) noexcept;
     static float ReadPluginParamNum(const qv::core::AppConfig& cfg,
@@ -335,6 +337,13 @@ private:
                                     std::string_view plugin_id,
                                     const qv::core::PluginParamReflect& pr,
                                     float val) noexcept;
+    static bool IsPluginParamModified(const qv::core::AppConfig& cfg,
+                                      std::string_view plugin_id,
+                                      const qv::core::PluginParamReflect& pr) noexcept;
+    static void ResetPluginParamToDefault(qv::core::AppConfig& cfg,
+                                          qv::core::IPluginHost* host,
+                                          std::string_view plugin_id,
+                                          const qv::core::PluginParamReflect& pr) noexcept;
     qv::core::IPluginHost*       plugin_host_ = nullptr;
     std::vector<PluginCardState> plugin_cards_{};
     Rect                         pl_open_dir_rect_{};
@@ -342,6 +351,11 @@ private:
     int32_t                      hover_pl_bar_btn_ = -1; // 0=open_dir, 1=rescan
     int32_t                      hover_pl_card_ = -1;
     int32_t                      hover_pl_param_ = -1;
+    int32_t                      hover_pl_info_card_ = -1;
+    int32_t                      hover_pl_info_param_ = -1;
+    int32_t                      hover_pl_reset_card_ = -1;
+    int32_t                      hover_pl_reset_param_ = -1;
+    int8_t                       hover_pl_slider_sub_ = 0; // 0=none, 1=left<, 2=body, 3=right>
     int32_t                      drag_pl_card_ = -1;
     int32_t                      drag_pl_param_ = -1;
     Rect                         drag_pl_rect_{};

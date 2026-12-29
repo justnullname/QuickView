@@ -202,9 +202,89 @@ void SettingsView::WritePluginParamNum(qv::core::AppConfig& cfg,
     if (host) (void)host->ApplyPluginParamNumber(plugin_id, pr.id, val);
 }
 
-bool SettingsView::HandlePluginListMove(float x, float y, float, const Rect&,
+bool SettingsView::IsPluginParamModified(const qv::core::AppConfig& cfg,
+                                         std::string_view plugin_id,
+                                         const qv::core::PluginParamReflect& pr) noexcept {
+    if (pr.type == QVX_PARAM_TYPE_ACTION) return false;
+    if (pr.binding == qv::core::PluginParamBinding::ActivePreset) {
+        if (const auto* pc = cfg.FindPluginConfig(plugin_id); pc && !pc->active_preset.empty() && !pr.enum_keys.empty()) {
+            const int32_t def_i = std::clamp<int32_t>(pr.enum_default, 0, static_cast<int32_t>(pr.enum_keys.size()) - 1);
+            return pc->active_preset != pr.enum_keys[static_cast<size_t>(def_i)];
+        }
+        return false;
+    }
+    if (pr.type == QVX_PARAM_TYPE_STRING) {
+        std::string cur = pr.str_default;
+        return cfg.GetPluginParamString(plugin_id, pr.id, cur) && cur != pr.str_default;
+    }
+    float cur = 0.0f;
+    if (!cfg.GetPluginParamNumber(plugin_id, pr.id, cur)) return false;
+    const float def_v = (pr.type == QVX_PARAM_TYPE_BOOL) ? (pr.bool_default ? 1.0f : 0.0f)
+                      : (pr.type == QVX_PARAM_TYPE_INT)  ? static_cast<float>(pr.int_default)
+                      : (pr.type == QVX_PARAM_TYPE_ENUM) ? static_cast<float>(pr.enum_default)
+                                                         : pr.float_default;
+    return std::fabs(cur - def_v) > 0.0005f;
+}
+
+void SettingsView::ResetPluginParamToDefault(qv::core::AppConfig& cfg,
+                                             qv::core::IPluginHost* host,
+                                             std::string_view plugin_id,
+                                             const qv::core::PluginParamReflect& pr) noexcept {
+    if (pr.binding == qv::core::PluginParamBinding::ActivePreset) {
+        if (!pr.enum_keys.empty()) {
+            const int32_t def_i = std::clamp<int32_t>(pr.enum_default, 0, static_cast<int32_t>(pr.enum_keys.size()) - 1);
+            cfg.FindOrAddPluginConfig(plugin_id).active_preset = pr.enum_keys[static_cast<size_t>(def_i)];
+        }
+        return;
+    }
+    if (pr.type == QVX_PARAM_TYPE_STRING) {
+        cfg.SetPluginParamString(plugin_id, pr.id, pr.str_default);
+        if (host) (void)host->ApplyPluginParamString(plugin_id, pr.id, pr.str_default);
+        return;
+    }
+    const float def_v = (pr.type == QVX_PARAM_TYPE_BOOL) ? (pr.bool_default ? 1.0f : 0.0f)
+                      : (pr.type == QVX_PARAM_TYPE_INT)  ? static_cast<float>(pr.int_default)
+                      : (pr.type == QVX_PARAM_TYPE_ENUM) ? static_cast<float>(pr.enum_default)
+                                                         : pr.float_default;
+    WritePluginParamNum(cfg, host, plugin_id, pr, def_v);
+}
+
+void SettingsView::ClearPluginPopupState() noexcept {
+    open_pl_enum_card_ = -1; open_pl_enum_param_ = -1; pl_enum_anchor_ = Rect{};
+    drag_pl_card_ = -1; drag_pl_param_ = -1;
+    hover_pl_bar_btn_ = -1; hover_pl_card_ = -1; hover_pl_param_ = -1;
+    hover_pl_info_card_ = -1; hover_pl_info_param_ = -1;
+    hover_pl_reset_card_ = -1; hover_pl_reset_param_ = -1;
+    hover_pl_slider_sub_ = 0;
+}
+
+void SettingsView::CancelPluginStringEdit() noexcept {
+    edit_pl_card_ = -1; edit_pl_param_ = -1;
+    plugin_str_field_.SetFocused(false);
+    plugin_str_field_.Clear();
+}
+
+bool SettingsView::CommitPluginStringEdit(qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept {
+    if (edit_pl_card_ < 0 || edit_pl_param_ < 0) return false;
+    if (static_cast<size_t>(edit_pl_card_) < plugin_cards_.size()) {
+        const auto& cs = plugin_cards_[static_cast<size_t>(edit_pl_card_)];
+        if (static_cast<size_t>(edit_pl_param_) < cs.params.size()) {
+            const auto& pr = cs.params[static_cast<size_t>(edit_pl_param_)];
+            cfg.SetPluginParamString(cs.plugin_id, pr.id, plugin_str_field_.Text());
+            if (plugin_host_) (void)plugin_host_->ApplyPluginParamString(cs.plugin_id, pr.id, plugin_str_field_.Text());
+            out.config_changed = true; out.dirty_domain_mask |= qv::core::kDomPlugins;
+        }
+    }
+    CancelPluginStringEdit();
+    out.focus_changed = true; out.needs_redraw = true;
+    return true;
+}
+
+bool SettingsView::HandlePluginListMove(float x, float y, float dpi, const Rect&,
                                         const qv::core::AppConfig&, SettingsActionResult& out) noexcept {
-    int32_t hb = -1, hc = -1, hp = -1;
+    const float s = (dpi > 0.25f) ? dpi : 1.0f;
+    int32_t hb = -1, hc = -1, hp = -1, hic = -1, hip = -1, hrc = -1, hrp = -1;
+    int8_t hsub = 0;
     if (pl_open_dir_rect_.Contains(x, y)) hb = 0;
     else if (pl_rescan_rect_.Contains(x, y)) hb = 1;
     else {
@@ -214,14 +294,34 @@ bool SettingsView::HandlePluginListMove(float x, float y, float, const Rect&,
             if (cs.header_rect.Contains(x, y)) { hc = static_cast<int32_t>(ci); break; }
             if (cs.expanded) {
                 for (size_t pi = 0; pi < cs.ctrl_rects.size(); ++pi) {
-                    if (cs.ctrl_rects[pi].Contains(x, y)) { hc = static_cast<int32_t>(ci); hp = static_cast<int32_t>(pi); break; }
+                    if (pi < cs.info_rects.size() && cs.info_rects[pi].Contains(x, y)) {
+                        hic = static_cast<int32_t>(ci); hip = static_cast<int32_t>(pi); break;
+                    }
+                    if (pi < cs.reset_rects.size() && cs.reset_rects[pi].Contains(x, y)) {
+                        hrc = static_cast<int32_t>(ci); hrp = static_cast<int32_t>(pi); break;
+                    }
+                    if (cs.ctrl_rects[pi].Contains(x, y)) {
+                        hc = static_cast<int32_t>(ci); hp = static_cast<int32_t>(pi);
+                        const auto& pr = cs.params[pi];
+                        if (pr.type == QVX_PARAM_TYPE_INT || pr.type == QVX_PARAM_TYPE_FLOAT) {
+                            const float sw = std::min(DpToPx(22.0f, s), cs.ctrl_rects[pi].w * 0.35f);
+                            hsub = (x < cs.ctrl_rects[pi].x + sw) ? 1 : ((x > cs.ctrl_rects[pi].Right() - sw) ? 3 : 2);
+                        }
+                        break;
+                    }
                 }
-                if (hc >= 0) break;
+                if (hc >= 0 || hic >= 0 || hrc >= 0) break;
             }
         }
     }
-    if (hb != hover_pl_bar_btn_ || hc != hover_pl_card_ || hp != hover_pl_param_) {
-        hover_pl_bar_btn_ = hb; hover_pl_card_ = hc; hover_pl_param_ = hp; out.needs_redraw = true;
+    if (hb != hover_pl_bar_btn_ || hc != hover_pl_card_ || hp != hover_pl_param_ ||
+        hic != hover_pl_info_card_ || hip != hover_pl_info_param_ ||
+        hrc != hover_pl_reset_card_ || hrp != hover_pl_reset_param_ || hsub != hover_pl_slider_sub_) {
+        hover_pl_bar_btn_ = hb; hover_pl_card_ = hc; hover_pl_param_ = hp;
+        hover_pl_info_card_ = hic; hover_pl_info_param_ = hip;
+        hover_pl_reset_card_ = hrc; hover_pl_reset_param_ = hrp;
+        hover_pl_slider_sub_ = hsub;
+        out.needs_redraw = true;
     }
     return true;
 }
@@ -242,8 +342,9 @@ bool SettingsView::HandlePluginSliderDrag(float x, qv::core::AppConfig& cfg, Set
     return true;
 }
 
-bool SettingsView::HandlePluginListClick(float x, float y, float, const Rect&,
+bool SettingsView::HandlePluginListClick(float x, float y, float dpi, const Rect&,
                                          qv::core::AppConfig& cfg, SettingsActionResult& out) noexcept {
+    const float s = (dpi > 0.25f) ? dpi : 1.0f;
     if (pl_open_dir_rect_.Contains(x, y)) {
         out.action_id = SettingsActionId::OpenPluginsDir;
         out.needs_redraw = true;
@@ -284,6 +385,11 @@ bool SettingsView::HandlePluginListClick(float x, float y, float, const Rect&,
         }
         if (!cs.expanded) continue;
         for (size_t pi = 0; pi < cs.ctrl_rects.size(); ++pi) {
+            if (pi < cs.reset_rects.size() && cs.reset_rects[pi].Contains(x, y)) {
+                ResetPluginParamToDefault(cfg, plugin_host_, cs.plugin_id, cs.params[pi]);
+                out.config_changed = true; out.dirty_domain_mask |= qv::core::kDomPlugins; out.needs_redraw = true;
+                return true;
+            }
             if (!cs.ctrl_rects[pi].Contains(x, y)) continue;
             const auto& pr = cs.params[pi];
             if (pr.type == QVX_PARAM_TYPE_BOOL) {
@@ -291,9 +397,22 @@ bool SettingsView::HandlePluginListClick(float x, float y, float, const Rect&,
                 WritePluginParamNum(cfg, plugin_host_, cs.plugin_id, pr, (val >= 0.5f) ? 0.0f : 1.0f);
                 out.config_changed = true; out.dirty_domain_mask |= qv::core::kDomPlugins; out.needs_redraw = true;
             } else if (pr.type == QVX_PARAM_TYPE_INT || pr.type == QVX_PARAM_TYPE_FLOAT) {
-                drag_pl_card_ = static_cast<int32_t>(ci); drag_pl_param_ = static_cast<int32_t>(pi);
-                drag_pl_rect_ = cs.ctrl_rects[pi];
-                (void)HandlePluginSliderDrag(x, cfg, out);
+                const float sw = std::min(DpToPx(22.0f, s), cs.ctrl_rects[pi].w * 0.35f);
+                const bool is_i = (pr.type == QVX_PARAM_TYPE_INT);
+                const float mn = is_i ? static_cast<float>(pr.int_min) : pr.float_min;
+                const float mx = is_i ? static_cast<float>(pr.int_max) : pr.float_max;
+                const float st = is_i ? static_cast<float>(std::max<int32_t>(1, pr.int_step)) : std::max(0.001f, pr.float_step);
+                if (x < cs.ctrl_rects[pi].x + sw || x > cs.ctrl_rects[pi].Right() - sw) {
+                    const float dir = (x < cs.ctrl_rects[pi].x + sw) ? -1.0f : 1.0f;
+                    float nv = std::clamp(ReadPluginParamNum(cfg, cs.plugin_id, pr) + dir * st, mn, mx);
+                    if (is_i) nv = std::round(nv);
+                    WritePluginParamNum(cfg, plugin_host_, cs.plugin_id, pr, nv);
+                    out.config_changed = true; out.dirty_domain_mask |= qv::core::kDomPlugins; out.needs_redraw = true;
+                } else {
+                    drag_pl_card_ = static_cast<int32_t>(ci); drag_pl_param_ = static_cast<int32_t>(pi);
+                    drag_pl_rect_ = cs.ctrl_rects[pi];
+                    (void)HandlePluginSliderDrag(x, cfg, out);
+                }
             } else if (pr.type == QVX_PARAM_TYPE_ENUM) {
                 open_pl_enum_card_ = static_cast<int32_t>(ci); open_pl_enum_param_ = static_cast<int32_t>(pi);
                 pl_enum_anchor_ = cs.ctrl_rects[pi]; dropdown_scroll_off_ = 0; hover_dropdown_opt_ = 0;

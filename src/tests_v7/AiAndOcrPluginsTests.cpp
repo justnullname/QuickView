@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "qv_core/hotkey_table.h"
 #include "qv_core/ocr_service.h"
 #include "qv_core/pixel_frame.h"
 #include "qv_core/plugin_host.h"
@@ -472,6 +473,10 @@ TEST(AiAndOcrPluginsTests, RealAiPluginsLoadAndSmoke) {
     auto host = qv::core::CreatePluginHost(loader.get(), fs_obj.get(), &cfg);
 
     using PfnQvxInit = bool (*)(const QVX_HostServices*, const QVX_PluginHeader**);
+    QVX_HostServices fallback_hs{};
+    fallback_hs.struct_size = sizeof(QVX_HostServices);
+    fallback_hs.abi_version = QVX_ABI_VERSION_CURRENT;
+    const QVX_HostServices* init_hs = host->HostServices() ? host->HostServices() : &fallback_hs;
     auto probe_plugin = [&](const char* fname, uint32_t iface_id, uint32_t iface_ver) {
         const std::string qvx = find_qvx(fname);
         if (qvx.empty()) return;
@@ -480,7 +485,7 @@ TEST(AiAndOcrPluginsTests, RealAiPluginsLoadAndSmoke) {
         auto fn_init = reinterpret_cast<PfnQvxInit>(loader->ResolveSymbol(mod, "qvx_init"));
         ASSERT_NE(fn_init, nullptr) << fname;
         const QVX_PluginHeader* hdr = nullptr;
-        if (fn_init(host->HostServices(), &hdr) && hdr && hdr->get_interface) {
+        if (fn_init(init_hs, &hdr) && hdr && hdr->get_interface) {
             EXPECT_NE(hdr->get_interface(iface_id, iface_ver), nullptr) << fname;
             std::vector<qv::core::PluginPresetReflect> presets;
             qv::core::PluginSlotCaps caps{};
@@ -524,6 +529,159 @@ TEST(AiAndOcrPluginsTests, RealAiPluginsLoadAndSmoke) {
             }
         }
     }
+}
+
+TEST(AiAndOcrPluginsTests, SrPluginV040ContributesReverseActionAndVisibleIf) {
+    namespace fs = std::filesystem;
+    const fs::path sr_dir = fs::path(QV_FIXTURES_DIR).parent_path().parent_path() / "out" / "build" / "Release-LTO" / "plugins" / "sr" / "sr_ncnn_vulkan";
+    if (!fs::exists(sr_dir / "sr_ncnn_vulkan.qvx") || !fs::exists(sr_dir / "manifest.json")) {
+        GTEST_SKIP() << "sr_ncnn_vulkan v0.4.0 not built";
+    }
+    auto loader = qv::pal::CreateWin32PluginLoader();
+    auto wfs = qv::pal::CreateWin32FileSystem();
+    qv::core::ConfigStore cfg;
+    auto host = qv::core::CreatePluginHost(loader.get(), wfs.get(), &cfg);
+    const fs::path data_root = fs::temp_directory_path() / "qv_sr_v040_test_data";
+    std::error_code ec; fs::create_directories(data_root, ec);
+    ASSERT_TRUE(host->ScanManifestsStatic({{sr_dir.parent_path().string(), false, true, false}}, data_root.string(), "en-US"));
+
+    const auto* desc = host->FindPlugin("com.quickview.sr.ncnn_vulkan");
+    ASSERT_NE(desc, nullptr);
+    EXPECT_EQ(desc->abi_version.major, 3u);
+    EXPECT_EQ(desc->abi_version.minor, 3u);
+    EXPECT_TRUE(desc->has_min_host_version);
+    EXPECT_EQ(desc->min_host_version.major, 7u);
+    EXPECT_FALSE(desc->incompatible_abi);
+    ASSERT_EQ(desc->commands.size(), 1u);
+    EXPECT_EQ(desc->commands[0].id, "ext.com.quickview.sr.ncnn_vulkan.upscale");
+    EXPECT_TRUE(desc->commands[0].bindable);
+    EXPECT_FALSE(desc->commands[0].icon_svg_path.empty());
+    ASSERT_EQ(desc->menu_items.size(), 1u);
+    EXPECT_EQ(desc->menu_items[0].group, "tools");
+    ASSERT_EQ(desc->keybindings.size(), 1u);
+    EXPECT_EQ(desc->keybindings[0].vk, static_cast<uint16_t>('S'));
+    EXPECT_EQ(desc->keybindings[0].modifiers, qv::core::kHkModShift);
+
+    struct ActionCap {
+        qv::core::IPluginHost* host = nullptr;
+        bool called = false;
+        std::string pid{};
+        std::string action{};
+        std::string params{};
+    } cap{host.get()};
+    qv::core::PluginHostCallbacks cbs{};
+    cbs.ctx = &cap;
+    cbs.on_host_action = [](void* c, std::string_view pid, std::string_view act, std::string_view json) -> int32_t {
+        auto* a = static_cast<ActionCap*>(c);
+        a->called = true;
+        a->pid.assign(pid);
+        a->action.assign(act);
+        a->params.assign(json);
+        // Must execute unlocked so querying PluginHost inside handler never deadlocks.
+        EXPECT_NE(a->host->FindPlugin(pid), nullptr);
+        return QVX_OK;
+    };
+    host->SetCallbacks(cbs);
+
+    ASSERT_TRUE(host->EnsurePluginLoaded("com.quickview.sr.ncnn_vulkan"));
+    std::vector<qv::core::PluginParamReflect> params;
+    ASSERT_TRUE(host->QueryPluginParams("com.quickview.sr.ncnn_vulkan", params));
+    ASSERT_EQ(params.size(), 6u);
+    EXPECT_EQ(params[0].id, "auto_trigger");
+    EXPECT_EQ(params[1].id, "auto_max_width");
+    EXPECT_EQ(params[1].visible_if, "auto_trigger=1");
+    EXPECT_TRUE(params[1].format_str.starts_with("0="));
+    EXPECT_EQ(params[2].id, "auto_max_height");
+    EXPECT_EQ(params[2].visible_if, "auto_trigger=1");
+    EXPECT_TRUE(params[2].format_str.starts_with("0="));
+    EXPECT_EQ(params[3].id, "debounce_ms");
+    EXPECT_EQ(params[3].visible_if, "auto_trigger=1");
+    EXPECT_EQ(params[4].id, "open_in_compare");
+    EXPECT_EQ(params[5].id, "tile_size");
+    EXPECT_TRUE(params[5].format_str.starts_with("0="));
+    EXPECT_EQ(desc->commands[0].icon_svg_path.back(), 'Z');
+
+    EXPECT_EQ(host->ExecuteContributedCommand("com.quickview.sr.ncnn_vulkan", "upscale", "{\"open_compare\":false}"), QVX_OK);
+    EXPECT_TRUE(cap.called);
+    EXPECT_EQ(cap.pid, "com.quickview.sr.ncnn_vulkan");
+    EXPECT_EQ(cap.action, "image_processor.run");
+    EXPECT_EQ(cap.params, "{\"open_compare\":false}");
+
+    // Strict v3.3 ABI gate: old v3.0 host services must be rejected cleanly by qvx_init.
+    using PfnQvxInit = bool (*)(const QVX_HostServices*, const QVX_PluginHeader**);
+    void* mod = loader->LoadPluginModule((sr_dir / "sr_ncnn_vulkan.qvx").string());
+    ASSERT_NE(mod, nullptr);
+    auto fn_init = reinterpret_cast<PfnQvxInit>(loader->ResolveSymbol(mod, "qvx_init"));
+    ASSERT_NE(fn_init, nullptr);
+    QVX_HostServices old_hs{};
+    old_hs.struct_size = static_cast<uint32_t>(QVX_HOST_SERVICES_V3_0_SIZE);
+    old_hs.abi_version = QVX_ABI_VERSION;
+    const QVX_PluginHeader* out_hdr = nullptr;
+    EXPECT_FALSE(fn_init(&old_hs, &out_hdr));
+    host->ShutdownAllSafe();
+    fs::remove_all(data_root, ec);
+}
+
+TEST(AiAndOcrPluginsTests, SrDynamicStretchRoutingAndFastSwitchCache) {
+    EXPECT_FLOAT_EQ(qv::app::ComputeSrViewportStretchRatio(0.8f, false), 2.0f);
+    EXPECT_FLOAT_EQ(qv::app::ComputeSrViewportStretchRatio(1.0f, false), 2.0f);
+    EXPECT_FLOAT_EQ(qv::app::ComputeSrViewportStretchRatio(2.8f, true), 2.8f);
+
+    qv::core::ConfigStore cfg;
+    const auto def_p = qv::app::ReadSrPluginSchedulingParams(cfg.Config(), "com.quickview.sr.ncnn_vulkan");
+    EXPECT_FALSE(def_p.auto_trigger);
+    EXPECT_EQ(def_p.auto_max_width, 1080);
+    EXPECT_EQ(def_p.auto_max_height, 1080);
+    EXPECT_EQ(def_p.debounce_ms, 150);
+    EXPECT_TRUE(def_p.open_in_compare);
+    cfg.Config().SetPluginParamNumber("com.quickview.sr.ncnn_vulkan", "auto_trigger", 1.0f);
+    cfg.Config().SetPluginParamNumber("com.quickview.sr.ncnn_vulkan", "debounce_ms", 250.0f);
+    cfg.Config().SetPluginParamNumber("com.quickview.sr.ncnn_vulkan", "open_in_compare", 0.0f);
+    const auto mod_p = qv::app::ReadSrPluginSchedulingParams(cfg.Config(), "com.quickview.sr.ncnn_vulkan");
+    EXPECT_TRUE(mod_p.auto_trigger);
+    EXPECT_EQ(mod_p.debounce_ms, 250);
+    EXPECT_FALSE(mod_p.open_in_compare);
+
+    qv::app::SrCacheMatchQuery q{true, "a.png", "p1", "auto", 4.0f, "a.png", "p1", "auto", 2.5f};
+    EXPECT_TRUE(qv::app::CanFastSwitchCachedSr(q));
+    q.cached_scale_factor = 2.0f; q.required_scale = 3.0f;
+    EXPECT_FALSE(qv::app::CanFastSwitchCachedSr(q));
+    q.cached_scale_factor = 4.0f; q.required_scale = 2.5f;
+    q.cur_preset_id = "x4plus";
+    EXPECT_FALSE(qv::app::CanFastSwitchCachedSr(q));
+    q.cur_preset_id = "auto"; q.cur_path = "b.png";
+    EXPECT_FALSE(qv::app::CanFastSwitchCachedSr(q));
+    q.cur_path = "a.png"; q.has_cached_tex = false;
+    EXPECT_FALSE(qv::app::CanFastSwitchCachedSr(q));
+
+    namespace fs = std::filesystem;
+    const fs::path qvx = fs::path(QV_FIXTURES_DIR).parent_path().parent_path() / "out" / "build" / "Release-LTO" / "plugins" / "sr" / "sr_ncnn_vulkan" / "sr_ncnn_vulkan.qvx";
+    if (!fs::exists(qvx)) GTEST_SKIP() << "sr_ncnn_vulkan.qvx not found";
+    auto loader = qv::pal::CreateWin32PluginLoader();
+    auto wfs = qv::pal::CreateWin32FileSystem();
+    auto host = qv::core::CreatePluginHost(loader.get(), wfs.get(), &cfg);
+    using PfnQvxInit = bool (*)(const QVX_HostServices*, const QVX_PluginHeader**);
+    void* mod = loader->LoadPluginModule(qvx.string());
+    ASSERT_NE(mod, nullptr);
+    auto fn_init = reinterpret_cast<PfnQvxInit>(loader->ResolveSymbol(mod, "qvx_init"));
+    ASSERT_NE(fn_init, nullptr);
+    QVX_HostServices valid_hs{};
+    valid_hs.struct_size = sizeof(QVX_HostServices);
+    valid_hs.abi_version = QVX_ABI_VERSION_CURRENT;
+    const QVX_PluginHeader* hdr = nullptr;
+    ASSERT_TRUE(fn_init(&valid_hs, &hdr));
+    ASSERT_NE(hdr, nullptr);
+    const auto* vt = static_cast<const QVX_Processor_VTable*>(
+        hdr->get_interface(QVX_IFACE_IMAGE_PROCESSOR, QVX_PROCESSOR_INTERFACE_VERSION));
+    ASSERT_NE(vt, nullptr);
+    ASSERT_NE(vt->query_output_size, nullptr);
+    uint32_t ow = 0u, oh = 0u;
+    vt->query_output_size("realesr-animevideov3-auto", 256u, 256u, 1.5f, &ow, &oh);
+    EXPECT_EQ(ow, 512u); EXPECT_EQ(oh, 512u);
+    vt->query_output_size("realesr-animevideov3-auto", 256u, 256u, 2.8f, &ow, &oh);
+    EXPECT_EQ(ow, 768u); EXPECT_EQ(oh, 768u);
+    vt->query_output_size("realesr-animevideov3-auto", 256u, 256u, 3.6f, &ow, &oh);
+    EXPECT_EQ(ow, 1024u); EXPECT_EQ(oh, 1024u);
 }
 
 } // namespace

@@ -48,9 +48,10 @@ bool IsValidHeaderAbi(uint32_t abi_ver) noexcept {
 }
 
 struct HostPathCtx {
-    std::string* plugin_dir = nullptr;
-    std::string* data_dir = nullptr;
-    void*        host_impl = nullptr;
+    std::string*       plugin_dir = nullptr;
+    std::string*       data_dir = nullptr;
+    void*              host_impl = nullptr;
+    const std::string* plugin_id = nullptr;
 };
 
 struct CommandBindSlot {
@@ -112,7 +113,7 @@ public:
 
     void SetCallbacks(const PluginHostCallbacks& cb) noexcept override {
         std::lock_guard<std::mutex> lk(cb_mtx_);
-        const bool all_null = !cb.on_osd && !cb.get_context_json && !cb.on_file_changed;
+        const bool all_null = !cb.on_osd && !cb.get_context_json && !cb.on_file_changed && !cb.on_host_action;
         if (all_null && cb.ctx != nullptr) {
             if (callbacks_.ctx == cb.ctx) callbacks_ = PluginHostCallbacks{};
             return;
@@ -160,7 +161,7 @@ public:
             (void)loader_->EnsureDirUtf8(data_root);
         }
         slot->data_dir = std::make_unique<std::string>(std::move(data_root));
-        slot->path_ctx = HostPathCtx{slot->plugin_dir.get(), slot->data_dir.get(), this};
+        slot->path_ctx = HostPathCtx{slot->plugin_dir.get(), slot->data_dir.get(), this, &slot->plugin_id};
         slot->services = BuildHostServices(&slot->path_ctx);
 
         const QVX_PluginHeader* hdr = nullptr;
@@ -563,6 +564,13 @@ private:
             auto* p = static_cast<HostPathCtx*>(c); if (!p || !p->host_impl || !utf8) return;
             auto* self = static_cast<PluginHost*>(p->host_impl); std::lock_guard<std::mutex> lk(self->cb_mtx_);
             if (self->callbacks_.on_file_changed) self->callbacks_.on_file_changed(self->callbacks_.ctx, utf8);
+        };
+        hs.request_host_action = [](void* c, const char* action, const char* json) -> int32_t {
+            auto* p = static_cast<HostPathCtx*>(c); if (!p || !p->host_impl || !p->plugin_id || !action) return QVX_E_INVALIDARG;
+            auto* self = static_cast<PluginHost*>(p->host_impl);
+            decltype(PluginHostCallbacks::on_host_action) fn = nullptr; void* uctx = nullptr;
+            { std::lock_guard<std::mutex> lk(self->cb_mtx_); fn = self->callbacks_.on_host_action; uctx = self->callbacks_.ctx; }
+            return fn ? fn(uctx, *p->plugin_id, action, json ? json : "") : QVX_E_NOTIMPL;
         };
         return hs;
     }

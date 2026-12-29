@@ -41,7 +41,7 @@ extern const char kI18nBlob_en[] =
     "Zoom Mode (In)\0" "Select upscaling algorithm:\n• Auto: Smart content-aware detection (FSR for photos/CG, Nearest for pixel art)\n• Linear: Fast bilinear smoothing\n• Nearest: Sharp pixel grid for pixel art\n• HQ Cubic: Ultra-smooth bicubic filter\n• AMD FSR 1.0: Edge-adaptive spatial super-resolution with RCAS sharpening\0" "Zoom Mode (Out)\0" "Edge Nav Click\0"
     "Show OSD Notification\0" "Name\0" "Date Modified\0" "Date Taken (EXIF)\0"
     "Size\0" "Type\0" "Render\0" "HDR\0"
-    "System\0" "AI Model\0" "Plugin Parameters\0" "AI Super-Resolution Processing...\0"
+    "System\0" "Model / Preset\0" "Plugin Parameters\0" "AI Super-Resolution Processing...\0"
     "✗ AI Super-Resolution Failed\0" "Color Management\0" "Advanced Color (HDR)\0" "Untagged Image Fallback\0"
     "HDR Tone Mapping\0" "Spline Knee Point\0" "HDR Tone Mapping strategy:\nDetermines how HDR images are displayed when exceeding monitor capabilities.\nSpline: High-fidelity highlight roll-off using piecewise spline (Recommended).\nColorimetric: Strict luminance mapping; highlights exceeding the monitor limit are clipped.\nBT.2390 (EETF): ITU-R BT.2390 EETF curve for high-fidelity tone mapping.\0" "0 = Auto (Calculated based on image luminance).\nThe value represents the ratio of the monitor's peak luminance. Brightness below this knee point maps 1:1, while brightness above is smoothly compressed using a spline curve.\n(Recommended: 0.4 - 0.75)\0"
     "HDR Peak Brightness (Nits)\0" "Set to 0 to use system detected brightness.\0" "HDR Highlight Desaturation Range\0" "Start threshold for highlight desaturation. 0.0 means desaturate all brightness, 1.0 means no desaturation. Recommended default is 0.18.\0"

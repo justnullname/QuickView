@@ -189,7 +189,7 @@ void ViewerPluginBridge::BindToSession(ViewerSession& session, ViewerUiBridge& u
         session.services_.config_store.Config().toolbar_layouts);
     ui_bridge.Root().Settings().SetPluginHost(host);
 
-    osd_cb_ctx_ = {this, session.window_.get()};
+    osd_cb_ctx_ = {this, session.window_.get(), &session, &ui_bridge};
     qv::core::PluginHostCallbacks cbs{};
     cbs.ctx = &osd_cb_ctx_;
     cbs.on_osd = [](void* ctx, std::string_view text, uint32_t dur_ms, float prog, bool crit) {
@@ -202,6 +202,18 @@ void ViewerPluginBridge::BindToSession(ViewerSession& session, ViewerUiBridge& u
             }
         }
         if (c->win) static_cast<qv::pal::IWindow*>(c->win)->PostWindowAppMsg(kMsgPluginOsd, 0, 0);
+    };
+    cbs.on_host_action = [](void* ctx, std::string_view pid,
+                            std::string_view action, std::string_view json) -> int32_t {
+        auto* c = static_cast<OsdCbCtx*>(ctx);
+        if (!c || !c->self || !c->session || !c->ui_bridge) return QVX_E_FAIL;
+        if (action == "image_processor.run") {
+            return c->self->sr_bridge_.TriggerUpscaleForPlugin(
+                       *c->session, *c->ui_bridge, pid, false, json)
+                       ? QVX_OK
+                       : QVX_S_FALSE;
+        }
+        return QVX_E_NOTIMPL;
     };
     host->SetCallbacks(cbs);
     ocr_bridge_.RegisterCommands(session, ui_bridge);
@@ -230,7 +242,7 @@ void ViewerPluginBridge::OnPluginConfigChanged(ViewerSession& session, ViewerUiB
                                      session.services_.config_store);
     ui_bridge.Root().Toolbar().LayoutConfig().ApplyConfigLayout(
         session.services_.config_store.Config().toolbar_layouts);
-    sr_bridge_.RefreshRegistration(session, ui_bridge);
+    sr_bridge_.OnPluginConfigChanged(session, ui_bridge);
     ocr_bridge_.OnPluginConfigChanged();
     if (book_mode_.IsActive()) {
         book_mode_.InvalidateForPluginParamChange(session, {});
@@ -439,6 +451,8 @@ void ViewerPluginBridge::DetachCallbacks(qv::core::IPluginHost* host) noexcept {
         host->SetCallbacks(clear_mine);
         bound_ = false;
     }
+    osd_cb_ctx_.session = nullptr;
+    osd_cb_ctx_.ui_bridge = nullptr;
 }
 
 } // namespace qv::app

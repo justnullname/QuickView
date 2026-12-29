@@ -188,6 +188,26 @@ void SettingsView::EmitHoverTooltips(qv::rhi::ISdfUiBatcher& b, const UiTokens& 
             }
         }
     }
+    if (open_pl_enum_card_ < 0 && hover_pl_info_card_ >= 0 &&
+        static_cast<size_t>(hover_pl_info_card_) < plugin_cards_.size()) {
+        const auto& cs = plugin_cards_[static_cast<size_t>(hover_pl_info_card_)];
+        const size_t pi = static_cast<size_t>(hover_pl_info_param_);
+        if (hover_pl_info_param_ >= 0 && pi < cs.params.size() && pi < cs.info_rects.size() &&
+            !cs.info_rects[pi].Empty() && !cs.params[pi].tooltip_utf8.empty()) {
+            widgets::DrawTooltip(b, tok, cs.info_rects[pi], panel_rect_, cs.params[pi].tooltip_utf8, 1.0f);
+            return;
+        }
+    }
+    if (open_pl_enum_card_ < 0 && hover_pl_reset_card_ >= 0 &&
+        static_cast<size_t>(hover_pl_reset_card_) < plugin_cards_.size()) {
+        const auto& cs = plugin_cards_[static_cast<size_t>(hover_pl_reset_card_)];
+        const size_t pi = static_cast<size_t>(hover_pl_reset_param_);
+        if (hover_pl_reset_param_ >= 0 && pi < cs.reset_rects.size() && !cs.reset_rects[pi].Empty()) {
+            widgets::DrawTooltip(b, tok, cs.reset_rects[pi], panel_rect_,
+                                 GetString(lang, StringId::Settings_Action_Restore), 1.0f);
+            return;
+        }
+    }
 }
 
 bool SettingsView::NeedsAnimTick() const noexcept {

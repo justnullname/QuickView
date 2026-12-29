@@ -214,6 +214,12 @@ typedef struct QVX_HostServices {
         void*       host_ctx,
         const char* file_path_utf8
     );
+    // Universal reverse command socket (action_utf8 e.g. "image_processor.run").
+    int32_t (*request_host_action)(
+        void*       host_ctx,
+        const char* action_utf8,
+        const char* params_json_utf8
+    );
 } QVX_HostServices;
 
 #define QVX_HOST_SERVICES_V3_0_SIZE offsetof(QVX_HostServices, show_osd)

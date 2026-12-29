@@ -9,7 +9,7 @@
 #define NOMINMAX
 #endif
 
-#include "Plugin/qvx_sdk.hpp"
+#include "qvx_sdk.hpp"
 #include <d3d11.h>
 #include <d3d11_1.h>
 #include <dxgi1_4.h>
@@ -49,6 +49,11 @@ static QVX_HostServices g_hostServices{};
 static bool g_hasHostServices = false;
 static std::vector<NcnnVulkanContextImpl*> g_activeContexts;
 static float g_defaultTileSize = 0.0f;
+static std::atomic<bool> g_autoTrigger{false};
+static std::atomic<int32_t> g_autoMaxWidth{1080};
+static std::atomic<int32_t> g_autoMaxHeight{1080};
+static std::atomic<int32_t> g_debounceMs{150};
+static std::atomic<bool> g_openInCompare{true};
 
 static std::wstring Utf8ToWideLocal(const char* utf8) {
     if (!utf8 || utf8[0] == '\0') return {};
@@ -715,15 +720,71 @@ static const QVX_ProcPresetInfo kPresetTables[8][7] = {
     }
 };
 
-static const QVX_ParamDesc kParamTables[8][1] = {
-    { qvx::MakeIntSliderParam("tile_size", "Tile Size", "Specify GPU VRAM tile dimension for neural inference (0 = Auto). 256~384 for low VRAM, 400~640 for high VRAM.", 0, 640, 0, 32, "%d px") },
-    { qvx::MakeIntSliderParam("tile_size", "瓦片尺寸", "指定单次推理的显存切片大小（0 为自适应智能切片）。显存较小建议 256~384，显存充足建议 400~640。", 0, 640, 0, 32, "%d px") },
-    { qvx::MakeIntSliderParam("tile_size", "顯存分塊大小", "指定單次推論的顯存切片大小（0 為自適應智慧切片）。顯存較小建議 256~384，顯存充足建議 400~640。", 0, 640, 0, 32, "%d px") },
-    { qvx::MakeIntSliderParam("tile_size", "タイルサイズ", "推論時のVRAMタイルサイズを指定します（0は自動適応）。VRAMが少ない場合は256-384、十分な場合は400-640を推奨。", 0, 640, 0, 32, "%d px") },
-    { qvx::MakeIntSliderParam("tile_size", "Размер тайла", "Размер тайла видеопамяти при инференсе (0 = авто). 256–384 для малого VRAM, 400–640 для мощных GPU.", 0, 640, 0, 32, "%d px") },
-    { qvx::MakeIntSliderParam("tile_size", "Kachelgröße", "VRAM-Kachelgröße für die Inferenz festlegen (0 = Auto). 256–384 für wenig VRAM, 400–640 für viel VRAM.", 0, 640, 0, 32, "%d px") },
-    { qvx::MakeIntSliderParam("tile_size", "Tamaño de mosaico", "Dimensión de mosaico VRAM para la inferencia (0 = Auto). 256–384 para poca VRAM, 400–640 recomendada.", 0, 640, 0, 32, "%d px") },
-    { qvx::MakeIntSliderParam("tile_size", "Taille de tuile", "Dimension des tuiles VRAM pour l'inférence (0 = Auto). 256–384 si VRAM limitée, 400–640 recommandé.", 0, 640, 0, 32, "%d px") }
+static const QVX_ParamDesc kParamTables[8][6] = {
+    { // 0: en-US
+        qvx::MakeToggleParam("auto_trigger", "Auto-Trigger on Zoom", "Automatically run super-resolution when zooming past 100%.", false, nullptr, "Trigger & Scheduling"),
+        qvx::MakeIntSliderParam("auto_max_width", "Auto Max Width", "Skip auto-trigger when image width exceeds this limit (0 = Unlimited).", 0, 8192, 1080, 64, "0=Unlimited|%d px", nullptr, "Trigger & Scheduling", "auto_trigger=1"),
+        qvx::MakeIntSliderParam("auto_max_height", "Auto Max Height", "Skip auto-trigger when image height exceeds this limit (0 = Unlimited).", 0, 8192, 1080, 64, "0=Unlimited|%d px", nullptr, "Trigger & Scheduling", "auto_trigger=1"),
+        qvx::MakeIntSliderParam("debounce_ms", "Debounce Delay", "Wait time after zooming before starting auto super-resolution.", 0, 5000, 150, 50, "%d ms", nullptr, "Trigger & Scheduling", "auto_trigger=1"),
+        qvx::MakeToggleParam("open_in_compare", "Open in Split Compare", "Open split-curtain compare view after manual super-resolution.", true, nullptr, "Trigger & Scheduling"),
+        qvx::MakeIntSliderParam("tile_size", "Tile Size", "Specify GPU VRAM tile dimension for neural inference (0 = Auto). 256~384 for low VRAM, 400~640 for high VRAM.", 0, 640, 0, 32, "0=Auto|%d px", nullptr, "Inference Performance")
+    },
+    { // 1: zh-CN
+        qvx::MakeToggleParam("auto_trigger", "放大时自动触发", "缩放超过 100% 时自动运行 AI 超分辨率。", false, nullptr, "触发与调度"),
+        qvx::MakeIntSliderParam("auto_max_width", "自动触发最大宽度", "原图宽度超过该阈值时跳过自动超分（0 表示不限）。", 0, 8192, 1080, 64, "0=不限|%d px", nullptr, "触发与调度", "auto_trigger=1"),
+        qvx::MakeIntSliderParam("auto_max_height", "自动触发最大高度", "原图高度超过该阈值时跳过自动超分（0 表示不限）。", 0, 8192, 1080, 64, "0=不限|%d px", nullptr, "触发与调度", "auto_trigger=1"),
+        qvx::MakeIntSliderParam("debounce_ms", "触发防抖延迟", "停止缩放后等待多久启动自动超分辨率。", 0, 5000, 150, 50, "%d ms", nullptr, "触发与调度", "auto_trigger=1"),
+        qvx::MakeToggleParam("open_in_compare", "完成后进入卷帘对比", "手动超分辨率完成后自动打开原图与超分对比视图。", true, nullptr, "触发与调度"),
+        qvx::MakeIntSliderParam("tile_size", "瓦片尺寸", "指定单次推理的显存切片大小（0 为自适应智能切片）。显存较小建议 256~384，显存充足建议 400~640。", 0, 640, 0, 32, "0=自动|%d px", nullptr, "推理性能")
+    },
+    { // 2: zh-TW
+        qvx::MakeToggleParam("auto_trigger", "放大時自動觸發", "縮放超過 100% 時自動執行 AI 超解析度。", false, nullptr, "觸發與排程"),
+        qvx::MakeIntSliderParam("auto_max_width", "自動觸發最大寬度", "原圖寬度超過此上限時略過自動超解析（0 表示不限）。", 0, 8192, 1080, 64, "0=不限|%d px", nullptr, "觸發與排程", "auto_trigger=1"),
+        qvx::MakeIntSliderParam("auto_max_height", "自動觸發最大高度", "原圖高度超過此上限時略過自動超解析（0 表示不限）。", 0, 8192, 1080, 64, "0=不限|%d px", nullptr, "觸發與排程", "auto_trigger=1"),
+        qvx::MakeIntSliderParam("debounce_ms", "觸發防抖延遲", "停止縮放後等待多久啟動自動超解析度。", 0, 5000, 150, 50, "%d ms", nullptr, "觸發與排程", "auto_trigger=1"),
+        qvx::MakeToggleParam("open_in_compare", "完成後進入捲簾對比", "手動超解析度完成後自動開啟原圖與超解析對比視圖。", true, nullptr, "觸發與排程"),
+        qvx::MakeIntSliderParam("tile_size", "顯存分塊大小", "指定單次推論的顯存切片大小（0 為自適應智慧切片）。顯存較小建議 256~384，顯存充足建議 400~640。", 0, 640, 0, 32, "0=自動|%d px", nullptr, "推論效能")
+    },
+    { // 3: ja-JP
+        qvx::MakeToggleParam("auto_trigger", "拡大時に自動実行", "100% を超えて拡大した際に AI 超解像を自動実行します。", false, nullptr, "トリガーと制御"),
+        qvx::MakeIntSliderParam("auto_max_width", "自動実行の最大幅", "元画像の幅がこの上限を超える場合は自動超解像をスキップします（0=無制限）。", 0, 8192, 1080, 64, "0=無制限|%d px", nullptr, "トリガーと制御", "auto_trigger=1"),
+        qvx::MakeIntSliderParam("auto_max_height", "自動実行の最大高さ", "元画像の高さがこの上限を超える場合は自動超解像をスキップします（0=無制限）。", 0, 8192, 1080, 64, "0=無制限|%d px", nullptr, "トリガーと制御", "auto_trigger=1"),
+        qvx::MakeIntSliderParam("debounce_ms", "デバウンス遅延", "ズーム停止後に自動超解像を開始するまでの待機時間。", 0, 5000, 150, 50, "%d ms", nullptr, "トリガーと制御", "auto_trigger=1"),
+        qvx::MakeToggleParam("open_in_compare", "比較ビューで開く", "手動超解像の完了後に自動で比較表示を開きます。", true, nullptr, "トリガーと制御"),
+        qvx::MakeIntSliderParam("tile_size", "タイルサイズ", "推論時のVRAMタイルサイズを指定します（0は自動適応）。VRAMが少ない場合は256-384、十分な場合は400-640を推奨。", 0, 640, 0, 32, "0=自動|%d px", nullptr, "推論パフォーマンス")
+    },
+    { // 4: ru-RU
+        qvx::MakeToggleParam("auto_trigger", "Автозапуск при зуме", "Автоматически запускать суперразрешение при масштабе выше 100%.", false, nullptr, "Запуск и планирование"),
+        qvx::MakeIntSliderParam("auto_max_width", "Макс. ширина авто", "Пропускать автозапуск, если ширина больше лимита (0 = без лимита).", 0, 8192, 1080, 64, "0=Без лимита|%d px", nullptr, "Запуск и планирование", "auto_trigger=1"),
+        qvx::MakeIntSliderParam("auto_max_height", "Макс. высота авто", "Пропускать автозапуск, если высота больше лимита (0 = без лимита).", 0, 8192, 1080, 64, "0=Без лимита|%d px", nullptr, "Запуск и планирование", "auto_trigger=1"),
+        qvx::MakeIntSliderParam("debounce_ms", "Задержка запуска", "Пауза после зума перед запуском авто-суперразрешения.", 0, 5000, 150, 50, "%d ms", nullptr, "Запуск и планирование", "auto_trigger=1"),
+        qvx::MakeToggleParam("open_in_compare", "Открывать сравнение", "Открывать режим сравнения после ручного суперразрешения.", true, nullptr, "Запуск и планирование"),
+        qvx::MakeIntSliderParam("tile_size", "Размер тайла", "Размер тайла видеопамяти при инференсе (0 = авто). 256–384 для малого VRAM, 400–640 для мощных GPU.", 0, 640, 0, 32, "0=Авто|%d px", nullptr, "Производительность")
+    },
+    { // 5: de-DE
+        qvx::MakeToggleParam("auto_trigger", "Beim Zoom automatisch ausführen", "Superauflösung automatisch starten, wenn über 100 % gezoomt wird.", false, nullptr, "Auslösung & Steuerung"),
+        qvx::MakeIntSliderParam("auto_max_width", "Auto max. Breite", "Automatischen Start überspringen, wenn die Breite größer ist (0 = unbegrenzt).", 0, 8192, 1080, 64, "0=Unbegrenzt|%d px", nullptr, "Auslösung & Steuerung", "auto_trigger=1"),
+        qvx::MakeIntSliderParam("auto_max_height", "Auto max. Höhe", "Automatischen Start überspringen, wenn die Höhe größer ist (0 = unbegrenzt).", 0, 8192, 1080, 64, "0=Unbegrenzt|%d px", nullptr, "Auslösung & Steuerung", "auto_trigger=1"),
+        qvx::MakeIntSliderParam("debounce_ms", "Verzögerung", "Wartezeit nach dem Zoom vor dem automatischen Start.", 0, 5000, 150, 50, "%d ms", nullptr, "Auslösung & Steuerung", "auto_trigger=1"),
+        qvx::MakeToggleParam("open_in_compare", "Im Vergleich öffnen", "Nach manueller Superauflösung die Vergleichsansicht öffnen.", true, nullptr, "Auslösung & Steuerung"),
+        qvx::MakeIntSliderParam("tile_size", "Kachelgröße", "VRAM-Kachelgröße für die Inferenz festlegen (0 = Auto). 256–384 für wenig VRAM, 400–640 für viel VRAM.", 0, 640, 0, 32, "0=Auto|%d px", nullptr, "Inferenz-Leistung")
+    },
+    { // 6: es-ES
+        qvx::MakeToggleParam("auto_trigger", "Activar al ampliar", "Ejecutar superresolución automáticamente al ampliar por encima del 100%.", false, nullptr, "Activación y control"),
+        qvx::MakeIntSliderParam("auto_max_width", "Ancho máx. auto", "Omitir activación automática si el ancho supera este límite (0 = sin límite).", 0, 8192, 1080, 64, "0=Sin límite|%d px", nullptr, "Activación y control", "auto_trigger=1"),
+        qvx::MakeIntSliderParam("auto_max_height", "Alto máx. auto", "Omitir activación automática si el alto supera este límite (0 = sin límite).", 0, 8192, 1080, 64, "0=Sin límite|%d px", nullptr, "Activación y control", "auto_trigger=1"),
+        qvx::MakeIntSliderParam("debounce_ms", "Retardo de espera", "Tiempo de espera tras el zoom antes de iniciar la ejecución automática.", 0, 5000, 150, 50, "%d ms", nullptr, "Activación y control", "auto_trigger=1"),
+        qvx::MakeToggleParam("open_in_compare", "Abrir en comparación", "Abrir vista comparativa tras la superresolución manual.", true, nullptr, "Activación y control"),
+        qvx::MakeIntSliderParam("tile_size", "Tamaño de mosaico", "Dimensión de mosaico VRAM para la inferencia (0 = Auto). 256–384 para poca VRAM, 400–640 recomendada.", 0, 640, 0, 32, "0=Auto|%d px", nullptr, "Rendimiento")
+    },
+    { // 7: fr-FR
+        qvx::MakeToggleParam("auto_trigger", "Déclenchement auto au zoom", "Lancer automatiquement la super-résolution au-delà de 100 %.", false, nullptr, "Déclenchement et contrôle"),
+        qvx::MakeIntSliderParam("auto_max_width", "Largeur max. auto", "Ignorer si la largeur dépasse cette limite (0 = illimité).", 0, 8192, 1080, 64, "0=Illimité|%d px", nullptr, "Déclenchement et contrôle", "auto_trigger=1"),
+        qvx::MakeIntSliderParam("auto_max_height", "Hauteur max. auto", "Ignorer si la hauteur dépasse cette limite (0 = illimité).", 0, 8192, 1080, 64, "0=Illimité|%d px", nullptr, "Déclenchement et contrôle", "auto_trigger=1"),
+        qvx::MakeIntSliderParam("debounce_ms", "Délai anti-rebond", "Attente après le zoom avant la super-résolution automatique.", 0, 5000, 150, 50, "%d ms", nullptr, "Déclenchement et contrôle", "auto_trigger=1"),
+        qvx::MakeToggleParam("open_in_compare", "Ouvrir en comparaison", "Ouvrir la vue comparative après une super-résolution manuelle.", true, nullptr, "Déclenchement et contrôle"),
+        qvx::MakeIntSliderParam("tile_size", "Taille de tuile", "Dimension des tuiles VRAM pour l'inférence (0 = Auto). 256–384 si VRAM limitée, 400–640 recommandé.", 0, 640, 0, 32, "0=Auto|%d px", nullptr, "Performance")
+    }
 };
 
 static void RefreshAssetInstallStatesLocked() {
@@ -1162,11 +1223,11 @@ static int32_t NcnnVulkan_SetLanguage(const char* lang_code) {
 }
 
 static uint32_t NcnnVulkan_GetParamCount(void) {
-    return 1u;
+    return 6u;
 }
 
 static const QVX_ParamDesc* NcnnVulkan_GetParamDesc(uint32_t index) {
-    if (index >= 1u) return nullptr;
+    if (index >= 6u) return nullptr;
     const size_t rawLoc = g_localeIdx.load(std::memory_order_acquire);
     const size_t locale = (rawLoc < 8u) ? rawLoc : 0u;
     return &kParamTables[locale][index];
@@ -1182,7 +1243,41 @@ static int32_t NcnnVulkan_SetParamNumber(const char* param_id, float val) {
         }
         return QVX_OK;
     }
+    if (strcmp(param_id, "auto_trigger") == 0) {
+        g_autoTrigger.store(val >= 0.5f, std::memory_order_release);
+        return QVX_OK;
+    }
+    if (strcmp(param_id, "auto_max_width") == 0) {
+        g_autoMaxWidth.store(std::clamp(static_cast<int32_t>(std::lround(val)), 0, 8192), std::memory_order_release);
+        return QVX_OK;
+    }
+    if (strcmp(param_id, "auto_max_height") == 0) {
+        g_autoMaxHeight.store(std::clamp(static_cast<int32_t>(std::lround(val)), 0, 8192), std::memory_order_release);
+        return QVX_OK;
+    }
+    if (strcmp(param_id, "debounce_ms") == 0) {
+        g_debounceMs.store(std::clamp(static_cast<int32_t>(std::lround(val)), 0, 5000), std::memory_order_release);
+        return QVX_OK;
+    }
+    if (strcmp(param_id, "open_in_compare") == 0) {
+        g_openInCompare.store(val >= 0.5f, std::memory_order_release);
+        return QVX_OK;
+    }
     return QVX_E_INVALIDARG;
+}
+
+static int32_t NcnnVulkan_ExecuteCommand(const char* cmd_id, const char* ctx_json) {
+    if (!cmd_id || strcmp(cmd_id, "upscale") != 0) return QVX_E_NOTIMPL;
+    int32_t (*req_fn)(void*, const char*, const char*) = nullptr;
+    void* hctx = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_ncnnGlobalMutex);
+        if (g_hasHostServices && g_hostServices.request_host_action) {
+            req_fn = g_hostServices.request_host_action;
+            hctx = g_hostServices.host_ctx;
+        }
+    }
+    return req_fn ? req_fn(hctx, "image_processor.run", ctx_json ? ctx_json : "{}") : QVX_E_NOTIMPL;
 }
 
 static uint32_t NcnnVulkan_GetAssetCount(void) {
@@ -1241,7 +1336,7 @@ static const void* NcnnVulkan_GetInterface(uint32_t interface_id, uint32_t inter
 
 static const QVX_PluginHeader s_pluginHeader = {
     sizeof(QVX_PluginHeader),
-    QVX_ABI_VERSION,
+    QVX_ABI_VERSION_CURRENT,
     "com.quickview.sr.ncnn_vulkan",
     "Real-ESRGAN",
     "QuickView Core Team",
@@ -1256,21 +1351,22 @@ static const QVX_PluginHeader s_pluginHeader = {
     nullptr,
     NcnnVulkan_GetAssetCount,
     NcnnVulkan_GetAssetDesc,
-    NcnnVulkan_NotifyAssetsChanged
+    NcnnVulkan_NotifyAssetsChanged,
+    NcnnVulkan_ExecuteCommand,
+    nullptr,
+    nullptr
 };
 
 extern "C" {
     QVX_API bool qvx_init(const QVX_HostServices* host, const QVX_PluginHeader** out_header) {
         if (!out_header) return false;
-        std::lock_guard<std::mutex> lock(g_ncnnGlobalMutex);
-        if (host && host->struct_size >= sizeof(QVX_HostServices) &&
-            ((host->abi_version >> 16) == (QVX_ABI_VERSION >> 16))) {
-            g_hostServices = *host;
-            g_hasHostServices = true;
-        } else {
-            g_hostServices = {};
-            g_hasHostServices = false;
+        if (!host || host->struct_size < sizeof(QVX_HostServices) ||
+            host->abi_version != QVX_ABI_VERSION_CURRENT) {
+            return false;
         }
+        std::lock_guard<std::mutex> lock(g_ncnnGlobalMutex);
+        g_hostServices = *host;
+        g_hasHostServices = true;
         RefreshAssetInstallStatesLocked();
         *out_header = &s_pluginHeader;
         return true;
