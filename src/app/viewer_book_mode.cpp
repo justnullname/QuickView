@@ -8,6 +8,37 @@
 
 namespace qv::app {
 
+namespace {
+
+uint64_t HashPath64Book(std::string_view p) noexcept {
+    uint64_t h = 14695981039346656037ull;
+    for (unsigned char c : p) {
+        h ^= (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c + 32) : c;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+std::string_view ExtOfPathBook(std::string_view p) noexcept {
+    const size_t slash = p.find_last_of("\\/");
+    const size_t dot = p.find_last_of('.');
+    if (dot == std::string_view::npos || (slash != std::string_view::npos && dot < slash)) return {};
+    return p.substr(dot);
+}
+
+} // namespace
+
+uint32_t ComputeReflowMappedPage(uint32_t old_page_index,
+                                 uint32_t old_page_count,
+                                 uint32_t new_page_count) noexcept {
+    if (new_page_count <= 1u || old_page_count <= 1u) return 0u;
+    const double ratio = std::clamp(
+        static_cast<double>(old_page_index) / static_cast<double>(old_page_count - 1u),
+        0.0, 1.0);
+    const auto mapped = static_cast<uint32_t>(std::llround(ratio * static_cast<double>(new_page_count - 1u)));
+    return std::min(new_page_count - 1u, mapped);
+}
+
 ViewerBookMode::ViewerBookMode()
     : roi_shared_(std::make_shared<RoiSharedState>()) {}
 
@@ -52,10 +83,25 @@ void ViewerBookMode::OnDocumentActivated(std::string_view path_utf8,
     page_index_ = std::min(page_index, page_count_ - 1u);
     doc_w_ = logical_w;
     doc_h_ = logical_h;
-    if (!same_doc && roi_shared_) {
-        roi_shared_->gen.fetch_add(1u, std::memory_order_acq_rel);
-        std::lock_guard<std::mutex> lk(roi_shared_->mtx);
-        roi_shared_->pending.reset();
+    if (!same_doc) {
+        archive_mem_doc_.reset();
+        archive_entry_name_.clear();
+        if (roi_shared_) {
+            roi_shared_->gen.fetch_add(1u, std::memory_order_acq_rel);
+            std::lock_guard<std::mutex> lk(roi_shared_->mtx);
+            roi_shared_->pending.reset();
+        }
+    }
+}
+
+void ViewerBookMode::SetArchiveMemoryDoc(std::shared_ptr<const std::vector<uint8_t>> bytes,
+                                         std::string_view entry_name) noexcept {
+    if (bytes && bytes->size() <= kMaxArchiveMemDocBytes && !bytes->empty()) {
+        archive_mem_doc_ = std::move(bytes);
+        archive_entry_name_.assign(entry_name.empty() ? std::string_view("archive_doc.pdf") : entry_name);
+    } else {
+        archive_mem_doc_.reset();
+        archive_entry_name_.clear();
     }
 }
 
@@ -77,10 +123,15 @@ void ViewerBookMode::Clear(ViewerSession* session) noexcept {
     page_count_ = 0u;
     doc_w_ = 0u;
     doc_h_ = 0u;
+    archive_mem_doc_.reset();
+    archive_entry_name_.clear();
     ReleaseRoiOverlay(session);
 }
 
-void ViewerBookMode::SubmitActivePageDecode(ViewerSession& session) noexcept {
+void ViewerBookMode::SubmitActivePageDecode(ViewerSession& session,
+                                            bool preserve_ratio,
+                                            uint32_t old_page_index,
+                                            uint32_t old_page_count) noexcept {
     if (!active_ || !session.services_.scheduler) return;
     ReleaseRoiOverlay(&session);
 
@@ -88,17 +139,24 @@ void ViewerBookMode::SubmitActivePageDecode(ViewerSession& session) noexcept {
     session.active_decode_gen_.store(gen, std::memory_order_release);
 
     struct PageCtx {
-        ViewerSession* session = nullptr;
-        uint64_t       gen = 0u;
-        std::string    path;
-        uint32_t       page_index = 0u;
+        ViewerSession*                              session = nullptr;
+        uint64_t                                    gen = 0u;
+        std::string                                 path;
+        uint32_t                                    page_index = 0u;
+        bool                                        preserve_ratio = false;
+        uint32_t                                    old_page_index = 0u;
+        uint32_t                                    old_page_count = 0u;
+        std::shared_ptr<const std::vector<uint8_t>> mem_doc;
+        std::string                                 entry_name;
     };
-    auto* ctx = new PageCtx{&session, gen, path_utf8_, page_index_};
+    auto* ctx = new PageCtx{&session, gen, path_utf8_, page_index_,
+                            preserve_ratio, old_page_index, old_page_count,
+                            archive_mem_doc_, archive_entry_name_};
     qv::core::JobDesc job{};
     job.lane = qv::core::JobLane::InteractiveDecode;
     job.generation_id = gen;
     job.priority = 1000;
-    job.requires_disk_io = true;
+    job.requires_disk_io = (ctx->mem_doc == nullptr);
     job.is_heavy_format = true;
     job.ctx = ctx;
     job.cleanup_fn = [](void* p) { delete static_cast<PageCtx*>(p); };
@@ -114,22 +172,86 @@ void ViewerBookMode::SubmitActivePageDecode(ViewerSession& session) noexcept {
         req.page_index = c->page_index;
         req.allow_yuv_output = false;
         req.cancel_flag = cancel_flag;
-        const size_t dot = c->path.find_last_of('.');
-        const std::string_view ext = (dot == std::string::npos) ? std::string_view{} : std::string_view(c->path).substr(dot);
-        auto src = c->session->services_.platform
-                       ? c->session->services_.platform->OpenByteSource(c->path, true)
-                       : nullptr;
-        if (src && c->session->services_.codecs && c->session->services_.platform) {
-            auto dec = ViewerMediaBridge::DecodeWithPalFallback(
-                *c->session->services_.codecs, *c->session->services_.platform, *src, ext, req,
-                c->session->services_.plugin_host.get(), &c->session->services_.config_store,
-                c->path, &res->plugin_meta);
-            if (dec.has_value()) {
-                res->frame = std::move(*dec);
+
+        if (c->mem_doc && !c->mem_doc->empty()) {
+            const std::string_view ext = ExtOfPathBook(c->entry_name);
+            auto try_mem_decode = [&](uint32_t pg) -> bool {
+                req.page_index = pg;
+                res->frame.Release();
+                res->plugin_meta = PluginDecodeMeta{};
+                if (TryDecodeWithPlugin(c->session->services_.plugin_host.get(),
+                                        &c->session->services_.config_store,
+                                        c->entry_name, c->mem_doc->data(), c->mem_doc->size(),
+                                        ext, req, QVX_DECODER_PRIORITY_OVERRIDE,
+                                        res->frame, res->plugin_meta)) {
+                    return true;
+                }
+                return TryDecodeWithPlugin(c->session->services_.plugin_host.get(),
+                                           &c->session->services_.config_store,
+                                           c->entry_name, c->mem_doc->data(), c->mem_doc->size(),
+                                           ext, req, QVX_DECODER_PRIORITY_FALLBACK,
+                                           res->frame, res->plugin_meta);
+            };
+            if (try_mem_decode(c->page_index)) {
+                if (c->preserve_ratio && res->plugin_meta.page_count > 0u) {
+                    const uint32_t mapped = ComputeReflowMappedPage(
+                        c->old_page_index, c->old_page_count, res->plugin_meta.page_count);
+                    if (mapped != req.page_index && !(cancel_flag && *cancel_flag)) {
+                        (void)try_mem_decode(mapped);
+                    }
+                }
                 if (res->plugin_meta.ok && !res->plugin_meta.loader_name.empty()) {
                     res->loader_name = res->plugin_meta.loader_name;
                 }
-                res->ok = true;
+                res->ok = res->frame.IsValid();
+            }
+        } else {
+            const std::string_view ext = ExtOfPathBook(c->path);
+            bool ratio_applied = false;
+            if (c->preserve_ratio && c->session->services_.plugin_host) {
+                if (const auto* ovr = c->session->services_.plugin_host->FindDecoderForExtension(
+                        ext, QVX_DECODER_PRIORITY_OVERRIDE, &c->session->services_.config_store)) {
+                    uint64_t fsz = 0u, mtime = 0u;
+                    (void)QueryFileStampForLease(c->path, fsz, mtime);
+                    auto lease = c->session->services_.plugin_host->AcquireDecoderLease(ovr->id, c->path, fsz, mtime);
+                    if (lease && lease->vtable && lease->vtable->get_page_info) {
+                        std::lock_guard<std::mutex> dlk(lease->doc_mtx);
+                        QVX_DecoderPageInfo pi{};
+                        pi.struct_size = sizeof(pi);
+                        if (lease->vtable->get_page_info(lease->doc, 0u, &pi) == QVX_OK && pi.page_count > 0u) {
+                            req.page_index = ComputeReflowMappedPage(c->old_page_index, c->old_page_count, pi.page_count);
+                            ratio_applied = true;
+                        }
+                    }
+                }
+            }
+            auto src = c->session->services_.platform
+                           ? c->session->services_.platform->OpenByteSource(c->path, true)
+                           : nullptr;
+            if (src && c->session->services_.codecs && c->session->services_.platform) {
+                auto dec = ViewerMediaBridge::DecodeWithPalFallback(
+                    *c->session->services_.codecs, *c->session->services_.platform, *src, ext, req,
+                    c->session->services_.plugin_host.get(), &c->session->services_.config_store,
+                    c->path, &res->plugin_meta);
+                if (dec.has_value()) {
+                    if (c->preserve_ratio && !ratio_applied && res->plugin_meta.page_count > 0u) {
+                        const uint32_t mapped = ComputeReflowMappedPage(
+                            c->old_page_index, c->old_page_count, res->plugin_meta.page_count);
+                        if (mapped != req.page_index && !(cancel_flag && *cancel_flag)) {
+                            req.page_index = mapped;
+                            auto dec2 = ViewerMediaBridge::DecodeWithPalFallback(
+                                *c->session->services_.codecs, *c->session->services_.platform, *src, ext, req,
+                                c->session->services_.plugin_host.get(), &c->session->services_.config_store,
+                                c->path, &res->plugin_meta);
+                            if (dec2.has_value()) dec = std::move(dec2);
+                        }
+                    }
+                    res->frame = std::move(*dec);
+                    if (res->plugin_meta.ok && !res->plugin_meta.loader_name.empty()) {
+                        res->loader_name = res->plugin_meta.loader_name;
+                    }
+                    res->ok = true;
+                }
             }
         }
         if (cancel_flag && *cancel_flag) return;
@@ -229,25 +351,27 @@ bool ViewerBookMode::RunVectorRoiTimer(ViewerSession& session) noexcept {
     }
 
     struct RoiJobCtx {
-        std::shared_ptr<RoiSharedState> shared;
-        qv::core::IPluginHost*          plugin_host = nullptr;
-        qv::pal::IPlatform*             platform = nullptr;
-        uint64_t                        gen = 0u;
-        std::string                     plugin_id;
-        std::string                     path;
-        uint32_t                        page_index = 0u;
-        float                           rect[4]{};
-        uint32_t                        dst_w = 0u, dst_h = 0u;
-        uint32_t                        vis_w = 0u, vis_h = 0u;
-        float                           pan_x = 0.0f, pan_y = 0.0f;
+        std::shared_ptr<RoiSharedState>             shared;
+        qv::core::IPluginHost*                      plugin_host = nullptr;
+        qv::pal::IPlatform*                         platform = nullptr;
+        uint64_t                                    gen = 0u;
+        std::string                                 plugin_id;
+        std::string                                 path;
+        uint32_t                                    page_index = 0u;
+        float                                       rect[4]{};
+        uint32_t                                    dst_w = 0u, dst_h = 0u;
+        uint32_t                                    vis_w = 0u, vis_h = 0u;
+        float                                       pan_x = 0.0f, pan_y = 0.0f;
+        std::shared_ptr<const std::vector<uint8_t>> mem_doc;
+        std::string                                 entry_name;
     };
-    auto* ctx = new RoiJobCtx{roi_shared_, session.services_.plugin_host.get(), session.services_.platform.get(), gen, plugin_id_, path_utf8_, page_index_, {nl, nt, nr, nb}, dst_w, dst_h, vis_w, vis_h, pan_x, pan_y};
+    auto* ctx = new RoiJobCtx{roi_shared_, session.services_.plugin_host.get(), session.services_.platform.get(), gen, plugin_id_, path_utf8_, page_index_, {nl, nt, nr, nb}, dst_w, dst_h, vis_w, vis_h, pan_x, pan_y, archive_mem_doc_, archive_entry_name_};
 
     qv::core::JobDesc job{};
     job.lane = qv::core::JobLane::ComputeAndPlugin;
     job.generation_id = 0u;
     job.priority = 200;
-    job.requires_disk_io = true;
+    job.requires_disk_io = (ctx->mem_doc == nullptr);
     job.ctx = ctx;
     job.cleanup_fn = [](void* p) { delete static_cast<RoiJobCtx*>(p); };
     job.run_fn = [](void* p, const bool* cancel_flag) {
@@ -256,7 +380,11 @@ bool ViewerBookMode::RunVectorRoiTimer(ViewerSession& session) noexcept {
             (cancel_flag && *cancel_flag) || c->shared->gen.load(std::memory_order_acquire) != c->gen) return;
         qv::core::PixelFrame frame;
         bool ok = false;
-        if (c->plugin_id == "builtin.winrt_pdf") {
+        if (c->mem_doc && !c->mem_doc->empty()) {
+            ok = TryDecodePluginRegionFromMemory(c->plugin_host, c->plugin_id, c->entry_name,
+                                                 c->mem_doc->data(), c->mem_doc->size(),
+                                                 c->page_index, c->rect, c->dst_w, c->dst_h, cancel_flag, frame);
+        } else if (c->plugin_id == "builtin.winrt_pdf") {
             if (c->platform) {
                 auto src = c->platform->OpenByteSource(c->path, true);
                 if (src) {
@@ -321,7 +449,10 @@ void ViewerBookMode::InvalidateForPluginParamChange(ViewerSession& session, std:
         session.services_.plugin_host->InvalidateDecoderCache(plugin_id);
     }
     if (active_ && (plugin_id.empty() || plugin_id == plugin_id_)) {
-        SubmitActivePageDecode(session);
+        if (session.frame_cache_ && !path_utf8_.empty()) {
+            (void)session.frame_cache_->Remove(HashPath64Book(path_utf8_));
+        }
+        SubmitActivePageDecode(session, /*preserve_ratio=*/true, page_index_, page_count_);
     }
 }
 

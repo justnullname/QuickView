@@ -2315,7 +2315,7 @@ const QVX_PluginHeader g_pluginHeader = {
 extern "C" {
 
 QVX_API bool qvx_init(const QVX_HostServices* host, const QVX_PluginHeader** out_header) {
-    if (!host || !out_header || host->struct_size < QVX_HOST_SERVICES_V3_0_SIZE ||
+    if (!host || !out_header || host->struct_size < sizeof(QVX_HostServices) ||
         !host->alloc_buffer || !host->free_buffer) {
         return false;
     }

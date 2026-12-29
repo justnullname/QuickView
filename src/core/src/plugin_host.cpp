@@ -42,10 +42,10 @@ void HostFreeBuffer(void*, uint8_t* ptr) noexcept {
 }
 
 bool IsValidHeaderAbi(uint32_t abi_ver) noexcept {
-        const uint32_t maj = (abi_ver >> 16u) & 0xFFFFu;
-        const uint32_t min = (abi_ver >> 8u) & 0xFFu;
-        return maj == 3u && min <= 3u;
-    }
+    const uint32_t maj = (abi_ver >> 16u) & 0xFFFFu;
+    const uint32_t min = (abi_ver >> 8u) & 0xFFu;
+    return maj == kRequiredAbiMajor && min == kRequiredAbiMinor;
+}
 
 struct HostPathCtx {
     std::string* plugin_dir = nullptr;

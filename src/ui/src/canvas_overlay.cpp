@@ -249,11 +249,11 @@ OverlayPointerResult CanvasOverlayView::OnPointerDown(float x_px, float y_px, bo
         if (ocr_explicit_mode_) {
             res.consumed = true;
         }
-    } else if (ocr_explicit_mode_ && ocr_sel_.active) {
+    } else if (ocr_sel_.active) {
         ocr_sel_.Clear();
         res.selection_changed = true;
         res.needs_redraw = true;
-        res.consumed = true;
+        if (ocr_explicit_mode_) res.consumed = true;
     }
     return res;
 }
@@ -326,6 +326,10 @@ OverlayPointerResult CanvasOverlayView::OnPointerUp(float x_px, float y_px, uint
         ocr_drag_crossed_ = false;
         if (crossed || ocr_explicit_mode_) {
             res.consumed = true;
+            res.needs_redraw = true;
+        } else if (ocr_sel_.active) {
+            ocr_sel_.Clear();
+            res.selection_changed = true;
             res.needs_redraw = true;
         }
         return res;

@@ -255,9 +255,12 @@ bool SettingsView::HandlePluginListClick(float x, float y, float, const Rect&,
         return true;
     }
     if (!plugin_host_) return false;
+    const auto& descs = plugin_host_->Plugins();
     for (size_t ci = 0; ci < plugin_cards_.size(); ++ci) {
         auto& cs = plugin_cards_[ci];
+        const bool is_incompat = (ci < descs.size() && descs[ci].incompatible_abi);
         if (cs.enable_rect.Contains(x, y)) {
+            if (is_incompat) return true;
             auto& entry = cfg.FindOrAddPluginConfig(cs.plugin_id);
             entry.enabled = !entry.enabled;
             out.config_changed = true;
@@ -266,6 +269,7 @@ bool SettingsView::HandlePluginListClick(float x, float y, float, const Rect&,
             return true;
         }
         if (cs.header_rect.Contains(x, y)) {
+            if (is_incompat) return true;
             if (!cs.expanded) {
                 (void)plugin_host_->EnsurePluginLoaded(cs.plugin_id);
                 const Language lang = (last_placeholder_lang_ != Language::Auto) ? last_placeholder_lang_ : Language::EnUs;

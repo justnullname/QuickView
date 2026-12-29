@@ -129,6 +129,8 @@ private:
         bool                 is_webview_deferred = false;
         uint32_t             deferred_w = 0;
         uint32_t             deferred_h = 0;
+        std::shared_ptr<const std::vector<uint8_t>> archive_entry_bytes;
+        std::string                                 archive_entry_name;
     };
 
     void RegisterBuiltInCommands();

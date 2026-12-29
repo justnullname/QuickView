@@ -343,6 +343,42 @@ bool TryDecodePluginRegion(qv::core::IPluginHost* host,
     return AdoptQvxDecoderFrame(qf, out_frame, false);
 }
 
+bool TryDecodePluginRegionFromMemory(qv::core::IPluginHost* host,
+                                     std::string_view plugin_id,
+                                     std::string_view virtual_name_utf8,
+                                     const uint8_t* mem_buf,
+                                     size_t mem_len,
+                                     uint32_t page_index,
+                                     const float norm_rect[4],
+                                     uint32_t dst_width,
+                                     uint32_t dst_height,
+                                     const bool* cancel_flag,
+                                     qv::core::PixelFrame& out_frame) noexcept {
+    out_frame.Release();
+    if (!host || plugin_id.empty() || !mem_buf || mem_len == 0u || !norm_rect || !dst_width || !dst_height) {
+        return false;
+    }
+    if (!host->EnsurePluginLoaded(plugin_id)) return false;
+    const QVX_PluginHeader* hdr = host->GetLoadedHeader(plugin_id);
+    if (!hdr || !hdr->get_interface) return false;
+    const auto* vt = static_cast<const QVX_Decoder_VTable*>(
+        hdr->get_interface(QVX_IFACE_DECODER, QVX_DECODER_INTERFACE_VERSION));
+    if (!vt || !vt->open_document || !vt->decode_region) return false;
+    QVX_DecoderDoc doc = nullptr;
+    const std::string vname(virtual_name_utf8.empty() ? std::string_view("doc.pdf") : virtual_name_utf8);
+    if (vt->open_document(vname.c_str(), mem_buf, mem_len, &doc) != QVX_OK || !doc) return false;
+
+    QVX_CancelToken cancel{};
+    cancel.check_cancel = &CheckCancelFlag;
+    cancel.user_data = const_cast<bool*>(cancel_flag);
+    QVX_DecoderFrame qf{};
+    qf.struct_size = QVX_DECODER_FRAME_V3_3_SIZE;
+    const int32_t rc = vt->decode_region(doc, page_index, norm_rect, dst_width, dst_height, &cancel, &qf);
+    if (vt->close_document) vt->close_document(doc);
+    if (rc != QVX_OK) return false;
+    return AdoptQvxDecoderFrame(qf, out_frame, false);
+}
+
 bool FindTileRegionPluginForPath(qv::core::IPluginHost* host,
                                  const qv::core::ConfigStore* cfg_store,
                                  std::string_view path_utf8,

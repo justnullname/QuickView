@@ -45,7 +45,10 @@ public:
     void RegisterCommands(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept;
     bool TriggerOcr(ViewerSession& session, ViewerUiBridge& ui_bridge,
                     const float* roi_norm = nullptr, bool explicit_mode = true,
-                    bool force_visual_ocr = false) noexcept;
+                    bool force_visual_ocr = false, bool native_only = false) noexcept;
+    bool TriggerSilentNativeText(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept {
+        return TriggerOcr(session, ui_bridge, nullptr, false, false, true);
+    }
     void CopySelectionOrAll(ViewerUiBridge& ui_bridge) noexcept;
     void OnPluginConfigChanged() noexcept { DestroyCachedAnalyzerContext(); }
     void HandleReadyMessage(ViewerSession& session, ViewerUiBridge& ui_bridge, uint64_t gen) noexcept;

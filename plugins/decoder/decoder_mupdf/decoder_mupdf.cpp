@@ -8,8 +8,8 @@
  * (at your option) any later version.
  */
 
-#include "Plugin/abi/qvx_core.h"
-#include "Plugin/abi/qvx_decoder.h"
+#include "qvx_core.h"
+#include "qvx_decoder.h"
 
 #include <windows.h>
 #include <mupdf/fitz.h>
@@ -1599,7 +1599,7 @@ int32_t Plugin_SetParamNumber(const char* param_id, float value) {
 
 const QVX_PluginHeader g_pluginHeader = {
     sizeof(QVX_PluginHeader),
-    QVX_ABI_VERSION,
+    QVX_ABI_VERSION_CURRENT,
     kPluginId,
     "MuPDF Document & E-Book Decoder",
     "QuickView Core Team",
@@ -1611,6 +1611,9 @@ const QVX_PluginHeader g_pluginHeader = {
     &Plugin_GetParamCount,
     &Plugin_GetParamDesc,
     &Plugin_SetParamNumber,
+    nullptr,
+    nullptr,
+    nullptr,
     nullptr,
     nullptr,
     nullptr,

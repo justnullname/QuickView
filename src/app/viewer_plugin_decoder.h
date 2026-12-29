@@ -58,6 +58,19 @@ bool TryDecodePluginRegion(qv::core::IPluginHost* host,
                            const bool* cancel_flag,
                            qv::core::PixelFrame& out_frame) noexcept;
 
+// Memory-stream region decode bypassing the 2-slot disk LRU cache (for archive-contained documents).
+bool TryDecodePluginRegionFromMemory(qv::core::IPluginHost* host,
+                                     std::string_view plugin_id,
+                                     std::string_view virtual_name_utf8,
+                                     const uint8_t* mem_buf,
+                                     size_t mem_len,
+                                     uint32_t page_index,
+                                     const float norm_rect[4],
+                                     uint32_t dst_width,
+                                     uint32_t dst_height,
+                                     const bool* cancel_flag,
+                                     qv::core::PixelFrame& out_frame) noexcept;
+
 // Returns true and writes plugin_id if an enabled plugin declares QVX_DECODER_CAP_TILE_REGION for path_utf8.
 bool FindTileRegionPluginForPath(qv::core::IPluginHost* host,
                                  const qv::core::ConfigStore* cfg_store,

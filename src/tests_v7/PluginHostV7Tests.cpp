@@ -5,10 +5,14 @@
 #include "qv_core/mouse_gesture_table.h"
 #include "qv_core/plugin_host.h"
 #include "qv_pal/platform.h"
+#include "qv_ui/canvas_overlay.h"
 #include "qv_ui/icon_library.h"
 #include "qv_ui/info_panel.h"
 #include "qv_ui/settings_view.h"
 #include "qv_ui/toolbar_view.h"
+#include "viewer_book_mode.h"
+#include "viewer_media_bridge.h"
+#include "viewer_ocr_bridge.h"
 #include "viewer_plugin_bridge.h"
 #include "viewer_plugin_decoder.h"
 #include <gtest/gtest.h>
@@ -288,15 +292,42 @@ TEST(PluginHostV7Tests, ContributesAutoBindingAndAntiHijack) {
 
 TEST(PluginHostV7Tests, V30BackwardCompatAndV33ExecuteCommand) {
     TempPluginEnv env("v30v33");
+    // v3.0 manifests MUST be strictly rejected as incompatible_abi (no legacy compat, 0 LoadLibrary!).
     WriteTextFile(env.app_plugins / "v30" / "legacy_v30.qvx", "stub");
     WriteTextFile(env.app_plugins / "v30" / "manifest.json", MakeMockManifest("com.quickview.mock.v30", "1.0.0", "3.0.0", "legacy_v30.qvx", false));
+
+    // Future min_host_version MUST be rejected as incompatible_abi.
+    WriteTextFile(env.app_plugins / "future" / "future.qvx", "stub");
+    WriteTextFile(env.app_plugins / "future" / "manifest.json",
+                  "{\n"
+                  "  \"schema_version\": 3,\n"
+                  "  \"abi_version\": \"3.3.0\",\n"
+                  "  \"min_host_version\": \"99.0.0\",\n"
+                  "  \"id\": \"com.quickview.mock.future\",\n"
+                  "  \"version\": \"1.0.0\",\n"
+                  "  \"entry\": \"future.qvx\",\n"
+                  "  \"arch\": \"x64\",\n"
+                  "  \"interfaces\": [\"decoder\"]\n"
+                  "}\n");
 
     const fs::path mock_src(QV_MOCK_QVX_PATH);
     ASSERT_TRUE(fs::exists(mock_src));
     fs::create_directories(env.app_plugins / "v33");
     fs::copy_file(mock_src, env.app_plugins / "v33" / "mock_contributes.qvx", fs::copy_options::overwrite_existing);
     WriteTextFile(env.app_plugins / "v33" / "manifest.json",
-                  MakeMockManifest("com.quickview.mock.contributes", "1.2.3", "3.3.0", "mock_contributes.qvx", true));
+                  "{\n"
+                  "  \"schema_version\": 3,\n"
+                  "  \"abi_version\": \"3.3.0\",\n"
+                  "  \"min_host_version\": \"7.0.0\",\n"
+                  "  \"id\": \"com.quickview.mock.contributes\",\n"
+                  "  \"version\": \"1.2.3\",\n"
+                  "  \"entry\": \"mock_contributes.qvx\",\n"
+                  "  \"arch\": \"x64\",\n"
+                  "  \"interfaces\": [\"decoder\"],\n"
+                  "  \"contributes\": {\n"
+                  "    \"commands\": [{ \"id\": \"run\", \"title\": \"Run Mock\", \"when\": \"has_image\" }]\n"
+                  "  }\n"
+                  "}\n");
 
     V30StubState v30_state{};
     g_v30_state = &v30_state;
@@ -307,12 +338,27 @@ TEST(PluginHostV7Tests, V30BackwardCompatAndV33ExecuteCommand) {
     auto host = qv::core::CreatePluginHost(&loader, wfs.get(), &cfg);
     ASSERT_TRUE(host->ScanManifestsStatic({{env.app_plugins.string(), false, true, false}}, env.data_root.string(), "en-US"));
 
-    // v3.0 loads cleanly and skips execute_command safely.
-    ASSERT_TRUE(host->EnsurePluginLoaded("com.quickview.mock.v30"));
-    EXPECT_EQ(v30_state.init_calls, 1);
-    EXPECT_EQ(host->ExecuteContributedCommand("com.quickview.mock.v30", "run", "{}"), QVX_E_NOTIMPL);
+    // v3.0 is strictly rejected as incompatible_abi and NEVER loaded.
+    const auto* v30d = host->FindPlugin("com.quickview.mock.v30");
+    ASSERT_NE(v30d, nullptr);
+    EXPECT_TRUE(v30d->incompatible_abi);
+    EXPECT_FALSE(host->EnsurePluginLoaded("com.quickview.mock.v30"));
+    EXPECT_EQ(v30_state.init_calls, 0);
 
-    // v3.3 execute_command fires host->show_osd!
+    // min_host_version > 7.0.0 is strictly rejected as incompatible_abi and NEVER loaded.
+    const auto* futd = host->FindPlugin("com.quickview.mock.future");
+    ASSERT_NE(futd, nullptr);
+    EXPECT_TRUE(futd->incompatible_abi);
+    EXPECT_FALSE(host->EnsurePluginLoaded("com.quickview.mock.future"));
+
+    // Round-trip QVC1 v4 cache preserves min_host_version & incompatible_abi!
+    ASSERT_TRUE(host->ScanManifestsStatic({{env.app_plugins.string(), false, true, false}}, env.data_root.string(), "en-US"));
+    EXPECT_TRUE(host->LastScanUsedCache());
+    ASSERT_NE(host->FindPlugin("com.quickview.mock.future"), nullptr);
+    EXPECT_TRUE(host->FindPlugin("com.quickview.mock.future")->incompatible_abi);
+    EXPECT_EQ(host->FindPlugin("com.quickview.mock.future")->min_host_version.major, 99u);
+
+    // v3.3 + min_host_version=7.0.0 loads cleanly and execute_command fires host->show_osd!
     std::string osd_seen;
     qv::core::PluginHostCallbacks cb{};
     cb.ctx = &osd_seen;
@@ -796,5 +842,219 @@ TEST(PluginHostV7Tests, ContributesFullWiringEditorsToolbarAndVisibleIf) {
     EXPECT_EQ(host->ExecuteContributedCommand("com.quickview.mock.contributes", "mock_action", "{}"), QVX_OK);
     EXPECT_EQ(osd_seen, "mock_osd_ok");
 
+    host->ShutdownAllSafe();
+}
+
+TEST(PluginHostV7Tests, BookModeReflowRatioMappingAndRealMuPdfReflow) {
+    EXPECT_EQ(qv::app::ComputeReflowMappedPage(0u, 1u, 10u), 0u);
+    EXPECT_EQ(qv::app::ComputeReflowMappedPage(5u, 10u, 1u), 0u);
+    EXPECT_EQ(qv::app::ComputeReflowMappedPage(0u, 10u, 20u), 0u);
+    EXPECT_EQ(qv::app::ComputeReflowMappedPage(9u, 10u, 20u), 19u);
+    EXPECT_EQ(qv::app::ComputeReflowMappedPage(5u, 10u, 20u), 11u);
+    EXPECT_EQ(qv::app::ComputeReflowMappedPage(4u, 9u, 17u), 8u);
+
+    const fs::path plugins_dir("out/build/Release-LTO/plugins");
+    const fs::path pdf_sample(L"Local-Files/test_img/\x6587\x6863\x6D4B\x8BD5/\x80A1\x7968\x9B54\x6CD5\x5E08" L"2.pdf");
+    if (!fs::exists(plugins_dir) || !fs::exists(pdf_sample)) {
+        GTEST_SKIP() << "Release-LTO plugins or PDF sample missing";
+    }
+    auto loader = qv::pal::CreateWin32PluginLoader();
+    auto wfs = qv::pal::CreateWin32FileSystem();
+    qv::core::ConfigStore cfg;
+    auto host = qv::core::CreatePluginHost(loader.get(), wfs.get(), &cfg);
+    TempPluginEnv env("reflow");
+    ASSERT_TRUE(host->ScanManifestsStatic({{plugins_dir.string(), false, true, false}}, env.data_root.string(), "en-US"));
+    const auto* mupdf = host->FindPlugin("com.quickview.decoder.mupdf");
+    ASSERT_NE(mupdf, nullptr);
+    EXPECT_FALSE(mupdf->incompatible_abi);
+    EXPECT_EQ(mupdf->abi_version.major, 3u);
+    EXPECT_EQ(mupdf->abi_version.minor, 3u);
+    EXPECT_TRUE(host->EnsurePluginLoaded("com.quickview.decoder.mupdf"));
+    EXPECT_TRUE(host->ApplyPluginParamNumber("com.quickview.decoder.mupdf", "font_size", 18.0f));
+    const std::string pdf_u8 = qv::pal::Utf16ToUtf8(std::u16string_view(reinterpret_cast<const char16_t*>(pdf_sample.c_str())));
+    qv::codecs::DecodeRequest req{};
+    req.page_index = 0u;
+    qv::core::PixelFrame pf;
+    qv::app::PluginDecodeMeta meta{};
+    ASSERT_TRUE(qv::app::TryDecodeWithPlugin(host.get(), &cfg, pdf_u8, nullptr, 0u, ".pdf",
+                                             req, QVX_DECODER_PRIORITY_OVERRIDE, pf, meta));
+    EXPECT_GE(meta.page_count, 1u);
+    pf.Release();
+    host->ShutdownAllSafe();
+}
+
+TEST(PluginHostV7Tests, BookModeSilentNativeTextOnlyAndPassThrough) {
+    // 1. Native-only hook chain NEVER invokes Tier 2 or Tier 3.
+    struct HookState { bool t1_ok = false; int t2_calls = 0; int t3_calls = 0; } st;
+    qv::app::ThreeTierOcrHooks hooks{};
+    hooks.ctx = &st;
+    hooks.try_native_text = [](void* c, qv::core::OcrDocument& out) -> bool {
+        auto* s = static_cast<HookState*>(c);
+        if (!s->t1_ok) return false;
+        QVX_NormQuad q{{0.1f,0.5f,0.5f,0.1f},{0.1f,0.1f,0.3f,0.3f},0.1f,0.1f,0.5f,0.3f};
+        QVX_TextToken tok{q, 0u, 5u, 1.0f, 0u, {}};
+        QVX_TextLine ln{q, 0u, 5u, 0u, 1u, 1.0f, QVX_TEXT_FLAG_PARA_END};
+        QVX_TextResult tr{sizeof(QVX_TextResult), 0.0f, 1u, &ln, 1u, &tok, 5u, "Hello", nullptr};
+        return qv::core::AdoptQvxTextResult(tr, "native", out);
+    };
+    hooks.try_analyzer_plugin = nullptr;
+    hooks.try_winrt_fallback = nullptr;
+    qv::core::OcrDocument out_doc;
+    EXPECT_FALSE(qv::app::ExecuteThreeTierOcr(hooks, nullptr, out_doc));
+    EXPECT_TRUE(out_doc.Empty());
+    st.t1_ok = true;
+    EXPECT_TRUE(qv::app::ExecuteThreeTierOcr(hooks, nullptr, out_doc));
+    ASSERT_FALSE(out_doc.Empty());
+
+    // 2. Built-in OCR settings default & live in native Image group (0 plugins required).
+    qv::core::ConfigStore cfg;
+    EXPECT_FALSE(cfg.Config().ocr_auto_live_text);
+    EXPECT_TRUE(cfg.Config().document_silent_text_select);
+    const std::string json = cfg.SerializeToJsonUtf8();
+    EXPECT_NE(json.find("document_silent_text_select"), std::string::npos);
+
+    // 3. Silent mode 4px click pass-through & >=4px drag selection on CanvasOverlayView.
+    qv::ui::CanvasOverlayView ov;
+    qv::ui::CanvasTransformSnapshot tf{};
+    tf.viewport_w_px = 1000.0f; tf.viewport_h_px = 1000.0f;
+    tf.image_w = 1000.0f; tf.image_h = 1000.0f; tf.zoom_scale = 1.0f;
+    ov.SetCanvasTransform(tf);
+    ov.SetOcrDocument(out_doc, /*explicit_mode=*/false);
+
+    const auto d1 = ov.OnPointerDown(200.0f, 200.0f, false, 10u, 1u);
+    EXPECT_FALSE(d1.consumed);
+    const auto m1 = ov.OnPointerMove(202.0f, 201.0f, 11u); // < 4px
+    EXPECT_FALSE(m1.consumed);
+    const auto u1 = ov.OnPointerUp(202.0f, 201.0f, 12u);
+    EXPECT_FALSE(u1.consumed); // Passes straight through for page turn!
+
+    // Drag >= 4px selects text!
+    (void)ov.OnPointerDown(150.0f, 200.0f, false, 20u, 1u);
+    const auto m2 = ov.OnPointerMove(300.0f, 200.0f, 21u);
+    EXPECT_TRUE(m2.consumed);
+    EXPECT_TRUE(m2.selection_changed);
+    (void)ov.OnPointerUp(300.0f, 200.0f, 22u);
+    EXPECT_TRUE(ov.OcrSel().active);
+
+    // Clicking < 4px while selection is active clears selection AND passes through!
+    (void)ov.OnPointerDown(200.0f, 200.0f, false, 30u, 1u);
+    const auto u3 = ov.OnPointerUp(201.0f, 200.0f, 32u);
+    EXPECT_FALSE(u3.consumed);
+    EXPECT_FALSE(ov.OcrSel().active);
+}
+
+TEST(PluginHostV7Tests, ArchiveContainedDocumentMemoryStreamDecode) {
+    const fs::path plugins_dir("out/build/Release-LTO/plugins");
+    const fs::path pdf_sample(L"Local-Files/test_img/\x6587\x6863\x6D4B\x8BD5/\x80A1\x7968\x9B54\x6CD5\x5E08" L"2.pdf");
+    if (!fs::exists(plugins_dir) || !fs::exists(pdf_sample)) {
+        GTEST_SKIP() << "Release-LTO plugins or PDF sample missing";
+    }
+    const std::string pdf_u8 = qv::pal::Utf16ToUtf8(std::u16string_view(reinterpret_cast<const char16_t*>(pdf_sample.c_str())));
+    std::vector<uint8_t> pdf_bytes;
+    ASSERT_TRUE(qv::pal::ReadWholeFileBytes(pdf_u8, pdf_bytes));
+    ASSERT_GT(pdf_bytes.size(), 128u);
+
+    // Build a minimal stored ZIP in memory containing "book.pdf" with valid IEEE CRC32.
+    auto calc_crc32 = [](const std::vector<uint8_t>& buf) -> uint32_t {
+        uint32_t c = 0xFFFFFFFFu;
+        for (uint8_t b : buf) {
+            c ^= b;
+            for (int i = 0; i < 8; ++i) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+        }
+        return ~c;
+    };
+    std::vector<uint8_t> zip;
+    auto push16 = [&](uint16_t v) { zip.push_back(v & 0xFF); zip.push_back((v >> 8) & 0xFF); };
+    auto push32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) zip.push_back((v >> (i * 8)) & 0xFF); };
+    const std::string ename = "book.pdf";
+    const uint32_t crc = calc_crc32(pdf_bytes);
+    const uint32_t sz = static_cast<uint32_t>(pdf_bytes.size());
+    push32(0x04034B50u); push16(20); push16(0); push16(0); push16(0); push16(0);
+    push32(crc); push32(sz); push32(sz); push16(static_cast<uint16_t>(ename.size())); push16(0);
+    zip.insert(zip.end(), ename.begin(), ename.end());
+    zip.insert(zip.end(), pdf_bytes.begin(), pdf_bytes.end());
+    const uint32_t cd_off = static_cast<uint32_t>(zip.size());
+    push32(0x02014B50u); push16(20); push16(20); push16(0); push16(0); push16(0); push16(0);
+    push32(crc); push32(sz); push32(sz); push16(static_cast<uint16_t>(ename.size())); push16(0); push16(0);
+    push16(0); push16(0); push32(0); push32(0);
+    zip.insert(zip.end(), ename.begin(), ename.end());
+    const uint32_t cd_sz = static_cast<uint32_t>(zip.size()) - cd_off;
+    push32(0x06054B50u); push16(0); push16(0); push16(1); push16(1); push32(cd_sz); push32(cd_off); push16(0);
+
+    TempPluginEnv env("archpdf");
+    const fs::path zip_path = env.root / "doc.zip";
+    { std::ofstream ofs(zip_path, std::ios::binary); ofs.write(reinterpret_cast<const char*>(zip.data()), static_cast<std::streamsize>(zip.size())); }
+
+    auto loader = qv::pal::CreateWin32PluginLoader();
+    auto wfs = qv::pal::CreateWin32FileSystem();
+    qv::core::ConfigStore cfg;
+    auto host = qv::core::CreatePluginHost(loader.get(), wfs.get(), &cfg);
+    ASSERT_TRUE(host->ScanManifestsStatic({{plugins_dir.string(), false, true, false}}, env.data_root.string(), "en-US"));
+    qv::core::FormatRegistry fmt_reg;
+    fmt_reg.SyncFromPluginHost(*host, cfg);
+    auto plat = qv::pal::CreateWin32Platform();
+    std::vector<uint8_t> extracted;
+    std::string ext;
+    ASSERT_TRUE(qv::app::ViewerMediaBridge::TryOpenArchiveFirstImage(zip_path.string(), *plat, extracted, ext, &fmt_reg));
+    EXPECT_EQ(ext, ".pdf");
+    EXPECT_EQ(extracted.size(), pdf_bytes.size());
+
+    qv::codecs::DecodeRequest req{};
+    req.page_index = 0u;
+    qv::core::PixelFrame pf;
+    qv::app::PluginDecodeMeta meta{};
+    ASSERT_TRUE(qv::app::TryDecodeWithPlugin(host.get(), &cfg, "book.pdf", extracted.data(), extracted.size(),
+                                             ext, req, QVX_DECODER_PRIORITY_OVERRIDE, pf, meta));
+    EXPECT_TRUE(pf.IsValid());
+    EXPECT_GE(meta.page_count, 1u);
+    EXPECT_EQ(host->ActiveLeaseCount("com.quickview.decoder.mupdf"), 0); // Strictly bypassed 2-slot disk LRU!
+    pf.Release();
+
+    const float rect[4] = {0.1f, 0.1f, 0.5f, 0.5f};
+    qv::core::PixelFrame roi;
+    ASSERT_TRUE(qv::app::TryDecodePluginRegionFromMemory(host.get(), "com.quickview.decoder.mupdf", "book.pdf",
+                                                         extracted.data(), extracted.size(), 0u, rect, 256u, 256u, nullptr, roi));
+    EXPECT_EQ(roi.width, 256u);
+    EXPECT_EQ(host->ActiveLeaseCount("com.quickview.decoder.mupdf"), 0);
+    roi.Release();
+    host->ShutdownAllSafe();
+}
+
+TEST(PluginHostV7Tests, DecoderTakeoverLiveOverrideSync) {
+    TempPluginEnv env("togglesync");
+    fs::create_directories(env.app_plugins / "mock");
+    fs::copy_file(QV_MOCK_QVX_PATH, env.app_plugins / "mock" / "mock.qvx", fs::copy_options::overwrite_existing);
+    WriteTextFile(env.app_plugins / "mock" / "manifest.json",
+                  "{\n"
+                  "  \"schema_version\": 3,\n"
+                  "  \"abi_version\": \"3.3.0\",\n"
+                  "  \"min_host_version\": \"7.0.0\",\n"
+                  "  \"id\": \"com.quickview.mock.dec\",\n"
+                  "  \"version\": \"1.0.0\",\n"
+                  "  \"entry\": \"mock.qvx\",\n"
+                  "  \"arch\": \"x64\",\n"
+                  "  \"interfaces\": [\"decoder\"],\n"
+                  "  \"decoder\": { \"role\": \"image\", \"priority\": \"override\", \"extensions\": [\".heic\", \".pdf\"] }\n"
+                  "}\n");
+    auto loader = qv::pal::CreateWin32PluginLoader();
+    auto wfs = qv::pal::CreateWin32FileSystem();
+    qv::core::ConfigStore cfg;
+    auto host = qv::core::CreatePluginHost(loader.get(), wfs.get(), &cfg);
+    ASSERT_TRUE(host->ScanManifestsStatic({{env.app_plugins.string(), false, true, false}}, env.data_root.string(), "en-US"));
+
+    qv::core::FormatRegistry reg;
+    EXPECT_TRUE(reg.SyncAndPersistOverrides(*host, cfg));
+    EXPECT_TRUE(reg.IsPluginOverrideActive(".heic"));
+    EXPECT_TRUE(reg.IsPluginOverrideActive(".pdf"));
+
+    cfg.Config().SetPluginParamNumber("com.quickview.mock.dec", "takeover_pdf", 0.0f);
+    EXPECT_TRUE(reg.SyncAndPersistOverrides(*host, cfg));
+    EXPECT_FALSE(reg.IsPluginOverrideActive(".pdf"));
+    EXPECT_TRUE(reg.IsPluginOverrideActive(".heic"));
+
+    cfg.Config().SetPluginParamNumber("com.quickview.mock.dec", "takeover_builtin", 0.0f);
+    EXPECT_TRUE(reg.SyncAndPersistOverrides(*host, cfg));
+    EXPECT_FALSE(reg.IsPluginOverrideActive(".heic"));
+    EXPECT_FALSE(reg.IsPluginOverrideActive(".pdf"));
     host->ShutdownAllSafe();
 }

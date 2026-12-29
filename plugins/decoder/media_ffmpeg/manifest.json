@@ -1,8 +1,9 @@
 {
   "schema_version": 3,
   "abi_version": "3.3.0",
+  "min_host_version": "7.0.0",
   "id": "com.quickview.decoder.media_ffmpeg",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "QuickView Core Team",
   "entry": "media_ffmpeg.qvx",
   "arch": "x64",

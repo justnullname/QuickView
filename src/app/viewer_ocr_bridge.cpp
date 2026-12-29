@@ -154,10 +154,35 @@ void ViewerOcrBridge::RegisterCommands(ViewerSession& session, ViewerUiBridge& u
 
 bool ViewerOcrBridge::TriggerOcr(ViewerSession& session, ViewerUiBridge& ui_bridge,
                                  const float* roi_norm, bool explicit_mode,
-                                 bool force_visual_ocr) noexcept {
+                                 bool force_visual_ocr, bool native_only) noexcept {
     if (!session.services_.scheduler || !session.services_.rhi || !session.services_.platform) return false;
     const auto* item = session.navigator_ ? session.navigator_->CurrentItem() : nullptr;
     if (!item || session.img_logical_w_ == 0u || session.img_logical_h_ == 0u) return false;
+
+    if (native_only) {
+        explicit_mode = false;
+        force_visual_ocr = false;
+    }
+
+    // Snapshot native document info if Book Mode is active on a document plugin with text extraction.
+    std::string doc_plugin_id, doc_path, doc_entry_name;
+    std::shared_ptr<const std::vector<uint8_t>> doc_mem_bytes;
+    uint32_t doc_page = 0u;
+    bool try_doc_native = false;
+    uint64_t doc_fsz = item->size_bytes, doc_mtime = item->mtime_100ns;
+    if (!force_visual_ocr && ui_bridge.PluginBridge() && ui_bridge.PluginBridge()->BookMode().IsActive() &&
+        (ui_bridge.PluginBridge()->BookMode().PathUtf8() == item->full_path_utf8)) {
+        const auto& bm = ui_bridge.PluginBridge()->BookMode();
+        if (!native_only || bm.HasTextExtract()) {
+            doc_plugin_id = bm.PluginId();
+            doc_path = item->full_path_utf8;
+            doc_page = bm.PageIndex();
+            doc_mem_bytes = bm.ArchiveMemoryDoc();
+            doc_entry_name = bm.ArchiveEntryName();
+            try_doc_native = !doc_plugin_id.empty();
+        }
+    }
+    if (native_only && !try_doc_native) return false;
 
     CancelActiveOcr();
     const uint64_t my_gen = shared_->gen.load(std::memory_order_acquire);
@@ -170,24 +195,13 @@ bool ViewerOcrBridge::TriggerOcr(ViewerSession& session, ViewerUiBridge& ui_brid
         shared_->pending_explicit = explicit_mode;
     }
 
-    const uint64_t now_ms = qv::pal::SteadyClockMs();
-    ui_bridge.Root().Overlay().SetOcrScanning(true, now_ms);
-    if (session.window_) {
-        session.window_->SetTimerMs(kTimerOcrScanDelay, qv::ui::CanvasOverlayView::kScanShowDelayMs + 8u);
-        session.window_->SetTimerMs(kTimerOcrIdleUnload, kAnalyzerIdleTeardownMs);
-    }
-
-    // Snapshot native document info if Book Mode is active on a PDF plugin.
-    std::string doc_plugin_id, doc_path;
-    uint32_t doc_page = 0u;
-    bool try_doc_native = false;
-    uint64_t doc_fsz = item->size_bytes, doc_mtime = item->mtime_100ns;
-    if (!force_visual_ocr && ui_bridge.PluginBridge() && ui_bridge.PluginBridge()->BookMode().IsActive() &&
-        (ui_bridge.PluginBridge()->BookMode().PathUtf8() == item->full_path_utf8)) {
-        doc_plugin_id = ui_bridge.PluginBridge()->BookMode().PluginId();
-        doc_path = item->full_path_utf8;
-        doc_page = ui_bridge.PluginBridge()->BookMode().PageIndex();
-        try_doc_native = !doc_plugin_id.empty();
+    if (!native_only) {
+        const uint64_t now_ms = qv::pal::SteadyClockMs();
+        ui_bridge.Root().Overlay().SetOcrScanning(true, now_ms);
+        if (session.window_) {
+            session.window_->SetTimerMs(kTimerOcrScanDelay, qv::ui::CanvasOverlayView::kScanShowDelayMs + 8u);
+            session.window_->SetTimerMs(kTimerOcrIdleUnload, kAnalyzerIdleTeardownMs);
+        }
     }
 
     const bool has_roi = (roi_norm != nullptr);
@@ -204,7 +218,7 @@ bool ViewerOcrBridge::TriggerOcr(ViewerSession& session, ViewerUiBridge& ui_brid
     const auto* cfg_store = &session.services_.config_store;
     const auto prim_tex = session.primary_tex_;
     std::string found_ocr_pid, chosen_ocr_preset;
-    if (host) {
+    if (!native_only && host) {
         if (const auto* pd = host->FindPluginByInterface(QVX_IFACE_ANALYZER, pref_ocr_pid, cfg_store)) {
             if (IsLikelyOcrPlugin(*pd)) {
                 found_ocr_pid = pd->id;
@@ -216,21 +230,23 @@ bool ViewerOcrBridge::TriggerOcr(ViewerSession& session, ViewerUiBridge& ui_brid
     }
 
     struct OcrJobCtx {
-        std::shared_ptr<OcrSharedState> st;
-        qv::core::IPluginHost*          host = nullptr;
-        qv::rhi::IRhiDevice*            rhi = nullptr;
-        qv::pal::IPlatform*             plat = nullptr;
-        qv::rhi::RhiTextureHandle       prim_tex = qv::rhi::kInvalidTexture;
-        bool                            try_doc_native = false;
-        std::string                     doc_pid{}, doc_path{}, ocr_pid{}, ocr_preset{}, lang{};
-        uint32_t                        doc_page = 0u;
-        uint64_t                        doc_fsz = 0u, doc_mtime = 0u;
-        bool                            has_roi = false;
-        float                           roi[4] = {};
-        uint64_t                        my_gen = 0u;
-        bool                            explicit_mode = true;
-        qv::core::PixelFrame            bgra_cache{};
-        bool                            bgra_ready = false;
+        std::shared_ptr<OcrSharedState>             st;
+        qv::core::IPluginHost*                      host = nullptr;
+        qv::rhi::IRhiDevice*                        rhi = nullptr;
+        qv::pal::IPlatform*                         plat = nullptr;
+        qv::rhi::RhiTextureHandle                   prim_tex = qv::rhi::kInvalidTexture;
+        bool                                        try_doc_native = false;
+        bool                                        native_only = false;
+        std::string                                 doc_pid{}, doc_path{}, doc_entry_name{}, ocr_pid{}, ocr_preset{}, lang{};
+        std::shared_ptr<const std::vector<uint8_t>> doc_mem_bytes;
+        uint32_t                                    doc_page = 0u;
+        uint64_t                                    doc_fsz = 0u, doc_mtime = 0u;
+        bool                                        has_roi = false;
+        float                                       roi[4] = {};
+        uint64_t                                    my_gen = 0u;
+        bool                                        explicit_mode = true;
+        qv::core::PixelFrame                        bgra_cache{};
+        bool                                        bgra_ready = false;
 
         bool EnsureBgra() {
             if (bgra_ready) return bgra_cache.IsValid();
@@ -241,8 +257,9 @@ bool ViewerOcrBridge::TriggerOcr(ViewerSession& session, ViewerUiBridge& ui_brid
     };
 
     auto* jctx = new (std::nothrow) OcrJobCtx{
-        shared_, host, rhi, plat, prim_tex, try_doc_native,
-        doc_plugin_id, doc_path, found_ocr_pid, chosen_ocr_preset, lang_hint, doc_page, doc_fsz, doc_mtime,
+        shared_, host, rhi, plat, prim_tex, try_doc_native, native_only,
+        doc_plugin_id, doc_path, doc_entry_name, found_ocr_pid, chosen_ocr_preset, lang_hint,
+        std::move(doc_mem_bytes), doc_page, doc_fsz, doc_mtime,
         has_roi, {roi_copy[0], roi_copy[1], roi_copy[2], roi_copy[3]},
         my_gen, explicit_mode, {}, false};
     if (!jctx) return false;
@@ -250,7 +267,7 @@ bool ViewerOcrBridge::TriggerOcr(ViewerSession& session, ViewerUiBridge& ui_brid
     qv::core::JobDesc job{};
     job.lane = qv::core::JobLane::ComputeAndPlugin;
     job.generation_id = my_gen;
-    job.priority = 5;
+    job.priority = native_only ? 2 : 5;
     job.ctx = jctx;
     job.cleanup_fn = [](void* raw) { delete static_cast<OcrJobCtx*>(raw); };
     job.run_fn = [](void* raw, const bool* job_cancel) {
@@ -262,24 +279,45 @@ bool ViewerOcrBridge::TriggerOcr(ViewerSession& session, ViewerUiBridge& ui_brid
         hooks.try_native_text = [](void* ctx, qv::core::OcrDocument& out) -> bool {
             auto* w = static_cast<OcrJobCtx*>(ctx);
             if (!w->try_doc_native || !w->host) return false;
+            QVX_CancelToken ct{};
+            ct.user_data = &w->st->cancel;
+            ct.check_cancel = [](void* u) -> bool {
+                return u && static_cast<std::atomic<bool>*>(u)->load(std::memory_order_acquire);
+            };
+            if (w->doc_mem_bytes && !w->doc_mem_bytes->empty()) {
+                if (!w->host->EnsurePluginLoaded(w->doc_pid)) return false;
+                const QVX_PluginHeader* hdr = w->host->GetLoadedHeader(w->doc_pid);
+                if (!hdr || !hdr->get_interface) return false;
+                const auto* vt = static_cast<const QVX_Decoder_VTable*>(
+                    hdr->get_interface(QVX_IFACE_DECODER, QVX_DECODER_INTERFACE_VERSION));
+                if (!vt || vt->struct_size < QVX_DECODER_VTABLE_V3_2_SIZE ||
+                    !vt->open_document || !vt->extract_page_text || !vt->free_page_text) return false;
+                QVX_DecoderDoc doc = nullptr;
+                const std::string vname(w->doc_entry_name.empty() ? std::string_view("doc.pdf") : w->doc_entry_name);
+                if (vt->open_document(vname.c_str(), w->doc_mem_bytes->data(), w->doc_mem_bytes->size(), &doc) != QVX_OK || !doc) {
+                    return false;
+                }
+                QVX_TextResult tr{};
+                const int32_t hr = vt->extract_page_text(doc, w->doc_page, &ct, &tr);
+                const bool ok = (hr == QVX_OK) && qv::core::AdoptQvxTextResult(tr, "native", out);
+                vt->free_page_text(doc, &tr);
+                if (vt->close_document) vt->close_document(doc);
+                return ok && !out.Empty();
+            }
             auto lease = w->host->AcquireDecoderLease(w->doc_pid, w->doc_path, w->doc_fsz, w->doc_mtime);
             if (!lease || !lease->vtable || lease->vtable->struct_size < QVX_DECODER_VTABLE_V3_2_SIZE ||
                 !lease->vtable->extract_page_text || !lease->vtable->free_page_text) {
                 return false;
             }
             std::lock_guard<std::mutex> dlk(lease->doc_mtx);
-            QVX_CancelToken ct{};
-            ct.user_data = &w->st->cancel;
-            ct.check_cancel = [](void* u) -> bool {
-                return u && static_cast<std::atomic<bool>*>(u)->load(std::memory_order_acquire);
-            };
             QVX_TextResult tr{};
             const int32_t hr = lease->vtable->extract_page_text(lease->doc, w->doc_page, &ct, &tr);
             const bool ok = (hr == QVX_OK) && qv::core::AdoptQvxTextResult(tr, "native", out);
             lease->vtable->free_page_text(lease->doc, &tr);
             return ok && !out.Empty();
         };
-        hooks.try_analyzer_plugin = [](void* ctx, const bool* cflag, qv::core::OcrDocument& out) -> int32_t {
+        if (!wctx->native_only) {
+            hooks.try_analyzer_plugin = [](void* ctx, const bool* cflag, qv::core::OcrDocument& out) -> int32_t {
             (void)cflag;
             auto* w = static_cast<OcrJobCtx*>(ctx);
             if (w->ocr_pid.empty() || !w->host || !w->EnsureBgra()) return QVX_E_MISSING_ASSET;
@@ -362,6 +400,7 @@ bool ViewerOcrBridge::TriggerOcr(ViewerSession& session, ViewerUiBridge& ui_brid
             for (auto& t : out.tokens) map_q(t.quad);
             return true;
         };
+        }
 
         qv::core::OcrDocument doc;
         const bool csnap = (job_cancel && *job_cancel) || wctx->st->cancel.load(std::memory_order_acquire);

@@ -207,12 +207,17 @@ void ViewerPluginBridge::BindToSession(ViewerSession& session, ViewerUiBridge& u
     ocr_bridge_.RegisterCommands(session, ui_bridge);
     sr_bridge_.RefreshRegistration(session, ui_bridge);
     bound_ = true;
+    if (session.services_.config_store.Config().document_silent_text_select &&
+        book_mode_.HasTextExtract() && !sr_bridge_.IsCompareActive()) {
+        (void)ocr_bridge_.TriggerSilentNativeText(session, ui_bridge);
+    }
 }
 
 void ViewerPluginBridge::OnPluginConfigChanged(ViewerSession& session, ViewerUiBridge& ui_bridge) noexcept {
     auto* host = session.services_.plugin_host.get();
     if (!host) return;
-    (void)session.services_.format_registry.SyncAndPersistOverrides(*host, session.services_.config_store);
+    const bool overrides_changed =
+        session.services_.format_registry.SyncAndPersistOverrides(*host, session.services_.config_store);
     if (session.navigator_) {
         const auto ex_img = session.services_.format_registry.ExtraImageExtensions();
         const auto ex_doc = session.services_.format_registry.ExtraDocumentExtensions();
@@ -227,7 +232,21 @@ void ViewerPluginBridge::OnPluginConfigChanged(ViewerSession& session, ViewerUiB
         session.services_.config_store.Config().toolbar_layouts);
     sr_bridge_.RefreshRegistration(session, ui_bridge);
     ocr_bridge_.OnPluginConfigChanged();
-    book_mode_.InvalidateForPluginParamChange(session, {});
+    if (book_mode_.IsActive()) {
+        book_mode_.InvalidateForPluginParamChange(session, {});
+    } else if (overrides_changed && session.navigator_) {
+        if (const auto* cur = session.navigator_->CurrentItem()) {
+            uint64_t h = 14695981039346656037ull;
+            for (unsigned char ch : cur->full_path_utf8) {
+                h ^= (ch >= 'A' && ch <= 'Z') ? static_cast<unsigned char>(ch + 32) : ch;
+                h *= 1099511628211ull;
+            }
+            if (session.frame_cache_) (void)session.frame_cache_->Remove(h);
+            session.SubmitActiveDecode(session.navigator_->CurrentIndex(), cur->full_path_utf8,
+                                       session.services_.rhi && session.window_ &&
+                                       session.services_.rhi->IsTakeoverCommitted(session.window_->NativeHandle()));
+        }
+    }
 }
 
 void ViewerPluginBridge::RegisterContributedIcons(qv::rhi::ISdfUiBatcher& batcher,
@@ -261,7 +280,8 @@ void ViewerPluginBridge::SyncBookModeFromDecodeReady(ViewerSession& session,
                                                      void* orig_ctx, uint32_t msg, uint64_t wp, int64_t lp) noexcept {
     PluginDecodeMeta pmeta{};
     uint32_t dw = 0u, dh = 0u;
-    std::string dpath;
+    std::string dpath, arch_name;
+    std::shared_ptr<const std::vector<uint8_t>> arch_bytes;
     bool dok = false;
     {
         std::lock_guard<std::mutex> lk(session.completed_mtx_);
@@ -270,6 +290,8 @@ void ViewerPluginBridge::SyncBookModeFromDecodeReady(ViewerSession& session,
             pmeta = session.latest_decode_->plugin_meta;
             dpath = session.latest_decode_->path_utf8;
             dok = session.latest_decode_->ok;
+            arch_bytes = session.latest_decode_->archive_entry_bytes;
+            arch_name = session.latest_decode_->archive_entry_name;
             dw = session.latest_decode_->frame.source_width ? session.latest_decode_->frame.source_width : session.latest_decode_->frame.width;
             dh = session.latest_decode_->frame.source_height ? session.latest_decode_->frame.source_height : session.latest_decode_->frame.height;
         }
@@ -280,10 +302,22 @@ void ViewerPluginBridge::SyncBookModeFromDecodeReady(ViewerSession& session,
     if (orig_app_msg) orig_app_msg(orig_ctx, msg, wp, lp);
     if (dok && pmeta.ok) {
         book_mode_.OnDocumentActivated(dpath, pmeta.plugin_id, pmeta.role, pmeta.caps, pmeta.page_index, pmeta.page_count, dw, dh);
+        if (arch_bytes) book_mode_.SetArchiveMemoryDoc(std::move(arch_bytes), arch_name);
     } else {
         book_mode_.Clear(&session);
     }
-    OnImageChanged(session, *session.ui_bridge_);
+    if (session.ui_bridge_) {
+        OnImageChanged(session, *session.ui_bridge_);
+        const auto vt = qv::core::ComputeVisualTransform(session.view_.transform);
+        last_ocr_path_ = dpath;
+        last_ocr_rot_ = vt.total_rot_steps;
+        last_ocr_flip_ = vt.phys_flip_h;
+        last_sr_zoom_ = session.view_.scale;
+        if (session.services_.config_store.Config().document_silent_text_select &&
+            book_mode_.HasTextExtract() && !sr_bridge_.IsCompareActive()) {
+            (void)ocr_bridge_.TriggerSilentNativeText(session, *session.ui_bridge_);
+        }
+    }
 }
 
 bool ViewerPluginBridge::HandleAppMessage(ViewerSession& session, ViewerUiBridge& ui_bridge,

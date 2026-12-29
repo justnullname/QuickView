@@ -190,17 +190,47 @@ void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_
         res->path_utf8 = c->path;
 
         const std::string_view ext = ExtractExtViewJobs(c->path);
-        EnsurePluginHostHydratedForExtension(c->session->services_, ext);
-        // Stream JXL via ReadFile instead of MMF so 1.75 GB lossless JXLs never pin huge MMF views.
-        const bool use_mmap = !qv::core::EqualsIgnoreCaseAscii(ext, ".jxl");
-        auto src = c->session->services_.platform->OpenByteSource(c->path, use_mmap);
+        std::string eff_ext(ext);
+        std::unique_ptr<qv::core::IByteSource> src;
+        std::vector<uint8_t> archive_bytes;
+        bool from_archive = false;
+        if (qv::core::IsArchiveExtension(ext) && c->session->services_.platform) {
+            std::string entry_ext;
+            if (ViewerMediaBridge::TryOpenArchiveFirstImage(
+                    c->path, *c->session->services_.platform, archive_bytes, entry_ext,
+                    &c->session->services_.format_registry)) {
+                EnsurePluginHostHydratedForExtension(c->session->services_, entry_ext);
+                struct MemArchiveSrc final : public qv::core::IByteSource {
+                    std::span<const uint8_t> s;
+                    explicit MemArchiveSrc(std::span<const uint8_t> v) : s(v) {}
+                    uint64_t Size() const noexcept override { return s.size(); }
+                    bool IsMapped() const noexcept override { return true; }
+                    std::span<const uint8_t> MappedView() const noexcept override { return s; }
+                    size_t ReadAt(uint64_t off, std::span<uint8_t> dst) noexcept override {
+                        if (off >= s.size() || dst.empty()) return 0;
+                        const size_t n = std::min<size_t>(static_cast<size_t>(s.size() - off), dst.size());
+                        std::memcpy(dst.data(), s.data() + off, n);
+                        return n;
+                    }
+                };
+                src = std::make_unique<MemArchiveSrc>(archive_bytes);
+                eff_ext = std::move(entry_ext);
+                from_archive = true;
+            }
+        }
+        if (!src) {
+            EnsurePluginHostHydratedForExtension(c->session->services_, ext);
+            // Stream JXL via ReadFile instead of MMF so 1.75 GB lossless JXLs never pin huge MMF views.
+            const bool use_mmap = !qv::core::EqualsIgnoreCaseAscii(ext, ".jxl");
+            src = c->session->services_.platform->OpenByteSource(c->path, use_mmap);
+        }
         if (src) {
             qv::codecs::DecodeRequest req{};
             req.allow_yuv_output = c->allow_yuv;
             req.cancel_flag = cancel_flag;
-            const auto probe = c->session->services_.codecs->DetectAndProbe(*src, ext);
+            const auto probe = c->session->services_.codecs->DetectAndProbe(*src, eff_ext);
             if (c->session->services_.bench.mode == BenchMode::None && probe.is_vector &&
-                ViewerMediaBridge::SvgSourceNeedsWebView(*src, ext)) {
+                ViewerMediaBridge::SvgSourceNeedsWebView(*src, eff_ext)) {
                 res->is_webview_deferred = true;
                 res->deferred_w = probe.width;
                 res->deferred_h = probe.height;
@@ -218,7 +248,7 @@ void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_
                     req.memory_guard_fn = &IsTitanSystemMemorySafe;
                     const auto mem = qv::pal::QueryHardwareMemory();
                     uint64_t est_peak = 64ull * qv::core::kTitanMiB;
-                    if (qv::core::EqualsIgnoreCaseAscii(ext, ".jxl")) {
+                    if (qv::core::EqualsIgnoreCaseAscii(eff_ext, ".jxl")) {
                         // Lossless Modular giant JXLs (>256 MiB & >100MP) expand ~4x file size / ~16 B/px in libjxl.
                         est_peak = (src->Size() > 256ull * qv::core::kTitanMiB && px > 100'000'000ull)
                                        ? std::max<uint64_t>(px * 16ull, src->Size() * 4ull)
@@ -236,16 +266,22 @@ void ViewerSession::SubmitActiveDecode(int64_t nav_index, std::string_view path_
                         req.cancel_flag = &local_cancel;
                         watchdog = std::make_unique<ScopedSystemMemoryWatchdog>(&local_cancel, cancel_flag);
                     }
+                    const std::string_view pass_path = from_archive ? std::string_view{} : std::string_view(c->path);
                     auto dec = ViewerMediaBridge::DecodeWithPalFallback(
-                        *c->session->services_.codecs, *c->session->services_.platform, *src, ext, req,
+                        *c->session->services_.codecs, *c->session->services_.platform, *src, eff_ext, req,
                         c->session->services_.plugin_host.get(), &c->session->services_.config_store,
-                        c->path, &res->plugin_meta);
+                        pass_path, &res->plugin_meta);
                     const bool mem_tripped = watchdog && watchdog->TrippedByMemory();
                     watchdog.reset();
                     if (dec.has_value()) {
                         res->frame = std::move(*dec);
                         if (res->plugin_meta.ok && !res->plugin_meta.loader_name.empty()) {
                             res->loader_name = res->plugin_meta.loader_name;
+                        }
+                        if (from_archive && c->session->services_.format_registry.IsDocument(eff_ext) &&
+                            archive_bytes.size() <= 64u * 1024u * 1024u) {
+                            res->archive_entry_name = "archive_doc" + eff_ext;
+                            res->archive_entry_bytes = std::make_shared<const std::vector<uint8_t>>(std::move(archive_bytes));
                         }
                         res->ok = true;
                     } else {

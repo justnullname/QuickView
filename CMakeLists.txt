@@ -901,7 +901,7 @@ if(unofficial-libmupdf_FOUND)
             $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/OPT:REF;/OPT:ICF>
         )
     endif()
-    target_include_directories(decoder_mupdf PRIVATE QuickView)
+    target_include_directories(decoder_mupdf PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/core/plugin/abi")
     target_link_libraries(decoder_mupdf PRIVATE unofficial::libmupdf::libmupdf)
     add_custom_command(TARGET decoder_mupdf POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different

@@ -278,9 +278,22 @@ bool PluginRegistry::ParseManifest(const DiscoveredManifest& dm, std::string_vie
             d.interfaces_mask = ifaces_mask;
             d.is_builtin_msix = dm.root.is_builtin_msix;
             d.is_app_dir = dm.root.is_app_dir;
-            if (abi_v.major != 3u || abi_v.minor > 3u) {
+            if (abi_v.major != kRequiredAbiMajor || abi_v.minor != kRequiredAbiMinor) {
                 d.incompatible_abi = true;
-                d.abi_status_note = "Incompatible ABI " + std::string(abi_s) + " (host 3.3)";
+                d.abi_status_note = (abi_v.major == kRequiredAbiMajor && abi_v.minor < kRequiredAbiMinor)
+                                        ? ("Update required (ABI " + std::string(abi_s) + " < 3.3)")
+                                        : ("Incompatible ABI " + std::string(abi_s) + " (host 3.3)");
+            }
+            if (const auto min_host_s = JStr(root, "min_host_version"); !min_host_s.empty()) {
+                SemVer min_host_v{};
+                if (ParseSemVer(min_host_s, min_host_v)) {
+                    d.has_min_host_version = true;
+                    d.min_host_version = min_host_v;
+                    if (!d.incompatible_abi && min_host_v > kCurrentHostVersion) {
+                        d.incompatible_abi = true;
+                        d.abi_status_note = "Requires QuickView >= " + std::string(min_host_s);
+                    }
+                }
             }
             ParseManifestI18n(JGet(root, "i18n"), d.name_i18n, d.desc_i18n);
             d.display_name_utf8 = ResolveLocalizedText(d.name_i18n, lang_bcp47, d.id);

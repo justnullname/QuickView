@@ -339,7 +339,9 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
         const float px = row_rect.x + DpToPx(12.0f, s);
         const float tx = px + DpToPx(18.0f, s);
         const float desc_max = std::max(40.0f, row_rect.Right() - tx - DpToPx(14.0f, s));
-        const std::string_view raw_desc = d.description_utf8.empty() ? std::string_view(d.id) : std::string_view(d.description_utf8);
+        const std::string_view raw_desc = (d.incompatible_abi && !d.abi_status_note.empty())
+                                              ? std::string_view(d.abi_status_note)
+                                              : (d.description_utf8.empty() ? std::string_view(d.id) : std::string_view(d.description_utf8));
 
         std::string_view desc_lines[kMaxExpandedDescLines]{};
         char desc_tail_buf[256]{};
@@ -390,7 +392,9 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
         float rx = cs.header_rect.Right() - DpToPx(12.0f, s);
         cs.enable_rect = Rect{rx - tog_w, title_cy - tog_h * 0.5f, tog_w, tog_h};
         rx = cs.enable_rect.x - DpToPx(8.0f, s);
-        const std::string_view badge = d.incompatible_abi ? std::string_view("ABI!") : InterfaceBadge(d.interfaces_mask);
+        const std::string_view badge = d.incompatible_abi
+                                           ? GetString(lang, StringId::Settings_Badge_UpdateRequired)
+                                           : InterfaceBadge(d.interfaces_mask);
         const float bw_px = b.MeasureTextWidthPx(badge, cap_px, tok.locale_bcp47, false) + DpToPx(14.0f, s);
         const Rect br{rx - bw_px, py, bw_px, ph};
         rx = br.x - DpToPx(6.0f, s);
@@ -420,17 +424,19 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
                           tok.fg_muted, tok.locale_bcp47, false);
             const auto* pc = cfg.FindPluginConfig(cs.plugin_id);
             widgets::ToggleOpts eno{};
-            eno.checked = !pc || pc->enabled;
-            eno.hovered = (hover_pl_card_ == static_cast<int32_t>(ci) && hover_pl_param_ == -2);
+            eno.checked = !d.incompatible_abi && (!pc || pc->enabled);
+            eno.disabled = d.incompatible_abi;
+            eno.hovered = !d.incompatible_abi && (hover_pl_card_ == static_cast<int32_t>(ci) && hover_pl_param_ == -2);
             widgets::DrawToggle(b, tok, cs.enable_rect, eno);
         }
 
-        // Row 2 (Description) — collapsed: 1-line ellipsis; expanded: full wrapped multi-line (up to 4 lines)!
+        // Row 2 (Description or incompatible version note) — collapsed: 1-line ellipsis; expanded: full wrapped multi-line!
         const float desc_y0 = cs.header_rect.y + DpToPx(33.0f, s);
+        const uint32_t desc_col = d.incompatible_abi ? ScaleColorAlpha(tok.danger, 0.88f) : tok.fg_muted;
         for (uint8_t li = 0u; li < desc_line_cnt; ++li) {
             const float ly = desc_y0 + static_cast<float>(li) * desc_step;
             if (!desc_lines[li].empty() && ly >= content_rect_.y && ly + cap_px * 1.25f <= content_rect_.Bottom()) {
-                b.PushTextRun(desc_lines[li], tx, ly, desc_max, cap_px, tok.fg_muted, tok.locale_bcp47, false);
+                b.PushTextRun(desc_lines[li], tx, ly, desc_max, cap_px, desc_col, tok.locale_bcp47, false);
             }
         }
 

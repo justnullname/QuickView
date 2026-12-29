@@ -91,6 +91,8 @@ bool PluginRegistry::TryLoadCache(std::string_view cache_path, std::string_view 
         if (!r.Str(d.id) || !r.Str(d.display_name_utf8) || !r.Str(d.description_utf8) ||
             !r.I18n(d.name_i18n) || !r.I18n(d.desc_i18n) || !r.Str(d.author_utf8) ||
             !r.Str(d.version_str) || !r.U32(d.abi_version.major) || !r.U32(d.abi_version.minor) ||
+            !r.Bool(d.has_min_host_version) || !r.U32(d.min_host_version.major) ||
+            !r.U32(d.min_host_version.minor) || !r.U32(d.min_host_version.patch) ||
             !r.Str(d.entry_rel) || !r.Str(d.entry_abs_path) || !r.Str(d.plugin_dir) ||
             !r.Str(d.manifest_path) || !r.U64(d.manifest_size) || !r.U64(d.manifest_mtime_100ns) ||
             !r.U32(d.interfaces_mask) || !r.Bool(d.is_builtin_msix) || !r.Bool(d.is_app_dir) ||
@@ -156,6 +158,8 @@ void PluginRegistry::SaveCache(std::string_view cache_path, std::string_view lan
         PutStr(buf, d.id); PutStr(buf, d.display_name_utf8); PutStr(buf, d.description_utf8);
         PutI18n(buf, d.name_i18n); PutI18n(buf, d.desc_i18n); PutStr(buf, d.author_utf8);
         PutStr(buf, d.version_str); PutU32(buf, d.abi_version.major); PutU32(buf, d.abi_version.minor);
+        PutU8(buf, d.has_min_host_version ? 1u : 0u);
+        PutU32(buf, d.min_host_version.major); PutU32(buf, d.min_host_version.minor); PutU32(buf, d.min_host_version.patch);
         PutStr(buf, d.entry_rel); PutStr(buf, d.entry_abs_path); PutStr(buf, d.plugin_dir);
         PutStr(buf, d.manifest_path); PutU64(buf, d.manifest_size); PutU64(buf, d.manifest_mtime_100ns);
         PutU32(buf, d.interfaces_mask); PutU8(buf, d.is_builtin_msix ? 1u : 0u); PutU8(buf, d.is_app_dir ? 1u : 0u);

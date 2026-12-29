@@ -7930,6 +7930,26 @@
       "es": "Desactivado por defecto. Al activarlo, ejecuta OCR automáticamente tras una breve pausa en imágenes estáticas.",
       "fr": "Désactivé par défaut. Lance automatiquement l'OCR après une courte pause sur les images fixes."
     },
+    "Settings_Label_DocumentSilentTextSelect": {
+      "en": "Silent native text selection in documents",
+      "zh_cn": "文档打开时自动启用静默原生选字",
+      "zh_tw": "開啟文件時自動啟用靜默原生選字",
+      "ja": "ドキュメントで静かにテキスト選択を有効化",
+      "ru": "Тихое выделение текста в документах",
+      "de": "Lautlose native Textauswahl in Dokumenten",
+      "es": "Selección silenciosa de texto en documentos",
+      "fr": "Sélection native silencieuse dans les documents"
+    },
+    "Settings_Tooltip_DocumentSilentTextSelect": {
+      "en": "Automatically extracts native text layer on PDF/EPUB documents (zero OCR scan animation). Drag >=4 px to select, click <4 px to turn pages.",
+      "zh_cn": "打开 PDF/EPUB 等文档时静默提取原生文字层（无扫描动画，不调用视觉 OCR）。拖拽 >=4px 划词复制，单击 <4px 照常翻页。",
+      "zh_tw": "開啟 PDF/EPUB 等文件時靜默擷取原生文字層（無掃描動畫，不呼叫視覺 OCR）。拖曳 >=4px 選取複製，單擊 <4px 照常翻頁。",
+      "ja": "PDF/EPUB 等で原生テキスト層を静かに抽出します（スキャン演出なし）。4px 以上ドラッグで選択、クリックでページ送り。",
+      "ru": "Автоматически извлекает нативный текст в PDF/EPUB без анимации сканирования. Перетаскивание >=4 px выделяет текст, клик листает страницы.",
+      "de": "Extrahiert native Textebenen in PDF/EPUB lautlos (ohne Scan-Animation). Ziehen >=4 px wählt Text, Klick blättert um.",
+      "es": "Extrae silenciosamente el texto nativo en PDF/EPUB (sin animación). Arrastrar >=4 px selecciona texto, clic pasa de página.",
+      "fr": "Extrait silencieusement le texte natif des PDF/EPUB (sans animation). Glisser >=4 px sélectionne, clic tourne la page."
+    },
     "Context_IndexerRelated": {
       "en": "Find Similar Images",
       "zh_cn": "查找相似图片",
@@ -9589,6 +9609,16 @@
       "de": "Alle Dateien",
       "es": "Todos los archivos",
       "fr": "Tous les fichiers"
+    },
+    "Settings_Badge_UpdateRequired": {
+      "en": "Update",
+      "zh_cn": "需更新",
+      "zh_tw": "需更新",
+      "ja": "更新必要",
+      "ru": "Обновить",
+      "de": "Update",
+      "es": "Actualizar",
+      "fr": "MàJ"
     }
   }
 }

@@ -22,7 +22,9 @@ inline constexpr uint32_t kMaxQvxFrameDim         = 65536u;
 inline constexpr uint64_t kMaxQvxFrameBytes       = 1024ull * 1024ull * 1024ull; // 1 GiB
 inline constexpr uint64_t kMaxQvxGainmapBytes     = 256ull * 1024ull * 1024ull;  // 256 MiB
 inline constexpr size_t   kDecoderLruCacheSlots   = 2u;
-inline constexpr uint32_t kPluginsCacheSchemaVer  = 3u;
+inline constexpr uint32_t kPluginsCacheSchemaVer  = 4u;
+inline constexpr uint32_t kRequiredAbiMajor       = 3u;
+inline constexpr uint32_t kRequiredAbiMinor       = 3u;
 
 struct PluginRootDir {
     std::string path_utf8{};
@@ -38,6 +40,8 @@ struct SemVer {
 
     auto operator<=>(const SemVer&) const noexcept = default;
 };
+
+inline constexpr SemVer kCurrentHostVersion{7u, 0u, 0u};
 
 struct PluginI18nEntry {
     std::string lang_lower{};
@@ -104,6 +108,8 @@ struct PluginDescriptor {
     std::string                        version_str{};
     SemVer                             version{};
     SemVer                             abi_version{};
+    SemVer                             min_host_version{};
+    bool                               has_min_host_version = false;
     std::string                        entry_rel{};
     std::string                        entry_abs_path{};
     std::string                        plugin_dir{};

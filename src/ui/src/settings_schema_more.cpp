@@ -191,6 +191,9 @@ const SettingControlDesc kSchemaPartB[] = {
     QV_SLD(SettingsSection::Image, kDomImage, StringId::Settings_Label_HdrDesatThreshold, "image.hdr_desat_threshold", "HDR Desat Threshold", 0.f, 1.0f, 0.05f, 2u, "", hdr_desat_threshold, VisHdrOn, StringId::Settings_Tooltip_HdrDesatThreshold),
     QV_SLD(SettingsSection::Image, kDomImage, StringId::Settings_Label_HdrMaxDesat, "image.hdr_max_desat", "HDR Max Desaturation", 0.f, 1.0f, 0.05f, 2u, "", hdr_max_desat, VisHdrOn, StringId::Settings_Tooltip_HdrMaxDesat),
     QV_SEG(SettingsSection::Image, kDomImage, StringId::Settings_Label_GamutWarning, "image.gamut_warning_mode", "Gamut Warning", kGamutOpts, gamut_warning_mode, nullptr, StringId::Settings_Tooltip_GamutWarning),
+    QV_HDR(SettingsSection::Image, StringId::Settings_Header_Ocr, "Text Recognition (OCR)"),
+    QV_TOG(SettingsSection::Image, kDomImage, StringId::Settings_Label_DocumentSilentTextSelect, "image.document_silent_text_select", "Silent Document Text Select", document_silent_text_select, nullptr, StringId::Settings_Tooltip_DocumentSilentTextSelect),
+    QV_TOG(SettingsSection::Image, kDomImage, StringId::Settings_Label_OcrAutoLiveText, "image.ocr_auto_live_text", "Auto Live Text", ocr_auto_live_text, nullptr, StringId::Settings_Tooltip_OcrAutoLiveText),
 
     // 5: Plugins & AI (Zero Cognitive Bloat)
     SettingControlDesc{SettingsSection::Plugins, qv::core::kDomPlugins, SettingControlKind::PluginList,

@@ -222,8 +222,8 @@ QV_CFG_BOOL (always_save_lossless,       "image",    "always_save_lossless",    
 QV_CFG_BOOL (always_save_edge_adapted,   "image",    "always_save_edge_adapted",    false,              Portable, kDomImage)
 QV_CFG_BOOL (always_save_lossy,          "image",    "always_save_lossy",           false,              Portable, kDomImage)
 
-QV_CFG_BOOL (ocr_auto_live_text,         "plugins",  "ocr_auto_live_text",          false,              Portable, kDomPlugins)
-QV_CFG_BOOL (doc_silent_text_select,     "plugins",  "doc_silent_text_select",      false,              Portable, kDomPlugins)
+QV_CFG_BOOL (ocr_auto_live_text,          "image",    "ocr_auto_live_text",           false,              Portable, kDomImage)
+QV_CFG_BOOL (document_silent_text_select, "image",    "document_silent_text_select",  true,               Portable, kDomImage)
 QV_CFG_STR  (ocr_preferred_engine,       "plugins",  "ocr_preferred_engine",        "",                 Portable, kDomPlugins)
 QV_CFG_INT  (sr_debounce_delay_ms,       "plugins",  "sr_debounce_delay_ms",        3000, 0, 5000,      Portable, kDomPlugins)
 QV_CFG_FLOAT(sr_auto_trigger_max_mp,     "plugins",  "sr_auto_trigger_max_mp",      1.0f, 0.1f, 16.0f,  Portable, kDomPlugins)
