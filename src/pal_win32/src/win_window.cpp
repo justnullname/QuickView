@@ -557,7 +557,7 @@ private:
 
     void SyncChrome() noexcept {
         if (HWND h = Hwnd(); h && hydrated_)
-            detail::ApplyWindowThemeChrome(h, theme_is_dark_, theme_border_argb8_, window_active_, fullscreen_, ::IsZoomed(h) != FALSE, rounded_corners_);
+            detail::ApplyWindowThemeChrome(h, theme_is_dark_, theme_border_argb8_, window_active_, fullscreen_, ::IsZoomed(h) != FALSE, rounded_corners_, &chrome_cache_);
     }
 
     std::atomic<HWND> hwnd_{nullptr};
@@ -568,7 +568,7 @@ private:
     bool            window_active_ = true, was_inactive_on_mouse_down_ = false, releasing_capture_ = false;
     bool            mouse_tracking_ = false, blur_behind_active_ = false;
     bool            theme_is_dark_ = true, rounded_corners_ = true;
-    uint32_t        theme_border_argb8_ = 0u;
+    uint32_t        theme_border_argb8_ = 0u; detail::DwmChromeCache chrome_cache_{};
     BackdropStyle          backdrop_ = BackdropStyle::Opaque;
     qv::core::CursorShape  active_cursor_ = qv::core::CursorShape::Default;
     uint64_t        last_minimize_ms_ = 0;

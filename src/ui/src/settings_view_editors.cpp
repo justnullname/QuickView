@@ -205,7 +205,7 @@ void SettingsView::EmitGestureWheelEditor(qv::rhi::ISdfUiBatcher& b, const UiTok
         const float hpx = (hl >= 0 ? 15.0f : 13.0f) * s;
         const float hw = b.MeasureTextWidthPx(hub_txt, hpx, tok.locale_bcp47, true);
         b.PushTextRun(hub_txt, cx - hw * 0.5f, cy - hpx * 0.65f, inner_r * 1.8f, hpx,
-                      (hl >= 0) ? tok.accent : tok.fg_muted, tok.locale_bcp47, true);
+                      (hl >= 0) ? tok.accent_text_primary : tok.fg_muted, tok.locale_bcp47, true);
     }
 
     // Sector icons + fitted short localized labels.
@@ -268,7 +268,7 @@ void SettingsView::EmitGestureWheelEditor(qv::rhi::ISdfUiBatcher& b, const UiTok
             const std::string_view pv(pbuf, len);
             const float pw = b.MeasureTextWidthPx(pv, cap_px, tok.locale_bcp47, true);
             b.PushTextRun(pv, row_rect.CenterX() - std::min(pw, row_rect.w - DpToPx(16.0f, s)) * 0.5f,
-                          cap_y, row_rect.w - DpToPx(16.0f, s), cap_px, tok.accent, tok.locale_bcp47, true);
+                          cap_y, row_rect.w - DpToPx(16.0f, s), cap_px, tok.accent_text_primary, tok.locale_bcp47, true);
         } else {
             const std::string_view hint = GetString(lang, StringId::Settings_Gesture_EditorHint);
             const float hw = b.MeasureTextWidthPx(hint, cap_px, tok.locale_bcp47, false);
@@ -309,7 +309,7 @@ void SettingsView::EmitHotkeyBindPill(qv::rhi::ISdfUiBatcher& b, const UiTokens&
     const float atw = b.MeasureTextWidthPx(add_lbl, cap_px, tok.locale_bcp47, capturing);
     b.PushTextRun(add_lbl, cached.add_rect.CenterX() - std::min(atw, add_w - 6.0f) * 0.5f,
                   cached.add_rect.CenterY() - cap_px * 0.65f, std::max(8.0f, add_w - 6.0f), cap_px,
-                  capturing ? tok.accent : (add_hov ? tok.fg_normal : tok.fg_muted), tok.locale_bcp47, capturing);
+                  capturing ? tok.accent_text_primary : (add_hov ? tok.fg_normal : tok.fg_muted), tok.locale_bcp47, capturing);
 
     if (cnt == 0u && !capturing) {
         const std::string_view ulbl = GetString(lang, StringId::Settings_Option_Unbound);
@@ -344,7 +344,7 @@ void SettingsView::EmitHotkeyBindPill(qv::rhi::ISdfUiBatcher& b, const UiTokens&
         const float anchor_x = reset_rect.Empty() ? rx : std::min(rx, reset_rect.x);
         if (cw + DpToPx(16.0f, s) < anchor_x - content_rect_.x - DpToPx(90.0f, s)) {
             b.PushTextRun(ctxt, anchor_x - DpToPx(6.0f, s) - cw, ctrl_rect.CenterY() - cap_px * 0.65f,
-                          cw + 4.0f, cap_px, tok.accent, tok.locale_bcp47, false);
+                          cw + 4.0f, cap_px, tok.accent_text_primary, tok.locale_bcp47, false);
         }
     }
 }

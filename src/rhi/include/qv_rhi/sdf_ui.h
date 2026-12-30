@@ -24,7 +24,7 @@ struct SdfPrimitive {
     float    blur_mix = 0.26f;        // 0 = sharp crystal refraction, 1 = full frosted blur
     float    edge_width_px = 0.0f;    // 0 = auto (clamped to capsule half-height)
     float    ripple_center[2] = {};   // Optional press ripple center in physical pixels
-    float    ripple_radius_px = 0.0f;
+    float    ripple_radius_px = 0.0f; // Glass: press ripple radius; non-glass + clip_rect.z > clip_rect.x: right-edge liquid feather width
     float    ripple_strength = 0.0f;  // 0 = disabled
     float    clip_rect[4] = {};
     // Optional C3 smooth-min (smin) union with an adjacent partner capsule or droplet.

@@ -103,6 +103,13 @@ uint32_t ClampAccentForContrast(uint32_t raw_accent_argb8,
                                 bool is_dark_theme,
                                 float min_contrast = 4.5f) noexcept;
 
+// Resolves Win11 DWM border color (0 = DWMWA_COLOR_DEFAULT).
+// border_mode: 0 = Follow OS ColorPrevalence (OS AccentPalette[3]), 1 = Always Accent, 2 = Off.
+uint32_t ResolveWindowBorderAccent(const SystemThemeSnapshot& os_sys,
+                                   uint32_t custom_accent_argb8,
+                                   bool use_custom_accent,
+                                   int32_t border_mode) noexcept;
+
 // Resolves complete semantic ThemePalette from user mode + OS snapshot.
 ThemePalette ResolveThemePalette(ThemeMode mode, const SystemThemeSnapshot& sys) noexcept;
 

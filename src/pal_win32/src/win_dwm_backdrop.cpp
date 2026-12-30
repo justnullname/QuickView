@@ -127,9 +127,16 @@ void ApplyImmersiveDarkFrame(HWND hwnd) noexcept {
 
 void ApplyWindowThemeChrome(HWND hwnd, bool is_dark, uint32_t border_argb8,
                             bool is_active, bool is_fullscreen, bool is_maximized,
-                            bool rounded_corners) noexcept {
+                            bool rounded_corners, DwmChromeCache* cache) noexcept {
+    if (!hwnd) return;
+    if (cache && cache->valid &&
+        cache->is_dark == is_dark && cache->border_argb8 == border_argb8 &&
+        cache->is_active == is_active && cache->is_fullscreen == is_fullscreen &&
+        cache->is_maximized == is_maximized && cache->rounded == rounded_corners) {
+        return;
+    }
     const auto& dwm = GetDwmApi();
-    if (!dwm.SetAttr || !hwnd) return;
+    if (!dwm.SetAttr) return;
     const BOOL dark = is_dark ? TRUE : FALSE;
     (void)dwm.SetAttr(hwnd, kDwmwaUseImmersiveDarkMode, &dark, sizeof(dark));
 
@@ -154,6 +161,11 @@ void ApplyWindowThemeChrome(HWND hwnd, bool is_dark, uint32_t border_argb8,
             border_color = (b << 16u) | (g << 8u) | r; // COLORREF 0x00BBGGRR
         }
         (void)dwm.SetAttr(hwnd, kDwmwaBorderColor, &border_color, sizeof(border_color));
+    }
+    if (cache) {
+        cache->valid = true; cache->is_dark = is_dark; cache->border_argb8 = border_argb8;
+        cache->is_active = is_active; cache->is_fullscreen = is_fullscreen;
+        cache->is_maximized = is_maximized; cache->rounded = rounded_corners;
     }
 }
 

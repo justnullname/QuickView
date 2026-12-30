@@ -431,7 +431,7 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
             const Rect ic = CenterIn(lr.info_rect, DpToPx(13.0f, s), DpToPx(13.0f, s));
             const bool ihov = (hover_info_schema_ == lr.schema_idx);
             (void)b.PushVectorIcon("view.info", ic.x, ic.y, ic.w,
-                                   ihov ? tok.accent : ScaleColorAlpha(tok.fg_muted, 0.72f));
+                                   ihov ? tok.accent_text_primary : ScaleColorAlpha(tok.fg_muted, 0.72f));
         }
         if (lr.is_search_result) {
             const auto& sec = GetSettingsSectionDesc(d.section);
@@ -445,7 +445,7 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
             if (rhov) PushFlatRect(b, lr.reset_rect, lr.reset_rect.h * 0.5f, tok.bg_hover);
             const Rect ic = CenterIn(lr.reset_rect, DpToPx(12.0f, s), DpToPx(12.0f, s));
             (void)b.PushVectorIcon("transform.rotate_left", ic.x, ic.y, ic.w,
-                                   rhov ? tok.accent : tok.fg_muted);
+                                   rhov ? tok.accent_text_primary : tok.fg_muted);
         }
 
         switch (d.kind) {

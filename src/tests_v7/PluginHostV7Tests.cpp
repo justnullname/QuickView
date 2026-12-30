@@ -1104,10 +1104,21 @@ TEST(PluginHostV7Tests, ContextMenuPlacesPluginExtItemsAboveSettingsAndExit) {
         return -1;
     };
 
-    // 1. Default layout: ext.* tools item sits ABOVE Settings and Exit.
+    auto assert_no_bad_seps = [](const std::vector<qv::ui::ContextMenuItem>& list) {
+        ASSERT_FALSE(list.empty());
+        EXPECT_NE(list.front().type, qv::ui::ContextMenuItemType::Separator);
+        EXPECT_NE(list.back().type, qv::ui::ContextMenuItemType::Separator);
+        for (size_t i = 1; i < list.size(); ++i) {
+            EXPECT_FALSE(list[i - 1].type == qv::ui::ContextMenuItemType::Separator &&
+                         list[i].type == qv::ui::ContextMenuItemType::Separator);
+        }
+    };
+
+    // 1. Default layout: ext.* tools item sits ABOVE Settings and Exit with clean separators.
     std::vector<qv::ui::ContextMenuActionTile> top;
     std::vector<qv::ui::ContextMenuItem> items;
     qv::app::ViewerContextMenu::BuildMenuModel(session, ui_bridge, top, items);
+    assert_no_bad_seps(items);
     const int ext_def = find_idx(items, "ext.com.quickview.mock.ctx.enhance");
     const int set_def = find_idx(items, "core.sys.settings");
     const int exit_def = find_idx(items, "core.sys.exit");
@@ -1117,7 +1128,8 @@ TEST(PluginHostV7Tests, ContextMenuPlacesPluginExtItemsAboveSettingsAndExit) {
     EXPECT_LT(ext_def, set_def);
     EXPECT_LT(set_def, exit_def);
 
-    // 2. Custom layout without the newly added ext.* key: ext.* inserted ABOVE Settings/Exit tail anchors.
+    // 2. Custom layout without the newly added ext.* key: ext.* inserted ABOVE Settings/Exit tail anchors,
+    //    without duplicating an existing separator right before Settings.
     services.config_store.Mutate(qv::core::kDomGeneral, [](qv::core::AppConfig& c) {
         c.context_menu_layout.top_count = 2u;
         c.context_menu_layout.items.order = {
@@ -1132,6 +1144,7 @@ TEST(PluginHostV7Tests, ContextMenuPlacesPluginExtItemsAboveSettingsAndExit) {
     top.clear();
     items.clear();
     qv::app::ViewerContextMenu::BuildMenuModel(session, ui_bridge, top, items);
+    assert_no_bad_seps(items);
     const int ext_cus = find_idx(items, "ext.com.quickview.mock.ctx.enhance");
     const int set_cus = find_idx(items, "core.sys.settings");
     const int exit_cus = find_idx(items, "core.sys.exit");

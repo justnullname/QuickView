@@ -231,20 +231,8 @@ UiTokens BuildUiTokens(const qv::core::AppConfig& cfg,
         theme_override ? *theme_override
                        : static_cast<qv::core::ThemeMode>(std::min<uint32_t>(cfg.theme_mode, 2u));
     qv::core::ThemePalette palette = qv::core::ResolveThemePalette(mode, eff_sys);
-    const uint32_t sys_border_rgb =
-        ((sys.accent_palette[3] >> 24u) != 0u)
-            ? (0xFF000000u | (sys.accent_palette[3] & 0x00FFFFFFu))
-            : (0xFF000000u | (sys.accent_argb8 & 0x00FFFFFFu));
-    if (cfg.window_border_accent_mode == 0) {
-        // Mode 0 (Follow System): respect Windows DWM\ColorPrevalence and OS AccentPalette[3].
-        palette.window_border = sys.color_prevalence ? sys_border_rgb : 0u;
-    } else if (cfg.window_border_accent_mode == 1) {
-        // Mode 1 (Accent Color): use custom accent if Custom mode, else OS AccentPalette[3].
-        palette.window_border = (cfg.accent_mode == 1) ? eff_sys.accent_argb8 : sys_border_rgb;
-    } else {
-        // Mode 2 (Off): 0 = DWMWA_COLOR_DEFAULT (native neutral border).
-        palette.window_border = 0u;
-    }
+    palette.window_border = qv::core::ResolveWindowBorderAccent(
+        sys, eff_sys.accent_argb8, cfg.accent_mode == 1, static_cast<int32_t>(cfg.window_border_accent_mode));
     if (out_palette) {
         *out_palette = palette;
     }

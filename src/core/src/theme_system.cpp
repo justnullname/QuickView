@@ -88,6 +88,21 @@ uint32_t ClampAccentForContrast(uint32_t raw_accent_argb8,
     return best;
 }
 
+uint32_t ResolveWindowBorderAccent(const SystemThemeSnapshot& os_sys,
+                                   uint32_t custom_accent_argb8,
+                                   bool use_custom_accent,
+                                   int32_t border_mode) noexcept {
+    if (border_mode == 2) return 0u;
+    const uint32_t sys_border_rgb =
+        ((os_sys.accent_palette[3] >> 24u) != 0u)
+            ? (0xFF000000u | (os_sys.accent_palette[3] & 0x00FFFFFFu))
+            : (0xFF000000u | (os_sys.accent_argb8 & 0x00FFFFFFu));
+    if (border_mode == 1) {
+        return use_custom_accent ? (0xFF000000u | (custom_accent_argb8 & 0x00FFFFFFu)) : sys_border_rgb;
+    }
+    return os_sys.color_prevalence ? sys_border_rgb : 0u;
+}
+
 ThemePalette ResolveThemePalette(ThemeMode mode, const SystemThemeSnapshot& sys) noexcept {
     ThemePalette p{};
     if (mode == ThemeMode::Dark) {
@@ -213,7 +228,7 @@ ThemePalette ResolveThemePalette(ThemeMode mode, const SystemThemeSnapshot& sys)
             p.accent = ClampAccentForContrast(light2, p.surface_bg, true, 4.5f);
             p.accent_text_primary = p.accent;
             p.accent_hover = ((sys.accent_palette[0] >> 24u) != 0u)
-                                 ? (0xFF000000u | (sys.accent_palette[0] & 0x00FFFFFFu))
+                                 ? ClampAccentForContrast(sys.accent_palette[0], p.surface_bg, true, 4.5f)
                                  : LerpRgb(p.accent, 0xFFFFFFFFu, 0.14f);
         } else {
             const uint32_t dark1 = ((sys.accent_palette[4] >> 24u) != 0u) ? sys.accent_palette[4] : sys.accent_argb8;
@@ -237,11 +252,7 @@ ThemePalette ResolveThemePalette(ThemeMode mode, const SystemThemeSnapshot& sys)
     p.system_fill_success_subtle = with_alpha(p.system_fill_success, p.is_dark ? 0x3Du : 0x29u);
     p.system_fill_critical_subtle = with_alpha(p.system_fill_critical, p.is_dark ? 0x38u : 0x24u);
 
-    const uint32_t sys_border_accent =
-        ((sys.accent_palette[3] >> 24u) != 0u)
-            ? (0xFF000000u | (sys.accent_palette[3] & 0x00FFFFFFu))
-            : (0xFF000000u | (sys.accent_argb8 & 0x00FFFFFFu));
-    p.window_border = sys.color_prevalence ? sys_border_accent : 0u;
+    p.window_border = ResolveWindowBorderAccent(sys, sys.accent_argb8, false, 0);
 
     const float c_white = ComputeContrastRatio(p.accent, 0xFFFFFFFFu);
     const float c_black = ComputeContrastRatio(p.accent, 0xFF0A0D12u);

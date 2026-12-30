@@ -1,5 +1,6 @@
 #include "qv_pal/platform.h"
 #include "pal_internal.h"
+#include "qv_core/theme_system.h"
 #include <windows.h>
 #include <windowsx.h>
 #include <algorithm>
@@ -50,7 +51,13 @@ void ApplyWin10SwcaBackdrop(HWND hwnd, bool glass_enabled, bool is_dark) noexcep
     if (glass_enabled) {
         policy.accent_state = 4;
         policy.accent_flags = 2;
-        policy.gradient_color = is_dark ? 0x991C1C22u : 0x99F2F2F2u;
+        const auto pal = qv::core::ResolveThemePalette(
+            is_dark ? qv::core::ThemeMode::Dark : qv::core::ThemeMode::Light, {});
+        const uint32_t bg = pal.solid_background_base;
+        const DWORD r = (bg >> 16u) & 0xFFu;
+        const DWORD g = (bg >> 8u) & 0xFFu;
+        const DWORD b = bg & 0xFFu;
+        policy.gradient_color = 0x99000000u | (b << 16u) | (g << 8u) | r;
     } else {
         policy.accent_state = 0;
     }

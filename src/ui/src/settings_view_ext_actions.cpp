@@ -120,7 +120,7 @@ void SettingsView::EmitExtHotkeyRow(qv::rhi::ISdfUiBatcher& b, const UiTokens& t
             rp.corner_radius = rst.h * 0.5f; rp.squircle_n = 2.0f; rp.fill_rgba8 = tok.bg_hover; b.PushPrimitive(rp);
         }
         const Rect ic = CenterIn(rst, DpToPx(12.0f, s), DpToPx(12.0f, s));
-        (void)b.PushVectorIcon("transform.rotate_left", ic.x, ic.y, ic.w, rhov ? tok.accent : tok.fg_muted);
+        (void)b.PushVectorIcon("transform.rotate_left", ic.x, ic.y, ic.w, rhov ? tok.accent_text_primary : tok.fg_muted);
     }
 
     SettingControlDesc synth{};

@@ -167,7 +167,7 @@ void HudOsd::Emit(qv::rhi::ISdfUiBatcher& batcher,
             inner.ToArray(fill_p.rect);
             fill_p.corner_radius = r;
             fill_p.squircle_n = 4.0f;
-            fill_p.fill_rgba8 = ScaleColorAlpha(tokens.accent_fill_strong, opacity_);
+            fill_p.fill_rgba8 = ScaleColorAlpha(tokens.accent_fill_strong, opacity_ * tokens.surface_opacity_scale);
             fill_p.glass_strength = 0.0f;
             fill_p.border_width = 0.0f;
             fill_p.shadow_alpha = 0.0f;

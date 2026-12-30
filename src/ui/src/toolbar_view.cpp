@@ -120,6 +120,7 @@ bool ToolbarView::ComputeLayout(float viewport_w_px,
         }
         ++i;
     }
+    while (!active.empty() && src[active.back().idx].is_separator) active.pop_back();
 
     if (active.empty()) return false;
 

@@ -63,6 +63,25 @@ TEST(UiLayoutAndPolicyTests, NarrowWindowCullsNonRequiredRightToLeftThenHidesWho
     EXPECT_TRUE(tiny_slots.empty());
 }
 
+TEST(UiLayoutAndPolicyTests, ToolbarStripsTrailingConsecutiveSeparators) {
+    qv::ui::ToolbarView tb;
+    auto& items = tb.LayoutConfig().MutableItems(qv::ui::ToolbarMode::Standard);
+    items.clear();
+    items.push_back({"core.nav.prev", "nav.prev", "", "", true, true, 100, false});
+    items.push_back({std::string(qv::ui::kToolbarSeparatorCommandKey), "", "", "", true, false, 30, true});
+    items.push_back({std::string(qv::ui::kToolbarSeparatorCommandKey), "", "", "", true, false, 30, true});
+
+    qv::ui::ToolbarRuntimeState st{};
+    st.mode = qv::ui::ToolbarMode::Standard;
+    st.active_when_mask = qv::core::WHEN_HAS_IMAGE;
+    qv::ui::Rect cap{}, scrub{}, fpill{}, spcap{};
+    std::vector<qv::ui::ToolbarResolvedSlot> slots;
+    ASSERT_TRUE(tb.ComputeLayout(1280.0f, 800.0f, 1.0f, st, nullptr, cap, scrub, fpill, spcap, slots));
+    ASSERT_EQ(slots.size(), 1u);
+    EXPECT_FALSE(slots[0].is_separator);
+    EXPECT_EQ(slots[0].command_key, "core.nav.prev");
+}
+
 TEST(UiLayoutAndPolicyTests, ToolbarCustomizationOrderAndRequiredButtonProtection) {
     qv::ui::ToolbarView tb;
     auto& cfg = tb.LayoutConfig();
@@ -1081,6 +1100,51 @@ TEST(UiLayoutAndPolicyTests, MinimapHoverOnlyUnbackedCloseButtonAndRedHighlight)
     mm.Emit(leave_b, tokens, in);
     EXPECT_EQ(leave_b.icons.size(), 0u);
     EXPECT_EQ(leave_b.prims.size(), 4u);
+}
+
+TEST(UiLayoutAndPolicyTests, MinimapLightModeKeepsDarkBackingAndHighContrastCloseIcon) {
+    struct ColorSpyBatcher final : public qv::rhi::ISdfUiBatcher {
+        std::vector<qv::rhi::SdfPrimitive> prims;
+        std::vector<uint32_t>              icon_colors;
+        void SetGlassBlurEnabled(bool, float) noexcept override {}
+        void SetDpiScale(float) noexcept override {}
+        void PushPrimitive(const qv::rhi::SdfPrimitive& p) override { prims.push_back(p); }
+        void PushGlyphQuad(const qv::rhi::GlyphQuad&) override {}
+        void PushTextRun(std::string_view, float, float, float, float, uint32_t, std::string_view, bool) override {}
+        bool RegisterVectorIcon(const qv::rhi::IconPathDesc&) override { return true; }
+        bool PushVectorIcon(std::string_view, float, float, float, uint32_t col) override {
+            icon_colors.push_back(col);
+            return true;
+        }
+        uint32_t ActiveGlassCount() const noexcept override { return 0u; }
+        uint32_t ActivePrimitiveCount() const noexcept override { return static_cast<uint32_t>(prims.size()); }
+        uint32_t ActiveGlyphCount() const noexcept override { return 0u; }
+        void FlushUiPasses(void*) override {}
+    };
+
+    qv::ui::MinimapView mm;
+    qv::ui::MinimapInput in{};
+    in.primary_tex = 1u;
+    in.oriented_w = 2000;
+    in.oriented_h = 2000;
+    in.viewport_w_px = 1000.0f;
+    in.viewport_h_px = 800.0f;
+    in.zoom_scale = 2.0f;
+    const auto lay = mm.ComputeLayout(in, 1.0f);
+    ASSERT_TRUE(lay.visible);
+
+    const auto tokens_light = qv::ui::ResolveUiTokens(
+        qv::core::ResolveThemePalette(qv::core::ThemeMode::Light, qv::core::SystemThemeSnapshot{}),
+        1.0f, "en-US", true, 0.8f);
+    (void)mm.OnPointerMove(lay.outer_rect.CenterX(), lay.outer_rect.CenterY(), in, 1.0f);
+    ColorSpyBatcher b;
+    mm.Emit(b, tokens_light, in);
+    ASSERT_GE(b.prims.size(), 1u);
+    EXPECT_EQ(b.prims[0].fill_rgba8,
+              qv::ui::ScaleColorAlpha(tokens_light.solid_background_inverted, tokens_light.surface_opacity_scale));
+    ASSERT_EQ(b.icon_colors.size(), 2u);
+    EXPECT_EQ(b.icon_colors[0], qv::ui::ScaleColorAlpha(tokens_light.solid_background_inverted, 0.65f));
+    EXPECT_EQ(b.icon_colors[1], qv::ui::ScaleColorAlpha(tokens_light.text_on_inverted_primary, 0.85f));
 }
 
 TEST(UiLayoutAndPolicyTests, InfoPanelLite22TokensAnimatedHdrProScaleOverlayAndDragCancel) {
@@ -2355,6 +2419,7 @@ TEST(UiLayoutAndPolicyTests, HudOsdGlassVialConstantHeightAndChordClampedMeniscu
     EXPECT_EQ(fill_d.fill_rgba8 & 0x00FFFFFFu, tok_dark.accent & 0x00FFFFFFu); // Unified WinUI 3 AccentFill (Light2 dark)
     EXPECT_NEAR(static_cast<float>((fill_d.fill_rgba8 >> 24u) & 0xFFu) / 255.0f, 0.58f, 0.02f);
     EXPECT_NEAR(fill_w_d, fill_d.rect[2] * 0.42f, 0.5f);
+    const uint32_t full_dark_fill_rgba8 = fill_d.fill_rgba8;
 
     // Light mode alpha ~0.42 (accent_fill_strong) and unified WinUI 3 AccentFill (Dark1 light).
     b.prims.clear();
@@ -2362,6 +2427,16 @@ TEST(UiLayoutAndPolicyTests, HudOsdGlassVialConstantHeightAndChordClampedMeniscu
     ASSERT_EQ(b.prims.size(), 2u);
     EXPECT_EQ(b.prims[1].fill_rgba8 & 0x00FFFFFFu, tok_light.accent & 0x00FFFFFFu);
     EXPECT_NEAR(static_cast<float>((b.prims[1].fill_rgba8 >> 24u) & 0xFFu) / 255.0f, 0.42f, 0.02f);
+
+    // Liquid fill honors single-channel surface_opacity_scale linearly.
+    auto tok_half = tok_dark;
+    tok_half.surface_opacity_scale = 0.5f;
+    b.prims.clear();
+    osd.Emit(b, tok_half, 1280.0f, 720.0f, false);
+    ASSERT_EQ(b.prims.size(), 2u);
+    const float a_full = static_cast<float>((full_dark_fill_rgba8 >> 24u) & 0xFFu) / 255.0f;
+    const float a_half = static_cast<float>((b.prims[1].fill_rgba8 >> 24u) & 0xFFu) / 255.0f;
+    EXPECT_NEAR(a_half, a_full * 0.5f, 0.02f);
 
     // p = 0.04: feather tapers cleanly inside the available progress width.
     b.prims.clear();

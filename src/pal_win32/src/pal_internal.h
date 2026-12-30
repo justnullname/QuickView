@@ -48,9 +48,13 @@ void ApplyMinTrackSize(HWND hwnd, int32_t min_w, int32_t min_h, void* lparam_mmi
 void EnableShellFileDrop(HWND hwnd) noexcept;
 std::string ExtractFirstDroppedFileUtf8(HANDLE hdrop) noexcept;
 void ApplyImmersiveDarkFrame(HWND hwnd) noexcept;
+struct DwmChromeCache {
+    bool valid = false, is_dark = false, is_active = false, is_fullscreen = false, is_maximized = false, rounded = false;
+    uint32_t border_argb8 = 0u;
+};
 void ApplyWindowThemeChrome(HWND hwnd, bool is_dark, uint32_t border_argb8,
                             bool is_active, bool is_fullscreen, bool is_maximized,
-                            bool rounded_corners) noexcept;
+                            bool rounded_corners, DwmChromeCache* cache = nullptr) noexcept;
 bool ApplyWindowBackdropStyle(HWND hwnd, BackdropStyle requested, bool is_fullscreen,
                               bool& io_blur_behind_active, BackdropStyle& out_applied) noexcept;
 std::unique_ptr<qv::rhi::IGlyphRasterizer> CreateWin32DWriteRasterizer();

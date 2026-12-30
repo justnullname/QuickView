@@ -115,13 +115,16 @@ void ApplyCustomContextMenuLayout(std::vector<qv::ui::ContextMenuItem>& pool,
         qv::ui::ContextMenuItem sep{};
         sep.type = qv::ui::ContextMenuItemType::Separator;
         if (anchor_pos < out_items.size()) {
-            unplaced_ext.insert(unplaced_ext.begin(), sep);
+            const bool need_head_sep = (anchor_pos > 0u && out_items[anchor_pos - 1u].type != qv::ui::ContextMenuItemType::Separator);
+            if (need_head_sep) unplaced_ext.insert(unplaced_ext.begin(), sep);
             unplaced_ext.push_back(sep);
             out_items.insert(out_items.begin() + static_cast<ptrdiff_t>(anchor_pos),
                              std::make_move_iterator(unplaced_ext.begin()),
                              std::make_move_iterator(unplaced_ext.end()));
         } else {
-            out_items.push_back(sep);
+            if (!out_items.empty() && out_items.back().type != qv::ui::ContextMenuItemType::Separator) {
+                out_items.push_back(sep);
+            }
             for (auto& it : unplaced_ext) out_items.push_back(std::move(it));
         }
     }

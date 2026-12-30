@@ -398,7 +398,7 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
             PushPlRect(b, br, ph * 0.5f, d.incompatible_abi ? ScaleColorAlpha(tok.danger, 0.25f) : ScaleColorAlpha(tok.accent, 0.18f),
                        d.incompatible_abi ? tok.danger : ScaleColorAlpha(tok.accent, 0.45f), bw1, &content_rect_);
             b.PushTextRun(badge, br.x + DpToPx(7.0f, s), br.CenterY() - cap_px * 0.65f, bw_px, cap_px,
-                          d.incompatible_abi ? tok.danger : tok.accent, tok.locale_bcp47, false);
+                          d.incompatible_abi ? tok.danger : tok.accent_text_primary, tok.locale_bcp47, false);
             PushPlRect(b, vr, ph * 0.5f, recessed, tok.border_subtle, bw1, &content_rect_);
             b.PushTextRun(ver_lbl, vr.x + DpToPx(6.0f, s), vr.CenterY() - cap_px * 0.65f, vw_px, cap_px,
                           tok.fg_muted, tok.locale_bcp47, false);
@@ -456,7 +456,7 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
                         const bool rhov = (hover_pl_reset_card_ == static_cast<int32_t>(ci) && hover_pl_reset_param_ == static_cast<int32_t>(pi));
                         if (rhov) PushPlRect(b, rr, rd * 0.5f, tok.bg_hover, 0u, 0.0f, &content_rect_);
                         const Rect ic = CenterIn(rr, DpToPx(12.0f, s), DpToPx(12.0f, s));
-                        (void)b.PushVectorIcon("transform.rotate_left", ic.x, ic.y, ic.w, rhov ? tok.accent : tok.fg_muted);
+                        (void)b.PushVectorIcon("transform.rotate_left", ic.x, ic.y, ic.w, rhov ? tok.accent_text_primary : tok.fg_muted);
                     }
                     const float lbl_x = row_rect.x + DpToPx(18.0f, s);
                     const float max_lbl_r = modified ? (cs.reset_rects[pi].x - DpToPx(6.0f, s)) : (cr.x - DpToPx(10.0f, s));
@@ -471,7 +471,7 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
                         cs.info_rects[pi] = ir;
                         const Rect ic = CenterIn(ir, DpToPx(13.0f, s), DpToPx(13.0f, s));
                         const bool ihov = (hover_pl_info_card_ == static_cast<int32_t>(ci) && hover_pl_info_param_ == static_cast<int32_t>(pi));
-                        (void)b.PushVectorIcon("view.info", ic.x, ic.y, ic.w, ihov ? tok.accent : ScaleColorAlpha(tok.fg_muted, 0.72f));
+                        (void)b.PushVectorIcon("view.info", ic.x, ic.y, ic.w, ihov ? tok.accent_text_primary : ScaleColorAlpha(tok.fg_muted, 0.72f));
                     }
                     const bool phov = (hover_pl_card_ == static_cast<int32_t>(ci) && hover_pl_param_ == static_cast<int32_t>(pi));
                     switch (pr.type) {

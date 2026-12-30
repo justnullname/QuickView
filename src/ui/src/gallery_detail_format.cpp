@@ -373,7 +373,7 @@ void GalleryView::EmitGridBottomBar(qv::rhi::ISdfUiBatcher& batcher, const UiTok
             batcher.PushPrimitive(hb);
         }
         const Rect ir = CenterIn(mode_rects[m], mode_ic, mode_ic);
-        const uint32_t col = active ? tokens.accent : ScaleColorAlpha(tokens.fg_normal, hov ? 0.90f : 0.45f);
+        const uint32_t col = active ? tokens.accent_text_primary : ScaleColorAlpha(tokens.fg_normal, hov ? 0.90f : 0.45f);
         (void)batcher.PushVectorIcon(kModeIcons[m], ir.x, ir.y, mode_ic, col);
     }
 
@@ -384,7 +384,7 @@ void GalleryView::EmitGridBottomBar(qv::rhi::ISdfUiBatcher& batcher, const UiTok
         ah.fill_rgba8 = tokens.bg_hover;
         batcher.PushPrimitive(ah);
     }
-    const uint32_t auto_col = auto_cols_ ? tokens.accent : ScaleColorAlpha(tokens.fg_normal, auto_hovered_ ? 0.82f : 0.45f);
+    const uint32_t auto_col = auto_cols_ ? tokens.accent_text_primary : ScaleColorAlpha(tokens.fg_normal, auto_hovered_ ? 0.82f : 0.45f);
     const std::string_view auto_lbl = LocalizedAutoLabel(tokens.resolved_language);
     const float auto_tw = batcher.MeasureTextWidthPx(auto_lbl, caption_px, tokens.locale_bcp47, false);
     batcher.PushTextRun(auto_lbl, std::max(gm.auto_rect.x, gm.auto_rect.Right() - auto_tw - DpToPx(2.0f, s)),
@@ -420,13 +420,13 @@ void GalleryView::EmitGridBottomBar(qv::rhi::ISdfUiBatcher& batcher, const UiTok
         const float sx = gm.slider_rect.Right() + DpToPx(28.0f, s);
         batcher.PushTextRun(msel_txt, sx, gm.bar_rect.CenterY() - DpToPx(6.0f, s),
                             std::max(DpToPx(40.0f, s), gm.close_rect.x - sx - DpToPx(12.0f, s)),
-                            caption_px, tokens.accent, tokens.locale_bcp47, false);
+                            caption_px, tokens.accent_text_primary, tokens.locale_bcp47, false);
     }
 
     const float cl_sz = DpToPx(14.0f, s);
     const Rect cl_r = CenterIn(gm.close_rect, cl_sz, cl_sz);
     (void)batcher.PushVectorIcon("ui.close", cl_r.x, cl_r.y, cl_sz,
-                                 close_hovered_ ? tokens.accent : ScaleColorAlpha(tokens.fg_normal, 0.65f));
+                                 close_hovered_ ? tokens.accent_text_primary : ScaleColorAlpha(tokens.fg_normal, 0.65f));
 }
 
 } // namespace qv::ui

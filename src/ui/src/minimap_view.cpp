@@ -349,7 +349,7 @@ void MinimapView::Emit(qv::rhi::ISdfUiBatcher& batcher,
     lay.outer_rect.ToArray(bg.rect);
     bg.corner_radius = r;
     bg.squircle_n = 2.0f;
-    bg.fill_rgba8 = ScaleColorAlpha(tokens.solid_background_base, tokens.surface_opacity_scale);
+    bg.fill_rgba8 = ScaleColorAlpha(tokens.solid_background_inverted, tokens.surface_opacity_scale);
     batcher.PushPrimitive(bg);
 
     // Zero-redecode reuse of primary GPU texture with synchronized D4 orientation and
@@ -417,7 +417,8 @@ void MinimapView::Emit(qv::rhi::ISdfUiBatcher& batcher,
         const float ic_sz = DpToPx(8.0f, s);
         const Rect ic_r = CenterIn(lay.close_btn_rect, ic_sz, ic_sz);
         const float sh_off = std::max(1.0f, 0.75f * s);
-        (void)batcher.PushVectorIcon("ui.close", ic_r.x, ic_r.y + sh_off, ic_sz, tokens.text_shadow_scrim);
+        (void)batcher.PushVectorIcon("ui.close", ic_r.x, ic_r.y + sh_off, ic_sz,
+                                     ScaleColorAlpha(tokens.solid_background_inverted, 0.65f));
         (void)batcher.PushVectorIcon("ui.close", ic_r.x, ic_r.y, ic_sz,
                                      close_hovered_ ? tokens.danger_fg : ScaleColorAlpha(tokens.text_on_inverted_primary, 0.85f));
     }
