@@ -348,7 +348,7 @@ void TextField::Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& tokens, co
     last_font_px_ = font_px; last_locale_ = tokens.locale_bcp47;
 
     const float radius = pill_style_ ? (rect_px.h * 0.5f) : tokens.radius_sm;
-    const uint32_t bg = pill_style_ ? (tokens.is_dark ? 0x2E000000u : 0x12000000u) : tokens.subcard_fill;
+    const uint32_t bg = pill_style_ ? tokens.control_fill_input_well : tokens.layer_fill_alt;
     PushSolidRect(batcher, rect_px, radius, ScaleColorAlpha(bg, op),
                   ScaleColorAlpha(focused_ ? tokens.accent : tokens.border_subtle, op),
                   DpToPx(focused_ ? 1.5f : 1.0f, s));

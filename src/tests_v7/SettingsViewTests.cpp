@@ -165,7 +165,7 @@ TEST(SettingsViewTests, CanonicalAmbientCloudZeroGlassOnGlassAndNarrowRail) {
     // ZERO SubCard fog primitives inside SettingsView.
     int subcard_matches = 0;
     for (const auto& p : spy.prims) {
-        if (p.glass_strength <= 0.01f && p.fill_rgba8 == tokens.subcard_fill && p.fill_rgba8 != 0u) {
+        if (p.glass_strength <= 0.01f && p.fill_rgba8 == tokens.layer_fill_alt && p.fill_rgba8 != 0u) {
             ++subcard_matches;
         }
     }
@@ -415,7 +415,7 @@ TEST(SettingsViewTests, Round2FinalTokensTooltipsSingleBorderAndAudit) {
     sys.system_is_dark = true;
     sys.accent_argb8 = 0xFF0078D7u;
 
-    // 1. BuildUiTokens honors window_border_accent_mode (0=System, 1=Accent, 2=Off neutral).
+    // 1. BuildUiTokens honors window_border_accent_mode (0=System ColorPrevalence, 1=Accent, 2=Off DWMWA_COLOR_DEFAULT=0).
     qv::core::ThemePalette pal0{}, pal1{}, pal2{};
     cfg.window_border_accent_mode = 0;
     const auto tok0 = BuildUiTokens(cfg, sys, 1.0f, "en-us", 1.0f, nullptr, &pal0);
@@ -423,8 +423,9 @@ TEST(SettingsViewTests, Round2FinalTokensTooltipsSingleBorderAndAudit) {
     (void)BuildUiTokens(cfg, sys, 1.0f, "en-us", 1.0f, nullptr, &pal1);
     cfg.window_border_accent_mode = 2;
     (void)BuildUiTokens(cfg, sys, 1.0f, "en-us", 1.0f, nullptr, &pal2);
-    EXPECT_EQ(pal1.window_border, pal1.accent);
-    EXPECT_EQ(pal2.window_border, 0xFF33363Cu);
+    EXPECT_EQ(pal0.window_border, 0u); // ColorPrevalence=false -> DWMWA_COLOR_DEFAULT
+    EXPECT_EQ(pal1.window_border, sys.accent_argb8);
+    EXPECT_EQ(pal2.window_border, 0u); // Off -> DWMWA_COLOR_DEFAULT (native neutral border)
     EXPECT_NE(pal1.window_border, pal2.window_border);
 
     // 2. Full-pill ModalDroplet uses pure semicircle squircle_n == 2.0f, zero drop shadow; rounded card uses 4.0f.

@@ -34,6 +34,117 @@ bool ComputeBookReadTargetScale(uint32_t lw, uint32_t lh,
 
 } // namespace
 
+qv::core::ViewportConstraints ViewerToolbarCommands::BuildWindowAdaptConstraints(const ViewerSession& s) noexcept {
+    int32_t work[4]{};
+    s.window_->GetMonitorWorkAreaPx(work);
+    const auto& cfg = s.services_.config_store.Config();
+    qv::core::ViewportConstraints vc{};
+    vc.viewport_w = static_cast<float>(s.client_w_);
+    vc.viewport_h = static_cast<float>(s.client_h_);
+    vc.work_area = {static_cast<float>(work[0]), static_cast<float>(work[1]),
+                    static_cast<float>(work[2]), static_cast<float>(work[3])};
+    vc.ui_scale = s.ui_bridge_ ? s.ui_bridge_->EffectiveUiScale() : s.window_->DpiScale();
+    vc.min_window_w = 200.0f * vc.ui_scale;
+    vc.min_window_h = 150.0f * vc.ui_scale;
+    vc.max_screen_ratio = cfg.window_max_size_percent * 0.01f;
+    vc.window_locked = false;
+    if (s.media_bridge_ &&
+        ((s.media_bridge_->IsStaticSvgActive() && !s.media_bridge_->IsStaticSvgMasked()) ||
+         s.media_bridge_->IsWebViewRoiAllowed())) {
+        vc.is_complex_vector = true;
+    }
+    return vc;
+}
+
+bool ViewerToolbarCommands::CanAdaptWindow(const ViewerSession& s) noexcept {
+    return !s.window_locked_ && s.window_ &&
+           !s.window_->IsFullscreen() && !s.window_->IsMaximized() && !s.window_->IsMinimized() &&
+           s.img_logical_w_ > 0u && s.img_logical_h_ > 0u;
+}
+
+bool ViewerToolbarCommands::ApplyWindowAdaptForViewOp(ViewerSession& s,
+                                                      float target_scale,
+                                                      bool use_cursor_anchor,
+                                                      qv::core::PointF cursor_screen_px) noexcept {
+    if (!CanAdaptWindow(s)) return false;
+    const auto vis = qv::core::ComputeVisualDimensions(
+        s.img_logical_w_, s.img_logical_h_, s.view_.transform);
+    int32_t wrect[4]{};
+    s.window_->GetWindowRectPx(wrect);
+    const qv::core::RectF cur_r{static_cast<float>(wrect[0]), static_cast<float>(wrect[1]),
+                                static_cast<float>(wrect[2]), static_cast<float>(wrect[3])};
+    const auto vc = BuildWindowAdaptConstraints(s);
+    const qv::core::PointF anchor = use_cursor_anchor
+        ? cursor_screen_px
+        : qv::core::PointF{cur_r.x + cur_r.width * 0.5f, cur_r.y + cur_r.height * 0.5f};
+    const auto res = qv::core::ApplyWindowAnchorZoom(
+        static_cast<float>(vis.width), static_cast<float>(vis.height),
+        cur_r, s.view_.scale, s.view_.pan_x, s.view_.pan_y,
+        target_scale, anchor, vc);
+    const int32_t nx = static_cast<int32_t>(std::lround(res.window_rect.x));
+    const int32_t ny = static_cast<int32_t>(std::lround(res.window_rect.y));
+    const int32_t nw = static_cast<int32_t>(std::lround(res.window_rect.width));
+    const int32_t nh = static_cast<int32_t>(std::lround(res.window_rect.height));
+    const bool size_changed = (nw != wrect[2] || nh != wrect[3]);
+    if (nx != wrect[0] || ny != wrect[1] || size_changed) {
+        s.in_programmatic_resize_ = true;
+        s.window_->SetWindowRectPx(nx, ny, nw, nh, false);
+        s.in_programmatic_resize_ = false;
+        s.window_->GetClientSizePx(s.client_w_, s.client_h_);
+    }
+    s.view_.scale = res.scale;
+    s.view_.pan_x = res.pan_x;
+    s.view_.pan_y = res.pan_y;
+    if (size_changed && s.client_w_ > 0u && s.client_h_ > 0u &&
+        s.services_.rhi && s.services_.rhi->IsTakeoverCommitted(s.window_->NativeHandle())) {
+        s.services_.rhi->ResizeWindow(
+            s.window_->NativeHandle(), s.client_w_, s.client_h_,
+            s.services_.rhi->IsSwapChainHdrScRgb(s.window_->NativeHandle()));
+    }
+    RedrawAfterViewMutate(s);
+    return true;
+}
+
+bool ViewerToolbarCommands::ApplyWindowAdaptRect(ViewerSession& s, bool clamp_fit_to_100) noexcept {
+    if (!CanAdaptWindow(s)) return false;
+    const auto vis = qv::core::ComputeVisualDimensions(
+        s.img_logical_w_, s.img_logical_h_, s.view_.transform);
+    int32_t wrect[4]{};
+    s.window_->GetWindowRectPx(wrect);
+    const qv::core::RectF cur_r{static_cast<float>(wrect[0]), static_cast<float>(wrect[1]),
+                                static_cast<float>(wrect[2]), static_cast<float>(wrect[3])};
+    const auto vc = BuildWindowAdaptConstraints(s);
+    const auto adapted = qv::core::ComputeAdaptedWindowRect(
+        static_cast<float>(vis.width), static_cast<float>(vis.height), cur_r, vc);
+    if (!adapted.should_resize) return false;
+    const int32_t nx = static_cast<int32_t>(std::lround(adapted.window_rect.x));
+    const int32_t ny = static_cast<int32_t>(std::lround(adapted.window_rect.y));
+    const int32_t nw = static_cast<int32_t>(std::lround(adapted.window_rect.width));
+    const int32_t nh = static_cast<int32_t>(std::lround(adapted.window_rect.height));
+    const bool size_changed = (std::abs(nw - wrect[2]) > 1 || std::abs(nh - wrect[3]) > 1);
+    const bool pos_changed = (std::abs(nx - wrect[0]) > 1 || std::abs(ny - wrect[1]) > 1);
+    if (size_changed || pos_changed) {
+        s.in_programmatic_resize_ = true;
+        s.window_->SetWindowRectPx(nx, ny, nw, nh, false);
+        s.in_programmatic_resize_ = false;
+        s.window_->GetClientSizePx(s.client_w_, s.client_h_);
+    }
+    const float fit = qv::core::ComputeFitScale(
+        static_cast<float>(vis.width), static_cast<float>(vis.height),
+        static_cast<float>(s.client_w_), static_cast<float>(s.client_h_));
+    s.view_.scale = clamp_fit_to_100 ? std::min(1.0f, fit) : fit;
+    s.view_.pan_x = 0.0f;
+    s.view_.pan_y = 0.0f;
+    if (size_changed && s.client_w_ > 0u && s.client_h_ > 0u &&
+        s.services_.rhi && s.services_.rhi->IsTakeoverCommitted(s.window_->NativeHandle())) {
+        s.services_.rhi->ResizeWindow(
+            s.window_->NativeHandle(), s.client_w_, s.client_h_,
+            s.services_.rhi->IsSwapChainHdrScRgb(s.window_->NativeHandle()));
+    }
+    RedrawAfterViewMutate(s);
+    return true;
+}
+
 void ViewerToolbarCommands::RedrawAfterViewMutate(ViewerSession& s) noexcept {
     s.svg_roi_valid_ = false;
     s.RenderCanvasGpu(false);
@@ -85,7 +196,7 @@ void ViewerToolbarCommands::RegisterAll(ViewerSession& session, ViewerUiBridge& 
         [](void* c, const qv::core::CommandContext&) {
             auto* b = static_cast<CmdBindCtx*>(c);
             qv::core::ApplyVisualRotateCW(b->session->view_.transform, -1);
-            RedrawAfterViewMutate(*b->session);
+            if (!ApplyWindowAdaptRect(*b->session, true)) RedrawAfterViewMutate(*b->session);
             const auto lbl = qv::ui::GetString(b->ui->ActiveLanguage(), qv::ui::StringId::Toolbar_Tooltip_RotateL);
             char msg[64]{};
             std::snprintf(msg, sizeof(msg), "%.*s (%u\xC2\xB0)", static_cast<int>(lbl.size()), lbl.data(),
@@ -99,7 +210,7 @@ void ViewerToolbarCommands::RegisterAll(ViewerSession& session, ViewerUiBridge& 
         [](void* c, const qv::core::CommandContext&) {
             auto* b = static_cast<CmdBindCtx*>(c);
             qv::core::ApplyVisualRotateCW(b->session->view_.transform, +1);
-            RedrawAfterViewMutate(*b->session);
+            if (!ApplyWindowAdaptRect(*b->session, true)) RedrawAfterViewMutate(*b->session);
             const auto lbl = qv::ui::GetString(b->ui->ActiveLanguage(), qv::ui::StringId::Toolbar_Tooltip_RotateR);
             char msg[64]{};
             std::snprintf(msg, sizeof(msg), "%.*s (%u\xC2\xB0)", static_cast<int>(lbl.size()), lbl.data(),
@@ -128,10 +239,12 @@ void ViewerToolbarCommands::RegisterAll(ViewerSession& session, ViewerUiBridge& 
         [](void* c, const qv::core::CommandContext&) {
             auto* b = static_cast<CmdBindCtx*>(c);
             if (b->session->img_logical_w_ == 0) return false;
-            b->session->view_.scale = 1.0f;
-            b->session->view_.pan_x = 0.0f;
-            b->session->view_.pan_y = 0.0f;
-            RedrawAfterViewMutate(*b->session);
+            if (!ApplyWindowAdaptForViewOp(*b->session, 1.0f, false, {})) {
+                b->session->view_.scale = 1.0f;
+                b->session->view_.pan_x = 0.0f;
+                b->session->view_.pan_y = 0.0f;
+                RedrawAfterViewMutate(*b->session);
+            }
             ShowZoomOsd(*b->session, *b->ui, qv::pal::SteadyClockMs());
             return true;
         },
@@ -146,14 +259,16 @@ void ViewerToolbarCommands::RegisterAll(ViewerSession& session, ViewerUiBridge& 
         [](void* c, const qv::core::CommandContext&) {
             auto* b = static_cast<CmdBindCtx*>(c);
             if (b->session->img_logical_w_ == 0) return false;
-            const auto vd = qv::core::ComputeVisualDimensions(
-                b->session->img_logical_w_, b->session->img_logical_h_, b->session->view_.transform);
-            b->session->view_.scale = qv::core::ComputeFitScale(
-                static_cast<float>(vd.width), static_cast<float>(vd.height),
-                static_cast<float>(b->session->client_w_), static_cast<float>(b->session->client_h_));
-            b->session->view_.pan_x = 0.0f;
-            b->session->view_.pan_y = 0.0f;
-            RedrawAfterViewMutate(*b->session);
+            if (!ApplyWindowAdaptRect(*b->session, true)) {
+                const auto vd = qv::core::ComputeVisualDimensions(
+                    b->session->img_logical_w_, b->session->img_logical_h_, b->session->view_.transform);
+                b->session->view_.scale = qv::core::ComputeFitScale(
+                    static_cast<float>(vd.width), static_cast<float>(vd.height),
+                    static_cast<float>(b->session->client_w_), static_cast<float>(b->session->client_h_));
+                b->session->view_.pan_x = 0.0f;
+                b->session->view_.pan_y = 0.0f;
+                RedrawAfterViewMutate(*b->session);
+            }
             ShowZoomOsd(*b->session, *b->ui, qv::pal::SteadyClockMs());
             return true;
         });

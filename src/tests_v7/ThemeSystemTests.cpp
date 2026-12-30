@@ -93,12 +93,110 @@ TEST(ThemeSystemTests, ResolveThemePaletteRespectsModeOverrideAndAccentTextContr
     const auto dark_pal = qv::core::ResolveThemePalette(qv::core::ThemeMode::Dark, sys);
     EXPECT_TRUE(dark_pal.is_dark);
     EXPECT_GE(qv::core::ComputeContrastRatio(dark_pal.accent, dark_pal.surface_bg), 4.5f);
-    EXPECT_GE(qv::core::ComputeContrastRatio(dark_pal.accent, dark_pal.accent_text), 4.5f);
+    EXPECT_GE(qv::core::ComputeContrastRatio(dark_pal.accent, dark_pal.text_on_accent_primary), 4.5f);
 
     const auto sys_pal = qv::core::ResolveThemePalette(qv::core::ThemeMode::System, sys);
     EXPECT_FALSE(sys_pal.is_dark);
     EXPECT_GE(qv::core::ComputeContrastRatio(sys_pal.accent, sys_pal.surface_bg), 4.5f);
-    EXPECT_GE(qv::core::ComputeContrastRatio(sys_pal.accent, sys_pal.accent_text), 4.5f);
+    EXPECT_GE(qv::core::ComputeContrastRatio(sys_pal.accent, sys_pal.text_on_accent_primary), 4.5f);
+}
+
+TEST(ThemeSystemTests, ResolveThemePaletteUsesAccentPaletteAndFallbacksCleanly) {
+    qv::core::SystemThemeSnapshot sys{};
+    sys.accent_argb8 = 0xFF0078D4u;
+    // Windows AccentPalette slots 0..6: Light3, Light2, Light1, Accent, Dark1, Dark2, Dark3
+    sys.accent_palette[0] = 0xFF99EBFFu; // light3
+    sys.accent_palette[1] = 0xFF4CC2FFu; // light2
+    sys.accent_palette[2] = 0xFF00A2FFu; // light1
+    sys.accent_palette[3] = 0xFF0078D4u; // Accent
+    sys.accent_palette[4] = 0xFF005A9Eu; // dark1
+    sys.accent_palette[5] = 0xFF004578u; // dark2
+    sys.accent_palette[6] = 0xFF002850u; // dark3
+
+    const auto dark_pal = qv::core::ResolveThemePalette(qv::core::ThemeMode::Dark, sys);
+    EXPECT_EQ(dark_pal.accent, qv::core::ClampAccentForContrast(sys.accent_palette[1], dark_pal.surface_bg, true, 4.5f));
+    EXPECT_EQ(dark_pal.accent_text_primary, dark_pal.accent); // Dark AccentText = Light2 (distinct from white)
+    EXPECT_EQ(dark_pal.accent_hover, sys.accent_palette[0]);
+
+    const auto light_pal = qv::core::ResolveThemePalette(qv::core::ThemeMode::Light, sys);
+    EXPECT_EQ(light_pal.accent, qv::core::ClampAccentForContrast(sys.accent_palette[4], light_pal.surface_bg, false, 4.5f));
+    const uint32_t expected_light_text = qv::core::ClampAccentForContrast(sys.accent_palette[3], light_pal.surface_bg, false, 4.5f);
+    EXPECT_EQ(light_pal.accent_text_primary, expected_light_text); // Light AccentText = Accent >= 4.5:1 (distinct from black)
+    EXPECT_EQ(light_pal.accent_hover, expected_light_text);
+
+    // Real muted Windows slate palette (#5B769B): verify Light accent_text_primary is readable on light surface AND distinct from charcoal text.
+    qv::core::SystemThemeSnapshot slate{};
+    slate.accent_argb8 = 0xFF1A3A5Bu;
+    slate.accent_palette[0] = 0xFFCDE6EDu; slate.accent_palette[1] = 0xFFACC5D5u; slate.accent_palette[2] = 0xFF718CABu;
+    slate.accent_palette[3] = 0xFF5B769Bu; slate.accent_palette[4] = 0xFF475C81u; slate.accent_palette[5] = 0xFF2E3C60u; slate.accent_palette[6] = 0xFF10173Au;
+    const auto slate_light = qv::core::ResolveThemePalette(qv::core::ThemeMode::Light, slate);
+    EXPECT_GE(qv::core::ComputeContrastRatio(slate_light.accent_text_primary, slate_light.surface_bg), 4.5f);
+    EXPECT_GE(qv::core::ComputeContrastRatio(slate_light.accent_text_primary, slate_light.text_primary), 3.0f);
+
+    qv::core::AppConfig cfg{};
+    cfg.accent_mode = 0; // Follow system
+    cfg.theme_mode = static_cast<uint32_t>(qv::core::ThemeMode::Dark);
+    const auto tok_dark = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-us");
+    EXPECT_EQ(tok_dark.accent, dark_pal.accent);
+    EXPECT_EQ(tok_dark.accent_text_primary, dark_pal.accent_text_primary);
+    EXPECT_EQ(tok_dark.solid_background_base, dark_pal.solid_background_base);
+    EXPECT_EQ(tok_dark.control_fill_input_well, dark_pal.control_fill_input_well);
+    // SolidUtility (Tooltip) must have high contrast in BOTH Dark and Light modes (never black-on-black!).
+    EXPECT_GE(qv::core::ComputeContrastRatio(tok_dark.fg_normal, tok_dark.solid_background_base), 7.0f);
+
+    cfg.theme_mode = static_cast<uint32_t>(qv::core::ThemeMode::Light);
+    const auto tok_light = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-us");
+    EXPECT_EQ(tok_light.accent, light_pal.accent);
+    EXPECT_EQ(tok_light.accent_text_primary, expected_light_text);
+    EXPECT_NE(tok_light.solid_background_base, tok_dark.solid_background_base);
+    EXPECT_NE(tok_light.control_fill_input_well, tok_dark.control_fill_input_well);
+    EXPECT_GE(qv::core::ComputeContrastRatio(tok_light.fg_normal, tok_light.solid_background_base), 7.0f);
+    const auto tip_light = tok_light.BuildSurfacePrimitive(qv::ui::SurfaceVariant::SolidUtility, {0, 0, 100, 24});
+    EXPECT_GE(qv::core::ComputeContrastRatio(tok_light.fg_normal, tip_light.fill_rgba8), 7.0f);
+
+    // Custom accent mode clears system AccentPalette and applies user's custom RGB (not blue OS palette!).
+    cfg.accent_mode = 1;
+    cfg.theme_custom_accent_r = 0.90f;
+    cfg.theme_custom_accent_g = 0.30f;
+    cfg.theme_custom_accent_b = 0.40f;
+    qv::core::ThemePalette custom_pal{};
+    const auto tok_custom = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-us", 1.0f, nullptr, &custom_pal);
+    EXPECT_GT(((custom_pal.accent >> 16u) & 0xFFu), ((custom_pal.accent & 0xFFu) + 40u)); // Red-dominant custom hue
+    EXPECT_EQ(tok_custom.accent, custom_pal.accent);
+    EXPECT_EQ(tok_custom.accent_text_primary, custom_pal.accent_text_primary);
+
+    // Windows 11 border accent standard:
+    // - Mode 0 (Follow System): AccentPalette[3] when ColorPrevalence=1, 0 (DWMWA_COLOR_DEFAULT) when 0.
+    // - Mode 1 (Always Accent): AccentPalette[3] in system mode, custom RGB in custom mode.
+    // - Mode 2 (Off): 0 (DWMWA_COLOR_DEFAULT).
+    sys.color_prevalence = false;
+    cfg.accent_mode = 0;
+    cfg.window_border_accent_mode = 0;
+    qv::core::ThemePalette bp{};
+    (void)qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-us", 1.0f, nullptr, &bp);
+    EXPECT_EQ(bp.window_border, 0u);
+    sys.color_prevalence = true;
+    (void)qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-us", 1.0f, nullptr, &bp);
+    EXPECT_EQ(bp.window_border, sys.accent_palette[3]);
+    cfg.window_border_accent_mode = 1;
+    (void)qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-us", 1.0f, nullptr, &bp);
+    EXPECT_EQ(bp.window_border, sys.accent_palette[3]);
+    cfg.window_border_accent_mode = 2;
+    (void)qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-us", 1.0f, nullptr, &bp);
+    EXPECT_EQ(bp.window_border, 0u);
+    cfg.window_border_accent_mode = 0;
+
+    // Unset AccentPalette falls back cleanly to accent_argb8.
+    qv::core::SystemThemeSnapshot unset_sys{};
+    unset_sys.accent_argb8 = 0xFF28A745u;
+    const auto fb_dark = qv::core::ResolveThemePalette(qv::core::ThemeMode::Dark, unset_sys);
+    EXPECT_EQ(fb_dark.accent, qv::core::ClampAccentForContrast(unset_sys.accent_argb8, fb_dark.surface_bg, true, 4.5f));
+    cfg.accent_mode = 0;
+    cfg.theme_mode = static_cast<uint32_t>(qv::core::ThemeMode::Dark);
+    qv::core::ThemePalette fb_pal{};
+    const auto tok_fb = qv::ui::BuildUiTokens(cfg, unset_sys, 1.0f, "en-us", 1.0f, nullptr, &fb_pal);
+    EXPECT_EQ(tok_fb.accent, fb_pal.accent);
+    EXPECT_EQ(tok_fb.accent_text_primary, fb_pal.accent_text_primary);
 }
 
 TEST(ThemeSystemTests, QueryWin32SystemThemeReturnsOpaqueAccent) {

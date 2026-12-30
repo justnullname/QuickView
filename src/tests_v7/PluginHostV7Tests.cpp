@@ -11,10 +11,13 @@
 #include "qv_ui/settings_view.h"
 #include "qv_ui/toolbar_view.h"
 #include "viewer_book_mode.h"
+#include "viewer_context_menu.h"
 #include "viewer_media_bridge.h"
 #include "viewer_ocr_bridge.h"
 #include "viewer_plugin_bridge.h"
 #include "viewer_plugin_decoder.h"
+#include "viewer_session.h"
+#include "viewer_ui_bridge.h"
 #include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
@@ -1057,4 +1060,86 @@ TEST(PluginHostV7Tests, DecoderTakeoverLiveOverrideSync) {
     EXPECT_FALSE(reg.IsPluginOverrideActive(".heic"));
     EXPECT_FALSE(reg.IsPluginOverrideActive(".pdf"));
     host->ShutdownAllSafe();
+}
+
+TEST(PluginHostV7Tests, ContextMenuPlacesPluginExtItemsAboveSettingsAndExit) {
+    TempPluginEnv env("ctxmenu_order");
+    fs::create_directories(env.app_plugins / "mock");
+    fs::copy_file(QV_MOCK_QVX_PATH, env.app_plugins / "mock" / "mock.qvx", fs::copy_options::overwrite_existing);
+    WriteTextFile(env.app_plugins / "mock" / "manifest.json",
+                  "{\n"
+                  "  \"schema_version\": 3,\n"
+                  "  \"abi_version\": \"3.3.0\",\n"
+                  "  \"min_host_version\": \"7.0.0\",\n"
+                  "  \"id\": \"com.quickview.mock.ctx\",\n"
+                  "  \"version\": \"1.0.0\",\n"
+                  "  \"entry\": \"mock.qvx\",\n"
+                  "  \"arch\": \"x64\",\n"
+                  "  \"interfaces\": [\"image_processor\"],\n"
+                  "  \"contributes\": {\n"
+                  "    \"commands\": [{ \"id\": \"enhance\", \"title_i18n\": { \"en-US\": \"Mock Enhance\" }, \"when\": \"\" }],\n"
+                  "    \"menus\": [{ \"command\": \"enhance\", \"group\": \"tools\", \"order\": 10 }]\n"
+                  "  }\n"
+                  "}\n");
+
+    qv::app::AppServices services{};
+    services.platform = qv::pal::CreateWin32Platform();
+    services.plugin_loader = qv::pal::CreateWin32PluginLoader();
+    services.file_system = qv::pal::CreateWin32FileSystem();
+    services.plugin_host = qv::core::CreatePluginHost(
+        services.plugin_loader.get(), services.file_system.get(), &services.config_store);
+    ASSERT_TRUE(services.plugin_host->ScanManifestsStatic(
+        {{env.app_plugins.string(), false, true, false}}, env.data_root.string(), "en-US"));
+
+    qv::app::ViewerSession session(services);
+    qv::app::ViewerUiBridge ui_bridge;
+    qv::app::UiTelemetryProviders prov{};
+    prov.services = &services;
+    ui_bridge.AttachProviders(prov);
+
+    auto find_idx = [](const std::vector<qv::ui::ContextMenuItem>& list, std::string_view key) -> int {
+        for (size_t i = 0; i < list.size(); ++i) {
+            if (list[i].command_key == key) return static_cast<int>(i);
+        }
+        return -1;
+    };
+
+    // 1. Default layout: ext.* tools item sits ABOVE Settings and Exit.
+    std::vector<qv::ui::ContextMenuActionTile> top;
+    std::vector<qv::ui::ContextMenuItem> items;
+    qv::app::ViewerContextMenu::BuildMenuModel(session, ui_bridge, top, items);
+    const int ext_def = find_idx(items, "ext.com.quickview.mock.ctx.enhance");
+    const int set_def = find_idx(items, "core.sys.settings");
+    const int exit_def = find_idx(items, "core.sys.exit");
+    ASSERT_GE(ext_def, 0);
+    ASSERT_GE(set_def, 0);
+    ASSERT_GE(exit_def, 0);
+    EXPECT_LT(ext_def, set_def);
+    EXPECT_LT(set_def, exit_def);
+
+    // 2. Custom layout without the newly added ext.* key: ext.* inserted ABOVE Settings/Exit tail anchors.
+    services.config_store.Mutate(qv::core::kDomGeneral, [](qv::core::AppConfig& c) {
+        c.context_menu_layout.top_count = 2u;
+        c.context_menu_layout.items.order = {
+            "core.file.open",
+            "core.file.copy_path",
+            "core.submenu.view",
+            std::string(qv::core::kContextSeparatorId),
+            "core.sys.settings",
+            "core.sys.exit",
+        };
+    });
+    top.clear();
+    items.clear();
+    qv::app::ViewerContextMenu::BuildMenuModel(session, ui_bridge, top, items);
+    const int ext_cus = find_idx(items, "ext.com.quickview.mock.ctx.enhance");
+    const int set_cus = find_idx(items, "core.sys.settings");
+    const int exit_cus = find_idx(items, "core.sys.exit");
+    ASSERT_GE(ext_cus, 0);
+    ASSERT_GE(set_cus, 0);
+    ASSERT_GE(exit_cus, 0);
+    EXPECT_LT(ext_cus, set_cus);
+    EXPECT_LT(set_cus, exit_cus);
+
+    services.plugin_host->ShutdownAllSafe();
 }

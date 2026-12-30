@@ -59,8 +59,8 @@ void DebugHud::Emit(qv::rhi::ISdfUiBatcher& batcher,
     const Rect card_r{margin, margin, card_w, card_h};
     card_r.ToArray(card_rect_);
 
-    // Migrated to UiTokens::SolidUtility (strictly glass_strength = 0.0f).
-    widgets::DrawSurface(batcher, tokens, SurfaceVariant::SolidUtility, card_r, DpToPx(8.0f, s), 1.0f);
+    // Migrated to UiTokens::InvertedUtility (strictly glass_strength = 0.0f, always-dark diagnostic card).
+    widgets::DrawSurface(batcher, tokens, SurfaceVariant::InvertedUtility, card_r, DpToPx(8.0f, s), 1.0f);
 
     // Top-right clickable [Grid: OFF/ON] button via unified widgets::DrawButton.
     const float btn_w = 88.0f * s;
@@ -145,10 +145,10 @@ void DebugHud::Emit(qv::rhi::ISdfUiBatcher& batcher,
     const float max_w_line1 = std::max(64.0f, (btn_r.x - text_x) - 8.0f * s);
     const float max_w_full = std::max(64.0f, card_w - pad_x * 2.0f);
 
-    batcher.PushTextRun(line1, text_x, text_y0 + line_h * 0.0f, max_w_line1, font_px, 0xFFF2F5F9u, "mono", false);
-    batcher.PushTextRun(line2, text_x, text_y0 + line_h * 1.0f, max_w_full,  font_px, 0xFFD0D7E2u, "mono", false);
-    batcher.PushTextRun(line3, text_x, text_y0 + line_h * 2.0f, max_w_full,  font_px, 0xFFD0D7E2u, "mono", false);
-    batcher.PushTextRun(line4, text_x, text_y0 + line_h * 3.0f, max_w_full,  font_px, 0xFFB5C0D0u, "mono", false);
+    batcher.PushTextRun(line1, text_x, text_y0 + line_h * 0.0f, max_w_line1, font_px, tokens.text_on_inverted_primary, "mono", false);
+    batcher.PushTextRun(line2, text_x, text_y0 + line_h * 1.0f, max_w_full,  font_px, tokens.text_on_inverted_secondary, "mono", false);
+    batcher.PushTextRun(line3, text_x, text_y0 + line_h * 2.0f, max_w_full,  font_px, tokens.text_on_inverted_secondary, "mono", false);
+    batcher.PushTextRun(line4, text_x, text_y0 + line_h * 3.0f, max_w_full,  font_px, tokens.text_on_inverted_tertiary, "mono", false);
 }
 
 } // namespace qv::ui

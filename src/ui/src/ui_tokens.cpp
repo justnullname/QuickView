@@ -110,59 +110,60 @@ void PopulateTokensFromPalette(UiTokens& t,
     t.font_subtitle_dip = 14.0f + cjk_bump;
     t.font_title_dip = 16.0f + cjk_bump;
 
+    t.bg_normal = palette.subtle_fill_transparent;
+    t.bg_hover = palette.subtle_fill_secondary;
+    t.bg_active = palette.subtle_fill_tertiary;
+    t.bg_disabled = palette.subtle_fill_disabled;
+
     t.fg_normal = palette.text_primary;
     t.fg_muted = palette.text_secondary;
-    t.fg_disabled = ScaleColorAlpha(palette.text_secondary, 0.42f);
+    t.fg_disabled = palette.text_disabled;
+    t.text_on_inverted_primary = palette.text_on_inverted_primary;
+    t.text_on_inverted_secondary = palette.text_on_inverted_secondary;
+    t.text_on_inverted_tertiary = palette.text_on_inverted_tertiary;
+    t.text_shadow_scrim = palette.text_shadow_scrim;
 
     t.accent = palette.accent;
     t.accent_hover = palette.accent_hover;
-    t.accent_fg = palette.accent_text;
+    t.accent_text_primary = palette.accent_text_primary;
+    t.accent_fg = palette.text_on_accent_primary;
+    t.accent_fill_subtle = palette.accent_fill_subtle;
+    t.accent_fill_medium = palette.accent_fill_medium;
+    t.accent_fill_strong = palette.accent_fill_strong;
 
-    t.danger = palette.is_dark ? 0xFFE5484Du : 0xFFD32F2Fu;
-    t.danger_hover = palette.is_dark ? 0xFFF2555Au : 0xFFE53935u;
-    t.danger_fg = 0xFFFFFFFFu;
-    t.warning = palette.is_dark ? 0xFFFFB74Du : 0xFFE65100u;
+    t.system_fill_success = palette.system_fill_success;
+    t.system_fill_success_subtle = palette.system_fill_success_subtle;
+    t.danger = palette.system_fill_critical;
+    t.danger_hover = palette.system_fill_critical_hover;
+    t.system_fill_critical_subtle = palette.system_fill_critical_subtle;
+    t.danger_fg = palette.text_on_critical_primary;
+    t.warning = palette.system_fill_caution;
 
-    if (palette.is_dark) {
-        t.bg_normal = 0x00000000u;
-        t.bg_hover = 0x1AFFFFFFu;  // 10% white hover highlight (no glass-on-glass)
-        t.bg_active = 0x2EFFFFFFu; // 18% white pressed highlight
-        t.bg_disabled = 0x0FFFFFFFu;
-        t.divider = 0x2EFFFFFFu;
-        t.border_subtle = palette.border_subtle;
-        t.border_strong = 0x52FFFFFFu;
-        t.capsule_tint = glass_enabled ? 0x2E1C1F26u : 0xF21C1E24u;
-        t.frosted_tint = glass_enabled ? 0x6B181B22u : 0xF51C1E24u;
-        t.docked_edge_tint = glass_enabled ? 0x4A1D222Eu : 0xF5181B22u;
-        t.ambient_cloud_tint = glass_enabled ? 0x451D222Eu : 0xF5181B22u;
-        t.solid_utility_fill = 0xCC101216u;
-        t.subcard_fill = 0x1EFFFFFFu;
-        t.secondary_fill = 0x16FFFFFFu;
-        t.secondary_hover = 0x26FFFFFFu;
-        t.secondary_fg = palette.text_primary;
-    } else {
-        t.bg_normal = 0x00000000u;
-        t.bg_hover = 0x0D000000u;  // 5% black hover highlight (no glass-on-glass)
-        t.bg_active = 0x1A000000u; // 10% black pressed highlight
-        t.bg_disabled = 0x0A000000u;
-        t.divider = 0x24000000u;
-        t.border_subtle = palette.border_subtle;
-        t.border_strong = 0x3D000000u;
-        t.capsule_tint = glass_enabled ? 0x36F4F7FCu : 0xF5EEF1F6u;
-        t.frosted_tint = glass_enabled ? 0x7DF4F6FAu : 0xF7F4F6FAu;
-        t.docked_edge_tint = glass_enabled ? 0x68F3F6FBu : 0xF7F4F6FAu;
-        t.ambient_cloud_tint = glass_enabled ? 0x64F3F6FBu : 0xF7F4F6FAu;
-        t.solid_utility_fill = 0xCC101216u;
-        t.subcard_fill = 0x14000000u;
-        t.secondary_fill = 0x0F000000u;
-        t.secondary_hover = 0x1A000000u;
-        t.secondary_fg = palette.text_primary;
-    }
+    t.divider = palette.divider_stroke_default;
+    t.border_subtle = palette.border_subtle;
+    t.border_strong = palette.border_strong;
+    t.surface_stroke_flyout = palette.surface_stroke_flyout;
 
-    t.secondary_active = 0xCC256428u;
-    t.secondary_active_hover = 0xE62E7D32u;
-    t.secondary_active_border = 0x9966BB6Au;
-    t.secondary_active_fg = 0xFFE8F5E9u;
+    t.control_fill_default = palette.control_fill_default;
+    t.control_fill_secondary = palette.control_fill_secondary;
+    t.control_fill_input_well = palette.control_fill_input_well;
+    t.control_thumb_fill = palette.control_thumb_fill;
+
+    t.solid_background_base = palette.solid_background_base;
+    t.solid_background_inverted = palette.solid_background_inverted;
+    t.layer_fill_default = palette.layer_fill_default;
+    t.layer_fill_alt = palette.layer_fill_alt;
+    t.layer_fill_elevated = palette.layer_fill_elevated;
+    t.acrylic_background_tint = palette.acrylic_background_tint;
+    t.smoke_fill_default = palette.smoke_fill_default;
+    t.smoke_fill_subtle = palette.smoke_fill_subtle;
+
+    t.capsule_tint = glass_enabled ? palette.glass_capsule_tint : palette.glass_capsule_solid;
+    t.frosted_tint = glass_enabled ? palette.glass_frosted_tint : palette.glass_frosted_solid;
+    t.docked_edge_tint = glass_enabled ? palette.glass_docked_tint : palette.glass_docked_solid;
+    t.ambient_cloud_tint = glass_enabled ? palette.glass_ambient_tint : palette.glass_docked_solid;
+    t.droplet_tint = palette.glass_droplet_tint;
+    t.modal_droplet_tint = palette.glass_modal_droplet_tint;
 
     t.specular_alpha = palette.glass_specular_alpha;
     t.noise_alpha = 0.010f;
@@ -209,50 +210,6 @@ uint32_t ScaleColorAlpha(uint32_t argb8, float alpha_mul) noexcept {
     return (std::min(na, 255u) << 24u) | (argb8 & 0x00FFFFFFu);
 }
 
-namespace {
-
-uint32_t PickMostNeonPaletteColor(const qv::core::SystemThemeSnapshot& sys, bool use_custom) noexcept {
-    uint32_t best = sys.accent_argb8;
-    if (use_custom) return best;
-    uint32_t best_score = 0u;
-    for (uint32_t c : sys.accent_palette) {
-        if ((c >> 24u) == 0u) continue;
-        const uint32_t r = (c >> 16u) & 0xFFu, g = (c >> 8u) & 0xFFu, b = c & 0xFFu;
-        const uint32_t mx = std::max(r, std::max(g, b));
-        const uint32_t mn = std::min(r, std::min(g, b));
-        const uint32_t score = (mx - mn) * 4u + mx;
-        if (score > best_score) { best_score = score; best = c; }
-    }
-    return best;
-}
-
-} // namespace
-
-uint32_t ResolveActiveGlowFill(const UiTokens& tok, float opacity) noexcept {
-    const uint8_t alpha = Float01ToU8((tok.is_dark ? 0.90f : 0.88f) * std::clamp(opacity, 0.0f, 1.0f));
-    const uint32_t src = (tok.raw_accent != 0u) ? tok.raw_accent : tok.accent;
-    const uint32_t r = (src >> 16u) & 0xFFu, g = (src >> 8u) & 0xFFu, b = src & 0xFFu;
-    const uint32_t mx = std::max(r, std::max(g, b));
-    const uint32_t mn = std::min(r, std::min(g, b));
-    if (mx - mn < 24u) {
-        return tok.is_dark ? PackArgb8(alpha, 220u, 232u, 248u) : PackArgb8(alpha, 40u, 56u, 80u);
-    }
-    // Pure integer RGB neonization: strip 85% gray floor & push dominant channel to neon peak (exact hue lock).
-    const uint32_t base = (mn * 85u) / 100u;
-    const uint32_t dmax = std::max<uint32_t>(1u, mx - base);
-    const uint32_t peak = tok.is_dark ? 222u : 216u;
-    return PackArgb8(alpha,
-                     static_cast<uint8_t>(((r - base) * peak) / dmax),
-                     static_cast<uint8_t>(((g - base) * peak) / dmax),
-                     static_cast<uint8_t>(((b - base) * peak) / dmax));
-}
-
-uint32_t ResolveActiveGlowInk(const UiTokens& tok) noexcept {
-    const uint32_t c = ResolveActiveGlowFill(tok, 1.0f);
-    const uint32_t luma = (77u * ((c >> 16u) & 0xFFu) + 150u * ((c >> 8u) & 0xFFu) + 29u * (c & 0xFFu)) >> 8u;
-    return (luma > 148u) ? 0xFF0E1117u : 0xFFFFFFFFu;
-}
-
 UiTokens BuildUiTokens(const qv::core::AppConfig& cfg,
                        const qv::core::SystemThemeSnapshot& sys,
                        float dpi_scale,
@@ -267,16 +224,26 @@ UiTokens BuildUiTokens(const qv::core::AppConfig& cfg,
             Float01ToU8(cfg.theme_custom_accent_r),
             Float01ToU8(cfg.theme_custom_accent_g),
             Float01ToU8(cfg.theme_custom_accent_b));
+        for (uint32_t& slot : eff_sys.accent_palette) slot = 0u;
     }
 
     const qv::core::ThemeMode mode =
         theme_override ? *theme_override
                        : static_cast<qv::core::ThemeMode>(std::min<uint32_t>(cfg.theme_mode, 2u));
     qv::core::ThemePalette palette = qv::core::ResolveThemePalette(mode, eff_sys);
-    if (cfg.window_border_accent_mode == 1) {
-        palette.window_border = palette.accent;
-    } else if (cfg.window_border_accent_mode == 2) {
-        palette.window_border = palette.is_dark ? 0xFF33363Cu : 0xFFC8CDD5u;
+    const uint32_t sys_border_rgb =
+        ((sys.accent_palette[3] >> 24u) != 0u)
+            ? (0xFF000000u | (sys.accent_palette[3] & 0x00FFFFFFu))
+            : (0xFF000000u | (sys.accent_argb8 & 0x00FFFFFFu));
+    if (cfg.window_border_accent_mode == 0) {
+        // Mode 0 (Follow System): respect Windows DWM\ColorPrevalence and OS AccentPalette[3].
+        palette.window_border = sys.color_prevalence ? sys_border_rgb : 0u;
+    } else if (cfg.window_border_accent_mode == 1) {
+        // Mode 1 (Accent Color): use custom accent if Custom mode, else OS AccentPalette[3].
+        palette.window_border = (cfg.accent_mode == 1) ? eff_sys.accent_argb8 : sys_border_rgb;
+    } else {
+        // Mode 2 (Off): 0 = DWMWA_COLOR_DEFAULT (native neutral border).
+        palette.window_border = 0u;
     }
     if (out_palette) {
         *out_palette = palette;
@@ -290,7 +257,6 @@ UiTokens BuildUiTokens(const qv::core::AppConfig& cfg,
     UiTokens t{};
     PopulateTokensFromPalette(t, palette, dpi_scale, cfg.ui_scale_preset, resolved_lang, resolved_bcp47,
                               cfg.glass_enabled, cfg.rounded_corners, surface_opacity_scale);
-    t.raw_accent = PickMostNeonPaletteColor(eff_sys, cfg.accent_mode == 1);
 
     t.icon_stroke_weight = (cfg.theme_icon_stroke_weight == 1) ? 0.85f : 1.0f;
     t.glass_preset = std::clamp(cfg.glass_preset, 0, 2);
@@ -386,10 +352,10 @@ qv::rhi::SdfPrimitive UiTokens::BuildSurfacePrimitive(SurfaceVariant variant,
             if (glass_enabled) {
                 p.glass_strength = op;
                 p.blur_mix = std::clamp(0.25f * glass_frost_mul, 0.0f, 0.95f);
-                p.edge_width_px = 8.5f * dpi_scale;
-                p.refraction_px = 13.0f * dpi_scale * glass_refraction_mul;
-                p.dispersion_px = std::clamp(0.08f * glass_dispersion_mul, 0.0f, 0.14f);
-                p.specular_alpha = std::clamp((is_dark ? 0.42f : 0.50f) * glass_specular_mul * spec_border_k * op, 0.0f, 1.0f);
+                p.edge_width_px = 7.0f * dpi_scale;
+                p.refraction_px = 8.0f * dpi_scale * glass_refraction_mul;
+                p.dispersion_px = std::clamp(0.03f * glass_dispersion_mul, 0.0f, 0.08f);
+                p.specular_alpha = std::clamp((is_dark ? 0.36f : 0.44f) * glass_specular_mul * spec_border_k * op, 0.0f, 1.0f);
                 p.noise_alpha = 0.006f * op;
             } else {
                 p.glass_strength = 0.0f;
@@ -479,8 +445,7 @@ qv::rhi::SdfPrimitive UiTokens::BuildSurfacePrimitive(SurfaceVariant variant,
         case SurfaceVariant::LiquidDroplet: {
             p.corner_radius = resolve_radius(max_r);
             p.squircle_n = 4.0f;
-            const uint32_t drop_tint = is_dark ? 0x101C1F26u : 0x16F4F7FCu;
-            p.fill_rgba8 = glass_enabled ? drop_tint : ScaleColorAlpha(bg_hover, op);
+            p.fill_rgba8 = glass_enabled ? droplet_tint : ScaleColorAlpha(bg_hover, op);
             p.border_rgba8 = 0u;
             p.border_width = 0.0f;
             p.shadow_sigma = 0.0f;
@@ -506,9 +471,7 @@ qv::rhi::SdfPrimitive UiTokens::BuildSurfacePrimitive(SurfaceVariant variant,
             // Inline modal droplets sit inside an already-floating AmbientCloud island: zero drop shadow.
             p.shadow_sigma = 0.0f;
             p.shadow_alpha = 0.0f;
-            // Dark tint luma ~0.24 (<0.50) keeps shader in is_dark_glass mode; light stays >=0.50.
-            const uint32_t modal_tint = is_dark ? 0x26363F4Eu : 0x4CF7F9FDu;
-            p.fill_rgba8 = glass_enabled ? modal_tint : ScaleColorAlpha(bg_active, op);
+            p.fill_rgba8 = glass_enabled ? modal_droplet_tint : ScaleColorAlpha(bg_active, op);
             if (glass_enabled) {
                 p.glass_strength = op;
                 p.blur_mix = 2.0f; // Pure BgCloudTex match (single-fetch fast path, zero sharp SceneTex leak).
@@ -526,7 +489,19 @@ qv::rhi::SdfPrimitive UiTokens::BuildSurfacePrimitive(SurfaceVariant variant,
         case SurfaceVariant::SolidUtility: {
             p.corner_radius = resolve_radius(DpToPx(6.0f, dpi_scale));
             p.squircle_n = 2.0f;
-            p.fill_rgba8 = ScaleColorAlpha(solid_utility_fill, op);
+            p.fill_rgba8 = ScaleColorAlpha(solid_background_base, op);
+            p.border_rgba8 = ScaleColorAlpha(border_strong, op);
+            p.border_width = std::max(1.0f, 1.0f * dpi_scale);
+            p.shadow_sigma = 6.0f * dpi_scale;
+            p.shadow_alpha = std::clamp((is_dark ? 0.28f : 0.14f) * glass_shadow_mul * op, 0.0f, 0.85f);
+            p.glass_strength = 0.0f;
+            p.blur_mix = 0.0f;
+            break;
+        }
+        case SurfaceVariant::InvertedUtility: {
+            p.corner_radius = resolve_radius(DpToPx(6.0f, dpi_scale));
+            p.squircle_n = 2.0f;
+            p.fill_rgba8 = ScaleColorAlpha(solid_background_inverted, op);
             p.border_rgba8 = glass_show_borders ? ScaleColorAlpha(border_subtle, op) : 0u;
             p.border_width = glass_show_borders ? std::max(1.0f, 1.0f * dpi_scale) : 0.0f;
             p.glass_strength = 0.0f;
@@ -536,7 +511,7 @@ qv::rhi::SdfPrimitive UiTokens::BuildSurfacePrimitive(SurfaceVariant variant,
         case SurfaceVariant::MicaHost: {
             p.corner_radius = resolve_radius(radius_md);
             p.squircle_n = 2.0f;
-            p.fill_rgba8 = 0x00000000u;
+            p.fill_rgba8 = bg_normal;
             p.border_rgba8 = glass_show_borders ? ScaleColorAlpha(border_subtle, op) : 0u;
             p.border_width = glass_show_borders ? std::max(1.0f, 1.0f * dpi_scale) : 0.0f;
             p.glass_strength = 0.0f;
@@ -546,7 +521,7 @@ qv::rhi::SdfPrimitive UiTokens::BuildSurfacePrimitive(SurfaceVariant variant,
         case SurfaceVariant::SubCard: {
             p.corner_radius = resolve_radius(radius_sm);
             p.squircle_n = 2.0f;
-            p.fill_rgba8 = ScaleColorAlpha(subcard_fill, op);
+            p.fill_rgba8 = ScaleColorAlpha(layer_fill_alt, op);
             p.border_rgba8 = glass_show_borders ? ScaleColorAlpha(border_subtle, 0.5f * op) : 0u;
             p.border_width = glass_show_borders ? 1.0f : 0.0f;
             p.glass_strength = 0.0f;

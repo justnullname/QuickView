@@ -210,9 +210,7 @@ public:
                 ::ShowWindow(h, SW_SHOWMAXIMIZED);
             }
         }
-        if (hydrated_) {
-            detail::ApplyWindowThemeChrome(h, theme_is_dark_, theme_border_argb8_, fullscreen_);
-        }
+        SyncChrome();
     }
 
     bool IsFullscreen() const noexcept override { return fullscreen_; }
@@ -232,20 +230,16 @@ public:
             ::SendMessageW(h, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(s_app_icon));
         }
         detail::DetachDefaultIme(h);
-        detail::ApplyWindowThemeChrome(h, theme_is_dark_, theme_border_argb8_, fullscreen_);
-        if (backdrop_ == BackdropStyle::Opaque) {
-            (void)SetBackdropStyle(BackdropStyle::Opaque);
-        }
+        if (backdrop_ == BackdropStyle::Opaque) (void)SetBackdropStyle(BackdropStyle::Opaque);
         if (!fullscreen_) {
             const DWORD cur_vis = visible_ ? WS_VISIBLE : 0u;
             const DWORD cur_zoom = ::IsZoomed(h) ? WS_MAXIMIZE : 0u;
             ::SetWindowLongPtrW(h, GWL_STYLE, kBorderlessStyle | cur_vis | cur_zoom);
-            ::SetWindowPos(h, nullptr, 0, 0, 0, 0,
-                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            ::SetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
-        if (enable_drag_drop) {
-            detail::EnableShellFileDrop(h);
-        }
+        window_active_ = (::GetForegroundWindow() == h || ::GetActiveWindow() == h);
+        SyncChrome();
+        if (enable_drag_drop) detail::EnableShellFileDrop(h);
     }
 
     bool SetBackdropStyle(BackdropStyle style) noexcept override {
@@ -256,11 +250,10 @@ public:
     BackdropStyle GetBackdropStyle() const noexcept override { return backdrop_; }
 
     void ApplyThemeChrome(bool is_dark, uint32_t border_argb8) noexcept override {
-        theme_is_dark_ = is_dark;
-        theme_border_argb8_ = border_argb8;
-        if (HWND h = Hwnd(); h && hydrated_) {
-            detail::ApplyWindowThemeChrome(h, theme_is_dark_, theme_border_argb8_, fullscreen_);
-        }
+        theme_is_dark_ = is_dark; theme_border_argb8_ = border_argb8; SyncChrome();
+    }
+    void SetRoundedCorners(bool rounded) noexcept override {
+        if (rounded_corners_ != rounded) { rounded_corners_ = rounded; SyncChrome(); }
     }
 
     void PostWindowAppMsg(uint32_t msg_offset, uint64_t wparam, int64_t lparam) noexcept override {
@@ -408,6 +401,7 @@ private:
                 const bool is_min = (wp == SIZE_MINIMIZED);
                 const bool is_max = (wp == SIZE_MAXIMIZED);
                 if (is_min) last_minimize_ms_ = SteadyClockMs();
+                if (!is_min) SyncChrome();
                 if (cb_.on_resize) cb_.on_resize(cb_.user_ctx, hwnd, LOWORD(lp), HIWORD(lp), is_min, is_max);
                 return 0;
             }
@@ -417,6 +411,7 @@ private:
                     return 0; // Audit 01#6: 500ms taskbar minimize bounce suppression.
                 }
                 window_active_ = active;
+                SyncChrome();
                 if (!active) {
                     mouse_tracking_ = false;
                     detail::EmitSimpleInputEvent(cb_, qv::core::InputEventType::FocusLost, false);
@@ -560,22 +555,19 @@ private:
         return ::DefWindowProcW(hwnd, msg, wp, lp);
     }
 
+    void SyncChrome() noexcept {
+        if (HWND h = Hwnd(); h && hydrated_)
+            detail::ApplyWindowThemeChrome(h, theme_is_dark_, theme_border_argb8_, window_active_, fullscreen_, ::IsZoomed(h) != FALSE, rounded_corners_);
+    }
+
     std::atomic<HWND> hwnd_{nullptr};
     WindowCallbacks cb_{};
     uint32_t        dpi_ = 96u;
-    bool            visible_ = false;
-    bool            pending_activate_ = false;
-    bool            hydrated_ = false;
-    bool            topmost_ = false;
-    bool            fullscreen_ = false;
-    bool            start_maximized_ = false;
-    bool            was_maximized_before_fs_ = false;
-    bool            window_active_ = true;
-    bool            was_inactive_on_mouse_down_ = false;
-    bool            releasing_capture_ = false;
-    bool            mouse_tracking_ = false;
-    bool            blur_behind_active_ = false;
-    bool            theme_is_dark_ = true;
+    bool            visible_ = false, pending_activate_ = false, hydrated_ = false;
+    bool            topmost_ = false, fullscreen_ = false, start_maximized_ = false, was_maximized_before_fs_ = false;
+    bool            window_active_ = true, was_inactive_on_mouse_down_ = false, releasing_capture_ = false;
+    bool            mouse_tracking_ = false, blur_behind_active_ = false;
+    bool            theme_is_dark_ = true, rounded_corners_ = true;
     uint32_t        theme_border_argb8_ = 0u;
     BackdropStyle          backdrop_ = BackdropStyle::Opaque;
     qv::core::CursorShape  active_cursor_ = qv::core::CursorShape::Default;

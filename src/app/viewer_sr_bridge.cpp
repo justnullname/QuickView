@@ -358,6 +358,12 @@ void ViewerSrBridge::HandleProgressMessage(ViewerUiBridge& ui_bridge) noexcept {
     if (!shared_) return;
     std::string txt; float prog = -1.0f;
     { std::lock_guard<std::mutex> lk(shared_->mtx); txt = shared_->progress_text; prog = shared_->progress_01.load(std::memory_order_acquire); }
+    if (prog >= 0.01f && prog <= 1.0f) {
+        char pbuf[160]{};
+        std::snprintf(pbuf, sizeof(pbuf), "%s %d%%", txt.c_str(), static_cast<int>(std::lround(prog * 100.0f)));
+        ui_bridge.SetPersistentOsd(pbuf, prog);
+        return;
+    }
     ui_bridge.SetPersistentOsd(txt, prog);
 }
 

@@ -32,7 +32,6 @@ struct ButtonOpts {
     float            opacity = 1.0f;
     float            icon_size_dp = 16.0f;
     float            font_size_dip_override = 0.0f;
-    uint32_t         fg_override_rgba8 = 0u; // Optional high-contrast ink override (e.g. over radial glow)
 };
 
 enum class ToggleVariant : uint8_t {

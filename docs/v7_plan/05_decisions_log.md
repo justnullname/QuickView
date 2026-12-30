@@ -197,3 +197,17 @@
 - **插件卡片通用交互质感齐平原生设置页**：全插件共享分组标题 3dp 强调色竖条、`(i)` 悬停多语言说明浮泡、修改态 `↺` 一键还原默认、滑块 `0=<Label>|<fmt>` 零值语义及 `<` / `>` 单步微调；`Settings_Label_SrModel` 全 8 语种统一为通用「模型 / 预设」。
 - **Step 3 封箱实证基线**：`sr_ncnn_vulkan.qvx` v0.4.0（`19,315,712 B` / `18.421 MiB`，0W）；`gen_i18n_blobs.py --check` **PASS**（374 × 8 = `91.93 KiB`）；`Debug-ASan` 全量 **335 / 335 PASS** + 精修复测 4 套件 **52 / 52 PASS**；`check_gates.py` **305 源文件 0 错 0 警**，PE 静态导入死守 **3 DLL**（`KERNEL32.dll`, `USER32.dll`, `GDI32.dll`），5 冻结 / 受保护 / `QuickView/` / 非 SR 插件 **0 diff**；`Release-LTO` **`8,583,168 B`（`8.186 MiB`）**（距 `8.50 MiB` 红线余 `~322 KiB`）；`gui_chaos_gate.py --seed 2026` **PASS**（`max_ui_ping = 43.08 ms`, `peak_priv = 791.1 MB`, `final_priv = 729.0 MB`）。
 - **架构裁决 — AI Action 插件化（排入 M5）**：决定将 v6 主程序内置的 AI Action（OpenAI 兼容 7 协议 / DPAPI 密钥 / 440px 指令浮层 / 局部重绘）**彻底拆分为独立官方插件**，不写入 `QuickView7.exe` 主程序，杜绝引入 `winhttp.dll`/`crypt32.dll` 与 `~150–250 KiB` 体积膨胀，直接复用 `contributes`、`QVX_ParamDesc`、`CanvasOverlayView` ROI 框选插座与 `request_host_action` 卷帘对比槽。
+
+## 33. M4 Step 3B + WinUI 3 概念化系统调色盘大一统 & Win11 DWM 边框对齐封箱基线
+- **核心看图交互 4 项纠偏**：
+  1. 解锁窗口跟随缩放/适配/旋转：在不触碰冻结 `viewer_session_input.cpp` 前提下，于 `viewer_mouse_gestures.cpp` 拦截未锁窗 `MouseWheel` 调 `ApplyWindowAnchorZoom`（含工作区边缘钳制与溢出平移），并让 `zoom_100` / `fit` / `rotate_left` / `rotate_right` 在未锁窗下调 `ComputeAdaptedWindowRect`；`Ctrl+滚轮`、锁窗、最大化、全屏与对比模式保持视口内缩放，切换锁窗保持视觉零跳变。
+  2. 右键菜单尾锚固定：`viewer_context_builder.cpp` 在默认与自定义布局下均将插件扩展菜单置于 `设置` / `退出` 之上（分隔线隔离），确保系统出口稳居最底。
+  3. 左键拖拽回归 v6 默认：`core.mouse.window_drag` 恢复无条件拖窗，新增可选 `core.mouse.smart_drag`（溢出平移/否则拖窗，8 语种 `MouseAct_SmartDrag`）。
+  4. OSD 液态进度胶囊：废除加高与 2dp 细条，改为内缩 2px、G3 超椭圆匹配、无硬切线羽化前缘的纯液态玻璃灌注（消费 `accent_fill_strong`）。
+- **WinUI 3 概念化唯一调色盘 & UI 零硬编码色值门禁**：
+  - 彻底删除工具栏/置顶按钮的圆形蓝球背景光晕（`smin_k = -3.0f`）、笔画光晕实验与全部私改饱和度公式，回归纯净 Windows 11 强调色字符高亮与单调色盘设计语言。
+  - `src/core/include/qv_core/theme_system.h` & `.cpp` 按 WinUI 3 官方语义概念统一深/浅双套调色盘（`TextFill*`、`AccentFill*` / `AccentTextPrimary`、`SubtleFill*` / `ControlFill*`、`SolidBackgroundBase` vs `SolidBackgroundInverted`、`LayerFill*`、`SmokeFill*`、`*Stroke*`、`SystemFill*`）；彻底修复浅色模式 Tooltip 黑字黑底（`SolidUtility` 切至跟随主题的 `solid_background_base`，F12 HUD 独占 `InvertedUtility`）、浅色模式强调色过暗难辨（浅色 `accent_text_primary` 采用 `AccentPalette[3]` WCAG ≥ 4.5:1 保底）、浅色玻璃暗底托亮曲线以及自定义强调色未清空系统色带 Bug。
+  - 全仓 `src/ui/src/` 清除全部散落十六进制硬编码色值，并在 `tools/v7_gates/check_gates.py` 接入 `[UI_COLOR_HARDCODE]` 静态硬门禁永久锁定。
+- **Win11 DWM 窗口边框 1:1 对齐标准**：`win_dwm_backdrop.cpp` 补读 `HKCU\Software\Microsoft\Windows\DWM\ColorPrevalence`，`ApplyWindowThemeChrome` 统一下发 `DWMWA_WINDOW_CORNER_PREFERENCE (33)`、`DWMWA_CAPTION_COLOR (35) = NONE` 与 `DWMWA_BORDER_COLOR (34)`；`win_window.cpp`（瘦身至 587L）在 `WM_ACTIVATE` / `WM_SIZE` / 全屏 / 圆角切换即时 `SyncChrome()`，后台失活（`WA_INACTIVE`）自动切回 `DWMWA_COLOR_DEFAULT` 原生暗灰细边。
+- **Step 3B 封箱实证基线**：`gen_i18n_blobs.py --check` **PASS**（375 活跃键 × 8 语种 = `92.17 KiB`）；`Debug-ASan` 8 核心套件 **127 / 127 PASS**（含浅色 Tooltip 对比度 ≥ 7:1、灰蓝盘浅色强调色双重对比度与 3 档边框测试）；`check_gates.py` **305 源文件 0 错 0 警**（含 `[UI_COLOR_HARDCODE]` 新门禁），PE 静态导入死守 **3 DLL**（`KERNEL32.dll`, `USER32.dll`, `GDI32.dll`），5 冻结文件 / `win_ime` / `QuickView/` / `plugins/` **0 diff**；`Release-LTO` **`8,586,752 B`（`8.189 MiB`）**（距 `8.50 MiB` 红线稳留 **`~318.5 KiB`**）；`gui_chaos_gate.py --seed 2026` **PASS**（`max_ui_ping = 0.45 ms`, `peak_priv = 780.0 MB`, `final_priv = 721.0 MB`）。
+- **已登记待排期体验缺陷（不阻断 Step 4）**：解锁窗口跟随图片缩放时存在明显闪烁（根因：`SetWindowPos(SWP_NOCOPYBITS)` 早于 `ResizeBuffers` 且缺少 `DwmFlush` / DComp 原子帧同步，违背 `01#16`）；排定为 M4 收官后的独立短专项 **M4-Polish（窗口跟随缩放零闪烁原子同步）** 集中根治。

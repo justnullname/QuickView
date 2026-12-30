@@ -92,11 +92,41 @@ void ApplyCustomContextMenuLayout(std::vector<qv::ui::ContextMenuItem>& pool,
         }
     }
 
-    // Append any newly added built-in or ext.* commands not yet present in user order.
-    for (size_t i = 0; i < pool.size(); ++i) {
-        if (!used[i]) {
-            out_items.push_back(std::move(pool[i]));
+    // Collect unused items; insert newly added ext.* right before Settings/Exit tail anchors.
+    size_t anchor_pos = out_items.size();
+    for (size_t k = 0; k < out_items.size(); ++k) {
+        if (out_items[k].command_key == "core.sys.settings" ||
+            out_items[k].command_key == "core.sys.exit") {
+            anchor_pos = k;
+            break;
         }
+    }
+    std::vector<qv::ui::ContextMenuItem> unplaced_ext;
+    std::vector<qv::ui::ContextMenuItem> unplaced_other;
+    for (size_t i = 0; i < pool.size(); ++i) {
+        if (used[i]) continue;
+        if (pool[i].command_key.starts_with("ext.") || pool[i].command_key == "core.tools.ocr") {
+            unplaced_ext.push_back(std::move(pool[i]));
+        } else {
+            unplaced_other.push_back(std::move(pool[i]));
+        }
+    }
+    if (!unplaced_ext.empty()) {
+        qv::ui::ContextMenuItem sep{};
+        sep.type = qv::ui::ContextMenuItemType::Separator;
+        if (anchor_pos < out_items.size()) {
+            unplaced_ext.insert(unplaced_ext.begin(), sep);
+            unplaced_ext.push_back(sep);
+            out_items.insert(out_items.begin() + static_cast<ptrdiff_t>(anchor_pos),
+                             std::make_move_iterator(unplaced_ext.begin()),
+                             std::make_move_iterator(unplaced_ext.end()));
+        } else {
+            out_items.push_back(sep);
+            for (auto& it : unplaced_ext) out_items.push_back(std::move(it));
+        }
+    }
+    for (auto& it : unplaced_other) {
+        out_items.push_back(std::move(it));
     }
 }
 
@@ -298,9 +328,9 @@ void ViewerContextMenu::BuildMenuModel(const ViewerSession& session,
         pool.push_back(std::move(sub_theme));
         pool.push_back(std::move(sub_sort));
         pool.push_back(std::move(sub_nav));
+        for (auto& pit : ext_items) pool.push_back(std::move(pit));
         pool.push_back(std::move(act_settings));
         pool.push_back(std::move(act_exit));
-        for (auto& pit : ext_items) pool.push_back(std::move(pit));
         ApplyCustomContextMenuLayout(pool, *layout, top_count, out_top, out_items);
     } else {
         // Default v6 layout with explicit group separators
@@ -327,13 +357,13 @@ void ViewerContextMenu::BuildMenuModel(const ViewerSession& session,
         out_items.push_back(make_sep());
         out_items.push_back(std::move(sub_sort));
         out_items.push_back(std::move(sub_nav));
-        out_items.push_back(make_sep());
-        out_items.push_back(std::move(act_settings));
-        out_items.push_back(std::move(act_exit));
         if (!ext_items.empty()) {
             out_items.push_back(make_sep());
             for (auto& pit : ext_items) out_items.push_back(std::move(pit));
         }
+        out_items.push_back(make_sep());
+        out_items.push_back(std::move(act_settings));
+        out_items.push_back(std::move(act_exit));
         if (layout) {
             std::erase_if(out_items, [&](const ContextMenuItem& it) {
                 return !it.command_key.empty() && IsKeyHidden(layout, it.command_key);

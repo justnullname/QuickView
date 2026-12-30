@@ -352,10 +352,10 @@ TEST(SdfAtlasTests, CrystalGlassOnWhiteAndTransparentBackdropNeverTurnsOpaqueBla
         kW, kH, transparent_bg.data(), std::span<const qv::rhi::SdfPrimitive>(&p_full, 1u), 1.0f, true, out_trans));
 
     const size_t center_idx = (64u * kW + 128u) * 4u;
-    // 1) Dark-theme smoked crystal attenuation on pure white (~0.63 transmission floor -> ~0.55 sRGB):
-    //    bright enough to stay smoked-crystal (never dead gray), while pure-white icon + 0.46 drop shadow stays crisp.
-    EXPECT_GE(out_white_full[center_idx + 1], 128u);
-    EXPECT_LE(out_white_full[center_idx + 1], 162u);
+    // 1) Dark-theme smoked crystal attenuation on pure white (~0.46 transmission floor -> ~0.40 sRGB):
+    //    deep enough to keep white icon + active glow vivid on pure white while staying translucent smoked crystal.
+    EXPECT_GE(out_white_full[center_idx + 1], 85u);
+    EXPECT_LE(out_white_full[center_idx + 1], 125u);
 
     // 2) Single-channel linear opacity: 50% opacity scale produces ~50% tint delta on white.
     const float delta_full = 255.0f - static_cast<float>(out_white_full[center_idx + 1]);
@@ -437,8 +437,8 @@ TEST(SdfAtlasTests, AdaptiveIconStaysPureWhiteOnMidGrayAndTurnsCharcoalOnWhite) 
     EXPECT_GE(out_white[ic_center + 1], 235u);
     EXPECT_GE(out_white[ic_center + 2], 235u);
     const size_t glass_pt = (64u * kW + 70u) * 4u;
-    EXPECT_GE(out_white[glass_pt + 1], 128u);
-    EXPECT_LE(out_white[glass_pt + 1], 162u);
+    EXPECT_GE(out_white[glass_pt + 1], 85u);
+    EXPECT_LE(out_white[glass_pt + 1], 125u);
 
     // 3) Mottled marble: icon stays pure white without flicker.
     EXPECT_GE(out_mottled[ic_center + 0], 235u);

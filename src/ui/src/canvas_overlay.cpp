@@ -451,12 +451,11 @@ void CanvasOverlayView::Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& to
     if (!HasVisibleContent(now_ms)) return;
     const float s = (tokens.dpi_scale > 0.25f) ? tokens.dpi_scale : 1.0f;
     const uint32_t accent = tokens.accent;
-    const uint32_t accent_rgb = accent & 0x00FFFFFFu;
-    const uint32_t line_fill = accent_rgb | 0x18000000u;     // ~9.5% adaptive tint
-    const uint32_t line_border = accent_rgb | 0x5C000000u;   // ~36% soft border
-    const uint32_t hover_fill = accent_rgb | 0x30000000u;    // ~19% hover fill
-    const uint32_t hover_border = accent_rgb | 0xB8000000u;  // ~72% hover border
-    const uint32_t sel_fill = accent_rgb | (ocr_explicit_mode_ ? 0x66000000u : 0x61000000u);
+    const uint32_t line_fill = ScaleColorAlpha(accent, 0.10f);
+    const uint32_t line_border = ScaleColorAlpha(accent, 0.36f);
+    const uint32_t hover_fill = ScaleColorAlpha(accent, 0.20f);
+    const uint32_t hover_border = ScaleColorAlpha(accent, 0.72f);
+    const uint32_t sel_fill = ScaleColorAlpha(accent, ocr_explicit_mode_ ? 0.40f : 0.38f);
 
     // 1. OCR line boxes (explicit mode only; silent mode draws 0 idle boxes) and selected tokens.
     if (!ocr_doc_.Empty()) {
@@ -467,8 +466,8 @@ void CanvasOverlayView::Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& to
             if (ocr_explicit_mode_) {
                 if (is_url) {
                     EmitQuadRect(batcher, line.quad,
-                                 is_hov ? 0x42299FFFu : 0x26299FFFu,
-                                 is_hov ? 0xF23399FFu : 0xCC3399FFu,
+                                 ScaleColorAlpha(tokens.accent_text_primary, is_hov ? 0.26f : 0.15f),
+                                 ScaleColorAlpha(tokens.accent_text_primary, is_hov ? 0.95f : 0.80f),
                                  1.5f, 2.0f * s);
                 } else {
                     EmitQuadRect(batcher, line.quad,
@@ -515,9 +514,9 @@ void CanvasOverlayView::Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& to
             const float py = (top_edge >= pill_h + gap + 4.0f * s)
                                  ? (top_edge - pill_h - gap)
                                  : std::min(std::max(4.0f * s, viewport_h_px - pill_h - 4.0f * s), bot_edge + gap);
-            const uint32_t pill_fill = tokens.is_dark ? 0xE6161B22u : 0xF2F7F9FCu;
-            const uint32_t pill_border = 0x883399FFu;
-            const uint32_t pill_fg = tokens.is_dark ? 0xFFEFF4FAu : 0xFF1A222Du;
+            const uint32_t pill_fill = tokens.solid_background_base;
+            const uint32_t pill_border = ScaleColorAlpha(tokens.accent_text_primary, 0.55f);
+            const uint32_t pill_fg = tokens.fg_normal;
             PushSolidRect(batcher, px, py, pill_w, pill_h, pill_fill, pill_border, 1.0f, pill_h * 0.5f);
             const float text_y = py + std::floor((pill_h - font_px * 1.25f) * 0.5f + 0.5f);
             batcher.PushTextRun(disp_url, px + pad_x, text_y, std::max(8.0f, pill_w - pad_x * 2.0f),
@@ -530,7 +529,8 @@ void CanvasOverlayView::Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& to
         qv::core::OcrQuad q{};
         q.min_x = b.norm_rect[0]; q.min_y = b.norm_rect[1];
         q.max_x = b.norm_rect[2]; q.max_y = b.norm_rect[3];
-        EmitQuadRect(batcher, q, b.fill_rgba8, b.border_rgba8, 1.5f * s, 3.0f * s);
+        const uint32_t bd = (b.border_rgba8 != 0u) ? b.border_rgba8 : tokens.accent_text_primary;
+        EmitQuadRect(batcher, q, b.fill_rgba8, bd, 1.5f * s, 3.0f * s);
     }
 
     // 3. ROI rubber-band (4-region subtle scrim + crisp border).
@@ -539,20 +539,21 @@ void CanvasOverlayView::Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& to
         const float y = std::min(roi_.start_y_px, roi_.cur_y_px);
         const float w = std::fabs(roi_.cur_x_px - roi_.start_x_px);
         const float h = std::fabs(roi_.cur_y_px - roi_.start_y_px);
-        constexpr uint32_t kScrim = 0x55000000u;
-        PushSolidRect(batcher, 0.0f, 0.0f, viewport_w_px, y, kScrim, 0u, 0.0f, 0.0f);
-        PushSolidRect(batcher, 0.0f, y + h, viewport_w_px, viewport_h_px - (y + h), kScrim, 0u, 0.0f, 0.0f);
-        PushSolidRect(batcher, 0.0f, y, x, h, kScrim, 0u, 0.0f, 0.0f);
-        PushSolidRect(batcher, x + w, y, viewport_w_px - (x + w), h, kScrim, 0u, 0.0f, 0.0f);
-        PushSolidRect(batcher, x, y, w, h, 0x00000000u, accent, 1.75f * s, 2.0f * s);
+        const uint32_t scrim = tokens.smoke_fill_default;
+        PushSolidRect(batcher, 0.0f, 0.0f, viewport_w_px, y, scrim, 0u, 0.0f, 0.0f);
+        PushSolidRect(batcher, 0.0f, y + h, viewport_w_px, viewport_h_px - (y + h), scrim, 0u, 0.0f, 0.0f);
+        PushSolidRect(batcher, 0.0f, y, x, h, scrim, 0u, 0.0f, 0.0f);
+        PushSolidRect(batcher, x + w, y, viewport_w_px - (x + w), h, scrim, 0u, 0.0f, 0.0f);
+        PushSolidRect(batcher, x, y, w, h, tokens.bg_normal, accent, 1.75f * s, 2.0f * s);
     }
 
     // 4. Split-Curtain Compare divider line + handle.
     if (compare_active_) {
         const float dx = std::round(viewport_w_px * compare_split_ratio_);
-        PushSolidRect(batcher, dx - 1.0f, 0.0f, 2.0f, viewport_h_px, 0xE6FFFFFFu, 0x66000000u, 0.5f, 0.0f);
+        const uint32_t line_fg = ScaleColorAlpha(tokens.text_on_inverted_primary, 0.90f);
+        PushSolidRect(batcher, dx - 1.0f, 0.0f, 2.0f, viewport_h_px, line_fg, tokens.surface_stroke_flyout, 0.5f, 0.0f);
         PushSolidRect(batcher, dx - 9.0f * s, viewport_h_px * 0.5f - 18.0f * s,
-                      18.0f * s, 36.0f * s, 0xCC181818u, 0xE6FFFFFFu, 1.5f * s, 9.0f * s);
+                      18.0f * s, 36.0f * s, tokens.solid_background_inverted, line_fg, 1.5f * s, 9.0f * s);
     }
 
     // 5. 80ms-delayed lightweight scanning progress strip at top edge (no glass pass).
@@ -561,7 +562,7 @@ void CanvasOverlayView::Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& to
         const float period = static_cast<float>((now_ms - scan_start_ms_) % 1200u) / 1200.0f;
         const float seg_w = std::max(80.0f * s, viewport_w_px * 0.25f);
         const float seg_x = (viewport_w_px + seg_w) * period - seg_w;
-        PushSolidRect(batcher, 0.0f, 0.0f, viewport_w_px, bar_h, 0x33000000u, 0u, 0.0f, 0.0f);
+        PushSolidRect(batcher, 0.0f, 0.0f, viewport_w_px, bar_h, tokens.smoke_fill_subtle, 0u, 0.0f, 0.0f);
         PushSolidRect(batcher, seg_x, 0.0f, seg_w, bar_h, accent, 0u, 0.0f, 1.5f * s);
     }
 }

@@ -430,10 +430,10 @@ void GalleryView::EmitFilmstrip(qv::rhi::ISdfUiBatcher& batcher, const UiTokens&
     const float pill_h = std::max(1.5f, DpToPx(1.8f, s));
     const float pill_y = fm.strip_rect.Bottom() + DpToPx(4.5f, s);
     const float sh_off = std::max(1.0f, std::round(DpToPx(1.0f, s)));
-    const uint32_t sh_col = tokens.is_dark ? 0x99000000u : 0xB8FFFFFFu;
+    const uint32_t sh_col = tokens.text_shadow_scrim;
     const uint32_t fg_col = (handle_hovered_ || border_resize_hovered_ || resizing_filmstrip_)
-                                ? tokens.accent
-                                : (tokens.is_dark ? 0xD9FFFFFFu : 0xCC1E1E1Eu);
+                                ? tokens.accent_text_primary
+                                : ScaleColorAlpha(tokens.fg_normal, 0.84f);
 
     qv::rhi::SdfPrimitive hp{};
     Rect{h_cx - pill_w * 0.5f, pill_y + sh_off, pill_w, pill_h}.ToArray(hp.rect);

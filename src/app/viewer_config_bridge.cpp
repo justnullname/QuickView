@@ -20,9 +20,16 @@ bool ReadEnvUtf8Local(const wchar_t* name, std::string& out) {
 
 bool SameSystemTheme(const qv::core::SystemThemeSnapshot& a,
                      const qv::core::SystemThemeSnapshot& b) noexcept {
-    return a.system_is_dark == b.system_is_dark &&
-           a.high_contrast == b.high_contrast &&
-           a.accent_argb8 == b.accent_argb8;
+    if (a.system_is_dark != b.system_is_dark ||
+        a.high_contrast != b.high_contrast ||
+        a.color_prevalence != b.color_prevalence ||
+        a.accent_argb8 != b.accent_argb8) {
+        return false;
+    }
+    for (size_t i = 0; i < 7u; ++i) {
+        if (a.accent_palette[i] != b.accent_palette[i]) return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -138,12 +145,14 @@ ConfigHotSyncResult ViewerConfigBridge::SyncHotUpdates(
     if (ui_ep != last_ui_tokens_epoch_ || dpi_changed || sys_changed || force_theme_refresh) {
         const bool prev_dark = palette_.is_dark;
         const uint32_t prev_border = palette_.window_border;
+        const bool prev_round = tokens_.rounded_corners;
         RebuildTokens(clamped_dpi, last_sys_theme_);
         last_ui_tokens_epoch_ = ui_ep;
         res.tokens_changed = true;
         res.theme_changed = force_theme_refresh || sys_changed ||
                             (palette_.is_dark != prev_dark) ||
-                            (palette_.window_border != prev_border);
+                            (palette_.window_border != prev_border) ||
+                            (tokens_.rounded_corners != prev_round);
     }
 
     const uint64_t all_ep = store_->Epoch();

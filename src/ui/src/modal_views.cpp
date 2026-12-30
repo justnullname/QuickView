@@ -14,7 +14,7 @@ void PushDimmerBackdrop(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok, float vw
     if (!tok.glass_ambient_dimmer) return;
     qv::rhi::SdfPrimitive dim{};
     dim.rect[2] = vw; dim.rect[3] = vh;
-    dim.fill_rgba8 = tok.is_dark ? 0x55000000u : 0x3DF0F2F6u;
+    dim.fill_rgba8 = tok.smoke_fill_default;
     b.PushPrimitive(dim);
 }
 

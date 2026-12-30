@@ -22,10 +22,14 @@ struct DwmBlurBehind {
 };
 
 constexpr DWORD kDwmwaUseImmersiveDarkMode = 20u;
+constexpr DWORD kDwmwaWindowCornerPreference = 33u;
 constexpr DWORD kDwmwaBorderColor = 34u;
+constexpr DWORD kDwmwaCaptionColor = 35u;
 constexpr DWORD kDwmwaSystemBackdropType = 38u;
 constexpr DWORD kDwmwaColorNone = 0xFFFFFFFEu;
 constexpr DWORD kDwmwaColorDefault = 0xFFFFFFFFu;
+constexpr int   kDwmcwDoNotRound = 1;
+constexpr int   kDwmcwRound = 2;
 constexpr int   kDwmsbtNone = 1;
 constexpr int   kDwmsbtMainWindow = 2;      // Mica
 constexpr int   kDwmsbtTransientWindow = 3; // Acrylic
@@ -118,10 +122,12 @@ std::string ExtractFirstDroppedFileUtf8(HANDLE hdrop) noexcept {
 }
 
 void ApplyImmersiveDarkFrame(HWND hwnd) noexcept {
-    ApplyWindowThemeChrome(hwnd, true, 0u, false);
+    ApplyWindowThemeChrome(hwnd, true, 0u, true, false, false, true);
 }
 
-void ApplyWindowThemeChrome(HWND hwnd, bool is_dark, uint32_t border_argb8, bool is_fullscreen) noexcept {
+void ApplyWindowThemeChrome(HWND hwnd, bool is_dark, uint32_t border_argb8,
+                            bool is_active, bool is_fullscreen, bool is_maximized,
+                            bool rounded_corners) noexcept {
     const auto& dwm = GetDwmApi();
     if (!dwm.SetAttr || !hwnd) return;
     const BOOL dark = is_dark ? TRUE : FALSE;
@@ -129,10 +135,19 @@ void ApplyWindowThemeChrome(HWND hwnd, bool is_dark, uint32_t border_argb8, bool
 
     const auto os = QueryRealOsVersion();
     if (os.build >= 22000u) {
+        // Align 1:1 with Win11 DWM & v6 SyncWindowDwmFrameAttributes:
+        // 1) Native rounded corners outside fullscreen/maximized;
+        // 2) Caption color disabled (NONE) so DWM never bleeds caption tint into borderless DComp;
+        // 3) Inactive windows ALWAYS revert to DWMWA_COLOR_DEFAULT (native neutral dim 1px border).
+        const int corner = (!is_fullscreen && !is_maximized && rounded_corners) ? kDwmcwRound : kDwmcwDoNotRound;
+        (void)dwm.SetAttr(hwnd, kDwmwaWindowCornerPreference, &corner, sizeof(corner));
+        const DWORD caption_none = kDwmwaColorNone;
+        (void)dwm.SetAttr(hwnd, kDwmwaCaptionColor, &caption_none, sizeof(caption_none));
+
         DWORD border_color = kDwmwaColorDefault;
         if (is_fullscreen) {
             border_color = kDwmwaColorNone;
-        } else if (border_argb8 != 0u) {
+        } else if (is_active && border_argb8 != 0u) {
             const DWORD r = (border_argb8 >> 16u) & 0xFFu;
             const DWORD g = (border_argb8 >> 8u) & 0xFFu;
             const DWORD b = border_argb8 & 0xFFu;
@@ -239,6 +254,14 @@ qv::core::SystemThemeSnapshot QueryWin32SystemTheme() noexcept {
                       L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                       L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &apps_light, &sz) == ERROR_SUCCESS) {
             snap.system_is_dark = (apps_light == 0u);
+        }
+
+        DWORD prevalence = 0;
+        sz = sizeof(prevalence);
+        if (s_reg_get(HKEY_CURRENT_USER,
+                      L"Software\\Microsoft\\Windows\\DWM",
+                      L"ColorPrevalence", RRF_RT_REG_DWORD, nullptr, &prevalence, &sz) == ERROR_SUCCESS) {
+            snap.color_prevalence = (prevalence != 0u);
         }
 
         DWORD abgr = 0;

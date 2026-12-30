@@ -277,8 +277,8 @@ void SettingsView::EmitPluginList(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok
     const float s = tok.dpi_scale, bw1 = std::max(1.0f, DpToPx(1.0f, s));
     const float body_px = tok.font_body_dip * s, cap_px = tok.font_caption_dip * s;
     const auto lang = tok.resolved_language;
-    const uint32_t card_fill = tok.is_dark ? 0x26080A10u : 0x10000000u;
-    const uint32_t recessed = tok.is_dark ? 0x2E000000u : 0x12000000u;
+    const uint32_t card_fill = tok.layer_fill_default;
+    const uint32_t recessed = tok.control_fill_input_well;
 
     // 1. Compact top action bar: [ Open Plugins Folder ]  [ Rescan ]
     const float bar_h = DpToPx(kPluginBarDp, s), btn_h = DpToPx(26.0f, s), gap = DpToPx(8.0f, s);
@@ -565,7 +565,7 @@ void SettingsView::EmitPluginDropdownPopup(qv::rhi::ISdfUiBatcher& b, const UiTo
     pop.ToArray(pp.rect);
     pp.corner_radius = DpToPx(10.0f, s);
     pp.squircle_n = 4.0f;
-    pp.fill_rgba8 = tok.is_dark ? 0xFA1B1E26u : 0xFAF7F9FCu;
+    pp.fill_rgba8 = tok.solid_background_base;
     pp.border_rgba8 = tok.border_strong;
     pp.border_width = bw1;
     pp.shadow_sigma = DpToPx(10.0f, s);

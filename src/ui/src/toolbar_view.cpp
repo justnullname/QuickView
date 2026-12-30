@@ -111,6 +111,16 @@ bool ToolbarView::ComputeLayout(float viewport_w_px,
         active.erase(active.begin() + static_cast<ptrdiff_t>(cull_pos));
     }
 
+    // Clean up any leading, trailing, or consecutive orphan separators left by culling.
+    for (size_t i = 0; i < active.size();) {
+        const bool is_sep = src[active[i].idx].is_separator;
+        if (is_sep && (i == 0 || i + 1 == active.size() || src[active[i - 1].idx].is_separator)) {
+            active.erase(active.begin() + static_cast<ptrdiff_t>(i));
+            continue;
+        }
+        ++i;
+    }
+
     if (active.empty()) return false;
 
     const float bar_w = measure_width();
@@ -508,8 +518,10 @@ void ToolbarView::Emit(qv::rhi::ISdfUiBatcher& batcher,
     }
     batcher.PushPrimitive(cap_prim);
 
-    // Active radial accent backlight glows + interactive hover liquid droplet lens.
-    EmitLiquidDroplet(batcher, tokens);
+    // Pure interactive hover liquid droplet lens (0 extra primitives when idle).
+    if (tokens.glass_enabled) {
+        EmitLiquidDroplet(batcher, tokens);
+    }
 
     // Toolbar buttons driven strictly by CommandBus descriptors.
     char speed_label[16]{};
@@ -534,7 +546,6 @@ void ToolbarView::Emit(qv::rhi::ISdfUiBatcher& batcher,
         b.hovered = !tokens.glass_enabled && (hovered_slot_ == static_cast<int32_t>(i));
         b.pressed = !tokens.glass_enabled && (pressed_slot_ == static_cast<int32_t>(i));
         b.active = sl.checked; b.disabled = !sl.enabled;
-        if (sl.checked && sl.enabled) b.fg_override_rgba8 = ResolveActiveGlowInk(tokens);
         b.badge_count = sl.badge_count; b.badge_highlight = sl.highlight; b.opacity = opacity_;
         widgets::DrawButton(batcher, tokens, sl.rect_px, b);
     }

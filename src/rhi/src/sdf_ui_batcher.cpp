@@ -212,9 +212,7 @@ void SdfUiBatcher::PushTexturedQuad(const UiTexturedQuad& quad) {
 void SdfUiBatcher::PushGlyphQuad(const GlyphQuad& quad) {
     QueuedQuad qq{};
     qq.quad = quad;
-    if (adaptive_glyph_luma_) {
-        qq.quad.is_lcd_cleartype |= 0x2u;
-    }
+    if (adaptive_glyph_luma_) { qq.quad.is_lcd_cleartype |= 0x2u; }
     RecordDrawOp(DrawOpKind::Glyph, static_cast<uint32_t>(quads_.size()));
     quads_.push_back(qq);
 }

@@ -195,13 +195,12 @@ void GestureWheelView::Emit(qv::rhi::ISdfUiBatcher& batcher,
     // Layer 2: Analytic active radial ring-sector wedge + glowing outer rim accent arc.
     if (active_sector_ >= 0) {
         const float ca = -kPi * 0.5f + static_cast<float>(active_sector_) * sector_angle;
-        const uint32_t wedge_fill = ScaleColorAlpha(tokens.accent, tokens.is_dark ? 0.34f : 0.24f);
         PushAnalyticWedge(batcher, wheel_rect, inner_r, outer_r, ca, half_sector,
-                          DpToPx(2.8f, s), 0.02f, wedge_fill, tokens.accent);
+                          DpToPx(2.8f, s), 0.02f, tokens.accent_fill_medium, tokens.accent);
     }
 
     // Layer 3: Crisp radial sector divider hairlines.
-    const uint32_t div_col = tokens.is_dark ? 0x26FFFFFFu : 0x281A202Cu;
+    const uint32_t div_col = tokens.divider;
     const float div_w = DpToPx(1.0f, s);
     for (uint32_t i = 0u; i < n; ++i) {
         const float ba = -kPi * 0.5f - half_sector + static_cast<float>(i) * sector_angle;
@@ -213,7 +212,7 @@ void GestureWheelView::Emit(qv::rhi::ISdfUiBatcher& batcher,
 
     // Layer 4: Translucent center cancel hub + continuous straight pointer tether (behind icons/labels).
     const bool has_active = (active_sector_ >= 0);
-    const uint32_t hub_fill = tokens.is_dark ? 0x52101218u : 0x58EEF2F8u;
+    const uint32_t hub_fill = tokens.layer_fill_elevated;
     const uint32_t hub_border = has_active ? tokens.accent : tokens.border_subtle;
     PushSolidCircle(batcher, cx, cy, inner_r * 2.0f, hub_fill, hub_border,
                     DpToPx(has_active ? 1.25f : 1.0f, s));
@@ -265,8 +264,7 @@ void GestureWheelView::Emit(qv::rhi::ISdfUiBatcher& batcher,
         }
 
         if (!icon_id.empty()) {
-            const uint32_t icon_fg = is_sel ? (tokens.is_dark ? tokens.fg_normal : tokens.accent)
-                                            : tokens.fg_normal;
+            const uint32_t icon_fg = is_sel ? tokens.accent_text_primary : tokens.fg_normal;
             const float ix = std::floor(sx - icon_px * 0.5f + 0.5f);
             const float iy = std::floor(sy - icon_px * 0.5f + 0.5f);
             (void)batcher.PushVectorIcon(icon_id, ix, iy, icon_px, icon_fg);

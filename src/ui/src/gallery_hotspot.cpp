@@ -167,11 +167,11 @@ void GalleryView::EmitTopHotspot(qv::rhi::ISdfUiBatcher& batcher, const UiTokens
 
     // 1dp drop shadow for crisp readability over bright/white image regions.
     const float sh = std::max(1.0f, std::round(DpToPx(1.0f, s)));
-    const uint32_t sh_col = tokens.is_dark ? 0x73000000u : 0x80FFFFFFu;
+    const uint32_t sh_col = tokens.text_shadow_scrim;
     (void)batcher.PushVectorIcon("view.gallery", icon_r.x + sh, icon_r.y + sh, icon_r.w, sh_col);
 
     const uint32_t fg_col = hotspot_icon_hovered_
-                                ? tokens.accent
+                                ? tokens.accent_text_primary
                                 : ScaleColorAlpha(tokens.fg_normal, 0.55f);
     (void)batcher.PushVectorIcon("view.gallery", icon_r.x, icon_r.y, icon_r.w, fg_col);
 }

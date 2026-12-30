@@ -177,18 +177,17 @@ void SettingsView::EmitGestureWheelEditor(qv::rhi::ISdfUiBatcher& b, const UiTok
     wheel_sector_count_ = n;
 
     const Rect wheel_rect{cx - outer_r, cy - outer_r, outer_r * 2.0f, outer_r * 2.0f};
-    const uint32_t disc_fill = tok.is_dark ? 0x380E1118u : 0x16000000u;
+    const uint32_t disc_fill = tok.layer_fill_default;
     PushClippedRect(b, wheel_rect, outer_r, disc_fill, tok.border_subtle, bw1, &content_rect_);
 
     const int32_t hl = (open_wheel_slot_ >= 0 && static_cast<uint32_t>(open_wheel_slot_) < n)
                            ? open_wheel_slot_ : hover_wheel_sector_;
     if (hl >= 0 && static_cast<uint32_t>(hl) < n) {
         const float ca = -kPi * 0.5f + static_cast<float>(hl) * sector_a;
-        const uint32_t fill = ScaleColorAlpha(tok.accent, tok.is_dark ? 0.34f : 0.24f);
-        PushClippedWedge(b, wheel_rect, inner_r, outer_r, ca, half_a, DpToPx(2.5f, s), fill, tok.accent, content_rect_);
+        PushClippedWedge(b, wheel_rect, inner_r, outer_r, ca, half_a, DpToPx(2.5f, s), tok.accent_fill_medium, tok.accent, content_rect_);
     }
 
-    const uint32_t div_col = tok.is_dark ? 0x26FFFFFFu : 0x22000000u;
+    const uint32_t div_col = tok.divider;
     for (uint32_t i = 0u; i < n; ++i) {
         const float ba = -kPi * 0.5f - half_a + static_cast<float>(i) * sector_a;
         const float bx = std::cos(ba), by = std::sin(ba);
@@ -198,7 +197,7 @@ void SettingsView::EmitGestureWheelEditor(qv::rhi::ISdfUiBatcher& b, const UiTok
 
     // Center hub (non-glass translucent circle displaying direction arrow or sector count).
     const Rect hub_r{cx - inner_r, cy - inner_r, inner_r * 2.0f, inner_r * 2.0f};
-    PushClippedRect(b, hub_r, inner_r, tok.is_dark ? 0x8010131Au : 0x90EEF2F8u,
+    PushClippedRect(b, hub_r, inner_r, tok.layer_fill_elevated,
                     (hl >= 0) ? tok.accent : tok.border_subtle, bw1, &content_rect_);
     if (cy >= content_rect_.y + DpToPx(8.0f, s) && cy <= content_rect_.Bottom() - DpToPx(8.0f, s)) {
         const std::string_view hub_txt = (hl >= 0) ? ResolveGestureDirectionShortLabel(hl, n)
@@ -237,7 +236,7 @@ void SettingsView::EmitGestureWheelEditor(qv::rhi::ISdfUiBatcher& b, const UiTok
         const float iy = std::floor(sy - total_h * 0.5f + 0.5f);
         if (!ic.empty()) {
             (void)b.PushVectorIcon(ic, sx - icon_px * 0.5f, iy, icon_px,
-                                   is_hl ? (tok.is_dark ? tok.fg_normal : tok.accent) : tok.fg_normal);
+                                   is_hl ? tok.accent_text_primary : tok.fg_normal);
         }
         char ell[96]{};
         const std::string_view fitted = FitWheelLabel(b, lbl, max_lbl_w, font_px, tok.locale_bcp47, is_hl, ell);
@@ -305,7 +304,7 @@ void SettingsView::EmitHotkeyBindPill(qv::rhi::ISdfUiBatcher& b, const UiTokens&
     rx = cached.add_rect.x - gap;
     const bool add_hov = ctrl_hov && (hover_hotkey_chip_idx_ == -1);
     PushClippedRect(b, cached.add_rect, chip_h * 0.5f,
-                    capturing ? ScaleColorAlpha(tok.accent, 0.24f) : (add_hov ? tok.secondary_hover : tok.secondary_fill),
+                    capturing ? tok.accent_fill_subtle : (add_hov ? tok.control_fill_secondary : tok.control_fill_default),
                     (capturing || add_hov) ? tok.accent : tok.border_subtle, capturing ? std::max(1.5f, DpToPx(1.5f, s)) : bw1);
     const float atw = b.MeasureTextWidthPx(add_lbl, cap_px, tok.locale_bcp47, capturing);
     b.PushTextRun(add_lbl, cached.add_rect.CenterX() - std::min(atw, add_w - 6.0f) * 0.5f,
@@ -330,7 +329,7 @@ void SettingsView::EmitHotkeyBindPill(qv::rhi::ISdfUiBatcher& b, const UiTokens&
         cached.chip_rects[i] = cr;
         rx = cr.x - gap;
         PushClippedRect(b, cr, chip_h * 0.5f,
-                        chov ? ScaleColorAlpha(tok.danger, 0.22f) : (tok.is_dark ? 0x2E000000u : 0x12000000u),
+                        chov ? tok.system_fill_critical_subtle : tok.control_fill_input_well,
                         chov ? tok.danger : tok.border_subtle, bw1);
         const float ktw = b.MeasureTextWidthPx(klbl, cap_px, tok.locale_bcp47, false);
         b.PushTextRun(klbl, cr.CenterX() - std::min(ktw, kw - 6.0f) * 0.5f,
@@ -405,7 +404,7 @@ void SettingsView::EmitWheelDropdownPopup(qv::rhi::ISdfUiBatcher& b, const UiTok
     pop.ToArray(pp.rect);
     pp.corner_radius = DpToPx(10.0f, s);
     pp.squircle_n = 4.0f;
-    pp.fill_rgba8 = tok.is_dark ? 0xFA1B1E26u : 0xFAF7F9FCu;
+    pp.fill_rgba8 = tok.solid_background_base;
     pp.border_rgba8 = tok.border_strong;
     pp.border_width = bw1;
     pp.shadow_sigma = DpToPx(10.0f, s);

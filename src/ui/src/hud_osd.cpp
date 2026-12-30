@@ -126,9 +126,9 @@ void HudOsd::Emit(qv::rhi::ISdfUiBatcher& batcher,
     const float pad_y = DpToPx(10.0f, s); // v6 blueprint: 10dp vertical padding
     const float progress = ActiveProgress();
     const bool has_progress = (progress >= 0.0f);
-    const float progress_extra = has_progress ? DpToPx(7.0f, s) : 0.0f;
+    const float clamped_p = has_progress ? std::clamp(progress, 0.0f, 1.0f) : 0.0f;
 
-    const float pill_h = DpToPx(font_dip * 1.35f, s) + pad_y * 2.0f + progress_extra;
+    const float pill_h = DpToPx(font_dip * 1.35f, s) + pad_y * 2.0f;
     const float pad_x = std::max(DpToPx(24.0f, s), pill_h * 0.55f); // v6 blueprint
     const float text_w = batcher.MeasureTextWidthPx(text, font_px, tokens.locale_bcp47, true);
     const float max_w = std::max(DpToPx(120.0f, s), viewport_w_px - DpToPx(48.0f, s));
@@ -157,37 +157,46 @@ void HudOsd::Emit(qv::rhi::ISdfUiBatcher& batcher,
     last_pill_rect_ = pill;
     widgets::DrawSurface(batcher, tokens, SurfaceVariant::ClearCapsule, pill, pill.h * 0.5f, opacity_);
 
-    // Light theme inverts white text to dark charcoal via tokens.fg_normal; "★" tints with accent.
+    // Pure liquid-glass "glass vial" fill inset 2px inside the outer crystal bevel (smooth feathered front).
+    if (has_progress && clamped_p > 0.005f) {
+        const Rect inner{pill.x + 2.0f, pill.y + 2.0f,
+                         std::max(0.0f, pill.w - 4.0f), std::max(0.0f, pill.h - 4.0f)};
+        if (!inner.Empty()) {
+            const float r = inner.h * 0.5f;
+            qv::rhi::SdfPrimitive fill_p{};
+            inner.ToArray(fill_p.rect);
+            fill_p.corner_radius = r;
+            fill_p.squircle_n = 4.0f;
+            fill_p.fill_rgba8 = ScaleColorAlpha(tokens.accent_fill_strong, opacity_);
+            fill_p.glass_strength = 0.0f;
+            fill_p.border_width = 0.0f;
+            fill_p.shadow_alpha = 0.0f;
+            if (clamped_p < 0.995f) {
+                const float fill_w = inner.w * clamped_p;
+                const Rect clip{inner.x, inner.y, fill_w, inner.h};
+                clip.ToBoundsArray(fill_p.clip_rect);
+                fill_p.ripple_radius_px = std::min(DpToPx(10.0f, s), fill_w * 0.35f);
+            }
+            batcher.PushPrimitive(fill_p);
+        }
+    }
+
+    // Light theme inverts white text to dark charcoal via tokens.fg_normal; "★" tints with WinUI 3 accent_text_primary.
     uint32_t text_color = tokens.fg_normal;
     if (ContainsStarAccent(text)) {
-        text_color = tokens.accent;
+        text_color = tokens.accent_text_primary;
     } else if (text.find("RAM Guard") != std::string_view::npos) {
         text_color = tokens.warning;
     }
 
-    const float text_area_h = pill.h - progress_extra;
     const float text_x = std::max(pill.x + pad_x, pill.CenterX() - text_w * 0.5f);
-    const float text_y = pill.y + std::floor((text_area_h - font_px * 1.25f) * 0.5f + 0.5f);
+    const float text_y = pill.y + std::floor((pill.h - font_px * 1.25f) * 0.5f + 0.5f);
     float pill_arr[4]{};
     pill.ToArray(pill_arr);
     batcher.SetAdaptiveGlyphLuma(tokens.glass_enabled, pill_arr);
     batcher.PushTextRun(text, text_x, text_y, std::max(8.0f, pill.w - pad_x * 2.0f),
                         font_px, ScaleColorAlpha(text_color, opacity_), tokens.locale_bcp47, true);
     batcher.SetAdaptiveGlyphLuma(false);
-
-    if (has_progress) {
-        const Rect bar_rect{
-            pill.x + pad_x,
-            pill.Bottom() - DpToPx(8.0f, s),
-            std::max(16.0f, pill.w - pad_x * 2.0f),
-            DpToPx(4.0f, s)
-        };
-        widgets::SliderOpts so{};
-        so.variant = widgets::SliderVariant::ScrubBar;
-        so.value_01 = std::clamp(progress, 0.0f, 1.0f);
-        so.opacity = opacity_;
-        widgets::DrawSlider(batcher, tokens, bar_rect, so);
-    }
 }
 
 } // namespace qv::ui

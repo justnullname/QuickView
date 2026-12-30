@@ -4411,14 +4411,14 @@
       "fr": "Désinstaller"
     },
     "OSD_SrProcessing": {
-      "en": "AI Super-Resolution Processing...",
-      "zh_cn": "AI 超分辨率计算中...",
-      "zh_tw": "AI 超解析度計算中...",
-      "ja": "AI 超解像処理中...",
-      "ru": "Выполняется ИИ-увеличение...",
-      "de": "KI-Super-Resolution wird berechnet...",
-      "es": "Procesando superresolución IA...",
-      "fr": "Calcul de super-résolution IA en cours..."
+      "en": "Upscaling…",
+      "zh_cn": "超分辨率处理中…",
+      "zh_tw": "超解析度處理中…",
+      "ja": "超解像処理中…",
+      "ru": "ИИ-увеличение…",
+      "de": "Super-Resolution…",
+      "es": "Superresolución…",
+      "fr": "Super-résolution…"
     },
     "OSD_SrSuccessFormat": {
       "en": "✓ AI Upscale Ready: %s [%.0fx] (%.1f ms)",
@@ -9419,6 +9419,16 @@
       "de": "Fenster verschieben",
       "es": "Mover ventana",
       "fr": "Déplacer fenêtre"
+    },
+    "MouseAct_SmartDrag": {
+      "en": "Smart Drag (Pan / Window)",
+      "zh_cn": "智能拖拽（溢出平移/否则拖窗）",
+      "zh_tw": "智慧拖曳（溢出平移/否則拖視窗）",
+      "ja": "スマートドラッグ (パン / 窓移動)",
+      "ru": "Умное перетаскивание (сдвиг / окно)",
+      "de": "Intelligentes Ziehen (Schwenk / Fenster)",
+      "es": "Arrastre inteligente (desplazar / ventana)",
+      "fr": "Glisser intelligent (panoramique / fenêtre)"
     },
     "MouseAct_PanImage": {
       "en": "Pan Image",

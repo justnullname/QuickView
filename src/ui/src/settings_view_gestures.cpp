@@ -69,6 +69,7 @@ std::string_view TriggerLabel(Language lang, uint8_t trig) noexcept {
 std::string_view MouseActionLabel(Language lang, std::string_view id) noexcept {
     if (id.empty()) return GetString(lang, StringId::Settings_Option_Unbound);
     if (id == "core.mouse.window_drag")       return GetString(lang, StringId::MouseAct_WindowDrag);
+    if (id == "core.mouse.smart_drag")        return GetString(lang, StringId::MouseAct_SmartDrag);
     if (id == "core.mouse.pan")               return GetString(lang, StringId::MouseAct_PanImage);
     if (id == "core.mouse.zoom")              return GetString(lang, StringId::MouseAct_Zoom);
     if (id == "core.mouse.gesture_wheel")     return GetString(lang, StringId::Settings_Group_GestureWheel);
@@ -265,8 +266,8 @@ void SettingsView::EmitMouseGestureList(qv::rhi::ISdfUiBatcher& b, const UiToken
     const float s = tok.dpi_scale, bw1 = std::max(1.0f, DpToPx(1.0f, s));
     const float cap_px = tok.font_caption_dip * s, body_px = tok.font_body_dip * s;
     const auto lang = tok.resolved_language;
-    const uint32_t recessed = tok.is_dark ? 0x2E000000u : 0x12000000u;
-    const uint32_t pill_hov = tok.is_dark ? 0x22FFFFFFu : 0x1A000000u;
+    const uint32_t recessed = tok.control_fill_input_well;
+    const uint32_t pill_hov = tok.control_fill_secondary;
 
     const auto bar = LayoutGestureBar(row_rect, content_rect_, s);
     const float rules_min_y = bar.preset_dd.Bottom() + DpToPx(6.0f, s);
@@ -384,7 +385,7 @@ void SettingsView::EmitMouseGestureList(qv::rhi::ISdfUiBatcher& b, const UiToken
                 const bool a_hov = (hover_gesture_rule_ == ri && hover_gesture_col_ == 5);
                 if (row_hov || a_open) {
                     PushFlatPill(b, cr.cells[5], ad * 0.5f,
-                                 (a_open || a_hov) ? tok.secondary_hover : tok.secondary_fill,
+                                 (a_open || a_hov) ? tok.control_fill_secondary : tok.control_fill_default,
                                  (a_open || a_hov) ? tok.accent : tok.border_subtle, bw1);
                     const float pw = b.MeasureTextWidthPx("+", cap_px, tok.locale_bcp47, false);
                     b.PushTextRun("+", cr.cells[5].CenterX() - pw * 0.5f, cr.cells[5].CenterY() - cap_px * 0.65f,
@@ -425,7 +426,7 @@ void SettingsView::EmitGestureDropdownPopup(qv::rhi::ISdfUiBatcher& b, const UiT
     pop.ToArray(pp.rect);
     pp.corner_radius = DpToPx(10.0f, s);
     pp.squircle_n = 4.0f;
-    pp.fill_rgba8 = tok.is_dark ? 0xFA1B1E26u : 0xFAF7F9FCu;
+    pp.fill_rgba8 = tok.solid_background_base;
     pp.border_rgba8 = tok.border_strong;
     pp.border_width = bw1;
     pp.shadow_sigma = DpToPx(10.0f, s);

@@ -41,7 +41,7 @@ extern const char kI18nBlob_de[] =
     "Vergrößerungsmodus\0" "Skalierungsalgorithmus für die Vergrößerung:\n• Auto: Intelligente Inhaltserkennung (FSR für Fotos/CG, Nächster für Pixel-Art)\n• Linear: Schnelle bilineare Glättung\n• Nächster: Scharfes Pixelraster für Pixel-Art\n• HQ Kubisch: Extrem sanfter bikubischer Filter\n• AMD FSR 1.0: Kantenadaptive räumliche Super-Resolution mit RCAS-Schärfung\0" "Verkleinerungsmodus\0" "Randnavigation-Klick\0"
     "OSD-Benachrichtigung anzeigen\0" "Name\0" "Änderungsdatum\0" "Aufnahmedatum (EXIF)\0"
     "Größe\0" "Typ\0" "Rendering\0" "HDR\0"
-    "System\0" "Modell / Preset\0" "Plugin-Parameter\0" "KI-Super-Resolution wird berechnet...\0"
+    "System\0" "Modell / Preset\0" "Plugin-Parameter\0" "Super-Resolution…\0"
     "✗ KI-Super-Resolution fehlgeschlagen\0" "Farbmanagement (CMS)\0" "Erweiterte Farbe (HDR)\0" "Fallback für Bilder ohne Tags\0"
     "HDR-Tonzuordnung\0" "Spline Knee Point\0" "HDR Tonzuordnungsstrategie:\nLegt fest, wie HDR-Bilder angezeigt werden, wenn sie die Fähigkeiten des Monitors überschreiten.\nSpline: Hochpräzises Highlight-Roll-off mittels stückweiser Splines (Empfohlen).\nFarbmetrisch: Strikte Luminanzzuordnung; Highlights, die das Monitorlimit überschreiten, werden abgeschnitten.\nBT.2390 (EETF): ITU-R BT.2390 EETF-Kurve für hochpräzise Tonzuordnung.\0" "0 = Auto (Calculated based on image luminance).\nThe value represents the ratio of the monitor's peak luminance. Brightness below this knee point maps 1:1, while brightness above is smoothly compressed using a spline curve.\n(Recommended: 0.4 - 0.75)\0"
     "HDR Spitzenhelligkeit (Nits)\0" "Auf 0 setzen, um erkannte Helligkeit zu verwenden.\0" "HDR-Highlights Entsättigungsbereich\0" "Startschwellenwert für die Entsättigung von Highlights. 0,0 bedeutet Entsättigung aller Helligkeitsstufen, 1,0 bedeutet keine Entsättigung. Empfohlener Standardwert ist 0,18.\0"
@@ -92,12 +92,12 @@ extern const char kI18nBlob_de[] =
     "Mitte ziehen\0" "Rechts ziehen\0" "Doppelklick links\0" "Mittelklick\0"
     "Rechtsklick\0" "Zurück (Taste 4)\0" "Vor (Taste 5)\0" "Mausrad vertikal\0"
     "Daumenrad\0" "Linksklick\0" "Zurück ziehen\0" "Vor ziehen\0"
-    "Links + Rechts\0" "Fenster verschieben\0" "Bild verschieben\0" "Zoom\0"
-    "Navigieren\0" "Zoom (Fenster fest)\0" "Zoom-Tempo\0" "Kontextmenü\0"
-    "Intelligenter Zoom\0" "Plugin-Ordner öffnen\0" "Neu scannen\0" "Modellgewichte für KI-Super-Resolution fehlen\0"
-    "Visuelles OCR (Fallback)\0" "OCR-Modus beenden\0" "Nicht installiert\0" "SR übersprungen (Größenlimit)\0"
-    "OCR bereit\0" "Kein Text gefunden\0" "Kopiert (unsichere URL blockiert)\0" "Alle unterstützten Dateien\0"
-    "Alle Dateien\0" "Update\0";
+    "Links + Rechts\0" "Fenster verschieben\0" "Intelligentes Ziehen (Schwenk / Fenster)\0" "Bild verschieben\0"
+    "Zoom\0" "Navigieren\0" "Zoom (Fenster fest)\0" "Zoom-Tempo\0"
+    "Kontextmenü\0" "Intelligenter Zoom\0" "Plugin-Ordner öffnen\0" "Neu scannen\0"
+    "Modellgewichte für KI-Super-Resolution fehlen\0" "Visuelles OCR (Fallback)\0" "OCR-Modus beenden\0" "Nicht installiert\0"
+    "SR übersprungen (Größenlimit)\0" "OCR bereit\0" "Kein Text gefunden\0" "Kopiert (unsichere URL blockiert)\0"
+    "Alle unterstützten Dateien\0" "Alle Dateien\0" "Update\0";
 extern const size_t kI18nBlobLen_de = sizeof(kI18nBlob_de) - 1u;
 
 } // namespace qv::ui::detail

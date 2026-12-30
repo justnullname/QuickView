@@ -96,12 +96,12 @@ enum class StringId : uint16_t {
     MouseTrig_MiddleDrag, MouseTrig_RightDrag, MouseTrig_LeftDblClick, MouseTrig_MiddleClick,
     MouseTrig_RightClick, MouseTrig_X1Click, MouseTrig_X2Click, MouseTrig_VerticalWheel,
     MouseTrig_HorizontalWheel, MouseTrig_LeftClick, MouseTrig_X1Drag, MouseTrig_X2Drag,
-    MouseTrig_LeftRightChord, MouseAct_WindowDrag, MouseAct_PanImage, MouseAct_Zoom,
-    MouseAct_Navigate, MouseAct_ZoomLockWin, MouseAct_ZoomSpeed, MouseAct_ContextMenu,
-    MouseAct_SmartZoom, Settings_Action_OpenPluginsDir, Settings_Action_RescanPlugins, OSD_SrMissingModel,
-    Toolbar_Tooltip_OcrFallback, Toolbar_Tooltip_OcrExit, Settings_Label_PluginNotInstalled, OSD_SrSkippedLimit,
-    OSD_OcrReady, OSD_OcrNoText, OSD_OcrUnsafeUrlCopied, Dialog_Filter_AllSupported,
-    Dialog_Filter_AllFiles, Settings_Badge_UpdateRequired,
+    MouseTrig_LeftRightChord, MouseAct_WindowDrag, MouseAct_SmartDrag, MouseAct_PanImage,
+    MouseAct_Zoom, MouseAct_Navigate, MouseAct_ZoomLockWin, MouseAct_ZoomSpeed,
+    MouseAct_ContextMenu, MouseAct_SmartZoom, Settings_Action_OpenPluginsDir, Settings_Action_RescanPlugins,
+    OSD_SrMissingModel, Toolbar_Tooltip_OcrFallback, Toolbar_Tooltip_OcrExit, Settings_Label_PluginNotInstalled,
+    OSD_SrSkippedLimit, OSD_OcrReady, OSD_OcrNoText, OSD_OcrUnsafeUrlCopied,
+    Dialog_Filter_AllSupported, Dialog_Filter_AllFiles, Settings_Badge_UpdateRequired,
     Count
 };
 

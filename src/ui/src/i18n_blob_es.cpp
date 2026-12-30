@@ -41,7 +41,7 @@ extern const char kI18nBlob_es[] =
     "Modo de acercar\0" "Algoritmo de interpolación al ampliar:\n• Auto: Detección inteligente (FSR para fotos/CG, Cercano para pixel art)\n• Lineal: Suavizado bilineal rápido\n• Cercano: Cuadrícula de píxeles nítida para pixel art\n• Cúbico HQ: Filtro bicúbico ultrasuave\n• AMD FSR 1.0: Superresolución espacial adaptativa con nitidez RCAS\0" "Modo de alejar\0" "Clic navegación borde\0"
     "Mostrar notificación OSD\0" "Nombre\0" "Fecha de modificación\0" "Fecha de captura (EXIF)\0"
     "Tamaño\0" "Tipo\0" "Renderizado\0" "HDR\0"
-    "Sistema\0" "Modelo / Preajuste\0" "Parámetros del plugin\0" "Procesando superresolución IA...\0"
+    "Sistema\0" "Modelo / Preajuste\0" "Parámetros del plugin\0" "Superresolución…\0"
     "✗ Error al ejecutar superresolución IA\0" "Gestión de color (CMS)\0" "Color avanzado (HDR)\0" "Perfil alternativo sin etiquetas\0"
     "Mapeo de tonos HDR\0" "Spline Knee Point\0" "Estrategia de mapeo de tonos (Tone Mapping) de HDR:\nDetermina cómo se muestran las imágenes HDR cuando exceden las capacidades del monitor.\nSpline: Roll-off de luces de alta fidelidad mediante splines por tramos (Recomendado).\nColorimétrico: Mapeo de luminancia estricto; las luces que exceden el límite del monitor se recortan.\nBT.2390 (EETF): Curva ITU-R BT.2390 EETF para mapeo de tonos de alta fidelidad.\0" "0 = Auto (Calculated based on image luminance).\nThe value represents the ratio of the monitor's peak luminance. Brightness below this knee point maps 1:1, while brightness above is smoothly compressed using a spline curve.\n(Recommended: 0.4 - 0.75)\0"
     "Brillo Máximo HDR (Nits)\0" "Ajustar en 0 para usar el brillo detectado por el sistema.\0" "Rango de desaturación de brillos HDR\0" "Umbral de inicio para la desaturación de zonas brillantes. 0.0 significa desaturar todo el brillo, 1.0 significa sin desaturación. El valor predeterminado recomendado es 0.18.\0"
@@ -92,12 +92,12 @@ extern const char kI18nBlob_es[] =
     "Arrastrar cen.\0" "Arrastrar der.\0" "Doble clic izq.\0" "Clic central\0"
     "Clic derecho\0" "Atrás (Botón 4)\0" "Adelante (Botón 5)\0" "Rueda vertical\0"
     "Rueda horizontal\0" "Clic izquierdo\0" "Arrastrar atrás\0" "Arrastrar adel.\0"
-    "Izq. + Der.\0" "Mover ventana\0" "Desplazar imagen\0" "Zoom\0"
-    "Navegar\0" "Zoom (ventana fija)\0" "Velocidad de zoom\0" "Menú contextual\0"
-    "Zoom inteligente\0" "Abrir carpeta de plugins\0" "Reescanear\0" "Faltan los pesos del modelo de superresolución\0"
-    "OCR visual alternativo\0" "Salir del modo OCR\0" "No instalado\0" "SR omitido (límite de tamaño)\0"
-    "OCR listo\0" "No se encontró texto\0" "Copiado (URL insegura bloqueada)\0" "Todos los archivos compatibles\0"
-    "Todos los archivos\0" "Actualizar\0";
+    "Izq. + Der.\0" "Mover ventana\0" "Arrastre inteligente (desplazar / ventana)\0" "Desplazar imagen\0"
+    "Zoom\0" "Navegar\0" "Zoom (ventana fija)\0" "Velocidad de zoom\0"
+    "Menú contextual\0" "Zoom inteligente\0" "Abrir carpeta de plugins\0" "Reescanear\0"
+    "Faltan los pesos del modelo de superresolución\0" "OCR visual alternativo\0" "Salir del modo OCR\0" "No instalado\0"
+    "SR omitido (límite de tamaño)\0" "OCR listo\0" "No se encontró texto\0" "Copiado (URL insegura bloqueada)\0"
+    "Todos los archivos compatibles\0" "Todos los archivos\0" "Actualizar\0";
 extern const size_t kI18nBlobLen_es = sizeof(kI18nBlob_es) - 1u;
 
 } // namespace qv::ui::detail

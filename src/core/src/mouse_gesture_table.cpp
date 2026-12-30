@@ -57,9 +57,10 @@ constexpr std::array<PresetEntry, 11> kPresetBrowser = {{
     {1, 0, static_cast<uint8_t>(MouseTrig::VerticalWheel),   "core.mouse.zoom"},
 }};
 
-constexpr std::array<std::string_view, 5> kDragActions = {{
+constexpr std::array<std::string_view, 6> kDragActions = {{
     "",
     "core.mouse.window_drag",
+    "core.mouse.smart_drag",
     "core.mouse.pan",
     "core.mouse.zoom",
     "core.mouse.gesture_wheel",

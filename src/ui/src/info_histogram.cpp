@@ -246,7 +246,7 @@ void EmitRgbHistogram256(qv::rhi::ISdfUiBatcher& batcher,
         line.rect[1] = plot.y;
         line.rect[2] = std::max(1.0f, DpToPx(1.0f, tokens.dpi_scale));
         line.rect[3] = plot.h;
-        line.fill_rgba8 = ScaleColorAlpha(tokens.is_dark ? 0x99FFFFFFu : 0x9914171Cu, opacity);
+        line.fill_rgba8 = ScaleColorAlpha(tokens.fg_normal, 0.60f * opacity);
         batcher.PushPrimitive(line);
     }
 }

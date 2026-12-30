@@ -323,18 +323,18 @@ TEST(AiAndOcrPluginsTests, CanvasOverlayDualTrackHighlightsHoverCursorAndUrlPill
     ASSERT_EQ(url_b.text_runs.size(), 1u);
     EXPECT_EQ(url_b.text_runs[0], "https://example.com");
 
-    // 4. Explicit OCR mode: accent-tinted non-white line box (~9.5% fill / ~36% border).
+    // 4. Explicit OCR mode: accent-tinted non-white line box (~10% fill / ~36% border).
     ov.SetOcrExplicitMode(true);
     (void)ov.OnPointerMove(800.0f, 800.0f, 150u); // Clear hover
     RecordingBatcher exp_b;
     ov.Emit(exp_b, tokens, 1000.0f, 1000.0f, 160u);
     EXPECT_EQ(exp_b.ActiveGlassCount(), 0u);
     ASSERT_EQ(exp_b.prims.size(), 2u);
-    EXPECT_EQ(exp_b.prims[0].fill_rgba8, 0x182288EEu);
-    EXPECT_EQ(exp_b.prims[0].border_rgba8, 0x5C2288EEu);
+    EXPECT_EQ(exp_b.prims[0].fill_rgba8, qv::ui::ScaleColorAlpha(tokens.accent, 0.10f));
+    EXPECT_EQ(exp_b.prims[0].border_rgba8, qv::ui::ScaleColorAlpha(tokens.accent, 0.36f));
     EXPECT_NE(exp_b.prims[0].fill_rgba8, 0x18FFFFFFu); // Must never be white-on-white!
 
-    // 5. Explicit OCR mode hover deepens plain text line (~19% fill / ~72% border).
+    // 5. Explicit OCR mode hover deepens plain text line (~20% fill / ~72% border).
     const auto exp_hov = ov.OnPointerMove(200.0f, 150.0f, 170u);
     EXPECT_TRUE(exp_hov.needs_redraw);
     EXPECT_EQ(exp_hov.cursor, qv::core::CursorShape::IBeam);
@@ -342,8 +342,8 @@ TEST(AiAndOcrPluginsTests, CanvasOverlayDualTrackHighlightsHoverCursorAndUrlPill
     ov.Emit(exp_hov_b, tokens, 1000.0f, 1000.0f, 180u);
     EXPECT_EQ(exp_hov_b.ActiveGlassCount(), 0u);
     ASSERT_EQ(exp_hov_b.prims.size(), 2u);
-    EXPECT_EQ(exp_hov_b.prims[0].fill_rgba8, 0x302288EEu);
-    EXPECT_EQ(exp_hov_b.prims[0].border_rgba8, 0xB82288EEu);
+    EXPECT_EQ(exp_hov_b.prims[0].fill_rgba8, qv::ui::ScaleColorAlpha(tokens.accent, 0.20f));
+    EXPECT_EQ(exp_hov_b.prims[0].border_rgba8, qv::ui::ScaleColorAlpha(tokens.accent, 0.72f));
 
     // 6. Compare divider hover returns SizeWE; armed ROI returns Crosshair.
     ov.SetCompareDivider(true, 0.5f);

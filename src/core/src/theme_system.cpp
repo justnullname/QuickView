@@ -99,35 +99,153 @@ ThemePalette ResolveThemePalette(ThemeMode mode, const SystemThemeSnapshot& sys)
     }
 
     if (p.is_dark) {
-        p.window_bg = 0xFF141414u;
-        p.surface_bg = 0xE6202226u;
-        p.card_bg = 0xCC101216u;
-        p.glass_tint = 0x381E2026u;
-        p.border_subtle = sys.high_contrast ? 0xCCFFFFFFu : 0x33FFFFFFu;
-        p.window_border = 0xFF33363Cu;
         p.text_primary = 0xFFF3F5F8u;
         p.text_secondary = 0xFFB0B7C3u;
+        p.text_disabled = 0x6BB0B7C3u;
+        p.text_on_inverted_primary = 0xFFF2F5F9u;
+        p.text_on_inverted_secondary = 0xFFD0D7E2u;
+        p.text_on_inverted_tertiary = 0xFFB5C0D0u;
+        p.text_shadow_scrim = 0x80000000u;
+
+        p.subtle_fill_transparent = 0x00000000u;
+        p.subtle_fill_secondary = 0x1AFFFFFFu;
+        p.subtle_fill_tertiary = 0x2EFFFFFFu;
+        p.subtle_fill_disabled = 0x0FFFFFFFu;
+        p.control_fill_default = 0x16FFFFFFu;
+        p.control_fill_secondary = 0x26FFFFFFu;
+        p.control_fill_input_well = 0x2E000000u;
+        p.control_thumb_fill = 0xFFFFFFFFu;
+
+        p.window_bg = 0xFF141414u;
+        p.surface_bg = 0xE6202226u;
+        p.solid_background_base = 0xFA1B1E26u;
+        p.solid_background_inverted = 0xCC101216u;
+        p.layer_fill_default = 0x24080A10u;
+        p.layer_fill_alt = 0x1EFFFFFFu;
+        p.layer_fill_elevated = 0x7810131Au;
+        p.acrylic_background_tint = 0x1614161Bu;
+        p.smoke_fill_default = 0x55000000u;
+        p.smoke_fill_subtle = 0x33000000u;
+        p.glass_tint = 0x381E2026u;
+        p.glass_capsule_tint = 0x2E1C1F26u;
+        p.glass_capsule_solid = 0xF21C1E24u;
+        p.glass_frosted_tint = 0x6B181B22u;
+        p.glass_frosted_solid = 0xF51C1E24u;
+        p.glass_docked_tint = 0x4A1D222Eu;
+        p.glass_docked_solid = 0xF5181B22u;
+        p.glass_ambient_tint = 0x451D222Eu;
+        p.glass_droplet_tint = 0x101C1F26u;
+        p.glass_modal_droplet_tint = 0x26363F4Eu;
+
+        p.border_subtle = sys.high_contrast ? 0xCCFFFFFFu : 0x33FFFFFFu;
+        p.border_strong = sys.high_contrast ? 0xE6FFFFFFu : 0x52FFFFFFu;
+        p.surface_stroke_flyout = 0x66000000u;
+        p.divider_stroke_default = 0x2EFFFFFFu;
+        p.window_border = 0u;
+
+        p.system_fill_success = 0xFF6CCB5Fu;
+        p.system_fill_caution = 0xFFFFB74Du;
+        p.system_fill_critical = 0xFFE5484Du;
+        p.system_fill_critical_hover = 0xFFF2555Au;
+        p.text_on_critical_primary = 0xFFFFFFFFu;
         p.glass_specular_alpha = 0.24f;
         p.glass_noise_alpha = 0.015f;
     } else {
-        p.window_bg = 0xFFF3F3F3u;
-        p.surface_bg = 0xEBF7F8FAu;
-        p.card_bg = 0xCC101216u; // Debug HUD always stays crisp dark card
-        p.glass_tint = 0x48F5F7FAu;
-        p.border_subtle = sys.high_contrast ? 0xCC000000u : 0x26000000u;
-        p.window_border = 0xFFC8CDD5u;
         p.text_primary = 0xFF14171Cu;
         p.text_secondary = 0xFF525A66u;
+        p.text_disabled = 0x6B525A66u;
+        p.text_on_inverted_primary = 0xFFF2F5F9u;
+        p.text_on_inverted_secondary = 0xFFD0D7E2u;
+        p.text_on_inverted_tertiary = 0xFFB5C0D0u;
+        p.text_shadow_scrim = 0x99FFFFFFu;
+
+        p.subtle_fill_transparent = 0x00000000u;
+        p.subtle_fill_secondary = 0x0D000000u;
+        p.subtle_fill_tertiary = 0x1A000000u;
+        p.subtle_fill_disabled = 0x0A000000u;
+        p.control_fill_default = 0x0F000000u;
+        p.control_fill_secondary = 0x1A000000u;
+        p.control_fill_input_well = 0x12000000u;
+        p.control_thumb_fill = 0xFFFFFFFFu;
+
+        p.window_bg = 0xFFF3F3F3u;
+        p.surface_bg = 0xEBF7F8FAu;
+        p.solid_background_base = 0xFAF7F9FCu;
+        p.solid_background_inverted = 0xCC101216u;
+        p.layer_fill_default = 0x12000000u;
+        p.layer_fill_alt = 0x14000000u;
+        p.layer_fill_elevated = 0x8CEEF2F8u;
+        p.acrylic_background_tint = 0x1EF6F7FAu;
+        p.smoke_fill_default = 0x3DF0F2F6u;
+        p.smoke_fill_subtle = 0x1A000000u;
+        p.glass_tint = 0x48F5F7FAu;
+        p.glass_capsule_tint = 0x36F4F7FCu;
+        p.glass_capsule_solid = 0xF5EEF1F6u;
+        p.glass_frosted_tint = 0x7DF4F6FAu;
+        p.glass_frosted_solid = 0xF7F4F6FAu;
+        p.glass_docked_tint = 0x68F3F6FBu;
+        p.glass_docked_solid = 0xF7F4F6FAu;
+        p.glass_ambient_tint = 0x64F3F6FBu;
+        p.glass_droplet_tint = 0x16F4F7FCu;
+        p.glass_modal_droplet_tint = 0x4CF7F9FDu;
+
+        p.border_subtle = sys.high_contrast ? 0xCC000000u : 0x26000000u;
+        p.border_strong = sys.high_contrast ? 0xE6000000u : 0x3D000000u;
+        p.surface_stroke_flyout = 0x38000000u;
+        p.divider_stroke_default = 0x24000000u;
+        p.window_border = 0u;
+
+        p.system_fill_success = 0xFF0F7B0Fu;
+        p.system_fill_caution = 0xFFE65100u;
+        p.system_fill_critical = 0xFFD32F2Fu;
+        p.system_fill_critical_hover = 0xFFE53935u;
+        p.text_on_critical_primary = 0xFFFFFFFFu;
         p.glass_specular_alpha = 0.32f;
         p.glass_noise_alpha = 0.012f;
     }
 
-    p.accent = ClampAccentForContrast(sys.accent_argb8, p.surface_bg, p.is_dark, 4.5f);
-    p.accent_hover = LerpRgb(p.accent, p.is_dark ? 0xFFFFFFFFu : 0xFF000000u, 0.14f);
+    if ((sys.accent_palette[3] >> 24u) != 0u) {
+        // WinUI 3 AccentPalette semantic mapping with legibility guarantees against neutral icons:
+        //   Dark:  AccentFill = Light2 (slot[1]), Hover = Light3 (slot[0]), AccentText = Light2 (distinct from white)
+        //   Light: AccentFill = Dark1  (slot[4]), Hover = Accent (slot[3]), AccentText = Accent >= 4.5:1 (distinct from black)
+        if (p.is_dark) {
+            const uint32_t light2 = ((sys.accent_palette[1] >> 24u) != 0u) ? sys.accent_palette[1] : sys.accent_argb8;
+            p.accent = ClampAccentForContrast(light2, p.surface_bg, true, 4.5f);
+            p.accent_text_primary = p.accent;
+            p.accent_hover = ((sys.accent_palette[0] >> 24u) != 0u)
+                                 ? (0xFF000000u | (sys.accent_palette[0] & 0x00FFFFFFu))
+                                 : LerpRgb(p.accent, 0xFFFFFFFFu, 0.14f);
+        } else {
+            const uint32_t dark1 = ((sys.accent_palette[4] >> 24u) != 0u) ? sys.accent_palette[4] : sys.accent_argb8;
+            p.accent = ClampAccentForContrast(dark1, p.surface_bg, false, 4.5f);
+            const uint32_t accent_mid = ClampAccentForContrast(sys.accent_palette[3], p.surface_bg, false, 4.5f);
+            p.accent_text_primary = accent_mid;
+            p.accent_hover = accent_mid;
+        }
+    } else {
+        p.accent = ClampAccentForContrast(sys.accent_argb8, p.surface_bg, p.is_dark, 4.5f);
+        p.accent_hover = LerpRgb(p.accent, p.is_dark ? 0xFFFFFFFFu : 0xFF000000u, 0.14f);
+        p.accent_text_primary = p.accent;
+    }
+
+    auto with_alpha = [](uint32_t argb, uint8_t a) noexcept -> uint32_t {
+        return (static_cast<uint32_t>(a) << 24u) | (argb & 0x00FFFFFFu);
+    };
+    p.accent_fill_subtle = with_alpha(p.accent, p.is_dark ? 0x33u : 0x24u);          // 20% dark / 14% light
+    p.accent_fill_medium = with_alpha(p.accent, p.is_dark ? 0x61u : 0x47u);          // 38% dark / 28% light
+    p.accent_fill_strong = with_alpha(p.accent, p.is_dark ? 0x94u : 0x6Bu);          // 58% dark / 42% light
+    p.system_fill_success_subtle = with_alpha(p.system_fill_success, p.is_dark ? 0x3Du : 0x29u);
+    p.system_fill_critical_subtle = with_alpha(p.system_fill_critical, p.is_dark ? 0x38u : 0x24u);
+
+    const uint32_t sys_border_accent =
+        ((sys.accent_palette[3] >> 24u) != 0u)
+            ? (0xFF000000u | (sys.accent_palette[3] & 0x00FFFFFFu))
+            : (0xFF000000u | (sys.accent_argb8 & 0x00FFFFFFu));
+    p.window_border = sys.color_prevalence ? sys_border_accent : 0u;
 
     const float c_white = ComputeContrastRatio(p.accent, 0xFFFFFFFFu);
     const float c_black = ComputeContrastRatio(p.accent, 0xFF0A0D12u);
-    p.accent_text = (c_white >= c_black) ? 0xFFFFFFFFu : 0xFF0A0D12u;
+    p.text_on_accent_primary = (c_white >= c_black) ? 0xFFFFFFFFu : 0xFF0A0D12u;
     return p;
 }
 

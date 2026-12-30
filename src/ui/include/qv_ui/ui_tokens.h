@@ -10,15 +10,16 @@
 namespace qv::ui {
 
 enum class SurfaceVariant : uint8_t {
-    ClearCapsule  = 0, // Crystal-clear liquid glass: G3 corners, low blur, clamped bevel refraction
-    FrostedPanel  = 1, // Floating frosted panel: medium-high blur, soft downward shadow
-    SolidUtility  = 2, // glass_strength=0, pure translucent dark utility card (F12 HUD / Tooltip)
-    MicaHost      = 3, // zero internal blur/fill, lets Win11 system Mica shine through
-    SubCard       = 4, // nested subtle container inside FrostedPanel / DockedEdgeBar / SolidUtility
-    LiquidDroplet = 5, // Interactive hover liquid lens droplet (shares SceneTex, zero idle cost)
-    DockedEdgeBar = 6, // Edge-flush docked glass bar: zero shadow, crisp edge bevel
-    AmbientCloud  = 7, // iOS luminous melted color-cloud glass for large overlays & floating islands
-    ModalDroplet  = 8  // Modal-safe liquid droplet sampling BgCloudTex (never punches sharp SceneTex hole)
+    ClearCapsule    = 0, // Crystal-clear liquid glass: G3 corners, low blur, clamped bevel refraction
+    FrostedPanel    = 1, // Floating frosted panel: medium-high blur, soft downward shadow
+    SolidUtility    = 2, // glass_strength=0, theme-adaptive solid surface (Tooltip / elevated card)
+    MicaHost        = 3, // zero internal blur/fill, lets Win11 system Mica shine through
+    SubCard         = 4, // nested subtle container inside FrostedPanel / DockedEdgeBar / SolidUtility
+    LiquidDroplet   = 5, // Interactive hover liquid lens droplet (shares SceneTex, zero idle cost)
+    DockedEdgeBar   = 6, // Edge-flush docked glass bar: zero shadow, crisp edge bevel
+    AmbientCloud    = 7, // iOS luminous melted color-cloud glass for large overlays & floating islands
+    ModalDroplet    = 8, // Modal-safe liquid droplet sampling BgCloudTex (never punches sharp SceneTex hole)
+    InvertedUtility = 9  // glass_strength=0, always-dark utility surface (F12 diagnostic HUD)
 };
 
 struct UiTokens {
@@ -51,45 +52,63 @@ struct UiTokens {
     float font_subtitle_dip = 14.0f;
     float font_title_dip = 16.0f;
 
-    // Semantic state colors (0xAARRGGBB) derived from ThemePalette
-    uint32_t bg_normal = 0x00000000u;
-    uint32_t bg_hover = 0x26FFFFFFu;
-    uint32_t bg_active = 0x3DFFFFFFu;
-    uint32_t bg_disabled = 0x10FFFFFFu;
+    // Conceptual WinUI 3 semantic tokens (0xAARRGGBB) — single source of truth from ThemePalette
+    uint32_t bg_normal = 0x00000000u;                   // SubtleFillColorTransparent
+    uint32_t bg_hover = 0x1AFFFFFFu;                    // SubtleFillColorSecondary
+    uint32_t bg_active = 0x2EFFFFFFu;                   // SubtleFillColorTertiary
+    uint32_t bg_disabled = 0x0FFFFFFFu;                 // SubtleFillColorDisabled
 
-    uint32_t fg_normal = 0xFFF3F5F8u;
-    uint32_t fg_muted = 0xFFB0B7C3u;
-    uint32_t fg_disabled = 0x66B0B7C3u;
+    uint32_t fg_normal = 0xFFF3F5F8u;                   // TextFillColorPrimary
+    uint32_t fg_muted = 0xFFB0B7C3u;                    // TextFillColorSecondary
+    uint32_t fg_disabled = 0x6BB0B7C3u;                 // TextFillColorDisabled
+    uint32_t text_on_inverted_primary = 0xFFF2F5F9u;    // Light text on solid_background_inverted
+    uint32_t text_on_inverted_secondary = 0xFFD0D7E2u;
+    uint32_t text_on_inverted_tertiary = 0xFFB5C0D0u;
+    uint32_t text_shadow_scrim = 0x80000000u;           // Drop shadow scrim behind floating icons
 
-    uint32_t raw_accent = 0xFF0078D4u; // Pre-clamped Windows/custom accent hue for vivid radial glow
-    uint32_t accent = 0xFF4CC2FFu;
-    uint32_t accent_hover = 0xFF6CD0FFu;
-    uint32_t accent_fg = 0xFF0A0D12u;
+    uint32_t accent = 0xFF4CC2FFu;                      // AccentFillColorDefault (Dark: Light2, Light: Dark1)
+    uint32_t accent_hover = 0xFF6CD0FFu;                // AccentFillColorSecondary
+    uint32_t accent_text_primary = 0xFF4CC2FFu;         // AccentTextFillColorPrimary (Dark: Light2, Light: Accent >= 4.5:1)
+    uint32_t accent_fg = 0xFF0A0D12u;                   // TextOnAccentFillColorPrimary
+    uint32_t accent_fill_subtle = 0x334CC2FFu;          // Low-alpha accent selection/hover tint
+    uint32_t accent_fill_medium = 0x614CC2FFu;          // Medium-alpha accent progress/sector tint
+    uint32_t accent_fill_strong = 0x944CC2FFu;          // High-alpha accent fill tint
 
-    uint32_t danger = 0xFFE53935u;
-    uint32_t danger_hover = 0xFFEF5350u;
-    uint32_t danger_fg = 0xFFFFFFFFu;
+    uint32_t system_fill_success = 0xFF6CCB5Fu;
+    uint32_t system_fill_success_subtle = 0x3D6CCB5Fu;
+    uint32_t danger = 0xFFE5484Du;                      // SystemFillColorCritical
+    uint32_t danger_hover = 0xFFF2555Au;
+    uint32_t system_fill_critical_subtle = 0x38E5484Du;
+    uint32_t danger_fg = 0xFFFFFFFFu;                   // TextOnCriticalPrimary
+    uint32_t warning = 0xFFFFB74Du;                     // SystemFillColorCaution
 
-    uint32_t warning = 0xFFFFB74Du;
-    uint32_t divider = 0x2EFFFFFFu;
-    uint32_t border_subtle = 0x33FFFFFFu;
-    uint32_t border_strong = 0x59FFFFFFu;
+    uint32_t divider = 0x2EFFFFFFu;                     // DividerStrokeColorDefault
+    uint32_t border_subtle = 0x33FFFFFFu;               // ControlStrokeColorDefault
+    uint32_t border_strong = 0x52FFFFFFu;               // ControlStrongStrokeColorDefault
+    uint32_t surface_stroke_flyout = 0x66000000u;       // SurfaceStrokeColorFlyout
 
-    // Underlying surface optical base colors (single-channel opacity driven via surface_opacity_scale)
+    uint32_t control_fill_default = 0x16FFFFFFu;        // ControlFillColorDefault
+    uint32_t control_fill_secondary = 0x26FFFFFFu;      // ControlFillColorSecondary (hover)
+    uint32_t control_fill_input_well = 0x2E000000u;     // ControlFillColorInputWell (recessed well)
+    uint32_t control_thumb_fill = 0xFFFFFFFFu;          // ControlThumbFill
+
+    uint32_t solid_background_base = 0xFA1B1E26u;       // SolidBackgroundFillColorBase (theme-adaptive flyout/tooltip)
+    uint32_t solid_background_inverted = 0xCC101216u;   // SolidBackgroundFillColorInverted (always-dark utility)
+    uint32_t layer_fill_default = 0x24080A10u;          // LayerFillColorDefault (rail / card / disc)
+    uint32_t layer_fill_alt = 0x1EFFFFFFu;              // LayerFillColorAlt (subcard)
+    uint32_t layer_fill_elevated = 0x7810131Au;         // LayerFillColorElevated (center hub)
+    uint32_t acrylic_background_tint = 0x1614161Bu;     // AcrylicBackgroundFillColorDefault
+    uint32_t smoke_fill_default = 0x55000000u;          // SmokeFillColorDefault (scrim dimmer)
+    uint32_t smoke_fill_subtle = 0x33000000u;           // SmokeFillColorSubtle (scan strip)
+
+    // Surface optical base tints (single-channel opacity driven via surface_opacity_scale)
     float    surface_opacity_scale = 1.0f;
     uint32_t capsule_tint = 0x2E1C1F26u;
     uint32_t frosted_tint = 0x6B181B22u;
     uint32_t docked_edge_tint = 0x4A1D222Eu;
     uint32_t ambient_cloud_tint = 0x451D222Eu;
-    uint32_t solid_utility_fill = 0xCC101216u;
-    uint32_t subcard_fill = 0x1EFFFFFFu;
-    uint32_t secondary_fill = 0xB022262Eu;
-    uint32_t secondary_hover = 0xCC303540u;
-    uint32_t secondary_active = 0xCC256428u;
-    uint32_t secondary_active_hover = 0xE62E7D32u;
-    uint32_t secondary_active_border = 0x9966BB6Au;
-    uint32_t secondary_active_fg = 0xFFE8F5E9u;
-    uint32_t secondary_fg = 0xFFD8DEE9u;
+    uint32_t droplet_tint = 0x101C1F26u;
+    uint32_t modal_droplet_tint = 0x26363F4Eu;
     float    specular_alpha = 0.22f;
     float    noise_alpha = 0.010f;
 
@@ -125,11 +144,6 @@ float ResolveEffectiveUiScale(float raw_dpi_scale, int32_t preset) noexcept;
 
 // Scales the alpha channel of an 0xAARRGGBB color by [0, 1].
 uint32_t ScaleColorAlpha(uint32_t argb8, float alpha_mul) noexcept;
-
-// High-contrast radial accent backlight glow (peak center RGBA8) and opposite-polarity
-// icon ink for active/locked toggle buttons in Toolbar and WindowControls.
-uint32_t ResolveActiveGlowFill(const UiTokens& tok, float opacity) noexcept;
-uint32_t ResolveActiveGlowInk(const UiTokens& tok) noexcept;
 
 // Builds complete ThemePalette + UiTokens directly from AppConfig + OS theme snapshot + DPI + system locale.
 UiTokens BuildUiTokens(const qv::core::AppConfig& cfg,

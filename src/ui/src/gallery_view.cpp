@@ -459,7 +459,7 @@ void GalleryView::EmitFullGrid(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& 
                 const float ic_sz = DpToPx(14.0f, s);
                 const Rect ir = CenterIn(pr, ic_sz, ic_sz);
                 (void)batcher.PushVectorIcon("gallery.preview", ir.x, ir.y, ic_sz,
-                                             preview_btn_hovered_ ? 0xFFFFFFFFu : tokens.fg_normal);
+                                             preview_btn_hovered_ ? tokens.accent_fg : tokens.fg_normal);
             }
         };
 

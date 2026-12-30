@@ -27,20 +27,7 @@ constexpr float kMaxSubWDp = 300.0f;
 constexpr float kCornerRDp = 8.0f;
 constexpr float kScrollStepDp = 36.0f;
 
-constexpr uint32_t kDangerRed = 0xFFEB3833u;
-constexpr uint32_t kDangerHoverBg = 0x40D9261Au;
-
-uint32_t ResolveBrightAccent(const UiTokens& tokens) noexcept {
-    if (!tokens.is_dark) return tokens.accent;
-    // Blend 45% toward warm off-white 0xFFF5EFE6 so dark/muted Windows accents remain luminous on recessed capsules.
-    const float r = static_cast<float>((tokens.accent >> 16u) & 0xFFu) * 0.55f + 245.0f * 0.45f;
-    const float g = static_cast<float>((tokens.accent >> 8u) & 0xFFu) * 0.55f + 239.0f * 0.45f;
-    const float b = static_cast<float>(tokens.accent & 0xFFu) * 0.55f + 230.0f * 0.45f;
-    return 0xFF000000u |
-           (static_cast<uint32_t>(std::clamp<int>(static_cast<int>(std::lround(r)), 0, 255)) << 16u) |
-           (static_cast<uint32_t>(std::clamp<int>(static_cast<int>(std::lround(g)), 0, 255)) << 8u) |
-           static_cast<uint32_t>(std::clamp<int>(static_cast<int>(std::lround(b)), 0, 255));
-}
+// All colors derived exclusively from UiTokens (system ThemePalette).
 
 bool IsInsideMainClient(int32_t x, int32_t y, int32_t w, int32_t h,
                         const int32_t mc[4]) noexcept {
@@ -375,13 +362,13 @@ void ContextMenuPanelState::Emit(qv::rhi::ISdfUiBatcher& batcher,
     const float pad = DpToPx(kPanelPadDp, s);
     const float corner_r = tokens.rounded_corners ? DpToPx(kCornerRDp, s) : 0.0f;
     const bool need_border = !win11_native_round || !tokens.rounded_corners;
-    const uint32_t outer_border = tokens.is_dark ? 0x66000000u : 0x38000000u;
+    const uint32_t outer_border = tokens.surface_stroke_flyout;
     const Rect panel_rect{0.0f, 0.0f, panel_w_px, panel_h_px};
 
     // Unified v6 DWM system backdrop surface (zero SDF blur/refraction, pure native Acrylic/Mica/MicaAlt).
     if (tokens.glass_enabled && os_backdrop_active) {
         if (backdrop_style == 0) {
-            const uint32_t base_veil = tokens.is_dark ? 0x1614161Bu : 0x1EF6F7FAu;
+            const uint32_t base_veil = tokens.acrylic_background_tint;
             const float base_a = static_cast<float>((base_veil >> 24u) & 0xFFu) / 255.0f;
             const float scaled_a = std::clamp(base_a * tokens.glass_tint_density_mul, 0.04f, 0.24f);
             qv::rhi::SdfPrimitive p{};
@@ -398,7 +385,7 @@ void ContextMenuPanelState::Emit(qv::rhi::ISdfUiBatcher& batcher,
             panel_rect.ToArray(p.rect);
             p.corner_radius = corner_r;
             p.squircle_n = 2.0f;
-            p.fill_rgba8 = 0x00000000u;
+            p.fill_rgba8 = tokens.bg_normal;
             p.border_width = 1.0f;
             p.border_rgba8 = outer_border;
             batcher.PushPrimitive(p);
@@ -408,7 +395,7 @@ void ContextMenuPanelState::Emit(qv::rhi::ISdfUiBatcher& batcher,
         panel_rect.ToArray(p.rect);
         p.corner_radius = corner_r;
         p.squircle_n = 2.0f;
-        p.fill_rgba8 = tokens.is_dark ? 0xF51E2026u : 0xF7F5F6FAu;
+        p.fill_rgba8 = tokens.solid_background_base;
         p.border_width = need_border ? 1.0f : 0.0f;
         p.border_rgba8 = need_border ? outer_border : 0u;
         batcher.PushPrimitive(p);
@@ -417,14 +404,15 @@ void ContextMenuPanelState::Emit(qv::rhi::ISdfUiBatcher& batcher,
     const float font_px = tokens.font_body_dip * s;
     const float cap_px = tokens.font_caption_dip * s;
     const float row_r = tokens.rounded_corners ? DpToPx(5.0f, s) : 0.0f;
-    const uint32_t bright_accent = ResolveBrightAccent(tokens);
-    const uint32_t accent_hover_bg = ScaleColorAlpha(tokens.accent, tokens.is_dark ? 0.16f : 0.12f);
+    const uint32_t bright_accent = tokens.accent_text_primary;
+    const uint32_t accent_hover_bg = tokens.accent_fill_subtle;
+    const uint32_t danger_hover_bg = tokens.system_fill_critical_subtle;
 
     // Unified v6 recessed top quick-action capsule (0..4 tiles) + vertical hairline dividers
     if (!top_actions.empty() && !top_rects.empty()) {
         const Rect cap_r{pad, pad, panel_w_px - pad * 2.0f, top_rects[0].h};
-        const uint32_t cap_fill = tokens.is_dark ? 0x33000000u : 0x0C000000u;
-        const uint32_t cap_border = tokens.is_dark ? 0x4D000000u : 0x1A000000u;
+        const uint32_t cap_fill = tokens.control_fill_input_well;
+        const uint32_t cap_border = tokens.border_subtle;
         qv::rhi::SdfPrimitive cap{};
         cap_r.ToArray(cap.rect);
         cap.corner_radius = tokens.rounded_corners ? DpToPx(8.0f, s) : 0.0f;
@@ -454,13 +442,13 @@ void ContextMenuPanelState::Emit(qv::rhi::ISdfUiBatcher& batcher,
             r.ToArray(hp.rect);
             hp.corner_radius = row_r;
             hp.squircle_n = 2.0f;
-            hp.fill_rgba8 = ta.danger ? kDangerHoverBg : accent_hover_bg;
+            hp.fill_rgba8 = ta.danger ? danger_hover_bg : accent_hover_bg;
             batcher.PushPrimitive(hp);
         }
         const uint32_t icon_col = !ta.enabled ? tokens.fg_disabled
-                                              : (ta.danger ? kDangerRed : bright_accent);
+                                              : (ta.danger ? tokens.danger : bright_accent);
         const uint32_t text_col = !ta.enabled ? tokens.fg_disabled
-                                              : (hovered && ta.danger ? kDangerRed : tokens.fg_normal);
+                                              : (hovered && ta.danger ? tokens.danger : tokens.fg_normal);
         const float ic_px = DpToPx(kTopIconDp, s);
         const float ic_x = r.CenterX() - ic_px * 0.5f;
         const float ic_y = r.y + DpToPx(11.0f, s);
@@ -480,7 +468,7 @@ void ContextMenuPanelState::Emit(qv::rhi::ISdfUiBatcher& batcher,
 
     const float items_top_bound = item_rects.empty() ? pad : item_rects[0].y;
     const float items_bot_bound = panel_h_px - pad;
-    const uint32_t body_sep_col = tokens.is_dark ? 0x1AFFFFFFu : 0x1F000000u;
+    const uint32_t body_sep_col = tokens.divider;
 
     for (size_t i = 0; i < items.size() && i < item_rects.size(); ++i) {
         const auto& it = items[i];
@@ -502,7 +490,7 @@ void ContextMenuPanelState::Emit(qv::rhi::ISdfUiBatcher& batcher,
         const bool is_open_sub = (static_cast<int32_t>(i) == active_submenu_idx);
         if (hovered || is_open_sub) {
             const uint32_t bg = (hovered && it.danger)
-                                    ? kDangerHoverBg
+                                    ? danger_hover_bg
                                     : (hovered ? accent_hover_bg : ScaleColorAlpha(accent_hover_bg, 0.7f));
             qv::rhi::SdfPrimitive hp{};
             r.ToArray(hp.rect);
@@ -513,7 +501,7 @@ void ContextMenuPanelState::Emit(qv::rhi::ISdfUiBatcher& batcher,
         }
 
         const uint32_t fg = !it.enabled ? tokens.fg_disabled
-                                        : (hovered && it.danger ? kDangerRed : tokens.fg_normal);
+                                        : (hovered && it.danger ? tokens.danger : tokens.fg_normal);
         const uint32_t fg_muted = !it.enabled ? tokens.fg_disabled : tokens.fg_muted;
 
         const float ic_px = DpToPx(kItemIconDp, s);
@@ -527,7 +515,7 @@ void ContextMenuPanelState::Emit(qv::rhi::ISdfUiBatcher& batcher,
             const float draw_ic = (it.icon_id == "ui.exit") ? (ic_px * 0.84f) : ic_px;
             const float ic_x = r.x + DpToPx(kItemIconXDp, s) + (ic_px - draw_ic) * 0.5f;
             const float ic_y = r.CenterY() - draw_ic * 0.5f;
-            const uint32_t ic_col = (it.danger && it.enabled) ? kDangerRed : fg;
+            const uint32_t ic_col = (it.danger && it.enabled) ? tokens.danger : fg;
             (void)batcher.PushVectorIcon(it.icon_id, ic_x, ic_y, draw_ic, ic_col);
         }
 

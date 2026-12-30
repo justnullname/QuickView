@@ -1,5 +1,6 @@
 #include "viewer_color_bridge.h"
 #include "qv_core/hotkey_table.h"
+#include "qv_core/mouse_gesture_table.h"
 #include "viewer_context_menu.h"
 #include "viewer_gallery_bridge.h"
 #include "viewer_input_router.h"
@@ -74,6 +75,8 @@ struct ViewerSessionTestAccessor {
         return s.cmd_bus_.get();
     }
     static qv::core::ViewState& View(ViewerSession& s) noexcept { return s.view_; }
+    static bool WindowLocked(const ViewerSession& s) noexcept { return s.window_locked_; }
+    static bool DraggingWindow(const ViewerSession& s) noexcept { return s.dragging_window_; }
     static void SetImageAndClientSize(ViewerSession& s, uint32_t iw, uint32_t ih, uint32_t cw, uint32_t ch) noexcept {
         s.img_logical_w_ = iw;
         s.img_logical_h_ = ih;
@@ -1911,6 +1914,166 @@ TEST(ThumbCacheAndPrimarySwapTests, ViewerInputRouterMouseGesturesExecuteRealAct
     wh.wheel_delta = 1.0f;
     router.HandleInput(session, *ui, wh, 1500u);
     EXPECT_NEAR(cfg.zoom_step, step0 + 0.05f, 1e-4f);
+
+    ViewerSessionTestAccessor::Teardown(session);
+}
+
+TEST(ThumbCacheAndPrimarySwapTests, UnlockedViewOpsAdaptWindowAndDragActionsRespectV6Default) {
+    struct MutableRectWindow final : public qv::pal::IWindow {
+        int32_t x = 200, y = 150, w = 800, h = 600;
+        int     resize_calls = 0;
+        void* NativeHandle() const noexcept override { return reinterpret_cast<void*>(0x5678); }
+        void ShowAndPresentInitial(bool) noexcept override {}
+        bool IsVisible() const noexcept override { return true; }
+        void Invalidate() noexcept override {}
+        void SetTitle(std::string_view) override {}
+        void SetWindowRectPx(int32_t nx, int32_t ny, int32_t nw, int32_t nh, bool) noexcept override {
+            x = nx; y = ny; w = nw; h = nh; ++resize_calls;
+        }
+        void GetWindowRectPx(int32_t out_r[4]) const noexcept override {
+            out_r[0] = x; out_r[1] = y; out_r[2] = w; out_r[3] = h;
+        }
+        void GetNormalRestoreRectPx(int32_t out_r[4]) const noexcept override { GetWindowRectPx(out_r); }
+        void GetClientSizePx(uint32_t& ow, uint32_t& oh) const noexcept override {
+            ow = static_cast<uint32_t>(w); oh = static_cast<uint32_t>(h);
+        }
+        void GetMonitorWorkAreaPx(int32_t out_r[4]) const noexcept override {
+            out_r[0] = 0; out_r[1] = 0; out_r[2] = 1920; out_r[3] = 1040;
+        }
+        float DpiScale() const noexcept override { return 1.0f; }
+        void SetAlwaysOnTop(bool) noexcept override {}
+        bool IsAlwaysOnTop() const noexcept override { return false; }
+        void SetFullscreen(bool) noexcept override {}
+        bool IsFullscreen() const noexcept override { return false; }
+        bool IsMinimized() const noexcept override { return false; }
+        bool IsMaximized() const noexcept override { return false; }
+        void ApplyPostFrame0Hydration(bool) noexcept override {}
+        bool SetBackdropStyle(qv::pal::BackdropStyle) noexcept override { return true; }
+        qv::pal::BackdropStyle GetBackdropStyle() const noexcept override { return qv::pal::BackdropStyle::Opaque; }
+        void ApplyThemeChrome(bool, uint32_t) noexcept override {}
+        void PostWindowAppMsg(uint32_t, uint64_t, int64_t) noexcept override {}
+        void SetTimerMs(uint32_t, uint32_t) noexcept override {}
+        void KillTimerId(uint32_t) noexcept override {}
+        void SetCursorShape(qv::core::CursorShape) noexcept override {}
+        void Close() noexcept override {}
+    };
+
+    AppServices services{};
+    services.governor = qv::core::CreateMemoryBudgetGovernor();
+    services.scheduler = qv::core::CreateJobScheduler(1);
+    services.platform = qv::pal::CreateWin32Platform();
+    services.codecs = qv::codecs::CreateDefaultCodecRegistry();
+    services.rhi = std::make_unique<MockRhiDevice>(services.governor.get());
+    services.config_store.SetBenchMode(true);
+
+    ViewerSession session(services);
+    auto mwin = std::make_unique<MutableRectWindow>();
+    auto* mwin_ptr = mwin.get();
+    ViewerSessionTestAccessor::SetWindow(session, std::move(mwin));
+    ViewerSessionTestAccessor::SetPrimaryTex(session, qv::rhi::RhiTextureHandle{1u});
+    ViewerSessionTestAccessor::SetImageAndClientSize(session, 1000u, 500u, 800u, 600u);
+    ViewerSessionTestAccessor::View(session).scale = 0.8f;
+    auto* ui = ViewerSessionTestAccessor::UiBridge(session);
+    ASSERT_NE(ui, nullptr);
+    qv::app::ViewerToolbarCommands::RegisterAll(session, *ui);
+    qv::app::ViewerInputRouter router;
+    router.RegisterCommands(session, *ui);
+    auto* bus = ViewerSessionTestAccessor::CmdBus(session);
+    ASSERT_NE(bus, nullptr);
+    const qv::core::CommandContext cctx{0u, qv::core::WHEN_HAS_IMAGE, {}, {}};
+
+    // 1. Unlocked MouseWheel zoom resizes window; Ctrl+Wheel (zoom_lock_window) does NOT resize.
+    qv::core::InputEvent wh{};
+    wh.type = qv::core::InputEventType::MouseWheel;
+    wh.wheel_delta = 1.0f;
+    wh.x_dip = 400.0f; wh.y_dip = 300.0f;
+    const int r0 = mwin_ptr->resize_calls;
+    router.HandleInput(session, *ui, wh, 1000u);
+    EXPECT_GT(mwin_ptr->resize_calls, r0);
+    EXPECT_GT(mwin_ptr->w, 800);
+
+    const int r_ctrl = mwin_ptr->resize_calls;
+    wh.mods = qv::core::MOD_CTRL;
+    router.HandleInput(session, *ui, wh, 1050u);
+    EXPECT_EQ(mwin_ptr->resize_calls, r_ctrl);
+
+    // 2. Unlocked view.fit, view.zoom_100, and transform.rotate_right adapt window rect.
+    ASSERT_TRUE(bus->DispatchByKey("view.fit", cctx));
+    EXPECT_EQ(mwin_ptr->w, 1000);
+    EXPECT_EQ(mwin_ptr->h, 500);
+    ASSERT_TRUE(bus->DispatchByKey("transform.rotate_right", cctx));
+    EXPECT_EQ(mwin_ptr->w, 416); // ComputeAdaptedWindowRect clamps to 80% of 1040 = 832
+    EXPECT_EQ(mwin_ptr->h, 832);
+    ASSERT_TRUE(bus->DispatchByKey("view.zoom_100", cctx));
+    EXPECT_EQ(mwin_ptr->w, 500); // ApplyWindowAnchorZoom clamps to full work_area (1040)
+    EXPECT_EQ(mwin_ptr->h, 1000);
+
+    // 3. Locking window preserves current scale with zero jump & blocks subsequent resizes.
+    const float pre_lock_scale = ViewerSessionTestAccessor::View(session).scale;
+    const int pre_lock_w = mwin_ptr->w;
+    ASSERT_TRUE(bus->DispatchByKey("core.view.lock_window", cctx));
+    EXPECT_TRUE(ViewerSessionTestAccessor::WindowLocked(session));
+    EXPECT_FLOAT_EQ(ViewerSessionTestAccessor::View(session).scale, pre_lock_scale);
+    EXPECT_EQ(mwin_ptr->w, pre_lock_w);
+
+    const int r_locked = mwin_ptr->resize_calls;
+    wh.mods = 0u;
+    router.HandleInput(session, *ui, wh, 1100u);
+    EXPECT_EQ(mwin_ptr->resize_calls, r_locked);
+    ASSERT_TRUE(bus->DispatchByKey("view.zoom_100", cctx));
+    ASSERT_TRUE(bus->DispatchByKey("view.fit", cctx));
+    ASSERT_TRUE(bus->DispatchByKey("transform.rotate_left", cctx));
+    EXPECT_EQ(mwin_ptr->resize_calls, r_locked);
+
+    // 4. Default core.mouse.window_drag ALWAYS drags window even when image overflows;
+    //    opt-in core.mouse.smart_drag pans when overflowing and drags window when not overflowing.
+    EXPECT_TRUE(qv::core::IsMouseActionCompatibleWithTrigger("core.mouse.smart_drag",
+                                                             static_cast<uint8_t>(qv::core::MouseTrig::LeftDrag)));
+    ViewerSessionTestAccessor::SetImageAndClientSize(session, 2000u, 2000u, 500u, 500u);
+    ViewerSessionTestAccessor::View(session).scale = 1.0f; // Overflowing!
+    auto& cfg = services.config_store.Config();
+    qv::core::InputEvent md{};
+    md.type = qv::core::InputEventType::MouseDown;
+    md.button = qv::core::MouseButton::Left;
+    md.x_dip = 100.0f; md.y_dip = 100.0f;
+    router.HandleInput(session, *ui, md, 2000u);
+    md.type = qv::core::InputEventType::MouseMove;
+    md.x_dip = 130.0f; md.y_dip = 120.0f;
+    router.HandleInput(session, *ui, md, 2016u);
+    EXPECT_TRUE(ViewerSessionTestAccessor::DraggingWindow(session));
+    md.type = qv::core::InputEventType::MouseUp;
+    router.HandleInput(session, *ui, md, 2032u);
+    EXPECT_FALSE(ViewerSessionTestAccessor::DraggingWindow(session));
+
+    for (auto& r : cfg.mouse_gestures) {
+        if (r.mod1 == 0u && r.mod2 == 0u && r.trigger == static_cast<uint8_t>(qv::core::MouseTrig::LeftDrag)) {
+            r.action_id = "core.mouse.smart_drag";
+        }
+    }
+    md.type = qv::core::InputEventType::MouseDown;
+    md.x_dip = 100.0f; md.y_dip = 100.0f;
+    router.HandleInput(session, *ui, md, 2100u);
+    md.type = qv::core::InputEventType::MouseMove;
+    md.x_dip = 130.0f; md.y_dip = 120.0f;
+    router.HandleInput(session, *ui, md, 2116u);
+    md.x_dip = 160.0f; md.y_dip = 140.0f;
+    router.HandleInput(session, *ui, md, 2124u);
+    EXPECT_FALSE(ViewerSessionTestAccessor::DraggingWindow(session)); // Pans instead!
+    EXPECT_GT(std::fabs(ViewerSessionTestAccessor::View(session).pan_x), 1.0f);
+    md.type = qv::core::InputEventType::MouseUp;
+    router.HandleInput(session, *ui, md, 2132u);
+
+    ViewerSessionTestAccessor::SetImageAndClientSize(session, 400u, 300u, 800u, 600u);
+    ViewerSessionTestAccessor::View(session).scale = 1.0f; // Fits inside!
+    md.type = qv::core::InputEventType::MouseDown;
+    md.x_dip = 100.0f; md.y_dip = 100.0f;
+    router.HandleInput(session, *ui, md, 2200u);
+    md.type = qv::core::InputEventType::MouseMove;
+    md.x_dip = 130.0f; md.y_dip = 120.0f;
+    router.HandleInput(session, *ui, md, 2216u);
+    EXPECT_TRUE(ViewerSessionTestAccessor::DraggingWindow(session));
+    md.type = qv::core::InputEventType::MouseUp;
+    router.HandleInput(session, *ui, md, 2232u);
 
     ViewerSessionTestAccessor::Teardown(session);
 }

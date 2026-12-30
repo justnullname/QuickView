@@ -421,8 +421,8 @@ void InfoPanel::Emit(qv::rhi::ISdfUiBatcher& batcher,
                             font_px, tokens.fg_muted, tokens.locale_bcp47, false);
 
         const float row_val_w = value_max_w;
-        const uint32_t val_col = row.is_hdr_pro_toggle ? tokens.accent : tokens.fg_normal;
-        const uint32_t sub_col = row.is_hdr_pro_toggle ? tokens.accent : tokens.fg_muted;
+        const uint32_t val_col = row.is_hdr_pro_toggle ? tokens.accent_text_primary : tokens.fg_normal;
+        const uint32_t sub_col = row.is_hdr_pro_toggle ? tokens.accent_text_primary : tokens.fg_muted;
         if (row.display_sub.empty()) {
             batcher.PushTextRun(row.display_value, value_x, ty, row_val_w,
                                 font_px, val_col, tokens.locale_bcp47, false);
@@ -458,11 +458,11 @@ void InfoPanel::Emit(qv::rhi::ISdfUiBatcher& batcher,
         qv::rhi::SdfPrimitive ch{};
         close_btn_rect_.ToArray(ch.rect);
         ch.corner_radius = DpToPx(4.0f, s);
-        ch.fill_rgba8 = 0xD9E53935u;
+        ch.fill_rgba8 = ScaleColorAlpha(tokens.danger, 0.85f);
         batcher.PushPrimitive(ch);
     }
     const Rect cls_ic = CenterIn(close_btn_rect_, ctl_ic, ctl_ic);
-    const uint32_t cls_col = close_hovered_ ? 0xFFFFFFFFu : ScaleColorAlpha(tokens.fg_muted, 0.72f);
+    const uint32_t cls_col = close_hovered_ ? tokens.danger_fg : ScaleColorAlpha(tokens.fg_muted, 0.72f);
     (void)batcher.PushVectorIcon("ui.close", cls_ic.x, cls_ic.y, ctl_ic, cls_col);
 
     // Frameless 256-bin RGB overlaid GPU histogram fused at panel bottom (64dp height, 6dp top gap).
@@ -519,7 +519,7 @@ void InfoPanel::Emit(qv::rhi::ISdfUiBatcher& batcher,
                 batcher.PushTextRun(aline, panel_rect_.x + pad, line2_y + DpToPx(2.0f, s),
                                     alt_w, font_px, tokens.fg_normal, tokens.locale_bcp47, false);
             }
-            const uint32_t link_col = gps_link_hovered_ ? tokens.accent_hover : tokens.accent;
+            const uint32_t link_col = gps_link_hovered_ ? tokens.accent_hover : tokens.accent_text_primary;
             batcher.PushTextRun("OpenMap", gps_link_rect_.x, line2_y + DpToPx(2.0f, s),
                                 gps_link_rect_.w, font_px, link_col, tokens.locale_bcp47, false);
         }

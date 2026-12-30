@@ -25,8 +25,8 @@ struct CanvasTransformSnapshot {
 // Generic vector highlight box (used by OCR/QR pills and future VLM / qv_mcp.exe overlays).
 struct CanvasOverlayBox {
     float       norm_rect[4] = {}; // { left, top, right, bottom } in [0, 1]
-    uint32_t    fill_rgba8 = 0x00000000u;
-    uint32_t    border_rgba8 = 0xFF3399FFu;
+    uint32_t    fill_rgba8 = 0u;
+    uint32_t    border_rgba8 = 0u; // 0 = resolve from UiTokens::accent_text_primary at Emit()
     std::string label_utf8{};
     std::string tag_id{};
     bool        interactive = false;

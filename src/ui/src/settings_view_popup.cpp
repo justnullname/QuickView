@@ -56,7 +56,7 @@ void SettingsView::EmitDropdownPopup(qv::rhi::ISdfUiBatcher& b, const UiTokens& 
     pop.ToArray(pp.rect);
     pp.corner_radius = DpToPx(10.0f, s);
     pp.squircle_n = 4.0f;
-    pp.fill_rgba8 = tok.is_dark ? 0xFA1B1E26u : 0xFAF7F9FCu;
+    pp.fill_rgba8 = tok.solid_background_base;
     pp.border_rgba8 = tok.border_strong;
     pp.border_width = bw1;
     pp.shadow_sigma = DpToPx(10.0f, s);

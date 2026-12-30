@@ -192,6 +192,7 @@ public:
     virtual bool SetBackdropStyle(BackdropStyle style) noexcept = 0;
     virtual BackdropStyle GetBackdropStyle() const noexcept = 0;
     virtual void ApplyThemeChrome(bool is_dark, uint32_t border_argb8) noexcept = 0;
+    virtual void SetRoundedCorners(bool rounded) noexcept { (void)rounded; }
     virtual void PostWindowAppMsg(uint32_t msg_offset, uint64_t wparam = 0, int64_t lparam = 0) noexcept = 0;
     virtual void SetTimerMs(uint32_t timer_id, uint32_t elapse_ms) noexcept = 0;
     virtual void KillTimerId(uint32_t timer_id) noexcept = 0;

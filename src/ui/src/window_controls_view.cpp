@@ -248,50 +248,19 @@ void WindowControlsView::Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& t
     }
     batcher.PushPrimitive(cap_prim);
 
-    // 1. Analytic radial accent backlight glow for active Pin (matches ToolbarView: borderless soft halo,
-    //    high-contrast opposite-polarity icon ink on top, zero texture taps).
+    // 1. Pure hover LiquidDroplet lens (0 extra primitives when idle; active Pin uses stroke micro-glow).
     const float drop_h = DpToPx(26.0f, s), drop_y = cap.CenterY() - drop_h * 0.5f;
-    Rect pin_plinth{};
-    if (always_on_top) {
-        const Rect pin_br = ComputeButtonRect(WindowControlButton::Pin, vp_w_px, s);
-        const float pw = DpToPx(28.0f, s);
-        pin_plinth = Rect{pin_br.CenterX() - pw * 0.5f, drop_y, pw, drop_h};
-        const float glow_d = std::max(drop_h, cap.h - DpToPx(2.0f, s));
-        const Rect gr{pin_br.CenterX() - glow_d * 0.5f, cap.CenterY() - glow_d * 0.5f, glow_d, glow_d};
-        qv::rhi::SdfPrimitive glow{};
-        gr.ToArray(glow.rect);
-        glow.corner_radius = 0.0f;
-        glow.squircle_n = 2.0f;
-        glow.fill_rgba8 = ResolveActiveGlowFill(tokens, opacity_);
-        glow.border_rgba8 = 0u;
-        glow.border_width = 0.0f;
-        glow.glass_strength = 0.0f;
-        glow.smin_k = -3.0f;
-        batcher.PushPrimitive(glow);
-    }
-
-    // 2. Hover LiquidDroplet lens (matches ToolbarView: spring inertia + C3 smin fusion with Pin plinth,
-    //    0 extra primitives when idle!). Close hover softly tints the droplet ruby-red without opaque sticker heaviness.
     if (tokens.glass_enabled && lens_init_ && lens_alpha_ > 0.01f) {
         const float stretch = std::min(std::fabs(lens_vx_) * 0.008f, DpToPx(5.0f, s));
         const float swell = (pressed_btn_ != WindowControlButton::None && pressed_btn_ == hovered_btn_) ? DpToPx(1.0f, s) : 0.0f;
         const float dw = DpToPx(28.0f, s) + stretch + swell * 2.0f;
         const float dh = drop_h + swell;
         const Rect drop_r{lens_cx_ - dw * 0.5f, cap.CenterY() - dh * 0.5f, dw, dh};
-
-        const bool fuse_pin = always_on_top && !pin_plinth.Empty() &&
-                              std::fabs(drop_r.CenterX() - pin_plinth.CenterX()) > DpToPx(2.0f, s) &&
-                              std::fabs(drop_r.CenterX() - pin_plinth.CenterX()) <= (drop_r.w + pin_plinth.w) * 0.5f + DpToPx(14.0f, s);
         qv::rhi::SdfPrimitive dp = tokens.BuildSurfacePrimitive(
             SurfaceVariant::LiquidDroplet, drop_r, drop_r.h * 0.5f, opacity_ * lens_alpha_);
         if (hovered_btn_ == WindowControlButton::Close) {
             const uint32_t red = (pressed_btn_ == WindowControlButton::Close) ? tokens.danger_hover : tokens.danger;
             dp.fill_rgba8 = ScaleColorAlpha(red, (tokens.is_dark ? 0.58f : 0.48f) * opacity_ * lens_alpha_);
-        }
-        if (fuse_pin) {
-            pin_plinth.ToArray(dp.partner_rect);
-            dp.partner_corner_radius = pin_plinth.h * 0.5f;
-            dp.smin_k = DpToPx(10.0f, s);
         }
         batcher.PushPrimitive(dp);
     } else if (!tokens.glass_enabled && hovered_btn_ != WindowControlButton::None) {
@@ -306,7 +275,7 @@ void WindowControlsView::Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& t
         batcher.PushPrimitive(c);
     }
 
-    // 3. Crisp adaptive-luma vector icons (Pin active uses bright accent_hover + 0.9px adaptive shadow halo).
+    // 2. Crisp adaptive-luma vector icons (active Pin highlights with pure Windows AccentPalette).
     const float cap_arr[4] = {cap.x, cap.y, cap.w, cap.h};
     batcher.SetAdaptiveGlyphLuma(tokens.glass_enabled, cap_arr);
     const float icon_sz = DpToPx(12.2f, s);
@@ -321,7 +290,7 @@ void WindowControlsView::Emit(qv::rhi::ISdfUiBatcher& batcher, const UiTokens& t
             if (prs || hov) icon_col = tokens.danger_fg;
         } else if (btn == WindowControlButton::Pin) {
             icon_id = always_on_top ? "view.unpin" : "view.pin";
-            if (always_on_top) icon_col = ResolveActiveGlowInk(tokens);
+            if (always_on_top) icon_col = tokens.accent_text_primary;
         } else if (btn == WindowControlButton::Minimize) {
             icon_id = "ui.minimize";
         } else {

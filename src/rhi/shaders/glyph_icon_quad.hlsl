@@ -79,16 +79,14 @@ VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         float ink_chroma = max(ink_srgb.r, max(ink_srgb.g, ink_srgb.b))
                          - min(ink_srgb.r, min(ink_srgb.g, ink_srgb.b));
         if (ink_luma > 0.45f) {
-            // Dark-theme iOS Photos model: neutral icons/text stay crisp pure white #F8FAFC
-            // with a clear 0.9px downward dark drop shadow (0.46 alpha) for smoked-glass contrast.
-            if (ink_chroma < 0.16f) {
+            // Only snap truly neutral white/near-white (#F3F5F8, chroma < 0.05) to crisp #F8FAFC;
+            // preserve soft Windows AccentPalette tints (e.g. #CDE6ED / #ACC5D5) verbatim!
+            if (ink_chroma < 0.05f) {
                 ink_srgb = float3(0.973f, 0.980f, 0.988f);
             }
             shadow_srgb = float3(0.0f, 0.0f, 0.0f);
             shadow_alpha_scale = base_col.a * 0.46f;
         } else {
-            // Light-theme model: deep charcoal #14171C / sapphire #005FB8 with no dark shadow;
-            // apply an ultra-light white backlight halo to separate strokes from busy textures.
             shadow_srgb = float3(1.0f, 1.0f, 1.0f);
             shadow_alpha_scale = base_col.a * 0.22f;
         }

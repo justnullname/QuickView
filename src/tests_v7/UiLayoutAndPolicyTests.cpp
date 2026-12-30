@@ -35,7 +35,12 @@ TEST(UiLayoutAndPolicyTests, NarrowWindowCullsNonRequiredRightToLeftThenHidesWho
     qv::ui::Rect cap{}, scrub{}, fpill{}, spcap{};
     std::vector<qv::ui::ToolbarResolvedSlot> wide_slots;
     ASSERT_TRUE(tb.ComputeLayout(1280.0f, 800.0f, 1.0f, st, nullptr, cap, scrub, fpill, spcap, wide_slots));
-    EXPECT_EQ(wide_slots.size(), 14u);
+    size_t wide_buttons = 0u, wide_seps = 0u;
+    for (const auto& s : wide_slots) { if (s.is_separator) ++wide_seps; else ++wide_buttons; }
+    EXPECT_EQ(wide_buttons, 14u);
+    EXPECT_EQ(wide_seps, 4u);
+    EXPECT_FALSE(wide_slots.front().is_separator);
+    EXPECT_FALSE(wide_slots.back().is_separator);
 
     // Narrow to 300px: non-required items culled, required items (nav.prev, nav.next, toolbar.pin) stay.
     std::vector<qv::ui::ToolbarResolvedSlot> mid_slots;
@@ -1068,7 +1073,7 @@ TEST(UiLayoutAndPolicyTests, MinimapHoverOnlyUnbackedCloseButtonAndRedHighlight)
     mm.Emit(close_b, tokens, in);
     EXPECT_EQ(close_b.icons.size(), 2u);
     EXPECT_EQ(close_b.prims.size(), 5u);
-    EXPECT_EQ(close_b.prims.back().fill_rgba8, 0xCCE61919u);
+    EXPECT_EQ(close_b.prims.back().fill_rgba8, qv::ui::ScaleColorAlpha(tokens.danger, 0.85f));
 
     // 4) Pointer leaves minimap: close button hides again.
     mm.OnPointerLeave();
@@ -1949,7 +1954,7 @@ TEST(UiLayoutAndPolicyTests, GestureWheelViewFourAndEightWayAndIdleZeroPrimitive
     for (size_t i = 2u; i < 10u; ++i) {
         EXPECT_FLOAT_EQ(b8.prims[i].smin_k, -2.0f); // Analytic radial divider hairlines
     }
-    EXPECT_EQ(b8.prims[10].fill_rgba8, 0x52101218u); // Translucent recessed hub (not solid black)
+    EXPECT_EQ(b8.prims[10].fill_rgba8, tokens.layer_fill_elevated); // Translucent elevated hub from ThemePalette
     EXPECT_FLOAT_EQ(b8.prims[11].smin_k, -2.0f);     // Continuous straight pointer tether
     // Z-order: tether & dividers strictly BEFORE sector icons & text runs (unbound "—" + top Tip OSD).
     EXPECT_LT(b8.last_tether_op_idx, b8.first_sector_icon_op_idx);
@@ -2218,14 +2223,11 @@ TEST(UiLayoutAndPolicyTests, WindowControlsViewClearCapsuleAutoHideHitTestAndAvo
     EXPECT_FALSE(keep);
     EXPECT_FALSE(wc.IsVisible());
 
-    // auto_hide == false stays visible, emits canonical ClearCapsule + subtle translucent Pin plinth (with hairline) + 4 icons.
+    // auto_hide == false stays visible, emits canonical ClearCapsule + 4 icons (active Pin uses stroke micro-glow, 0 background prims).
     wc.SetAutoHide(false);
     EXPECT_TRUE(wc.IsVisible());
     wc.Emit(b, tok, 1280.0f, 720.0f, true, true, false);
-    ASSERT_EQ(b.prims.size(), 2u); // ClearCapsule + radial accent Pin glow (0 hover droplet when idle!)
-    EXPECT_FLOAT_EQ(b.prims[1].smin_k, -3.0f);
-    EXPECT_FLOAT_EQ(b.prims[1].border_width, 0.0f);
-    EXPECT_GT(((b.prims[1].fill_rgba8 >> 24u) & 0xFFu), 0x50u); // Smooth radial center peak (clamped high-contrast glow)
+    ASSERT_EQ(b.prims.size(), 1u); // ClearCapsule only (0 idle glow ball or hover droplet!)
     const auto expected_cap = tok.BuildSurfacePrimitive(
         qv::ui::SurfaceVariant::ClearCapsule, cap, cap.h * 0.5f, 1.0f);
     EXPECT_FLOAT_EQ(b.prims[0].glass_strength, expected_cap.glass_strength);
@@ -2237,7 +2239,7 @@ TEST(UiLayoutAndPolicyTests, WindowControlsViewClearCapsuleAutoHideHitTestAndAvo
     EXPECT_EQ(b.icons[2], "ui.restore");
     EXPECT_EQ(b.icons[3], "ui.close");
 
-    // Hovering Minimize activates spring LiquidDroplet with C3 smin fusion to active Pin plinth, then goes dormant.
+    // Hovering Minimize activates pure spring hover LiquidDroplet, then goes dormant.
     const auto min_br = qv::ui::WindowControlsView::ComputeButtonRect(qv::ui::WindowControlButton::Minimize, 1280.0f, 1.0f);
     (void)wc.OnPointerMove(min_br.CenterX(), min_br.CenterY(), 3020u, 1280.0f, 1.0f, false, true);
     bool droplet_dormant = false;
@@ -2247,9 +2249,9 @@ TEST(UiLayoutAndPolicyTests, WindowControlsViewClearCapsuleAutoHideHitTestAndAvo
     EXPECT_TRUE(droplet_dormant);
     b.prims.clear();
     wc.Emit(b, tok, 1280.0f, 720.0f, true, false, false);
-    ASSERT_EQ(b.prims.size(), 3u); // ClearCapsule + Pin plinth + Hover LiquidDroplet
-    EXPECT_GT(b.prims[2].glass_strength, 0.5f);
-    EXPECT_GT(b.prims[2].smin_k, 1.0f); // C3 smooth-min fusion with adjacent active Pin plinth
+    ASSERT_EQ(b.prims.size(), 2u); // ClearCapsule + pure Hover LiquidDroplet
+    EXPECT_GT(b.prims[1].glass_strength, 0.5f);
+    EXPECT_FLOAT_EQ(b.prims[1].smin_k, 0.0f);
 
     // Hidden under exclusive overlay / FullGrid (0 primitives).
     b.prims.clear();
@@ -2293,6 +2295,91 @@ TEST(UiLayoutAndPolicyTests, WindowControlsViewClearCapsuleAutoHideHitTestAndAvo
     root.EmitWithTokens(b, tok, 1280.0f, 720.0f, tb_st, nullptr, nullptr, nullptr);
     EXPECT_TRUE(b.prims.empty());
     EXPECT_TRUE(b.icons.empty());
+}
+
+TEST(UiLayoutAndPolicyTests, HudOsdGlassVialConstantHeightAndChordClampedMeniscus) {
+    struct LocalOsdBatcher final : public qv::rhi::ISdfUiBatcher {
+        std::vector<qv::rhi::SdfPrimitive> prims;
+        void SetGlassBlurEnabled(bool, float) noexcept override {}
+        void SetDpiScale(float) noexcept override {}
+        void PushPrimitive(const qv::rhi::SdfPrimitive& p) override { prims.push_back(p); }
+        void PushGlyphQuad(const qv::rhi::GlyphQuad&) override {}
+        void PushTextRun(std::string_view, float, float, float, float, uint32_t, std::string_view, bool) override {}
+        float MeasureTextWidthPx(std::string_view s, float fpx, std::string_view, bool) const noexcept override {
+            return static_cast<float>(s.size()) * fpx * 0.55f;
+        }
+        bool RegisterVectorIcon(const qv::rhi::IconPathDesc&) override { return true; }
+        bool PushVectorIcon(std::string_view, float, float, float, uint32_t) override { return true; }
+        uint32_t ActiveGlassCount() const noexcept override { return 0u; }
+        uint32_t ActivePrimitiveCount() const noexcept override { return static_cast<uint32_t>(prims.size()); }
+        uint32_t ActiveGlyphCount() const noexcept override { return 0u; }
+        void FlushUiPasses(void*) override {}
+    };
+
+    qv::core::SystemThemeSnapshot sys{};
+    sys.accent_palette[0] = 0xFF99EBFFu;
+    sys.accent_palette[1] = 0xFF4CC2FFu;
+    sys.accent_palette[2] = 0xFF00A2FFu;
+    sys.accent_palette[3] = 0xFF0078D4u;
+    sys.accent_palette[4] = 0xFF005A9Eu;
+    sys.accent_palette[5] = 0xFF004578u;
+    sys.accent_palette[6] = 0xFF002850u;
+    qv::core::AppConfig cfg{};
+    cfg.theme_mode = static_cast<uint32_t>(qv::core::ThemeMode::Dark);
+    const auto tok_dark = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-us");
+    cfg.theme_mode = static_cast<uint32_t>(qv::core::ThemeMode::Light);
+    const auto tok_light = qv::ui::BuildUiTokens(cfg, sys, 1.0f, "en-us");
+
+    LocalOsdBatcher b;
+    qv::ui::HudOsd osd;
+    osd.SetPersistentTask("Upscaling 42%", -1.0f);
+    ASSERT_TRUE(osd.Update(1000u));
+    osd.Emit(b, tok_dark, 1280.0f, 720.0f, false);
+    const qv::ui::Rect base_pill = osd.LastPillRect();
+    ASSERT_EQ(b.prims.size(), 1u); // ClearCapsule only
+
+    // p = 0.42: exact same pill height, G3 smooth feathered liquid fill (zero hard vertical cutter bar/trough/border).
+    b.prims.clear();
+    osd.SetPersistentTask("Upscaling 42%", 0.42f);
+    ASSERT_TRUE(osd.Update(1016u));
+    osd.Emit(b, tok_dark, 1280.0f, 720.0f, false);
+    EXPECT_FLOAT_EQ(osd.LastPillRect().h, base_pill.h);
+    ASSERT_EQ(b.prims.size(), 2u); // ClearCapsule + Feathered LiquidFill
+    const auto& fill_d = b.prims[1];
+    EXPECT_FLOAT_EQ(fill_d.squircle_n, 4.0f);
+    EXPECT_FLOAT_EQ(fill_d.glass_strength, 0.0f);
+    EXPECT_FLOAT_EQ(fill_d.border_width, 0.0f);
+    EXPECT_FLOAT_EQ(fill_d.shadow_alpha, 0.0f);
+    const float fill_w_d = fill_d.clip_rect[2] - fill_d.clip_rect[0];
+    EXPECT_FLOAT_EQ(fill_d.ripple_radius_px, (std::min)(10.0f, fill_w_d * 0.35f)); // Tightened smooth feather width
+    EXPECT_EQ(fill_d.fill_rgba8 & 0x00FFFFFFu, tok_dark.accent & 0x00FFFFFFu); // Unified WinUI 3 AccentFill (Light2 dark)
+    EXPECT_NEAR(static_cast<float>((fill_d.fill_rgba8 >> 24u) & 0xFFu) / 255.0f, 0.58f, 0.02f);
+    EXPECT_NEAR(fill_w_d, fill_d.rect[2] * 0.42f, 0.5f);
+
+    // Light mode alpha ~0.42 (accent_fill_strong) and unified WinUI 3 AccentFill (Dark1 light).
+    b.prims.clear();
+    osd.Emit(b, tok_light, 1280.0f, 720.0f, false);
+    ASSERT_EQ(b.prims.size(), 2u);
+    EXPECT_EQ(b.prims[1].fill_rgba8 & 0x00FFFFFFu, tok_light.accent & 0x00FFFFFFu);
+    EXPECT_NEAR(static_cast<float>((b.prims[1].fill_rgba8 >> 24u) & 0xFFu) / 255.0f, 0.42f, 0.02f);
+
+    // p = 0.04: feather tapers cleanly inside the available progress width.
+    b.prims.clear();
+    osd.SetPersistentTask("Upscaling 42%", 0.04f);
+    ASSERT_TRUE(osd.Update(1032u));
+    osd.Emit(b, tok_dark, 1280.0f, 720.0f, false);
+    ASSERT_EQ(b.prims.size(), 2u);
+    const float fill_w_small = b.prims[1].clip_rect[2] - b.prims[1].clip_rect[0];
+    EXPECT_NEAR(b.prims[1].ripple_radius_px, (std::min)(10.0f, fill_w_small * 0.35f), 1e-4f);
+    EXPECT_LE(b.prims[1].ripple_radius_px, fill_w_small + 0.5f);
+
+    // Full completion (p = 1.0): full fill without clipping or feather.
+    b.prims.clear();
+    osd.SetPersistentTask("Upscaling 100%", 1.0f);
+    ASSERT_TRUE(osd.Update(1064u));
+    osd.Emit(b, tok_dark, 1280.0f, 720.0f, false);
+    ASSERT_EQ(b.prims.size(), 2u);
+    EXPECT_FLOAT_EQ(b.prims[1].ripple_radius_px, 0.0f);
 }
 
 } // namespace

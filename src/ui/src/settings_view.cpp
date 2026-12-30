@@ -30,17 +30,18 @@ void PushDimmer(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok, float vw, float 
     qv::rhi::SdfPrimitive dim{};
     dim.rect[2] = vw;
     dim.rect[3] = vh;
-    dim.fill_rgba8 = tok.is_dark ? 0x55000000u : 0x3DF0F2F6u;
+    dim.fill_rgba8 = tok.smoke_fill_default;
     b.PushPrimitive(dim);
 }
 
 uint32_t RecessedFill(const UiTokens& tok) noexcept {
-    return tok.is_dark ? 0x2E000000u : 0x12000000u;
+    return tok.control_fill_input_well;
 }
 
-void EmitSwatchRow(qv::rhi::ISdfUiBatcher& b, float s, const Rect& ctrl_rect,
+void EmitSwatchRow(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok, const Rect& ctrl_rect,
                    std::span<const AccentSwatch> sws, int32_t active_idx, int32_t hover_idx) noexcept {
     if (sws.empty()) return;
+    const float s = tok.dpi_scale;
     const float sw_d = DpToPx(20.0f, s), gap = DpToPx(6.0f, s);
     float sx = ctrl_rect.Right() - (static_cast<float>(sws.size()) * sw_d +
                                     static_cast<float>(sws.size() - 1u) * gap);
@@ -49,7 +50,7 @@ void EmitSwatchRow(qv::rhi::ISdfUiBatcher& b, float s, const Rect& ctrl_rect,
         const bool match = (static_cast<int32_t>(k) == active_idx);
         const bool hov = (static_cast<int32_t>(k) == hover_idx);
         PushFlatRect(b, sr, sw_d * 0.5f, sws[k].argb8,
-                     (match || hov) ? 0xFFFFFFFFu : 0x44000000u,
+                     (match || hov) ? tok.fg_normal : tok.surface_stroke_flyout,
                      match ? DpToPx(2.0f, s) : 1.0f);
         sx += sw_d + gap;
     }
@@ -271,7 +272,7 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
     b.SetAdaptiveGlyphLuma(tok.glass_enabled, p_arr);
 
     // 2. Full-height inset floating sidebar rail + resting accent plinth + spring ModalDroplet (<=1 glass)
-    PushFlatRect(b, sidebar_rect_, DpToPx(12.0f, s), tok.is_dark ? 0x22080A10u : 0x10000000u,
+    PushFlatRect(b, sidebar_rect_, DpToPx(12.0f, s), tok.layer_fill_default,
                  ScaleColorAlpha(tok.border_subtle, 0.45f), bw1, nullptr, 4.0f);
     if (!sidebar_collapsed_) {
         const float st_px = (tok.font_title_dip + 2.0f) * s;
@@ -283,7 +284,7 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
     const auto sections = GetSettingsSections();
     if (act_idx >= 0 && static_cast<size_t>(act_idx) < sections.size()) {
         PushFlatRect(b, section_rects_[static_cast<size_t>(act_idx)], DpToPx(10.0f, s),
-                     ScaleColorAlpha(tok.accent, tok.is_dark ? 0.20f : 0.14f),
+                     tok.accent_fill_subtle,
                      ScaleColorAlpha(tok.accent, 0.48f), bw1, nullptr, 4.0f);
     }
     if (tok.glass_enabled && sb_lens_init_ && sb_lens_alpha_ > 0.01f) {
@@ -308,7 +309,7 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
         const bool active = (static_cast<int32_t>(i) == act_idx);
         const bool hov = (static_cast<int32_t>(i) == hover_section_);
         if (!tok.glass_enabled && hov && !active) PushFlatRect(b, sr, DpToPx(10.0f, s), ScaleColorAlpha(tok.bg_hover, 0.70f));
-        const uint32_t ic_col = active ? tok.accent_hover : (hov ? tok.fg_normal : tok.fg_muted);
+        const uint32_t ic_col = active ? tok.accent_text_primary : (hov ? tok.fg_normal : tok.fg_muted);
         const uint32_t tx_col = (active || hov) ? tok.fg_normal : tok.fg_muted;
         const float ic_sz = DpToPx(16.0f, s);
         if (sidebar_collapsed_) {
@@ -470,9 +471,7 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
             case SettingControlKind::CycleDropdown: {
                 const bool open_dd = (open_dropdown_idx_ == lr.schema_idx);
                 const bool active_dd = ctrl_hov || open_dd;
-                const uint32_t dd_fill = active_dd
-                                             ? (tok.is_dark ? 0x22FFFFFFu : 0x1A000000u)
-                                             : recessed;
+                const uint32_t dd_fill = active_dd ? tok.control_fill_secondary : recessed;
                 PushFlatRect(b, lr.ctrl_rect, lr.ctrl_rect.h * 0.5f, dd_fill,
                              active_dd ? tok.accent : tok.border_subtle, bw1);
                 const int32_t idx = std::clamp<int32_t>(d.get_int ? d.get_int(cfg) : 0,
@@ -522,14 +521,14 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
             }
             case SettingControlKind::AccentSwatches: {
                 const auto sws = GetAccentSwatches();
-                EmitSwatchRow(b, s, lr.ctrl_rect, sws,
+                EmitSwatchRow(b, tok, lr.ctrl_rect, sws,
                               FindMatchingRgbSwatch(sws, cfg.theme_custom_accent_r, cfg.theme_custom_accent_g, cfg.theme_custom_accent_b),
                               row_hov ? hover_swatch_idx_ : -1);
                 break;
             }
             case SettingControlKind::GlassTintSwatches: {
                 const auto sws = GetGlassTintSwatches();
-                EmitSwatchRow(b, s, lr.ctrl_rect, sws,
+                EmitSwatchRow(b, tok, lr.ctrl_rect, sws,
                               FindMatchingRgbSwatch(sws, cfg.glass_custom_tint_r, cfg.glass_custom_tint_g, cfg.glass_custom_tint_b),
                               row_hov ? hover_swatch_idx_ : -1);
                 break;
@@ -543,7 +542,7 @@ void SettingsView::Emit(qv::rhi::ISdfUiBatcher& b, const UiTokens& tok,
                         break;
                     }
                 }
-                EmitSwatchRow(b, s, lr.ctrl_rect, sws, match, row_hov ? hover_swatch_idx_ : -1);
+                EmitSwatchRow(b, tok, lr.ctrl_rect, sws, match, row_hov ? hover_swatch_idx_ : -1);
                 break;
             }
             case SettingControlKind::HotkeyBind:

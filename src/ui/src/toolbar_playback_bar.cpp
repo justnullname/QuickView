@@ -228,48 +228,15 @@ bool ToolbarView::StepLiquidDroplet(float dt_sec, float dpi_scale, bool anim_ena
 
 void ToolbarView::EmitLiquidDroplet(qv::rhi::ISdfUiBatcher& batcher,
                                     const UiTokens& tokens) noexcept {
-    if (slots_.empty() || opacity_ <= 0.005f) return;
-
-    const float s = tokens.dpi_scale;
-    // Horizontal elliptical pill geometry: 38dp wide x 30dp tall (15dp radius),
-    // leaving 5dp top/bottom breathing room inside the 40dp outer toolbar capsule.
-    const float drop_h = std::max(DpToPx(24.0f, s), capsule_rect_.h - DpToPx(10.0f, s));
-    const float drop_y = capsule_rect_.y + (capsule_rect_.h - drop_h) * 0.5f;
-    const float min_drop_w = DpToPx(38.0f, s);
-
-    // 1) Analytic Gaussian-plateau radial accent backlight glow for active/locked toggle buttons
-    //    (vivid hue-preserved core + wide silky aura, opposite-polarity high-contrast icon ink on top).
-    const float glow_h = std::max(drop_h, capsule_rect_.h - DpToPx(2.0f, s));
-    const float glow_y = capsule_rect_.y + (capsule_rect_.h - glow_h) * 0.5f;
-    const uint32_t glow_fill = ResolveActiveGlowFill(tokens, opacity_);
-
-    Rect active_rects[16]{};
-    size_t active_count = 0u;
-    for (const auto& sl : slots_) {
-        if (!sl.checked || !sl.enabled) continue;
-        const float aw = std::max(min_drop_w, sl.rect_px.w + DpToPx(4.0f, s));
-        const float gw = std::max(glow_h, sl.rect_px.w + DpToPx(10.0f, s));
-        const Rect gr{sl.rect_px.CenterX() - gw * 0.5f, glow_y, gw, glow_h};
-        qv::rhi::SdfPrimitive glow{};
-        gr.ToArray(glow.rect);
-        glow.corner_radius = 0.0f;
-        glow.squircle_n = 2.0f;
-        glow.fill_rgba8 = glow_fill;
-        glow.border_rgba8 = 0u;
-        glow.border_width = 0.0f;
-        glow.glass_strength = 0.0f;
-        glow.smin_k = -3.0f;        // Analytic radial backlight glow mode
-        batcher.PushPrimitive(glow);
-        if (active_count < 16u) {
-            active_rects[active_count++] = Rect{sl.rect_px.CenterX() - aw * 0.5f, drop_y, aw, drop_h};
-        }
-    }
-
-    // 2) Pure hover liquid droplet lens (glass mode only; spring inertia + press swell + C3 smin fusion).
-    if (!tokens.glass_enabled) return;
+    if (!tokens.glass_enabled || slots_.empty() || opacity_ <= 0.005f) return;
     const bool show_hover = (lens_initialized_ && lens_alpha_ > 0.01f);
     if (!show_hover) return;
 
+    const float s = tokens.dpi_scale;
+    // Pure hover liquid droplet lens (38dp x 30dp pill, 0 extra primitives when idle).
+    const float drop_h = std::max(DpToPx(24.0f, s), capsule_rect_.h - DpToPx(10.0f, s));
+    const float drop_y = capsule_rect_.y + (capsule_rect_.h - drop_h) * 0.5f;
+    const float min_drop_w = DpToPx(38.0f, s);
     const float stretch = std::min(std::fabs(lens_vx_) * 0.010f, DpToPx(8.0f, s));
     const float press_swell = (pressed_slot_ >= 0 && pressed_slot_ == hovered_slot_) ? DpToPx(1.0f, s) : 0.0f;
     const float w = std::max(min_drop_w, lens_w_ + DpToPx(4.0f, s)) + stretch + press_swell * 2.0f;
@@ -280,22 +247,8 @@ void ToolbarView::EmitLiquidDroplet(qv::rhi::ISdfUiBatcher& batcher,
         w,
         h
     };
-
-    const Rect* partner = nullptr;
-    float smin_k = 0.0f;
-    float best_dist = 1e9f;
-    for (size_t i = 0; i < active_count; ++i) {
-        const float dist = std::fabs(hover_rect.CenterX() - active_rects[i].CenterX());
-        const float fuse_reach = (hover_rect.w + active_rects[i].w) * 0.5f + DpToPx(22.0f, s);
-        if (dist > DpToPx(2.0f, s) && dist <= fuse_reach && dist < best_dist) {
-            best_dist = dist;
-            partner = &active_rects[i];
-            smin_k = DpToPx(12.0f, s);
-        }
-    }
     widgets::DrawSurface(batcher, tokens, SurfaceVariant::LiquidDroplet,
-                         hover_rect, hover_rect.h * 0.5f, opacity_ * lens_alpha_,
-                         partner, partner ? (partner->h * 0.5f) : -1.0f, smin_k);
+                         hover_rect, hover_rect.h * 0.5f, opacity_ * lens_alpha_);
 }
 
 } // namespace qv::ui

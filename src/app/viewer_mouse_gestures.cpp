@@ -2,6 +2,7 @@
 #include "qv_core/mouse_gesture_table.h"
 #include "viewer_media_bridge.h"
 #include "viewer_modal_bridge.h"
+#include "viewer_plugin_bridge.h"
 #include "viewer_session.h"
 #include "viewer_titan_bridge.h"
 #include "viewer_toolbar_commands.h"
@@ -126,7 +127,8 @@ void ViewerInputRouter::ResetMouseGestureState() noexcept {
 
 ViewerInputRouter::DragMode ViewerInputRouter::ClassifyDragAction(std::string_view action,
                                                                     const ViewerSession& session) const noexcept {
-    if (action == "core.mouse.window_drag") {
+    if (action == "core.mouse.window_drag") return DragMode::WindowDrag;
+    if (action == "core.mouse.smart_drag") {
         return IsImageOverflowing(session) ? DragMode::Pan : DragMode::WindowDrag;
     }
     if (action == "core.mouse.pan") return DragMode::Pan;
@@ -188,6 +190,43 @@ void ViewerInputRouter::HandleMouseWheelGesture(ViewerSession& session,
     if (act == "core.mouse.navigate") {
         (void)session.NavigateStep(delta > 0.0f ? -1 : +1);
     } else if (act == "core.mouse.zoom") {
+        const bool compare_active = session.ui_bridge_ && session.ui_bridge_->PluginBridge() &&
+                                    session.ui_bridge_->PluginBridge()->SrBridge().IsCompareActive();
+        if (!is_h && !compare_active && ViewerToolbarCommands::CanAdaptWindow(session)) {
+            const auto vis = qv::core::ComputeVisualDimensions(
+                session.img_logical_w_, session.img_logical_h_, session.view_.transform);
+            const float fit = qv::core::ComputeFitScale(
+                static_cast<float>(vis.width), static_cast<float>(vis.height),
+                static_cast<float>(session.client_w_), static_cast<float>(session.client_h_));
+            qv::core::ViewportConstraints vc{};
+            vc.viewport_w = static_cast<float>(session.client_w_);
+            vc.viewport_h = static_cast<float>(session.client_h_);
+            if (session.media_bridge_ &&
+                ((session.media_bridge_->IsStaticSvgActive() && !session.media_bridge_->IsStaticSvgMasked()) ||
+                 session.media_bridge_->IsWebViewRoiAllowed())) {
+                vc.is_complex_vector = true;
+            }
+            float min_s = 0.05f, max_s = 50.0f;
+            qv::core::ComputeZoomLimits(fit, vc, min_s, max_s);
+            const float prev_scale = session.view_.scale;
+            const float step = cfg.zoom_step;
+            const float factor = (delta >= 0.0f)
+                                     ? (1.0f + (step - 1.0f) * delta)
+                                     : (1.0f / (1.0f + (step - 1.0f) * (-delta)));
+            const float next_s = qv::core::ComputeNextZoomScale(prev_scale, factor, min_s, max_s, true);
+            int32_t wrect[4]{};
+            session.window_->GetWindowRectPx(wrect);
+            const float raw_dpi = session.window_->DpiScale();
+            const qv::core::PointF cursor_screen{
+                static_cast<float>(wrect[0]) + ev.x_dip * raw_dpi,
+                static_cast<float>(wrect[1]) + ev.y_dip * raw_dpi};
+            if (ViewerToolbarCommands::ApplyWindowAdaptForViewOp(session, next_s, true, cursor_screen)) {
+                if (std::fabs(session.view_.scale - prev_scale) > 0.002f) {
+                    ViewerToolbarCommands::ShowZoomOsd(session, ui_bridge, now_ms);
+                }
+                return;
+            }
+        }
         const bool force = is_h || (mask != 0u);
         HandleMouseWheelZoom(session, ui_bridge, ev, now_ms, force);
     } else if (act == "core.mouse.zoom_lock_window") {

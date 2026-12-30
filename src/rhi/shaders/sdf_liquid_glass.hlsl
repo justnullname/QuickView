@@ -250,29 +250,17 @@ float4 PSMain(VSOut inp) : SV_Target {
             float3 out_rgb = (a_rim.rgb * rim_a + a_fill.rgb * fill_a * (1.0f - rim_a)) / out_a;
             return float4(SrgbToScRgbIfNeeded(out_rgb) * out_a, saturate(out_a));
         }
-        if (p.params2.z > -2.5f) {
-            // Mode smin_k == -2.0f: analytic anti-aliased line segment.
-            float2 seg_a = p.partner_rect.xy;
-            float2 seg_b = p.partner_rect.zw;
-            float hw = max(p.params0.z * 0.5f, 0.5f);
-            float2 pa = inp.px_pos - seg_a;
-            float2 ba = seg_b - seg_a;
-            float h = saturate(dot(pa, ba) / max(dot(ba, ba), 1e-6f));
-            float cov = saturate(0.5f - (length(pa - ba * h) - hw));
-            float out_a = a_fill.a * cov;
-            if (out_a <= 0.0005f) discard;
-            return float4(SrgbToScRgbIfNeeded(a_fill.rgb) * out_a, saturate(out_a));
-        }
-        // Mode smin_k <= -2.5f (-3.0f): lightweight polynomial neon tube glow
-        // (zero sqrt/exp/pow/smoothstep/texture taps; C1 smooth falloff + subtle white-hot core).
-        float2 g_half = max(p.rect.zw * 0.5f, 1.0f);
-        float2 g_rel = (inp.px_pos - (p.rect.xy + g_half)) / g_half;
-        float t = saturate(1.0f - dot(g_rel, g_rel));
-        float glow = t * t;
-        float out_a = a_fill.a * glow;
+        // Mode smin_k <= -1.5f (-2.0f): analytic anti-aliased line segment.
+        float2 seg_a = p.partner_rect.xy;
+        float2 seg_b = p.partner_rect.zw;
+        float hw = max(p.params0.z * 0.5f, 0.5f);
+        float2 pa = inp.px_pos - seg_a;
+        float2 ba = seg_b - seg_a;
+        float h = saturate(dot(pa, ba) / max(dot(ba, ba), 1e-6f));
+        float cov = saturate(0.5f - (length(pa - ba * h) - hw));
+        float out_a = a_fill.a * cov;
         if (out_a <= 0.0005f) discard;
-        float3 neon_rgb = lerp(a_fill.rgb, float3(1.0f, 1.0f, 1.0f), glow * glow * 0.14f);
-        return float4(SrgbToScRgbIfNeeded(neon_rgb) * out_a, out_a);
+        return float4(SrgbToScRgbIfNeeded(a_fill.rgb) * out_a, saturate(out_a));
     }
 
     // Fast early-out for axis-aligned unrounded solid rects (dimmers, 1px dividers, hairlines).
@@ -464,18 +452,18 @@ float4 PSMain(VSOut inp) : SV_Target {
             }
         }
 
-        // Symmetric Dark/Light theme optical adaptation via 50% container average + 50% local LumaGrid blend:
-        // Balances container-wide unity with strong local contrast readability on busy / split-tone photos.
+        // Symmetric Dark/Light theme optical adaptation via 42% container average + 58% local LumaGrid blend:
+        // Balances container-wide smooth transitions (no bright boundary fangs) with strong bright-photo readability.
         float spec_boost = 1.0f;
         if (ambient_dimmer) {
             float2 la = inp.la_container;
             if (eff_cloud_t < 0.995f || depth < max(edge_w * 1.35f, 1.6f * dpi_scale)) {
                 float2 la_local = t_luma_grid.SampleLevel(s_linear, saturate(inp.px_pos * inv_viewport_size), 0.0f);
-                la = lerp(inp.la_container, la_local, 0.50f);
+                la = lerp(inp.la_container, la_local, 0.58f);
             }
             if (is_dark_glass) {
-                float bright_t = smoothstep(0.52f, 0.98f, la.x) * smoothstep(0.45f, 0.85f, la.y);
-                float dim_factor = lerp(1.0f, 0.63f, bright_t);
+                float bright_t = smoothstep(0.45f, 0.90f, la.x) * smoothstep(0.45f, 0.85f, la.y);
+                float dim_factor = lerp(1.0f, 0.54f, bright_t);
                 bg_rgb *= lerp(dim_factor, 1.0f, cloud_t);
                 if (is_droplet) {
                     bg_rgb = saturate(bg_rgb + 0.085f);
@@ -484,8 +472,8 @@ float4 PSMain(VSOut inp) : SV_Target {
                     spec_boost = 1.0f + 0.35f * bright_t;
                 }
             } else {
-                float dark_t = (1.0f - smoothstep(0.05f, 0.45f, la.x)) * smoothstep(0.35f, 0.80f, la.y);
-                bg_rgb = lerp(bg_rgb, float3(0.84f, 0.86f, 0.90f), 0.78f * dark_t * (1.0f - cloud_t));
+                float dark_t = (1.0f - smoothstep(0.08f, 0.65f, la.x)) * smoothstep(0.30f, 0.75f, la.y);
+                bg_rgb = lerp(bg_rgb, float3(0.88f, 0.90f, 0.94f), 0.82f * dark_t * (1.0f - cloud_t));
                 if (is_droplet) {
                     bg_rgb = saturate(bg_rgb + lerp(-0.035f, 0.06f, dark_t));
                 }
@@ -535,6 +523,12 @@ float4 PSMain(VSOut inp) : SV_Target {
     float3 body_out = SrgbToScRgbIfNeeded(body_rgb);
     float3 premul_rgb = body_out * (body_a * fill_cov);
     float  interior_a = body_a * fill_cov;
+    // Optional smooth horizontal feather for non-glass liquid progress fills (zero hard cut edge).
+    if (glass_strength <= 0.001f && p.params3.z > 0.5f && p.clip_rect.z > p.clip_rect.x) {
+        float liquid_fade = smoothstep(p.clip_rect.z, p.clip_rect.z - p.params3.z, inp.px_pos.x);
+        premul_rgb *= liquid_fade;
+        interior_a *= liquid_fade;
+    }
     if (border_w > 0.05f && border_col.a > 0.001f && fill_cov > 0.001f) {
         float inner_cov = saturate(0.5f - (d + border_w));
         float ring_cov = saturate(fill_cov - inner_cov);

@@ -171,7 +171,7 @@ void ViewerUiBridge::RefreshSystemTheme() noexcept {
     const float dpi = providers_.window->DpiScale();
     (void)config_bridge_->SyncHotUpdates(qv::pal::SteadyClockMs(), dpi, true);
     palette_ = config_bridge_->Palette();
-    providers_.window->ApplyThemeChrome(palette_.is_dark, palette_.window_border);
+    providers_.window->SetRoundedCorners(config_bridge_->Tokens().rounded_corners); providers_.window->ApplyThemeChrome(palette_.is_dark, palette_.window_border);
     if (providers_.services->rhi) {
         if (auto* batcher = providers_.services->rhi->UiBatcher()) {
             const auto& tok = config_bridge_->Tokens();
@@ -487,9 +487,7 @@ void ViewerUiBridge::EmitUiOverlay(void* native_hwnd, qv::rhi::ISdfUiBatcher& ba
         const auto hot = config_bridge_->SyncHotUpdates(now_ms, raw_dpi, false);
         if (hot.tokens_changed) {
             palette_ = config_bridge_->Palette();
-            if (hot.theme_changed) {
-                providers_.window->ApplyThemeChrome(palette_.is_dark, palette_.window_border);
-            }
+            if (hot.theme_changed) { providers_.window->SetRoundedCorners(config_bridge_->Tokens().rounded_corners); providers_.window->ApplyThemeChrome(palette_.is_dark, palette_.window_border); }
         }
         if (hot.save_scheduled) {
             providers_.window->SetTimerMs(kTimerConfigSave, static_cast<uint32_t>(ViewerConfigBridge::kSaveDebounceMs));

@@ -63,21 +63,28 @@ std::string_view ResolveToolbarTooltip(Language lang,
 ToolbarLayoutConfig::ToolbarLayoutConfig() { InitDefaults(); }
 
 void ToolbarLayoutConfig::InitDefaults() {
+    auto make_sep = []() -> ToolbarItemConfig {
+        return {std::string(kToolbarSeparatorCommandKey), "", "", "", true, false, 30, true};
+    };
     standard_defaults_ = {
         {"core.nav.prev",               "nav.prev",               "", "", true, true,  100, false},
         {"core.nav.next",               "nav.next",               "", "", true, true,  100, false},
+        make_sep(),
         {"core.transform.rotate_left",  "transform.rotate_left",  "", "", true, false, 80,  false},
         {"core.transform.rotate_right", "transform.rotate_right", "", "", true, false, 80,  false},
         {"core.transform.flip_h",       "transform.flip_h",       "", "", true, false, 70,  false},
         {"core.view.lock_window",       "view.lock_window",       "", "", true, false, 65,  false},
         {"core.view.book_mode",         "view.book_mode",         "", "", true, false, 60,  false},
+        make_sep(),
         {"core.view.zoom_100",          "view.zoom_100",          "", "", true, false, 85,  false},
         {"core.view.fit",               "view.fit",               "", "", true, false, 85,  false},
+        make_sep(),
         {"core.view.gallery",           "view.gallery",           "", "", true, false, 45,  false},
         {"core.view.info",              "view.info",              "", "", true, false, 55,  false},
         {"core.tools.ocr",              "tool.ocr",               "", "", true, false, 50,  false},
         {"core.image.raw_toggle",       "image.raw_toggle",       "", "", true, false, 62,  false},
         {"core.image.gamut_warning",    "ui.warning",             "", "", true, false, 42,  false},
+        make_sep(),
         {"core.view.minimap",           "view.minimap",           "", "", true, false, 40,  false},
         {"core.toolbar.pin",            "view.pin",               "", "", true, true,  95,  false},
     };

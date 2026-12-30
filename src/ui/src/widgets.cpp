@@ -30,7 +30,7 @@ void PushSolidRect(qv::rhi::ISdfUiBatcher& batcher,
 }
 
 uint32_t RecessedFill(const UiTokens& tokens) noexcept {
-    return tokens.is_dark ? 0x2E000000u : 0x12000000u;
+    return tokens.control_fill_input_well;
 }
 
 bool RectsOverlap(const Rect& a, const Rect& b) noexcept {
@@ -95,15 +95,15 @@ void DrawButton(qv::rhi::ISdfUiBatcher& batcher,
             if (!opts.disabled) {
                 if (opts.active) {
                     if (tokens.glass_enabled) {
-                        // Persistent toggle states use high-contrast accent ink without fighting over LiquidDroplet.
+                        // WinUI 3 AccentTextFillColorPrimary: readable active icon ink without glass-on-glass.
                         bg = tokens.bg_normal;
-                        fg = tokens.accent;
+                        fg = tokens.accent_text_primary;
                     } else {
                         bg = opts.hovered ? ScaleColorAlpha(tokens.accent, 0.30f)
-                                          : ScaleColorAlpha(tokens.accent, 0.22f);
+                                          : tokens.accent_fill_subtle;
                         border = ScaleColorAlpha(tokens.accent, 0.45f);
                         border_w = 1.0f;
-                        fg = tokens.accent;
+                        fg = tokens.accent_text_primary;
                     }
                 } else if (opts.pressed) {
                     bg = tokens.bg_active;
@@ -119,13 +119,13 @@ void DrawButton(qv::rhi::ISdfUiBatcher& batcher,
                 if (opts.active) {
                     if (tokens.glass_enabled) {
                         bg = tokens.bg_normal;
-                        fg = tokens.accent;
+                        fg = tokens.accent_text_primary;
                     } else {
                         bg = opts.hovered ? ScaleColorAlpha(tokens.accent, 0.30f)
-                                          : ScaleColorAlpha(tokens.accent, 0.22f);
+                                          : tokens.accent_fill_subtle;
                         border = ScaleColorAlpha(tokens.accent, 0.45f);
                         border_w = 1.0f;
-                        fg = tokens.accent;
+                        fg = tokens.accent_text_primary;
                     }
                 } else if (opts.pressed) {
                     bg = tokens.bg_active;
@@ -153,13 +153,13 @@ void DrawButton(qv::rhi::ISdfUiBatcher& batcher,
                 bg = tokens.bg_disabled;
                 border = tokens.border_subtle;
             } else if (opts.active) {
-                bg = opts.hovered ? tokens.secondary_active_hover : tokens.secondary_active;
-                border = tokens.secondary_active_border;
-                fg = tokens.secondary_active_fg;
+                bg = opts.hovered ? ScaleColorAlpha(tokens.system_fill_success, 0.32f) : tokens.system_fill_success_subtle;
+                border = ScaleColorAlpha(tokens.system_fill_success, 0.58f);
+                fg = tokens.system_fill_success;
             } else {
-                bg = opts.hovered ? tokens.secondary_hover : tokens.secondary_fill;
+                bg = opts.hovered ? tokens.control_fill_secondary : tokens.control_fill_default;
                 border = opts.hovered ? tokens.border_strong : tokens.border_subtle;
-                fg = tokens.secondary_fg;
+                fg = tokens.fg_normal;
             }
             break;
         case ButtonVariant::Danger:
@@ -173,7 +173,7 @@ void DrawButton(qv::rhi::ISdfUiBatcher& batcher,
                 fg = tokens.danger_fg;
                 border = tokens.danger_hover;
             } else {
-                bg = ScaleColorAlpha(tokens.danger, tokens.is_dark ? 0.16f : 0.12f);
+                bg = tokens.system_fill_critical_subtle;
                 fg = tokens.danger;
                 border = ScaleColorAlpha(tokens.danger, 0.55f);
             }
@@ -182,14 +182,6 @@ void DrawButton(qv::rhi::ISdfUiBatcher& batcher,
 
     if (opts.pill_shape) {
         radius = std::min(rect_px.w, rect_px.h) * 0.5f;
-    }
-    if (!opts.disabled && opts.fg_override_rgba8 != 0u) {
-        fg = opts.fg_override_rgba8;
-        if (opts.active && (opts.variant == ButtonVariant::IconGhost || opts.variant == ButtonVariant::Pill)) {
-            bg = opts.hovered ? tokens.bg_hover : tokens.bg_normal;
-            border = 0u;
-            border_w = 0.0f;
-        }
     }
     const uint32_t bg_final = ScaleColorAlpha(bg, op);
     const uint32_t bd_final = ScaleColorAlpha(border, op);
@@ -247,8 +239,8 @@ void DrawToggle(qv::rhi::ISdfUiBatcher& batcher,
         PushSolidRect(batcher, track, sh * 0.5f, ScaleColorAlpha(track_col, op), ScaleColorAlpha(track_bd, op), opts.checked ? 0.0f : bw1);
         const float knob_d = sh - DpToPx(4.0f, s);
         const float knob_x = opts.checked ? (track.Right() - knob_d - DpToPx(2.0f, s)) : (track.x + DpToPx(2.0f, s));
-        const uint32_t knob_col = opts.checked ? 0xFFF8FAFCu : (tokens.is_dark ? 0xFFF2F4F8u : 0xFF4A4F58u);
-        const uint32_t knob_bd = opts.checked ? ScaleColorAlpha(0x28000000u, op) : 0u;
+        const uint32_t knob_col = opts.checked ? tokens.accent_fg : tokens.fg_normal;
+        const uint32_t knob_bd = opts.checked ? ScaleColorAlpha(tokens.border_subtle, op) : 0u;
         PushSolidRect(batcher, Rect{knob_x, track.y + DpToPx(2.0f, s), knob_d, knob_d}, knob_d * 0.5f,
                       ScaleColorAlpha(knob_col, op), knob_bd, opts.checked ? bw1 : 0.0f);
 
@@ -263,7 +255,7 @@ void DrawToggle(qv::rhi::ISdfUiBatcher& batcher,
     } else {
         const float box_d = DpToPx(18.0f, s);
         const Rect box{rect_px.x, rect_px.CenterY() - box_d * 0.5f, box_d, box_d};
-        const uint32_t bg = opts.checked ? tokens.accent : (opts.hovered ? tokens.bg_hover : tokens.subcard_fill);
+        const uint32_t bg = opts.checked ? tokens.accent : (opts.hovered ? tokens.bg_hover : tokens.layer_fill_alt);
         PushSolidRect(batcher, box, DpToPx(4.0f, s), ScaleColorAlpha(bg, op),
                       ScaleColorAlpha(opts.checked ? tokens.accent : tokens.border_strong, op), 1.0f);
         if (opts.checked) {
@@ -311,7 +303,7 @@ void DrawSlider(qv::rhi::ISdfUiBatcher& batcher,
         const float hi = track.Right() - thumb_d * 0.5f;
         const float cx = (lo <= hi) ? std::clamp(track.x + fill_w, lo, hi) : track.CenterX();
         const Rect thumb{cx - thumb_d * 0.5f, track.CenterY() - thumb_d * 0.5f, thumb_d, thumb_d};
-        PushSolidRect(batcher, thumb, thumb_d * 0.5f, ScaleColorAlpha(0xFFFFFFFFu, op),
+        PushSolidRect(batcher, thumb, thumb_d * 0.5f, ScaleColorAlpha(tokens.control_thumb_fill, op),
                       ScaleColorAlpha(fill_col, op), 1.5f);
     }
 }
@@ -329,8 +321,7 @@ void DrawPillSlider(qv::rhi::ISdfUiBatcher& batcher,
     PushSolidRect(batcher, rect_px, r, ScaleColorAlpha(RecessedFill(tokens), op));
     if (!opts.editing && v > 0.001f) {
         const Rect prog_clip{rect_px.x, rect_px.y, rect_px.w * v, rect_px.h};
-        const float fill_a = tokens.is_dark ? 0.42f : 0.32f;
-        PushSolidRect(batcher, rect_px, r, ScaleColorAlpha(tokens.accent, fill_a * op), 0u, 0.0f, &prog_clip);
+        PushSolidRect(batcher, rect_px, r, ScaleColorAlpha(tokens.accent_fill_medium, op), 0u, 0.0f, &prog_clip);
     }
     if (opts.hovered && !opts.editing) {
         const float step_w = std::min(DpToPx(22.0f, s), rect_px.w * 0.35f);
@@ -569,7 +560,7 @@ void DrawTooltip(qv::rhi::ISdfUiBatcher& batcher,
 
     DrawSurface(batcher, tokens, SurfaceVariant::SolidUtility, r, DpToPx(6.0f, s), opacity);
     const float inner_w = std::max(8.0f, r.w - pad_x * 2.0f);
-    const uint32_t fg_col = ScaleColorAlpha(tokens.secondary_fg, opacity);
+    const uint32_t fg_col = ScaleColorAlpha(tokens.fg_normal, opacity);
     if (!multiline) {
         const float ty = r.y + std::floor((r.h - font_px * 1.25f) * 0.5f + 0.5f);
         batcher.PushTextRun(text_utf8, r.x + pad_x, ty, inner_w, font_px, fg_col, tokens.locale_bcp47, false);
